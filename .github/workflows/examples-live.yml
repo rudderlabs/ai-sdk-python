@@ -1,0 +1,48 @@
+name: Examples against live APIs
+
+# Optional: runs every example against the real OpenAI and Anthropic APIs when the
+# OPENAI_API_KEY / ANTHROPIC_API_KEY secrets exist (examples without their key are
+# skipped). Events go to the local mock data plane so they can be validated.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 7 * * 1' # every Monday at 07:00 UTC
+
+permissions:
+  contents: read
+
+env:
+  UV_VERSION: '0.12.24'
+
+jobs:
+  live:
+    name: Examples against live APIs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: '3.12'
+          enable-cache: true
+
+      - name: Install the package and every example
+        run: uv sync --locked --all-packages --all-extras
+
+      - name: Run the examples against the live APIs
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
+          ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_MODEL }}
+        run: uv run --no-sync pytest -m live -v -rs
