@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.1](https://github.com/rudderlabs/ai-sdk-python/compare/v0.1.0...v0.1.1) (2026-10-09)
+
+
+### Miscellaneous
+
+* **deps:** bump astral-sh/setup-uv from 8.3.2 to 10.2.0 in the github-actions-version group ([#3](https://github.com/rudderlabs/ai-sdk-python/issues/3)) ([be3a19f](https://github.com/rudderlabs/ai-sdk-python/commit/be3a19f7d7bc6a358fb514d9633e1d92965ff3e0))
+
+
+### Documentation
+
+* note 0.1.0 was uploaded by hand and drop first-release steps ([#4](https://github.com/rudderlabs/ai-sdk-python/issues/4)) ([ab2df64](https://github.com/rudderlabs/ai-sdk-python/commit/ab2df642381d75cb6ef57c78cbcfa67221090e34))
+
 ## 0.1.0 (2026-10-09)
 
 
