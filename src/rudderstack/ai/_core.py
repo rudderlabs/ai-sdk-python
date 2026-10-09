@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import contextvars
 import logging
+import math
 import threading
 import time
 import uuid
@@ -261,13 +262,50 @@ class _Call:
     response_id: str | None = None
 
 
-def _merge_context(
-    base: Mapping[str, Any] | None, override: Mapping[str, Any] | None
-) -> dict[str, Any] | None:
-    """Context for track calls: the call-level ``context`` over the ``ai_context`` one."""
-    if not base and not override:
-        return None
-    return {**(base or {}), **(override or {})}
+# SDK-owned property names: custom properties never override them, so they can't bypass the
+# computed values or the content-capture and cost rules (same list as the Node.js SDK).
+_RESERVED_PROPERTIES = frozenset(
+    {
+        "spec_version",
+        "conversation_id",
+        "interaction_id",
+        "feature",
+        "response_status",
+        "trigger",
+        "primary_model",
+        "primary_provider",
+        "latency_ms",
+        "time_to_first_token_ms",
+        "llm_call_count",
+        "tool_call_count",
+        "total_input_tokens",
+        "total_output_tokens",
+        "total_tokens",
+        "total_cached_input_tokens",
+        "total_cost_usd",
+        "finish_reason",
+        "error_type",
+        "intent",
+        "outcome",
+        "usage_breakdown",
+        "response_text",
+        "prompt_text",
+        "input_method",
+        "trace_id",
+    }
+)
+
+
+def _count(value: Any) -> int:
+    """A token or call count: a finite positive number, rounded; anything else is 0."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int | float)
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        return 0
+    return round(value)
 
 
 def _new_id() -> str:
@@ -328,16 +366,16 @@ class Interaction:
         # Resolution order: explicit > context > adapter (adopt_analytics) > global.
         self._analytics = analytics or ctx.analytics
         self._adapter_analytics: AnalyticsClient | None = None
-        self._track_context = _merge_context(ctx.context, context)
+        self._track_context = context if context is not None else ctx.context
 
         self._started = time.monotonic()
         self._first_token: float | None = None
         self._calls: list[_Call] = []
-        self._seen_response_ids: set[str] = set()
+        self._seen_response_ids: set[tuple[str, str]] = set()
         self._tool_calls = 0
         self._seen_tool_call_ids: set[str] = set()
         self._outcome_hint: tuple[ResponseStatus, str | None, int] | None = None
-        self._primary: tuple[str | None, str | None] | None = None
+        self._primary: tuple[str | None, str | None, int] | None = None
         self._pending_prompt: dict[str, Any] | None = None
         self._prompt_time: datetime | None = None
         self._prompt_sent = False
@@ -416,8 +454,12 @@ class Interaction:
         self.trace_id = trace_id
 
     def set_primary_model(self, model: str | None, provider: str | None = None) -> None:
-        """Override which model produced the answer (default: the last successful call)."""
-        self._primary = (provider, model)
+        """Override which model produced the answer (default: the last successful call).
+
+        Applies to the calls recorded so far: a later successful call takes over again.
+        """
+        with self._lock:
+            self._primary = (provider, model, len(self._calls))
 
     # ---------------------------------------------------------------- reporting API
 
@@ -497,14 +539,26 @@ class Interaction:
                 logger.debug("rudderstack.ai: call reported after interaction %s ended", self.id)
                 return False
             if response_id:
-                if response_id in self._seen_response_ids:
+                key = (provider or "", response_id)  # response IDs are unique per provider only
+                if key in self._seen_response_ids:
                     # Already reported (e.g. by a provider wrapper); a framework may add the agent.
                     if agent_name:
                         for seen in self._calls:
-                            if seen.response_id == response_id and seen.agent_name is None:
+                            if (seen.provider or "", seen.response_id) == key and seen.agent_name is None:
                                 seen.agent_name = agent_name
                     return False
-                self._seen_response_ids.add(response_id)
+                self._seen_response_ids.add(key)
+            # An invalid framework cost is ignored, so registered prices can apply instead.
+            if cost_usd is not None and not (
+                isinstance(cost_usd, int | float) and math.isfinite(cost_usd) and cost_usd >= 0
+            ):
+                cost_usd = None
+            input_tokens = _count(input_tokens)
+            output_tokens = _count(output_tokens)
+            cached_input_tokens = _count(cached_input_tokens)
+            cache_write_tokens = _count(cache_write_tokens)
+            if error_type == "cancelled":
+                cost_usd = None  # a cancelled call is never priced
             if cost_usd is None:
                 # Failed calls are generally not billed ($0); a cancelled call's usage is at best
                 # partial, so it stays unpriced rather than understating the cost.
@@ -524,10 +578,10 @@ class Interaction:
                 provider,
                 model,
                 agent_name,
-                max(int(call_count or 1), 1),
-                int(input_tokens or 0),
-                int(output_tokens or 0),
-                int(cached_input_tokens or 0),
+                max(_count(call_count), 1),
+                input_tokens,
+                output_tokens,
+                cached_input_tokens,
                 cost_usd,
                 finish_reason,
                 error_type,
@@ -581,10 +635,10 @@ class Interaction:
         """
         with self._lock:
             if tool_call_ids is None:
-                self._tool_calls += count
+                self._tool_calls += _count(count)
                 return
             for tool_call_id in tool_call_ids:
-                if tool_call_id is None:
+                if not tool_call_id:  # no (or an empty) ID: always counted
                     self._tool_calls += 1
                 elif tool_call_id not in self._seen_tool_call_ids:
                     self._seen_tool_call_ids.add(tool_call_id)
@@ -713,7 +767,8 @@ class Interaction:
             error_type: Error category for a non-success status.
             response_text: The answer. Sent only with content capture on.
             trace_id: Shortcut for :meth:`set_trace_id`.
-            extra_properties: Custom properties added to the event.
+            extra_properties: Custom properties added to the event. SDK-owned names (``response_status``,
+                ``response_text``, ``total_cost_usd``...) are ignored, so they can't override computed values.
 
         Returns:
             The emitted properties, or ``None`` when already ended.
@@ -736,9 +791,9 @@ class Interaction:
             self.trace_id = trace_id
         self.flush_prompt()
         try:
-            props = self._build_response_properties(status, error_type, response_text)
-            if extra_properties:
-                props.update(extra_properties)
+            computed = self._build_response_properties(status, error_type, response_text)
+            extras = {k: v for k, v in (extra_properties or {}).items() if k not in _RESERVED_PROPERTIES}
+            props = {**extras, **computed}
         except Exception:
             logger.debug("rudderstack.ai: failed to build response event", exc_info=True)
             return None
@@ -762,6 +817,8 @@ class Interaction:
                 error_type = error_type or last_error
             else:
                 status = "success"
+        if status == "cancelled":
+            error_type = error_type or "cancelled"  # a cancelled answer always says so
         if status not in _RESPONSE_STATUSES:
             raise ValueError(f"invalid response_status {status!r}")
 
@@ -769,7 +826,11 @@ class Interaction:
         props["response_status"] = status
         props["trigger"] = self.trigger
 
-        primary = self._primary
+        primary: tuple[str | None, str | None] | None = None
+        override = self._primary
+        # An explicit primary model applies unless a successful call was recorded after it.
+        if override is not None and not any(c.error_type is None for c in calls[override[2] :]):
+            primary = (override[0], override[1])
         if primary is None and successful:
             primary = (successful[-1].provider, successful[-1].model)
         elif primary is None and calls:  # no call succeeded: report the last attempted model
@@ -892,8 +953,8 @@ def start_interaction(
         analytics: RudderStack client for this interaction.
         capture_content: Override the global content capture setting.
         integration: Adapter tag (``openai``...). Set by adapters.
-        context: Merged into the ``context`` of this interaction's track calls, over the
-            :func:`ai_context` one. A ``wrapperLibrary`` here is nested inside ours.
+        context: ``context`` for this interaction's track calls, replacing the :func:`ai_context`
+            one. A ``wrapperLibrary`` here is nested inside ours.
 
     Returns:
         The new :class:`Interaction`.
@@ -953,8 +1014,8 @@ def ai_interaction(
         interaction_id: Use your own interaction ID.
         analytics: RudderStack client for this interaction.
         capture_content: Override the global content capture setting.
-        context: Merged into the ``context`` of this interaction's track calls, over the
-            :func:`ai_context` one. A ``wrapperLibrary`` here is nested inside ours.
+        context: ``context`` for this interaction's track calls, replacing the :func:`ai_context`
+            one. A ``wrapperLibrary`` here is nested inside ours.
 
     Yields:
         The active :class:`Interaction`.
@@ -1008,7 +1069,7 @@ def track_action(
         user_id: RudderStack ``userId``. Falls back to :func:`ai_context`.
         anonymous_id: RudderStack ``anonymousId``. Falls back to :func:`ai_context`.
         analytics: RudderStack client. Falls back to :func:`ai_context`, then :func:`configure`.
-        context: Merged into the event's ``context``, over the :func:`ai_context` one. A
+        context: The event's ``context``, replacing the :func:`ai_context` one. A
             ``wrapperLibrary`` here is nested inside ours.
     """
     try:
@@ -1026,8 +1087,16 @@ def track_action(
         }
         if action_details:
             details = dict(action_details)
-            if "feedback_text" in details and not _config.capture_content:
-                details.pop("feedback_text")  # free text is content: opt-in only
+            # Free text is content: opt-in only. The active interaction's setting wins over the global one.
+            active = _interaction_var.get()
+            capture = active.capture_content if active is not None else _config.capture_content
+            if not capture:
+                details.pop("feedback_text", None)
+            # The spec types these as strings: drop a wrong-typed value rather than send an invalid event.
+            for key in ("feedback_type", "feedback_text"):
+                if key in details and not isinstance(details[key], str):
+                    logger.warning("rudderstack.ai: action_details.%s must be a string; dropped", key)
+                    details.pop(key)
             props["action_details"] = details
         _emit(
             analytics or ctx.analytics or _config.analytics,
@@ -1036,7 +1105,7 @@ def track_action(
             anonymous_id or ctx.anonymous_id,
             props,
             integration=MANUAL,
-            context=_merge_context(ctx.context, context),
+            context=context if context is not None else ctx.context,
         )
     except Exception:
         logger.debug("rudderstack.ai: failed to track action", exc_info=True)
@@ -1073,7 +1142,7 @@ def error_type_for_exception(exc: BaseException) -> str:
     status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
     if status == 429 or "ratelimit" in name:
         return "rate_limit"
-    if isinstance(exc, TimeoutError) or "timeout" in name:
+    if status in (408, 504) or isinstance(exc, TimeoutError) or "timeout" in name:
         return "timeout"
     if isinstance(exc, (asyncio.CancelledError, GeneratorExit, KeyboardInterrupt)) or (
         "cancel" in name or "abort" in name

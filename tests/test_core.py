@@ -736,7 +736,7 @@ def test_existing_wrapper_library_is_nested(analytics):
 
 def test_context_parameter_on_interaction_and_action(analytics):
     outer = {"name": "acme-copilot-kit", "version": "2.0.0"}
-    with ai_context(user_id="u", conversation_id="c", context={"app": {"build": "7"}, "locale": "en"}):
+    with ai_context(user_id="u", conversation_id="c", context={"app": {"build": "7"}}):
         with ai_interaction(context={"wrapperLibrary": outer, "locale": "fr"}):
             pass
         track_action(
@@ -744,12 +744,12 @@ def test_context_parameter_on_interaction_and_action(analytics):
         )
     for event in analytics.events:
         context = event["context"]
-        assert context["app"] == {"build": "7"}  # from ai_context
+        assert "app" not in context  # a call-level context replaces the ai_context one (as in Node.js)
         assert context["wrapperLibrary"]["name"] == "rudderstack-ai"
         assert context["wrapperLibrary"]["wrapperLibrary"] == outer
     prompt, response, action = analytics.events
-    assert prompt["context"]["locale"] == response["context"]["locale"] == "fr"  # call-level wins
-    assert action["context"]["page"] == {"path": "/chat"} and action["context"]["locale"] == "en"
+    assert prompt["context"]["locale"] == response["context"]["locale"] == "fr"
+    assert action["context"]["page"] == {"path": "/chat"}
 
 
 def test_wrapper_context_does_not_mutate_input():
@@ -830,3 +830,117 @@ class AuthenticationError(Exception):
 def test_error_mapping(exc, kind, status):
     assert error_type_for_exception(exc) == kind
     assert status_for_exception(exc) == status
+
+
+# ---------------------------------------------------------------- parity with @rudderstack/ai
+
+
+def test_extra_properties_never_override_sdk_owned_names(analytics):
+    interaction = start_interaction(user_id="u", capture_content=False)
+    interaction.record_call(provider="openai", model="m", input_tokens=1, output_tokens=1)
+    interaction.end(
+        response_text="secret",
+        extra_properties={
+            "response_status": "bogus",
+            "response_text": "x",
+            "prompt_text": "y",
+            "region": "eu",
+        },
+    )
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "success" and p["region"] == "eu"
+    assert "response_text" not in p and "prompt_text" not in p
+
+
+@pytest.mark.parametrize("status_code", [408, 504])
+def test_gateway_timeouts_map_to_timeout(status_code):
+    assert error_type_for_exception(_StatusError(status_code)) == "timeout"
+    assert status_for_exception(_StatusError(status_code)) == "timeout"
+
+
+def test_response_ids_are_deduplicated_per_provider(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        assert interaction.record_call(
+            provider="openai", model="m", input_tokens=1, output_tokens=1, response_id="r1"
+        )
+        assert interaction.record_call(
+            provider="anthropic", model="m", input_tokens=1, output_tokens=1, response_id="r1"
+        )
+        assert not interaction.record_call(
+            provider="openai", model="m", input_tokens=1, output_tokens=1, response_id="r1"
+        )
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 2
+
+
+def test_a_later_successful_call_replaces_an_explicit_primary_model(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="a", input_tokens=1, output_tokens=1)
+        interaction.set_primary_model("explicit", "acme")
+        interaction.record_call(provider="openai", model="b", input_tokens=1, output_tokens=1)
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["primary_model"] == "b" and p["primary_provider"] == "openai"
+
+
+def test_explicitly_cancelled_answer_has_error_type(analytics):
+    start_interaction(user_id="u").end(status="cancelled")
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "cancelled" and p["error_type"] == "cancelled"
+
+
+def test_feedback_text_follows_the_active_interaction_capture_setting(analytics):
+    with ai_interaction(user_id="u", conversation_id="c", capture_content=True) as interaction:
+        track_action(
+            "feedback_given",
+            interaction_id=interaction.id,
+            conversation_id="c",
+            user_id="u",
+            action_details={"feedback_text": "great"},
+        )
+    assert analytics.one("ai_user_action")["properties"]["action_details"] == {"feedback_text": "great"}
+
+
+def test_wrong_typed_feedback_fields_are_dropped(analytics, caplog):
+    rudderstack.ai.configure(capture_content=True)
+    track_action(
+        "feedback_given",
+        interaction_id="i",
+        conversation_id="c",
+        user_id="u",
+        action_details={"feedback_type": 1, "feedback_text": ["x"], "feedback_value": 5},
+    )
+    assert analytics.one("ai_user_action")["properties"]["action_details"] == {"feedback_value": 5}
+    assert "must be a string" in caplog.text
+
+
+def test_invalid_framework_cost_falls_back_to_registered_price(analytics):
+    register_price("m", input_per_mtok=1_000_000, output_per_mtok=0)
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="m", input_tokens=1, output_tokens=0, cost_usd=-1.0)
+        interaction.record_call(
+            provider="openai", model="m", input_tokens=1, output_tokens=0, cost_usd=float("nan")
+        )
+    assert analytics.one("ai_response_received")["properties"]["total_cost_usd"] == 2.0
+
+
+def test_bad_counts_are_ignored(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(
+            provider="openai",
+            model="m",
+            input_tokens=float("nan"),
+            output_tokens=-5,
+            call_count=0,
+            response_id="",
+        )
+        interaction.record_tool_call(-3)
+        interaction.record_tool_call(tool_call_ids=[""])
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["total_tokens"] == 0 and p["llm_call_count"] == 1 and p["tool_call_count"] == 1
+
+
+def test_interaction_context_replaces_the_ai_context_one(analytics):
+    with ai_context(user_id="u", conversation_id="c", context={"app": {"build": "7"}}):
+        with ai_interaction(context={"page": {"path": "/chat"}}):
+            pass
+    for event in analytics.events:
+        assert "app" not in event["context"] and event["context"]["page"] == {"path": "/chat"}
