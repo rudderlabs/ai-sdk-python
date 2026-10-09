@@ -1,6 +1,6 @@
 # Releasing rudderstack-ai
 
-Releases are cut from `main` by release-please. Development happens on `develop`; changes reach `main` through pull requests merged with a merge commit (not squash), so the Conventional Commits on `develop` stay visible to release-please.
+Releases are cut from `main` by release-please. Development happens on `develop`; changes reach `main` through squash-merged pull requests, so each PR title (a Conventional Commit) is what release-please reads.
 
 The version lives in `pyproject.toml` (`project.version`), `src/rudderstack/ai/_version.py`, the package's own entry in `uv.lock` and `.release-please-manifest.json`. release-please updates all four. Before the first release they are `0.0.0`.
 
@@ -19,7 +19,7 @@ The version lives in `pyproject.toml` (`project.version`), `src/rudderstack/ai/_
 
 ## First release (0.1.0)
 
-1. Open a pull request `develop` → `main` and merge it with a **merge commit**.
+1. Open a pull request `develop` → `main` titled `feat: initial release of rudderstack-ai` and squash-merge it. release-please reads only the squashed commit, so the 0.1.0 changelog has a single "initial release" entry.
 2. release-please opens `chore: release 0.1.0` (from `0.0.0`, `feat` commits bump the minor version before 1.0). Review the version and `CHANGELOG.md`, then merge it. release-please tags `v0.1.0` and publishes the GitHub release.
 3. Publishing the release starts the `Publish to PyPI` workflow. Choose one way to publish, not both:
    - **From CI (recommended):** with the pending trusted publisher configured, the workflow builds from the tag and publishes 0.1.0 with attestations. Nothing else to do.
