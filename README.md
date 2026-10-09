@@ -162,6 +162,7 @@ When a handler returns a stream, the interaction must stay open until the stream
 from fastapi.responses import StreamingResponse
 
 with ai_interaction(user_id=user.id, conversation_id=chat.id) as interaction:
+
     async def tokens():
         stream = await client.chat.completions.create(model="gpt-4.1-mini", messages=messages, stream=True)
         async for chunk in stream:
@@ -177,7 +178,9 @@ A stream closed early by the client is reported as `cancelled`. For OpenAI chat 
 ### Intent, outcome and trace ID
 
 ```python
-with ai_interaction(user_id=u, conversation_id=c, intent="refund_request", trace_id=langfuse_trace_id) as interaction:
+with ai_interaction(
+    user_id=u, conversation_id=c, intent="refund_request", trace_id=langfuse_trace_id
+) as interaction:
     ...
     interaction.set_intent("order_status")  # known only later: goes on the response event
     interaction.set_outcome("escalated")
@@ -194,8 +197,12 @@ For a client without an adapter, report calls yourself:
 with ai_interaction(user_id=u, conversation_id=c) as interaction:
     result = my_llm.generate(prompt)
     interaction.record_call(
-        provider="acme", model="acme-large", input_tokens=result.input_tokens, output_tokens=result.output_tokens,
-        response_id=result.id, finish_reason=result.stop_reason,
+        provider="acme",
+        model="acme-large",
+        input_tokens=result.input_tokens,
+        output_tokens=result.output_tokens,
+        response_id=result.id,
+        finish_reason=result.stop_reason,
     )
     interaction.end(response_text=result.text)  # optional: end early, with the answer (content capture only)
 ```
@@ -208,10 +215,12 @@ For frameworks with their own lifecycle hooks, `start_interaction()` creates an 
 import rudderstack.ai
 
 rudderstack.ai.configure(
-    analytics=rudder_analytics,   # global fallback client
-    prices={"gpt-4.1-mini": {"input_per_mtok": 0.25, "output_per_mtok": 2.00, "cached_input_per_mtok": 0.025}},
-    capture_content=False,        # prompt_text, response_text, feedback_text
-    emit_llm_calls=False,         # also send one ai_llm_response_received per model call
+    analytics=rudder_analytics,  # global fallback client
+    prices={
+        "gpt-4.1-mini": {"input_per_mtok": 0.25, "output_per_mtok": 2.00, "cached_input_per_mtok": 0.025}
+    },
+    capture_content=False,  # prompt_text, response_text, feedback_text
+    emit_llm_calls=False,  # also send one ai_llm_response_received per model call
 )
 ```
 
@@ -382,8 +391,10 @@ from rudderstack.ai import register_price
 
 register_price(
     "claude-haiku-4-5",
-    input_per_mtok=1.00, output_per_mtok=5.00,           # your rates
-    cached_input_per_mtok=0.10, cache_write_per_mtok=1.25,
+    input_per_mtok=1.00,
+    output_per_mtok=5.00,  # your rates
+    cached_input_per_mtok=0.10,
+    cache_write_per_mtok=1.25,
     provider="anthropic",
 )
 ```
