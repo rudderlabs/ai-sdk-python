@@ -433,6 +433,7 @@ CI runs the test suite with the lowest and the highest versions each range allow
 - The `.stream()` helpers are observed by swapping the helper's private raw stream. If a future SDK renames it, the call still works but goes untracked; CI's latest-versions job catches this.
 - An async stream abandoned with `break` outside any interaction is reported when it is closed or garbage-collected. Inside an interaction it is closed out (as cancelled) when the interaction ends. Close async streams (`await stream.close()` or `async with`) to release the connection.
 - A stream passed to `interaction.bind()` must be consumed, or the response event is never sent.
+- A wrapped client is a proxy: attribute access, `with_options()` and type hints behave like the original, but `isinstance(wrapped, OpenAI)` is `False`. Pass `unwrap(wrapped)` to code that checks the class.
 - MCP traffic is out of scope.
 
 ## Examples
