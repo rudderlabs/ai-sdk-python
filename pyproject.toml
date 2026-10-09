@@ -1,0 +1,139 @@
+[project]
+name = "rudderstack-ai"
+version = "0.1.0"
+description = "Automatic RudderStack AI events (spec v0.2) for OpenAI, Anthropic, LangChain and the Claude Agent SDK."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE.md"]
+authors = [{ name = "RudderStack", email = "sdk@rudderstack.com" }]
+maintainers = [{ name = "RudderStack", email = "sdk@rudderstack.com" }]
+requires-python = ">=3.12"
+keywords = ["rudderstack", "analytics", "ai", "llm", "openai", "anthropic", "langchain", "claude"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
+# No runtime dependencies: events go through the RudderStack client the app already has.
+dependencies = []
+
+[project.optional-dependencies]
+# Ranges are the tested window: CI runs the lowest and the highest versions they allow.
+openai = ["openai>=2.0.0,<4"]
+anthropic = ["anthropic>=1.0.0,<2"]
+langchain = ["langchain-core>=1.0.0,<2"]
+claude-agent-sdk = ["claude-agent-sdk>=0.2.82,<0.3"]
+all = ["rudderstack-ai[openai,anthropic,langchain,claude-agent-sdk]"]
+
+[project.urls]
+Homepage = "https://github.com/rudderlabs/ai-sdk-python"
+Repository = "https://github.com/rudderlabs/ai-sdk-python"
+Issues = "https://github.com/rudderlabs/ai-sdk-python/issues"
+Changelog = "https://github.com/rudderlabs/ai-sdk-python/blob/main/CHANGELOG.md"
+
+[dependency-groups]
+dev = [
+    { include-group = "lint" },
+    { include-group = "test" },
+    { include-group = "frameworks" },
+]
+lint = [
+    "ruff==0.16.10",
+    "mypy==2.4.0",
+    "types-jsonschema==4.26.0.20261006",
+]
+test = [
+    "pytest==9.1.1",
+    "pytest-asyncio==1.4.0",
+    "pytest-cov==7.1.0",
+    "coverage==7.16.2",
+    "jsonschema==4.26.0",
+    "rudder-sdk-python==2.1.9",
+]
+# Frameworks the LangChain tests drive end to end. Ranges, not pins: they must
+# co-resolve with the langchain extra at both ends of its range (uv.lock pins them).
+frameworks = [
+    "langgraph>=1.0.0,<2",
+    "deepagents>=0.7.0,<0.8",
+    "langchain-openai>=1.0.0,<2",
+]
+release = [
+    "twine==7.0.0",
+    "check-wheel-contents==0.6.3",
+]
+
+[build-system]
+requires = ["uv_build==0.12.24"]
+build-backend = "uv_build"
+
+[tool.uv]
+required-version = "==0.12.24"
+default-groups = ["dev"]
+
+[tool.uv.build-backend]
+# Implicit namespace package shared with rudder-sdk-python (rudderstack.analytics):
+# ship src/rudderstack/ai only, never src/rudderstack/__init__.py.
+module-name = "rudderstack.ai"
+
+[tool.uv.workspace]
+members = ["examples/*"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+src = ["src", "tests", "examples"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PT", "ASYNC", "S", "C4", "PIE", "RET", "D"]
+ignore = [
+    "D105", # magic methods
+    "D107", # __init__: documented on the class
+    "D203", # conflicts with D211
+    "D213", # conflicts with D212
+    "S101", # assert is fine in tests (scoped below for src)
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D", "S", "B018", "PT018", "SIM117"]
+"examples/**" = ["D100", "D103", "D104", "S104"]
+"src/rudderstack/ai/_*.py" = ["D102"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+mypy_path = "src"
+explicit_package_bases = true
+packages = ["rudderstack.ai"]
+warn_unreachable = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+addopts = ["--strict-markers", "--strict-config", "-ra"]
+markers = [
+    "e2e: runs the example apps against the local mock LLM server and data plane",
+    "live: runs the example apps against real provider APIs and a real data plane",
+]
+# Sockets of provider clients the tests drop are reclaimed by GC; the library opens none itself.
+filterwarnings = ["error", "ignore::ResourceWarning", "ignore::DeprecationWarning:rudderstack.analytics.*"]
+
+[tool.coverage.run]
+source = ["rudderstack.ai"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+fail_under = 90
+exclude_also = ["if TYPE_CHECKING:", "@overload", "raise NotImplementedError"]
