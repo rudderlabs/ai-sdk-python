@@ -1,0 +1,50 @@
+# Examples
+
+Each folder is a small, runnable app that uses `rudderstack-ai` from this checkout (a [uv workspace](https://docs.astral.sh/uv/concepts/projects/workspaces/) member).
+
+| Example | Integration | Shows |
+| --- | --- | --- |
+| [`openai-quickstart`](openai-quickstart) | `wrap_openai` | plain and streamed answers, feedback |
+| [`anthropic-quickstart`](anthropic-quickstart) | `wrap_anthropic` | a tool loop as one answer, `messages.stream()` |
+| [`langchain-agent`](langchain-agent) | `RudderStackCallbackHandler` | a LangChain agent run as one answer (Anthropic or OpenAI) |
+| [`claude-agent-sdk-quickstart`](claude-agent-sdk-quickstart) | `tracked_query` | SDK-reported cost, MCP tool |
+| [`chat-app`](chat-app) | `wrap_anthropic` + FastAPI + RudderStack JavaScript SDK | full-stack chat: browser `anonymousId` forwarded to the server, streaming with `bind()`, thumbs feedback |
+
+## Configure
+
+Copy `.env.example` to `.env` in the example folder and fill in real values. `.env` is gitignored.
+
+Every example forwards both identities (`user_id` and the browser SDK's `anonymous_id`; the scripts use a labelled placeholder) and turns content capture on, so its events carry prompt and answer text. Content capture is off by default in the library: review it for PII before enabling it in production. On a provider error (e.g. a 429), the scripts print one line, still deliver the `response_status: error` event, and exit with code 1.
+
+| Variable | Used by |
+| --- | --- |
+| `RUDDERSTACK_WRITE_KEY` | all |
+| `RUDDERSTACK_DATA_PLANE_URL` | all |
+| `ANTHROPIC_API_KEY` | Anthropic, LangChain, Claude Agent SDK, chat app |
+| `OPENAI_API_KEY` | OpenAI, LangChain (with `LLM_PROVIDER=openai`) |
+| `LLM_PROVIDER` | LangChain: `anthropic` or `openai`; defaults to `anthropic` when `ANTHROPIC_API_KEY` is set |
+| `PORT` | chat app (default 3000) |
+| `RUDDERSTACK_JS_WRITE_KEY`, `RUDDERSTACK_CONFIG_URL` | chat app page: a JavaScript source's write key (falls back to `RUDDERSTACK_WRITE_KEY`) and an optional `configUrl` |
+| `OPENAI_MODEL`, `ANTHROPIC_MODEL` | optional model override |
+| `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL` | optional; point at the local mock to run without keys |
+
+## Run without API keys
+
+The test suite's mock server speaks the OpenAI, Anthropic and RudderStack data plane APIs. From the repository root:
+
+```bash
+uv sync --all-packages --all-extras
+uv run python tests/mock_server.py --port 8787   # leave running
+```
+
+In another shell, point an example at it (any non-empty key works):
+
+```bash
+cd examples/openai-quickstart
+OPENAI_API_KEY=sk-mock OPENAI_BASE_URL=http://127.0.0.1:8787/v1 \
+RUDDERSTACK_WRITE_KEY=local RUDDERSTACK_DATA_PLANE_URL=http://127.0.0.1:8787 \
+uv run main.py
+curl -s http://127.0.0.1:8787/_mock/events   # what reached the "data plane"
+```
+
+CI runs every example this way and validates each event against [`spec/ai-events-v0.2.schema.json`](../spec/ai-events-v0.2.schema.json): `uv run pytest -m e2e`. With real keys exported, `uv run pytest -m live` runs them against the real APIs (events still go to the mock data plane so they can be checked).

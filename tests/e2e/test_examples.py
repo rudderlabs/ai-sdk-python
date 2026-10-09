@@ -1,0 +1,315 @@
+"""Run every example app end to end and validate what reached the data plane.
+
+``-m e2e``: model APIs and the data plane are the local mock; no keys needed.
+``-m live``: real OpenAI / Anthropic APIs (keys from the environment), mock data plane, so
+the emitted events can still be inspected. Examples whose key is missing are skipped.
+
+Requires the examples' dependencies: ``uv sync --all-packages --all-extras``.
+"""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import socket
+import subprocess
+import sys
+import time
+import uuid
+from collections.abc import Iterator
+from typing import Any
+
+import httpx
+import pytest
+
+from conftest import conformance_errors
+from mock_server import INSUFFICIENT_QUOTA, RATE_LIMITED, MockServer
+
+EXAMPLES = pathlib.Path(__file__).resolve().parents[2] / "examples"
+TIMEOUT = 180
+ANONYMOUS_ID = "3f2b8c1e-7a4d-4e9b-b6c5-0d1e2f3a4b5c"  # the placeholder the examples forward
+
+
+@pytest.fixture(scope="module")
+def data_plane() -> Iterator[MockServer]:
+    with MockServer() as server:
+        yield server
+
+
+def example_env(
+    server: MockServer, write_key: str, live: bool, needs: str, model: str | None = None
+) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("OPENAI_", "ANTHROPIC_", "RUDDERSTACK_"))}
+    env |= {
+        "RUDDERSTACK_WRITE_KEY": write_key,
+        "RUDDERSTACK_DATA_PLANE_URL": server.url,
+        "PYTHONUNBUFFERED": "1",
+    }
+    if live:
+        key = os.environ.get(f"{needs}_API_KEY")
+        if not key:
+            pytest.skip(f"{needs}_API_KEY not set")
+        env[f"{needs}_API_KEY"] = key
+        if os.environ.get(f"{needs}_MODEL"):
+            env[f"{needs}_MODEL"] = os.environ[f"{needs}_MODEL"]
+    else:
+        env |= {
+            "OPENAI_API_KEY": "sk-mock",
+            "OPENAI_BASE_URL": server.openai_base_url,
+            "ANTHROPIC_API_KEY": "sk-ant-mock",
+            "ANTHROPIC_BASE_URL": server.url,
+        }
+    if model:  # e.g. a mock model that always fails
+        env[f"{needs}_MODEL"] = model
+    env["LLM_PROVIDER"] = needs.lower()  # examples that support both providers use this one
+    # Keep the Claude Code CLI to model calls only, without its own retries.
+    env |= {
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "CLAUDE_CODE_MAX_RETRIES": "0",
+        "DISABLE_AUTOUPDATER": "1",
+        "DISABLE_TELEMETRY": "1",
+    }
+    return env
+
+
+def events_for(
+    server: MockServer, write_key: str, expected: int, timeout: float = 30
+) -> list[dict[str, Any]]:
+    """Events for one write key, waiting for the client's background upload."""
+    deadline = time.monotonic() + timeout
+    while True:
+        events = [e for e in server.events if e.get("_write_key") == write_key]
+        if len(events) >= expected or time.monotonic() > deadline:
+            return events
+        time.sleep(0.1)
+
+
+def assert_valid(events: list[dict[str, Any]], integration: str) -> None:
+    for event in events:
+        assert not conformance_errors(event), (event["event"], conformance_errors(event))
+        tag = event["context"]["wrapperLibrary"]
+        assert tag["name"] == "rudderstack-ai" and tag["specVersion"] == "0.2.0"
+        assert tag["integration"] == (integration if event["event"] != "ai_user_action" else "manual")
+        assert event["context"]["library"]["name"] == "analytics-python"
+        # The examples forward both identities and turn content capture on.
+        assert event.get("userId") and event.get("anonymousId"), event
+        if event["event"] == "ai_user_prompt_created":
+            assert event["properties"].get("prompt_text"), event
+        if event["event"] == "ai_response_received" and event["properties"]["response_status"] == "success":
+            assert event["properties"].get("response_text"), event
+    prompts = {e["properties"]["interaction_id"] for e in events if e["event"] == "ai_user_prompt_created"}
+    answers = {e["properties"]["interaction_id"] for e in events if e["event"] == "ai_response_received"}
+    assert prompts <= answers, "every prompt is joined to an answer by interaction_id"
+
+
+def run_script(example: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "main.py"],
+        cwd=EXAMPLES / example,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT,
+        check=False,
+    )
+
+
+SCRIPTS = [
+    # example, key it needs, integration tag, expected event names in order
+    (
+        "openai-quickstart",
+        "OPENAI",
+        "openai",
+        ["ai_user_prompt_created", "ai_response_received"] * 2 + ["ai_user_action"],
+    ),
+    (
+        "anthropic-quickstart",
+        "ANTHROPIC",
+        "anthropic",
+        ["ai_user_prompt_created", "ai_response_received"] * 2,
+    ),
+    ("langchain-agent", "ANTHROPIC", "langchain", ["ai_user_prompt_created", "ai_response_received"]),
+    ("langchain-agent", "OPENAI", "langchain", ["ai_user_prompt_created", "ai_response_received"]),
+    (
+        "claude-agent-sdk-quickstart",
+        "ANTHROPIC",
+        "claude-agent-sdk",
+        ["ai_user_prompt_created", "ai_response_received"],
+    ),
+]
+IDS = [f"{s[0]}-{s[1].lower()}" for s in SCRIPTS]
+
+
+def check_script(
+    server: MockServer, example: str, needs: str, integration: str, names: list[str], live: bool
+) -> list[dict[str, Any]]:
+    write_key = f"wk_{example}_{uuid.uuid4().hex[:6]}"
+    result = run_script(example, example_env(server, write_key, live, needs))
+    assert result.returncode == 0, f"{example} failed:\n{result.stdout}\n{result.stderr}"
+    events = events_for(server, write_key, len(names))
+    assert [e["event"] for e in events] == names
+    assert_valid(events, integration)
+    return events
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize(("example", "needs", "integration", "names"), SCRIPTS, ids=IDS)
+def test_example_script(data_plane, example, needs, integration, names):
+    events = check_script(data_plane, example, needs, integration, names, live=False)
+    assert all(e["anonymousId"] == ANONYMOUS_ID for e in events)
+    answers = [e["properties"] for e in events if e["event"] == "ai_response_received"]
+    assert all(a["response_status"] == "success" for a in answers)
+    if example in ("anthropic-quickstart", "langchain-agent", "claude-agent-sdk-quickstart"):
+        assert answers[0]["tool_call_count"] >= 1  # the mock model always uses the tool once
+        assert answers[0]["llm_call_count"] >= 2
+    if example in ("claude-agent-sdk-quickstart", "anthropic-quickstart"):
+        assert "total_cost_usd" in answers[0]  # SDK-reported / registered price
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize(("example", "needs", "integration", "names"), SCRIPTS, ids=IDS)
+def test_example_script_provider_error(data_plane, example, needs, integration, names):
+    """A provider 429 ends the run with exit code 1 and one line, after the error event is delivered."""
+    model = INSUFFICIENT_QUOTA if needs == "OPENAI" else RATE_LIMITED
+    write_key = f"wk_{example}_err_{uuid.uuid4().hex[:6]}"
+    result = run_script(example, example_env(data_plane, write_key, False, needs, model=model))
+    assert result.returncode == 1, f"{example}:\n{result.stdout}\n{result.stderr}"
+    assert "Traceback" not in result.stderr
+    assert "request failed:" in result.stderr.strip().splitlines()[-1], (
+        result.stderr
+    )  # one line from the example
+    events = events_for(data_plane, write_key, 2)
+    assert [e["event"] for e in events] == ["ai_user_prompt_created", "ai_response_received"]
+    assert_valid(events, integration)
+    answer = events[1]["properties"]
+    assert answer["response_status"] == "error"
+    assert answer["error_type"] == "rate_limit"  # every 429, insufficient_quota included
+
+
+@pytest.mark.live
+@pytest.mark.parametrize(("example", "needs", "integration", "names"), SCRIPTS, ids=IDS)
+def test_example_script_live(data_plane, example, needs, integration, names):
+    check_script(data_plane, example, needs, integration, names, live=True)
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+CHAT_IDENTITY = {"x-user-id": "demo_user_1", "x-anonymous-id": "b7a1f0e2-5c3d-4e8f-9a6b-1c2d3e4f5a6b"}
+
+
+class ChatApp:
+    """The chat-app example under uvicorn, on a free port."""
+
+    def __init__(self, server: MockServer, live: bool, model: str | None = None) -> None:
+        self.write_key = f"wk_chat_{uuid.uuid4().hex[:6]}"
+        self.server = server
+        port = free_port()
+        self.base = f"http://127.0.0.1:{port}"
+        self.proc = subprocess.Popen(
+            [sys.executable, "main.py"],
+            cwd=EXAMPLES / "chat-app",
+            env=example_env(server, self.write_key, live, "ANTHROPIC", model=model)
+            | {
+                "PORT": str(port),
+                "RUDDERSTACK_JS_WRITE_KEY": "js-write-key",
+                "RUDDERSTACK_CONFIG_URL": "https://api.example.com",
+            },
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+
+    def __enter__(self) -> httpx.Client:
+        deadline = time.monotonic() + 120  # imports are slow on a busy runner
+        while True:
+            try:
+                if httpx.get(f"{self.base}/config", timeout=1).status_code == 200:
+                    break
+            except httpx.TransportError:
+                pass
+            assert self.proc.poll() is None and time.monotonic() < deadline, "chat-app did not start"
+            time.sleep(0.2)
+        self.http = httpx.Client(base_url=self.base, timeout=TIMEOUT, headers=CHAT_IDENTITY)
+        return self.http
+
+    def __exit__(self, *exc: object) -> None:
+        self.http.close()
+        self.proc.terminate()
+        self.output = self.proc.communicate(timeout=60)[0]
+
+    def events(self, expected: int) -> list[dict[str, Any]]:
+        return events_for(self.server, self.write_key, expected)
+
+
+def exercise_chat_app(server: MockServer, live: bool) -> list[dict[str, Any]]:
+    app = ChatApp(server, live)
+    with app as http:
+        # The page gets the JavaScript source's key and the optional control plane URL.
+        assert http.get("/config").json() == {
+            "writeKey": "js-write-key",
+            "dataPlaneUrl": server.url,
+            "configUrl": "https://api.example.com",
+        }
+        assert '<script type="module" src="/app.js">' in http.get("/").text
+        first = http.post("/api/chat", json={"message": "Where is my refund for order 7?"})
+        assert first.status_code == 200 and first.text
+        interaction_id = first.headers["x-interaction-id"]
+        conversation_id = first.headers["x-conversation-id"]
+        assert uuid.UUID(interaction_id).version == 4
+        second = http.post("/api/chat", json={"message": "Thanks!", "conversation_id": conversation_id})
+        assert second.status_code == 200 and second.text
+        feedback = http.post(
+            "/api/feedback",
+            json={"interaction_id": interaction_id, "conversation_id": conversation_id, "helpful": True},
+        )
+        assert feedback.status_code == 204
+        events = app.events(5)
+    assert len(events) == 5, app.output
+    return events
+
+
+@pytest.mark.e2e
+def test_chat_app(data_plane):
+    events = exercise_chat_app(data_plane, live=False)
+    assert [e["event"] for e in events] == [
+        "ai_user_prompt_created",
+        "ai_response_received",
+        "ai_user_prompt_created",
+        "ai_response_received",
+        "ai_user_action",
+    ]
+    assert_valid(events, "anthropic")
+    assert all(
+        e["userId"] == "demo_user_1" and e["anonymousId"] == CHAT_IDENTITY["x-anonymous-id"] for e in events
+    )
+    first, second = events[1]["properties"], events[3]["properties"]
+    assert events[0]["properties"]["prompt_text"] == "Where is my refund for order 7?"
+    assert first["response_status"] == "success" and "time_to_first_token_ms" in first
+    assert "total_cost_usd" in first  # the app registers a price for its model
+    assert second["conversation_id"] == first["conversation_id"]
+    action = events[4]["properties"]
+    assert action["interaction_id"] == first["interaction_id"]
+    assert action["action_details"] == {"feedback_type": "thumbs", "feedback_value": True}
+
+
+@pytest.mark.e2e
+def test_chat_app_provider_error(data_plane):
+    app = ChatApp(data_plane, live=False, model=RATE_LIMITED)
+    with app as http:
+        reply = http.post("/api/chat", json={"message": "Where is my refund for order 7?"})
+        assert reply.status_code == 200 and "The model provider failed: RateLimitError" in reply.text
+        events = app.events(2)
+    assert [e["event"] for e in events] == ["ai_user_prompt_created", "ai_response_received"]
+    assert_valid(events, "anthropic")
+    assert events[1]["properties"]["response_status"] == "error"
+    assert events[1]["properties"]["error_type"] == "rate_limit"
+
+
+@pytest.mark.live
+def test_chat_app_live(data_plane):
+    events = exercise_chat_app(data_plane, live=True)
+    assert_valid(events, "anthropic")

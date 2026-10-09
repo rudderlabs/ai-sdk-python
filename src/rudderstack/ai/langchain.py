@@ -1,0 +1,383 @@
+"""LangChain integration: one callback handler for LangChain, LangGraph and Deep Agents.
+
+Example:
+    >>> from rudderstack.ai.langchain import RudderStackCallbackHandler
+    >>> agent.invoke(  # doctest: +SKIP
+    ...     {"messages": [...]},
+    ...     config={
+    ...         "callbacks": [RudderStackCallbackHandler(analytics=rudder_client)],
+    ...         "metadata": {"user_id": "user_42", "conversation_id": "conv_123"},
+    ...     },
+    ... )
+
+Lifecycle:
+    * Inside an active :func:`~rudderstack.ai.ai_interaction`, every model call is reported
+      into it: the caller owns the answer boundary.
+    * Otherwise the handler opens an interaction when the root run starts, with identity
+      from the run's ``metadata`` (``user_id``, ``anonymous_id``, ``conversation_id``,
+      ``interaction_id``, ``feature``, ``intent``, ``trace_id``), and ends it with the root
+      run. Metadata propagates to every nested run, including subagents, so this is robust
+      for agents that hop threads or tasks.
+
+Agent attribution: ``agent_name`` in ``usage_breakdown`` comes from run metadata
+(``agent_name`` or ``lc_agent_name``, which LangChain agents and Deep Agents subagents
+set from their ``name``) or an ``agent:<name>`` tag.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
+from langchain_core.callbacks import BaseCallbackHandler
+
+from ._core import (
+    AnalyticsClient,
+    Interaction,
+    Trigger,
+    current_interaction,
+    error_type_for_exception,
+    safe_call,
+    start_interaction,
+    status_for_exception,
+    was_recorded,
+)
+
+if TYPE_CHECKING:
+    from langchain_core.messages import BaseMessage
+    from langchain_core.outputs import LLMResult
+
+__all__ = ["RudderStackCallbackHandler"]
+
+INTEGRATION = "langchain"
+_IDENTITY_KEYS = (
+    "user_id",
+    "anonymous_id",
+    "conversation_id",
+    "interaction_id",
+    "feature",
+    "intent",
+    "trace_id",
+)
+
+
+def _agent_name(metadata: dict[str, Any] | None, tags: Sequence[str] | None) -> str | None:
+    metadata = metadata or {}
+    for key in ("agent_name", "lc_agent_name"):
+        if metadata.get(key):
+            return str(metadata[key])
+    for tag in tags or []:
+        if isinstance(tag, str) and tag.startswith("agent:"):
+            return tag.split(":", 1)[1]
+    return None
+
+
+def _identity(metadata: dict[str, Any] | None) -> dict[str, str]:
+    return {k: str(v) for k in _IDENTITY_KEYS if (v := (metadata or {}).get(k))}
+
+
+class _RunInfo:
+    __slots__ = ("agent_name", "interaction", "model", "owned", "provider")
+
+    def __init__(self, interaction: Interaction, owned: bool) -> None:
+        self.interaction = interaction
+        self.owned = owned
+        self.provider: str | None = None
+        self.model: str | None = None
+        self.agent_name: str | None = None
+
+
+class RudderStackCallbackHandler(BaseCallbackHandler):
+    """Reports every chat model call and tool call of a run to RudderStack.
+
+    Pass one instance per request or share one: run state is keyed by run ID.
+
+    Args:
+        analytics: RudderStack client. Used when neither the interaction nor
+            :func:`~rudderstack.ai.ai_context` sets one; falls back to :func:`~rudderstack.ai.configure`.
+        emit_prompt: Send ``ai_user_prompt_created`` for interactions the handler opens.
+        trigger: ``user``, or ``system`` for background agents.
+        agent_name: ``agent_name`` for runs whose metadata and tags don't name an agent.
+    """
+
+    raise_error = False  # never let tracking break the chain
+    run_inline = True  # no thread hop in async runs: the caller's context stays visible
+
+    def __init__(
+        self,
+        *,
+        analytics: AnalyticsClient | None = None,
+        emit_prompt: bool = True,
+        trigger: Trigger = "user",
+        agent_name: str | None = None,
+    ) -> None:
+        super().__init__()
+        self.analytics = analytics
+        self.emit_prompt = emit_prompt
+        self.trigger: Trigger = trigger
+        self.agent_name = agent_name
+        self._runs: dict[UUID, _RunInfo] = {}
+        self._lock = threading.Lock()
+
+    # ------------------------------------------------------------ run tracking
+
+    def _attach(
+        self,
+        run_id: UUID,
+        parent_run_id: UUID | None,
+        metadata: dict[str, Any] | None,
+        tags: Sequence[str] | None,
+    ) -> _RunInfo:
+        with self._lock:
+            parent = self._runs.get(parent_run_id) if parent_run_id else None
+            if parent is not None:
+                info = _RunInfo(parent.interaction, owned=False)
+            else:
+                active = current_interaction()
+                if active is not None and not active.ended:
+                    info = _RunInfo(active, owned=False)
+                else:
+                    ids = _identity(metadata)
+                    interaction = start_interaction(
+                        emit_prompt=self.emit_prompt,
+                        trigger=self.trigger,
+                        integration=INTEGRATION,
+                        user_id=ids.get("user_id"),
+                        anonymous_id=ids.get("anonymous_id"),
+                        conversation_id=ids.get("conversation_id"),
+                        interaction_id=ids.get("interaction_id"),
+                        feature=ids.get("feature"),
+                        intent=ids.get("intent"),
+                        trace_id=ids.get("trace_id"),
+                    )
+                    info = _RunInfo(interaction, owned=True)
+                info.interaction.note_integration(INTEGRATION)
+                info.interaction.adopt_analytics(self.analytics)
+            info.agent_name = (
+                _agent_name(metadata, tags) or (parent.agent_name if parent else None) or self.agent_name
+            )
+            self._runs[run_id] = info
+            return info
+
+    def _detach(self, run_id: UUID) -> _RunInfo | None:
+        with self._lock:
+            return self._runs.pop(run_id, None)
+
+    def _end_owned(self, run_id: UUID, error: BaseException | None = None) -> None:
+        info = self._detach(run_id)
+        if info is None or not info.owned:
+            return
+        if error is None:
+            safe_call(info.interaction.end)
+        else:
+            safe_call(
+                info.interaction.end,
+                status=status_for_exception(error),
+                error_type=error_type_for_exception(error),
+            )
+
+    # ------------------------------------------------------------ chains (incl. agents and graphs)
+
+    def on_chain_start(
+        self,
+        serialized: dict[str, Any] | None,
+        inputs: Any,
+        *,
+        run_id: UUID,
+        parent_run_id: UUID | None = None,
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Attach the run to an interaction (opening one for a root run)."""
+        safe_call(self._attach, run_id, parent_run_id, metadata, tags)
+
+    def on_chain_end(
+        self, outputs: Any, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
+    ) -> None:
+        """End the interaction if this run opened it."""
+        self._end_owned(run_id)
+
+    def on_chain_error(
+        self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
+    ) -> None:
+        """End the interaction with an error status if this run opened it."""
+        self._end_owned(run_id, error)
+
+    # ------------------------------------------------------------ model calls
+
+    def on_chat_model_start(
+        self,
+        serialized: dict[str, Any] | None,
+        messages: list[list[BaseMessage]],
+        *,
+        run_id: UUID,
+        parent_run_id: UUID | None = None,
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Start tracking a chat model call."""
+        safe_call(self._on_model_start, run_id, parent_run_id, tags, metadata)
+
+    def on_llm_start(
+        self,
+        serialized: dict[str, Any] | None,
+        prompts: list[str],
+        *,
+        run_id: UUID,
+        parent_run_id: UUID | None = None,
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Start tracking a completion-style model call."""
+        safe_call(self._on_model_start, run_id, parent_run_id, tags, metadata)
+
+    def _on_model_start(
+        self,
+        run_id: UUID,
+        parent_run_id: UUID | None,
+        tags: Sequence[str] | None,
+        metadata: dict[str, Any] | None,
+    ) -> None:
+        info = self._attach(run_id, parent_run_id, metadata, tags)
+        info.provider = (metadata or {}).get("ls_provider")
+        info.model = (metadata or {}).get("ls_model_name")
+        info.interaction.flush_prompt()  # a model call is starting
+
+    def on_llm_new_token(
+        self,
+        token: str | list[str | dict[str, Any]],
+        *,
+        chunk: Any = None,
+        run_id: UUID,
+        parent_run_id: UUID | None = None,
+        tags: list[str] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Record time to first token."""
+        info = self._runs.get(run_id)
+        if info is not None and token:
+            safe_call(info.interaction.mark_first_token)
+
+    def on_llm_end(
+        self, response: LLMResult, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
+    ) -> None:
+        """Record the model call's usage."""
+        info = self._detach(run_id)
+        if info is None:
+            return
+        safe_call(self._record_llm_result, info, response)
+        if info.owned:  # a bare model call was the root run
+            safe_call(info.interaction.end)
+
+    def on_llm_error(
+        self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
+    ) -> None:
+        """Record a failed model call."""
+        info = self._detach(run_id)
+        if info is None:
+            return
+        kind = error_type_for_exception(error)
+        if not was_recorded(error):  # a wrapped provider client already counted this failure
+            safe_call(
+                info.interaction.record_call,
+                provider=info.provider,
+                model=info.model,
+                agent_name=info.agent_name,
+                error_type=kind,
+            )
+        if info.owned:
+            safe_call(info.interaction.end, status=status_for_exception(error), error_type=kind)
+
+    def _record_llm_result(self, info: _RunInfo, response: LLMResult) -> None:
+        generations = (response.generations or [[]])[0]
+        message = getattr(generations[0], "message", None) if generations else None
+        usage: Any = getattr(message, "usage_metadata", None) if message is not None else None
+        metadata: dict[str, Any] = getattr(message, "response_metadata", None) or {}
+        if usage is None:  # older integrations put usage in llm_output
+            token_usage = (response.llm_output or {}).get("token_usage") or {}
+            if token_usage:
+                usage = {
+                    "input_tokens": token_usage.get("prompt_tokens", 0),
+                    "output_tokens": token_usage.get("completion_tokens", 0),
+                }
+        details = (usage or {}).get("input_token_details") or {}
+        info.interaction.record_call(
+            provider=info.provider,
+            model=metadata.get("model_name") or metadata.get("model") or info.model,
+            # usage_metadata.input_tokens already includes cache reads and writes
+            input_tokens=(usage or {}).get("input_tokens", 0) or 0,
+            output_tokens=(usage or {}).get("output_tokens", 0) or 0,
+            cached_input_tokens=details.get("cache_read", 0) or 0,
+            cache_write_tokens=details.get("cache_creation", 0) or 0,
+            agent_name=info.agent_name,
+            response_id=metadata.get("id"),  # provider ID: dedupes with the provider wrappers
+            finish_reason=metadata.get("finish_reason") or metadata.get("stop_reason"),
+            usage_known=usage is not None,
+        )
+
+    # ------------------------------------------------------------ tools
+
+    def on_tool_start(
+        self,
+        serialized: dict[str, Any] | None,
+        input_str: str,
+        *,
+        run_id: UUID,
+        parent_run_id: UUID | None = None,
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Count a tool call."""
+
+        def start() -> None:
+            info = self._attach(run_id, parent_run_id, metadata, tags)
+            # The provider's tool call ID: a wrapped provider client may have counted it already.
+            info.interaction.record_tool_call(tool_call_ids=[kwargs.get("tool_call_id")])
+
+        safe_call(start)
+
+    def on_tool_end(
+        self, output: Any, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
+    ) -> None:
+        """Forget the tool run."""
+        self._end_owned(run_id)
+
+    def on_tool_error(
+        self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
+    ) -> None:
+        """Forget the tool run."""
+        self._end_owned(run_id, error)
+
+    # ------------------------------------------------------------ retrievers (keep the run tree intact)
+
+    def on_retriever_start(
+        self,
+        serialized: dict[str, Any] | None,
+        query: str,
+        *,
+        run_id: UUID,
+        parent_run_id: UUID | None = None,
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Attach the retriever run to its interaction."""
+        safe_call(self._attach, run_id, parent_run_id, metadata, tags)
+
+    def on_retriever_end(
+        self, documents: Any, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
+    ) -> None:
+        """End the interaction if this run opened it."""
+        self._end_owned(run_id)
+
+    def on_retriever_error(
+        self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
+    ) -> None:
+        """End the interaction if this run opened it."""
+        self._end_owned(run_id, error)

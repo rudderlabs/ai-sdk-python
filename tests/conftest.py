@@ -1,0 +1,157 @@
+"""Shared fixtures.
+
+Events go through a real ``rudderstack.analytics`` client (sync mode) to the local mock
+data plane, and provider SDKs talk to the local mock model APIs: only the network
+endpoints are fake. Every spec event received is validated against the v0.2 JSON schema.
+"""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import uuid
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from jsonschema import Draft202012Validator
+from rudderstack.analytics.client import Client
+
+import rudderstack.ai
+from mock_server import MockServer
+from rudderstack.ai import _pricing
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SCHEMA = json.loads((ROOT / "spec" / "ai-events-v0.2.schema.json").read_text())
+SPEC_EVENTS = {"ai_user_prompt_created", "ai_response_received", "ai_user_action", "ai_llm_response_received"}
+
+
+def schema_errors(event_name: str, properties: dict[str, Any]) -> list[str]:
+    definition = {"$schema": SCHEMA["$schema"], "$defs": SCHEMA["$defs"], "$ref": f"#/$defs/{event_name}"}
+    return sorted(e.message for e in Draft202012Validator(definition).iter_errors(properties))
+
+
+def conformance_errors(event: dict[str, Any]) -> list[str]:
+    """Schema errors plus the identity rule, for one RudderStack message."""
+    errors = schema_errors(event["event"], event["properties"]) if event.get("event") in SPEC_EVENTS else []
+    if not (event.get("userId") or event.get("anonymousId")):
+        errors.append("no identity")
+    return errors
+
+
+def assert_conforms(event: dict[str, Any]) -> None:
+    errors = conformance_errors(event)
+    assert not errors, errors
+
+
+class Recorder:
+    """A real RudderStack client plus read access to what the mock data plane received."""
+
+    def __init__(self, server: MockServer, write_key: str | None = None) -> None:
+        self.server = server
+        self.write_key = write_key or f"wk_{uuid.uuid4().hex[:8]}"
+        self.client = Client(write_key=self.write_key, host=server.url, sync_mode=True, max_retries=0)
+
+    def track(self, *args: Any, **kwargs: Any) -> Any:
+        return self.client.track(*args, **kwargs)
+
+    @property
+    def events(self) -> list[dict[str, Any]]:
+        """Messages this client delivered (the mock records each batch's write key)."""
+        return [e for e in self.server.events if e.get("_write_key") == self.write_key]
+
+    def named(self, name: str) -> list[dict[str, Any]]:
+        return [e for e in self.events if e["event"] == name]
+
+    def one(self, name: str) -> dict[str, Any]:
+        found = self.named(name)
+        assert len(found) == 1, f"expected exactly one {name}, got {len(found)}: {self.events}"
+        return found[0]
+
+    def names(self) -> list[str]:
+        return [e["event"] for e in self.events]
+
+    def integrations(self) -> list[str | None]:
+        """The adoption tag of every event, in emission order."""
+        return [(e.get("context") or {}).get("wrapperLibrary", {}).get("integration") for e in self.events]
+
+    def invalid(self) -> list[tuple[str, list[str]]]:
+        return [(e["event"], errs) for e in self.events if (errs := conformance_errors(e))]
+
+
+def reset() -> None:
+    rudderstack.ai.configure(analytics=None, capture_content=False, emit_llm_calls=False)
+    _pricing.clear_prices()
+
+
+@pytest.fixture(scope="session")
+def mock() -> Iterator[MockServer]:
+    with MockServer() as server:
+        yield server
+
+
+@pytest.fixture
+def server(mock: MockServer) -> Iterator[MockServer]:
+    mock.reset()
+    yield mock
+    mock.reset()
+
+
+@pytest.fixture
+def analytics(server: MockServer) -> Iterator[Recorder]:
+    """Global client: the simplest setup mode."""
+    recorder = Recorder(server)
+    reset()
+    rudderstack.ai.configure(analytics=recorder.client)
+    yield recorder
+    reset()
+    assert not recorder.invalid(), recorder.invalid()
+
+
+@pytest.fixture
+def local_analytics(server: MockServer) -> Iterator[Recorder]:
+    """A client passed explicitly (to an adapter or interaction); nothing configured globally."""
+    recorder = Recorder(server)
+    reset()
+    yield recorder
+    reset()
+    assert not recorder.invalid(), recorder.invalid()
+
+
+@pytest.fixture
+def make_client(server: MockServer) -> Iterator[Any]:
+    """Factory for extra real clients, each with its own write key."""
+    made: list[Recorder] = []
+
+    def make() -> Recorder:
+        made.append(Recorder(server))
+        return made[-1]
+
+    yield make
+    for recorder in made:
+        assert not recorder.invalid(), recorder.invalid()
+
+
+@pytest.fixture
+def prices() -> Iterator[None]:
+    """Customer prices used across provider tests (illustrative values, not list prices)."""
+    rudderstack.ai.configure(
+        prices={
+            "gpt-4o-mini": {"input_per_mtok": 0.15, "output_per_mtok": 0.60, "cached_input_per_mtok": 0.075},
+            "gpt-4.1": {"input_per_mtok": 2.00, "output_per_mtok": 8.00, "cached_input_per_mtok": 0.50},
+            "claude-sonnet-4-5": {
+                "input_per_mtok": 3.00,
+                "output_per_mtok": 15.00,
+                "cached_input_per_mtok": 0.30,
+                "cache_write_per_mtok": 3.75,
+            },
+            "claude-haiku-4-5": {
+                "input_per_mtok": 1.00,
+                "output_per_mtok": 5.00,
+                "cached_input_per_mtok": 0.10,
+                "cache_write_per_mtok": 1.25,
+            },
+        }
+    )
+    yield
+    _pricing.clear_prices()

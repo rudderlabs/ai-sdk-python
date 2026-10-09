@@ -1,0 +1,360 @@
+"""The real Anthropic SDK against the local mock API."""
+
+import json
+
+import anthropic
+import pytest
+from pydantic import BaseModel
+
+import rudderstack.ai
+from conftest import assert_conforms
+from rudderstack.ai import ai_interaction, unwrap
+from rudderstack.ai.anthropic import wrap_anthropic
+
+MESSAGE = {
+    "id": "msg_01",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-sonnet-4-5-20250929",
+    "content": [
+        {"type": "text", "text": "Let me check."},
+        {"type": "tool_use", "id": "toolu_1", "name": "lookup_order", "input": {}},
+    ],
+    "stop_reason": "tool_use",
+    "stop_sequence": None,
+    "usage": {
+        "input_tokens": 380,
+        "output_tokens": 430,
+        "cache_read_input_tokens": 3200,
+        "cache_creation_input_tokens": 0,
+    },
+}
+
+
+def sse_events(delta_usage=None, tool=False):
+    block = (
+        {"type": "tool_use", "id": "toolu_s", "name": "lookup_order", "input": {}}
+        if tool
+        else {"type": "text", "text": ""}
+    )
+    delta = (
+        {"type": "input_json_delta", "partial_json": "{}"} if tool else {"type": "text_delta", "text": "Hi"}
+    )
+    events = [
+        (
+            "message_start",
+            {
+                "type": "message_start",
+                "message": {
+                    "id": "msg_s1",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "claude-haiku-4-5-20251001",
+                    "content": [],
+                    "stop_reason": None,
+                    "stop_sequence": None,
+                    "usage": {
+                        "input_tokens": 120,
+                        "output_tokens": 1,
+                        "cache_read_input_tokens": 0,
+                        "cache_creation_input_tokens": 500,
+                    },
+                },
+            },
+        ),
+        ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": block}),
+        ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": delta}),
+        ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+        (
+            "message_delta",
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": "tool_use" if tool else "end_turn", "stop_sequence": None},
+                "usage": delta_usage or {"output_tokens": 15},
+            },
+        ),
+        ("message_stop", {"type": "message_stop"}),
+    ]
+    return "".join(f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events)
+
+
+@pytest.fixture
+def messages(server):
+    def script(*items):
+        server.script("messages", *items)
+
+    return script
+
+
+@pytest.fixture
+def client(server):
+    return wrap_anthropic(anthropic.Anthropic(api_key="test", base_url=server.url, max_retries=0))
+
+
+@pytest.fixture
+async def async_client(server):
+    client = wrap_anthropic(anthropic.AsyncAnthropic(api_key="test", base_url=server.url, max_retries=0))
+    yield client
+    await client.close()
+
+
+def test_message_normalises_cache_tokens(analytics, client, messages, prices):
+    messages({"json": MESSAGE})
+    with ai_interaction(user_id="u"):
+        message = client.messages.create(model="claude-test", max_tokens=100, messages=[])
+    assert message.id == "msg_01"
+    event = analytics.one("ai_response_received")
+    assert_conforms(event)
+    p = event["properties"]
+    assert p["total_input_tokens"] == 380 + 3200  # uncached + cache read + cache write
+    assert p["total_cached_input_tokens"] == 3200
+    assert p["tool_call_count"] == 1 and p["finish_reason"] == "tool_use"
+    assert p["total_cost_usd"] == pytest.approx((380 * 3.00 + 3200 * 0.30 + 430 * 15.00) / 1e6)
+
+
+def test_stream_with_cache_write(analytics, client, messages, prices):
+    messages({"sse": sse_events()})
+    with ai_interaction(user_id="u"):
+        stream = client.messages.create(model="claude-test", max_tokens=100, messages=[], stream=True)
+        kinds = [event.type for event in stream]
+    assert kinds[0] == "message_start" and kinds[-1] == "message_stop"
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["total_input_tokens"] == 620 and p["total_output_tokens"] == 15
+    assert p["finish_reason"] == "end_turn" and "time_to_first_token_ms" in p
+    assert p["total_cost_usd"] == pytest.approx((120 * 1.00 + 500 * 1.25 + 15 * 5.00) / 1e6)
+
+
+def test_streamed_tool_use_is_counted(analytics, client, messages):
+    messages({"sse": sse_events(tool=True)})
+    with ai_interaction(user_id="u"):
+        list(client.messages.create(model="m", max_tokens=10, messages=[], stream=True))
+    assert analytics.one("ai_response_received")["properties"]["tool_call_count"] == 1
+
+
+async def test_async_client(analytics, async_client, messages):
+    messages({"json": MESSAGE}, {"sse": sse_events()})
+    with ai_interaction(user_id="u"):
+        await async_client.messages.create(model="claude-test", max_tokens=100, messages=[])
+        stream = await async_client.messages.create(
+            model="claude-test", max_tokens=100, messages=[], stream=True
+        )
+        async for _ in stream:
+            pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["llm_call_count"] == 2
+    assert {e["model"] for e in p["usage_breakdown"]} == {
+        "claude-sonnet-4-5-20250929",
+        "claude-haiku-4-5-20251001",
+    }
+
+
+def test_partial_usage_in_message_delta_keeps_cache_tokens(analytics, client, messages):
+    # newer API versions repeat input usage in message_delta, with cache fields null
+    delta = {
+        "output_tokens": 15,
+        "input_tokens": 120,
+        "cache_read_input_tokens": None,
+        "cache_creation_input_tokens": None,
+    }
+    messages({"sse": sse_events(delta)})
+    with ai_interaction(user_id="u"):
+        list(client.messages.create(model="m", max_tokens=100, messages=[], stream=True))
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["total_input_tokens"] == 620  # 120 uncached + 500 cache write, not reset to 120
+
+
+def test_messages_stream_helper_sync(analytics, client, messages, prices):
+    messages({"sse": sse_events()})
+    with (
+        ai_interaction(user_id="u", intent="greeting"),
+        client.messages.stream(model="claude-test", max_tokens=100, messages=[]) as stream,
+    ):
+        text = "".join(stream.text_stream)
+        final = stream.get_final_message()
+    assert text == "Hi" and final.id == "msg_s1"
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["llm_call_count"] == 1 and p["total_input_tokens"] == 620 and p["total_output_tokens"] == 15
+    assert p["finish_reason"] == "end_turn" and "time_to_first_token_ms" in p
+    assert p["total_cost_usd"] == pytest.approx((120 * 1.00 + 500 * 1.25 + 15 * 5.00) / 1e6)
+
+
+def test_messages_stream_helper_get_final_message_only(analytics, client, messages):
+    messages({"sse": sse_events()})
+    with client.messages.stream(model="claude-test", max_tokens=100, messages=[]) as stream:
+        stream.get_final_message()  # consumes the stream internally
+    p = analytics.one("ai_response_received")["properties"]  # orphan call: its own event
+    assert p["trigger"] == "system" and p["total_output_tokens"] == 15
+
+
+def test_messages_stream_helper_exited_early_is_counted_unpriced(analytics, client, messages, prices):
+    messages({"sse": sse_events()})
+    with (
+        ai_interaction(user_id="u"),
+        client.messages.stream(model="claude-test", max_tokens=100, messages=[]) as stream,
+    ):
+        next(iter(stream))
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["llm_call_count"] == 1
+    assert p["response_status"] == "cancelled" and "total_cost_usd" not in p
+
+
+def test_server_and_mcp_tool_use_are_counted(analytics, client, messages):
+    reply = {
+        **MESSAGE,
+        "id": "msg_tools",
+        "content": [
+            {"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "x"}},
+            {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": []},
+            {"type": "mcp_tool_use", "id": "mcptoolu_1", "name": "lookup", "server_name": "s", "input": {}},
+            {"type": "tool_use", "id": "toolu_1", "name": "lookup_order", "input": {}},
+            {"type": "text", "text": "done"},
+        ],
+    }
+    messages({"json": reply})
+    with ai_interaction(user_id="u"):
+        client.beta.messages.create(model="claude-test", max_tokens=10, messages=[])
+    assert analytics.one("ai_response_received")["properties"]["tool_call_count"] == 3
+
+
+def test_streamed_server_tool_use_is_counted(analytics, client, messages):
+    sse = sse_events().replace(
+        '"content_block": {"type": "text", "text": ""}',
+        '"content_block": {"type": "server_tool_use", "id": "srv_1", "name": "web_search", "input": {}}',
+    )
+    sse = sse.replace(
+        '{"type": "text_delta", "text": "Hi"}', '{"type": "input_json_delta", "partial_json": "{}"}'
+    )
+    messages({"sse": sse})
+    with ai_interaction(user_id="u"):
+        list(client.messages.create(model="claude-test", max_tokens=10, messages=[], stream=True))
+    assert analytics.one("ai_response_received")["properties"]["tool_call_count"] == 1
+
+
+async def test_messages_stream_helper_async(analytics, async_client, messages):
+    messages({"sse": sse_events()})
+    with ai_interaction(user_id="u"):
+        async with async_client.messages.stream(model="claude-test", max_tokens=100, messages=[]) as stream:
+            chunks = [t async for t in stream.text_stream]
+            final = await stream.get_final_message()
+    assert chunks == ["Hi"] and final.usage.output_tokens == 15
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["llm_call_count"] == 1 and p["total_input_tokens"] == 620
+
+
+def test_messages_stream_helper_error_on_enter(analytics, client):
+    with (
+        pytest.raises(anthropic.RateLimitError),
+        ai_interaction(user_id="u"),
+        client.messages.stream(model="mock-rate-limited", max_tokens=10, messages=[]),
+    ):
+        pass
+    assert analytics.one("ai_response_received")["properties"]["error_type"] == "rate_limit"
+
+
+async def test_async_messages_stream_helper_error_on_enter(analytics, async_client):
+    with pytest.raises(anthropic.RateLimitError), ai_interaction(user_id="u"):
+        async with async_client.messages.stream(model="mock-rate-limited", max_tokens=10, messages=[]):
+            pass
+    assert analytics.one("ai_response_received")["properties"]["error_type"] == "rate_limit"
+
+
+def test_messages_parse(analytics, client, messages):
+    class Answer(BaseModel):
+        text: str
+
+    reply = {
+        **MESSAGE,
+        "id": "msg_parse",
+        "stop_reason": "end_turn",
+        "content": [{"type": "text", "text": '{"text": "ok"}'}],
+    }
+    messages({"json": reply})
+    with ai_interaction(user_id="u"):
+        parsed = client.messages.parse(model="claude-test", max_tokens=100, messages=[], output_format=Answer)
+    assert parsed.parsed_output == Answer(text="ok")
+    assert analytics.one("ai_response_received")["properties"]["total_input_tokens"] == 3580
+
+
+def test_beta_messages(analytics, client, messages):
+    messages({"json": MESSAGE}, {"sse": sse_events()})
+    with ai_interaction(user_id="u"):
+        client.beta.messages.create(model="claude-test", max_tokens=100, messages=[])
+        with client.beta.messages.stream(model="claude-test", max_tokens=100, messages=[]) as stream:
+            stream.until_done()
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 2
+
+
+def test_error_recorded_and_reraised(analytics, client):
+    with pytest.raises(anthropic.APIStatusError), ai_interaction(user_id="u"):
+        client.messages.create(model="mock-overloaded", max_tokens=10, messages=[])
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "error" and p["llm_call_count"] == 1
+
+
+def test_stream_broken_midway_is_an_error(analytics, client, messages):
+    broken = (
+        sse_events().split("event: content_block_stop")[0] + 'event: error\ndata: {"type": "error", '
+        '"error": {"type": "overloaded_error", "message": "busy"}}\n\n'
+    )
+    messages({"sse": broken})
+    with pytest.raises(anthropic.APIStatusError), ai_interaction(user_id="u"):
+        list(client.messages.create(model="m", max_tokens=10, messages=[], stream=True))
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "error"
+
+
+def test_adapter_level_client_and_provider_label(local_analytics, server):
+    client = wrap_anthropic(
+        anthropic.Anthropic(api_key="test", base_url=server.url, max_retries=0),
+        analytics=local_analytics.client,
+        provider="aws.bedrock",
+    )
+    with ai_interaction(user_id="u", conversation_id="c"):
+        client.messages.create(model="claude-test", max_tokens=100, messages=[])
+    assert local_analytics.names() == ["ai_user_prompt_created", "ai_response_received"]
+    assert local_analytics.events[1]["properties"]["primary_provider"] == "aws.bedrock"
+
+
+def test_with_options_and_passthrough(analytics, client):
+    with ai_interaction(user_id="u"):
+        client.with_options(timeout=5).messages.create(model="m", max_tokens=10, messages=[])
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
+    assert type(unwrap(client)).__name__ == "Anthropic"
+    assert client.messages.count_tokens(model="m", messages=[]).input_tokens == 20
+
+
+def test_emit_llm_calls(analytics, client, messages):
+    rudderstack.ai.configure(emit_llm_calls=True)
+    messages({"json": MESSAGE})
+    with ai_interaction(user_id="u"):
+        client.messages.create(model="claude-test", max_tokens=10, messages=[])
+    call = analytics.one("ai_llm_response_received")["properties"]
+    assert call["response_id"] == "msg_01" and call["cached_input_tokens"] == 3200
+
+
+def test_events_tagged_with_anthropic_integration(analytics, client):
+    with ai_interaction(user_id="u"):
+        client.messages.create(model="claude-test", max_tokens=10, messages=[])
+    client.messages.create(model="claude-test", max_tokens=10, messages=[])  # orphan call
+    assert analytics.integrations() == ["anthropic"] * 3
+
+
+def test_tool_use_before_a_stream_failure_is_counted(analytics, client, messages):
+    broken = sse_events(tool=True).split("event: content_block_stop")[0]
+    broken += (
+        'event: error\ndata: {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}}\n\n'
+    )
+    messages({"sse": broken})
+    with pytest.raises(anthropic.APIStatusError), ai_interaction(user_id="u"):
+        list(client.messages.create(model="claude-test", max_tokens=10, messages=[], stream=True))
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "error" and p["tool_call_count"] == 1
+
+
+def test_stream_ending_without_message_stop_is_an_error(analytics, client, messages):
+    truncated = sse_events().split("event: message_stop")[0]
+    messages({"sse": truncated})
+    with ai_interaction(user_id="u"):
+        list(client.messages.create(model="claude-test", max_tokens=10, messages=[], stream=True))
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "error" and p["error_type"] == "api_error"

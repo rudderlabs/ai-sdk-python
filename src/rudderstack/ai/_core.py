@@ -1,0 +1,1192 @@
+"""Configuration, request-scoped context and the interaction accumulator.
+
+One :class:`Interaction` is one user prompt and one final answer. Adapters report every
+model call into the active interaction, and it emits exactly one ``ai_response_received``.
+
+Rule zero: nothing in here may break or slow down the customer's LLM call. Every
+emission is wrapped in a catch-all and goes through the RudderStack client's queue.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import contextvars
+import logging
+import math
+import threading
+import time
+import uuid
+from collections.abc import AsyncIterable, AsyncIterator, Iterable, Iterator, Mapping
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from typing import Any, Literal, Protocol, TypeVar, overload, runtime_checkable
+
+from ._pricing import Price, estimate_cost, register_prices
+from ._version import __version__
+
+logger = logging.getLogger("rudderstack.ai")
+
+SPEC_VERSION = "0.2.0"
+"""Version of the AI events spec the emitted events follow."""
+
+WRAPPER_NAME = "rudderstack-ai"
+SYSTEM_ANONYMOUS_ID = "ai_system"
+ACTION_TYPES = frozenset({"feedback_given", "copied_response", "shared", "reported", "regenerated"})
+
+ResponseStatus = Literal["success", "error", "timeout", "cancelled"]
+Trigger = Literal["user", "system"]
+ActionType = Literal["feedback_given", "copied_response", "shared", "reported", "regenerated"]
+Integration = Literal["openai", "anthropic", "langchain", "claude-agent-sdk", "manual"]
+
+_RESPONSE_STATUSES = frozenset({"success", "error", "timeout", "cancelled"})
+MANUAL: Integration = "manual"  # integration tag when no adapter recorded anything
+
+T = TypeVar("T")
+
+
+@runtime_checkable
+class AnalyticsClient(Protocol):
+    """Anything with the RudderStack Python SDK's ``track()``.
+
+    Both the ``rudderstack.analytics`` module (configured as usual) and a
+    ``rudderstack.analytics.client.Client`` instance qualify.
+    """
+
+    def track(self, *args: Any, **kwargs: Any) -> Any:
+        """Queue one track call."""
+        ...
+
+
+class _OpenStream(Protocol):
+    def finish_cancelled(self) -> None: ...
+
+
+def wrapper_context(integration: str | None, context: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Build the ``context`` of a track call, tagged for adoption measurement.
+
+    ``context.library`` is left to the core SDK. An outer library's ``wrapperLibrary``
+    is kept, nested inside ours.
+    """
+    out = dict(context or {})
+    tag: dict[str, Any] = {
+        "name": WRAPPER_NAME,
+        "version": __version__,
+        "integration": integration or MANUAL,
+        "specVersion": SPEC_VERSION,  # on our level only: an outer tag below is kept as given
+    }
+    if out.get("wrapperLibrary"):
+        tag["wrapperLibrary"] = out["wrapperLibrary"]
+    out["wrapperLibrary"] = tag
+    return out
+
+
+# --------------------------------------------------------------------------- configuration
+
+
+@dataclass
+class _Config:
+    analytics: AnalyticsClient | None = None
+    capture_content: bool = False
+    emit_llm_calls: bool = False
+
+
+_config = _Config()
+
+
+class _Unset:
+    def __repr__(self) -> str:
+        return "<unset>"
+
+
+_UNSET: Any = _Unset()
+
+
+def configure(
+    *,
+    analytics: AnalyticsClient | None = _UNSET,
+    prices: Mapping[str, Mapping[str, Any] | Price] | None = None,
+    capture_content: bool = _UNSET,
+    emit_llm_calls: bool = _UNSET,
+) -> None:
+    """Set process-wide defaults. Only the arguments you pass change.
+
+    Args:
+        analytics: Your existing RudderStack client (the ``rudderstack.analytics`` module or a
+            ``Client``). The global fallback: a client passed to an interaction, context or
+            adapter wins over it. Pass ``None`` to clear it.
+        prices: ``{model: {"input_per_mtok": ..., "output_per_mtok": ..., "cached_input_per_mtok": ...,
+            "cache_write_per_mtok": ..., "provider": ...}}``, added to the registered prices.
+        capture_content: Send prompt, response and feedback text. Off by default.
+        emit_llm_calls: Also send one ``ai_llm_response_received`` per model call. Off by default.
+    """
+    if analytics is not _UNSET:
+        _config.analytics = analytics
+    if prices:
+        register_prices(prices)
+    if capture_content is not _UNSET:
+        _config.capture_content = bool(capture_content)
+    if emit_llm_calls is not _UNSET:
+        _config.emit_llm_calls = bool(emit_llm_calls)
+
+
+def _emit(
+    analytics: AnalyticsClient | None,
+    event: str,
+    user_id: str | None,
+    anonymous_id: str | None,
+    properties: dict[str, Any],
+    *,
+    integration: str | None,
+    context: Mapping[str, Any] | None,
+    timestamp: datetime | None = None,
+) -> None:
+    """Send one track call. Never raises."""
+    if analytics is None:
+        logger.debug("rudderstack.ai: no analytics client; dropping %s", event)
+        return
+    if not user_id and not anonymous_id:
+        anonymous_id = SYSTEM_ANONYMOUS_ID
+    kwargs: dict[str, Any] = {}
+    if timestamp is not None:
+        kwargs["timestamp"] = timestamp
+    try:
+        analytics.track(
+            user_id=user_id,
+            anonymous_id=anonymous_id,
+            event=event,
+            properties=properties,
+            context=wrapper_context(integration, context),
+            **kwargs,
+        )
+    except Exception:
+        logger.debug("rudderstack.ai: failed to emit %s", event, exc_info=True)
+
+
+# --------------------------------------------------------------------------- request-scoped context
+
+
+@dataclass(frozen=True)
+class AIContext:
+    """Identity and defaults shared by every event in a request (see :func:`ai_context`)."""
+
+    user_id: str | None = None
+    anonymous_id: str | None = None
+    conversation_id: str | None = None
+    feature: str | None = None
+    analytics: AnalyticsClient | None = None
+    context: Mapping[str, Any] | None = None
+
+
+_ctx_var: contextvars.ContextVar[AIContext | None] = contextvars.ContextVar(
+    "rudderstack_ai_context", default=None
+)
+_interaction_var: contextvars.ContextVar[Interaction | None] = contextvars.ContextVar(
+    "rudderstack_ai_interaction", default=None
+)
+
+
+@contextlib.contextmanager
+def ai_context(
+    *,
+    user_id: str | None = None,
+    anonymous_id: str | None = None,
+    conversation_id: str | None = None,
+    feature: str | None = None,
+    analytics: AnalyticsClient | None = None,
+    context: Mapping[str, Any] | None = None,
+) -> Iterator[AIContext]:
+    """Set identity and conversation once, at the top of a request handler.
+
+    Nested contexts inherit the fields they don't set. Safe across concurrent requests
+    (``contextvars``), including asyncio tasks.
+
+    Args:
+        user_id: RudderStack ``userId`` for every event.
+        anonymous_id: RudderStack ``anonymousId`` for every event.
+        conversation_id: Conversation (chat thread) the events belong to.
+        feature: Name of the AI feature, e.g. ``support_bot``.
+        analytics: RudderStack client for events in this context.
+        context: Merged into every track call's ``context``. An outer library's
+            ``wrapperLibrary`` set here is nested inside ours.
+
+    Yields:
+        The effective :class:`AIContext`.
+    """
+    parent = _ctx_var.get() or AIContext()
+    updates: dict[str, Any] = {
+        k: v
+        for k, v in {
+            "user_id": user_id,
+            "anonymous_id": anonymous_id,
+            "conversation_id": conversation_id,
+            "feature": feature,
+            "analytics": analytics,
+            "context": context,
+        }.items()
+        if v is not None
+    }
+    current = replace(parent, **updates)
+    token = _ctx_var.set(current)
+    try:
+        yield current
+    finally:
+        _ctx_var.reset(token)
+
+
+def current_context() -> AIContext | None:
+    """Return the active :class:`AIContext`, if any."""
+    return _ctx_var.get()
+
+
+def current_interaction() -> Interaction | None:
+    """Return the active :class:`Interaction`, if any."""
+    return _interaction_var.get()
+
+
+# --------------------------------------------------------------------------- the accumulator
+
+
+@dataclass
+class _Call:
+    provider: str | None
+    model: str | None
+    agent_name: str | None
+    call_count: int
+    input_tokens: int
+    output_tokens: int
+    cached_input_tokens: int
+    cost_usd: float | None
+    finish_reason: str | None
+    error_type: str | None
+    response_id: str | None = None
+
+
+# SDK-owned property names: custom properties never override them, so they can't bypass the
+# computed values or the content-capture and cost rules (same list as the Node.js SDK).
+_RESERVED_PROPERTIES = frozenset(
+    {
+        "spec_version",
+        "conversation_id",
+        "interaction_id",
+        "feature",
+        "response_status",
+        "trigger",
+        "primary_model",
+        "primary_provider",
+        "latency_ms",
+        "time_to_first_token_ms",
+        "llm_call_count",
+        "tool_call_count",
+        "total_input_tokens",
+        "total_output_tokens",
+        "total_tokens",
+        "total_cached_input_tokens",
+        "total_cost_usd",
+        "finish_reason",
+        "error_type",
+        "intent",
+        "outcome",
+        "usage_breakdown",
+        "response_text",
+        "prompt_text",
+        "input_method",
+        "trace_id",
+    }
+)
+
+
+def _count(value: Any) -> int:
+    """A token or call count: a finite positive number, rounded; anything else is 0."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int | float)
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        return 0
+    return round(value)
+
+
+def _new_id() -> str:
+    return str(uuid.uuid4())
+
+
+class Interaction:
+    """One user prompt and one final answer, however many model calls it takes.
+
+    Create one with :func:`ai_interaction` (or :func:`start_interaction` for frameworks
+    with their own lifecycle). Adapters report into the active interaction; for
+    hand-instrumented calls use :meth:`record_call`.
+
+    Attributes:
+        id: The ``interaction_id`` shared by every event of this answer. Return it to the
+            client so feedback can reference it.
+        conversation_id: Conversation the interaction belongs to. Minted when unknown,
+            because the spec requires it on every event.
+        user_id: RudderStack ``userId``.
+        anonymous_id: RudderStack ``anonymousId``.
+        feature: Name of the AI feature.
+        intent: App-set intent, e.g. ``refund_request``.
+        outcome: App-set outcome, e.g. ``resolved``.
+        trace_id: ID of the same interaction in a tracing tool.
+        trigger: ``user`` or ``system``.
+        capture_content: Whether prompt and response text are sent.
+        integration: The first adapter that reported into this interaction.
+    """
+
+    def __init__(
+        self,
+        *,
+        user_id: str | None = None,
+        anonymous_id: str | None = None,
+        conversation_id: str | None = None,
+        interaction_id: str | None = None,
+        feature: str | None = None,
+        intent: str | None = None,
+        trace_id: str | None = None,
+        trigger: Trigger = "user",
+        analytics: AnalyticsClient | None = None,
+        capture_content: bool | None = None,
+        integration: str | None = None,
+        context: Mapping[str, Any] | None = None,
+    ) -> None:
+        ctx = _ctx_var.get() or AIContext()
+        self.user_id = user_id or ctx.user_id
+        self.anonymous_id = anonymous_id or ctx.anonymous_id
+        self.conversation_id: str = conversation_id or ctx.conversation_id or _new_id()
+        self.id: str = interaction_id or _new_id()
+        self.feature = feature or ctx.feature
+        self.intent = intent
+        self.outcome: str | None = None
+        self.trace_id = trace_id
+        self.trigger: Trigger = trigger
+        self.capture_content = _config.capture_content if capture_content is None else capture_content
+        self.integration = integration
+        # Resolution order: explicit > context > adapter (adopt_analytics) > global.
+        self._analytics = analytics or ctx.analytics
+        self._adapter_analytics: AnalyticsClient | None = None
+        self._track_context = context if context is not None else ctx.context
+
+        self._started = time.monotonic()
+        self._first_token: float | None = None
+        self._calls: list[_Call] = []
+        self._seen_response_ids: set[tuple[str, str]] = set()
+        self._tool_calls = 0
+        self._seen_tool_call_ids: set[str] = set()
+        self._outcome_hint: tuple[ResponseStatus, str | None, int] | None = None
+        self._primary: tuple[str | None, str | None, int] | None = None
+        self._pending_prompt: dict[str, Any] | None = None
+        self._prompt_time: datetime | None = None
+        self._prompt_sent = False
+        self._open_streams: list[_OpenStream] = []
+        self._deferred = False
+        self._ending = False
+        self._ended = False
+        self._lock = threading.RLock()
+
+    def __repr__(self) -> str:
+        return f"<Interaction {self.id} conversation={self.conversation_id} ended={self._ended}>"
+
+    # ---------------------------------------------------------------- identity / client
+
+    @property
+    def interaction_id(self) -> str:
+        """Alias of :attr:`id`."""
+        return self.id
+
+    @property
+    def analytics(self) -> AnalyticsClient | None:
+        """The RudderStack client events of this interaction go to."""
+        return self._analytics or self._adapter_analytics or _config.analytics
+
+    @property
+    def ended(self) -> bool:
+        """Whether ``ai_response_received`` was already emitted."""
+        return self._ended
+
+    def adopt_analytics(self, analytics: AnalyticsClient | None) -> None:
+        """Offer an adapter's client. Used only without an explicit or context client; first wins."""
+        if analytics is None or self._analytics is not None:
+            return
+        with self._lock:
+            if self._adapter_analytics is None:
+                self._adapter_analytics = analytics
+
+    def note_integration(self, integration: str | None) -> None:
+        """Record the reporting adapter for ``context.wrapperLibrary.integration``; first wins."""
+        if integration and self.integration is None:
+            self.integration = integration
+
+    def _send(self, event: str, props: dict[str, Any], timestamp: datetime | None = None) -> None:
+        _emit(
+            self.analytics,
+            event,
+            self.user_id,
+            self.anonymous_id,
+            props,
+            integration=self.integration,
+            context=self._track_context,
+            timestamp=timestamp,
+        )
+
+    def _base_properties(self) -> dict[str, Any]:
+        props: dict[str, Any] = {
+            "conversation_id": self.conversation_id,
+            "interaction_id": self.id,
+        }
+        if self.feature:
+            props["feature"] = self.feature
+        return props
+
+    # ---------------------------------------------------------------- app-set fields
+
+    def set_intent(self, intent: str) -> None:
+        """Set the intent. Goes on ``ai_response_received``, and on the prompt event if not yet sent."""
+        self.intent = intent
+
+    def set_outcome(self, outcome: str) -> None:
+        """Set the outcome (``resolved``, ``escalated``...). Goes on ``ai_response_received``."""
+        self.outcome = outcome
+
+    def set_trace_id(self, trace_id: str) -> None:
+        """Link the interaction to a tracing tool (Langfuse, LangSmith, OTel)."""
+        self.trace_id = trace_id
+
+    def set_primary_model(self, model: str | None, provider: str | None = None) -> None:
+        """Override which model produced the answer (default: the last successful call).
+
+        Applies to the calls recorded so far: a later successful call takes over again.
+        """
+        with self._lock:
+            self._primary = (provider, model, len(self._calls))
+
+    # ---------------------------------------------------------------- reporting API
+
+    def emit_prompt(self, *, input_method: str | None = None, prompt_text: str | None = None) -> None:
+        """Queue ``ai_user_prompt_created``.
+
+        It is held until the first model call starts (or the interaction ends), so it goes
+        through the same client and carries the same integration tag as the response
+        event. It is sent with its original timestamp.
+
+        Args:
+            input_method: How the prompt was entered, e.g. ``text`` or ``voice``.
+            prompt_text: The prompt. Sent only with content capture on.
+        """
+        props = self._base_properties()
+        if input_method:
+            props["input_method"] = input_method
+        if prompt_text is not None and self.capture_content:
+            props["prompt_text"] = prompt_text
+        with self._lock:
+            self._pending_prompt = props
+            self._prompt_time = datetime.now(UTC)
+
+    def flush_prompt(self) -> None:
+        """Send the held prompt event now. Adapters call this when a model call starts."""
+        with self._lock:
+            props, self._pending_prompt = self._pending_prompt, None
+            if props is None or self._prompt_sent:
+                return
+            self._prompt_sent = True
+        if self.intent:
+            props["intent"] = self.intent
+        # A held prompt is sent late but must keep the time the user asked.
+        self._send("ai_user_prompt_created", props, timestamp=self._prompt_time)
+
+    def record_call(
+        self,
+        *,
+        provider: str | None,
+        model: str | None,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cached_input_tokens: int = 0,
+        cache_write_tokens: int = 0,
+        cost_usd: float | None = None,
+        call_count: int = 1,
+        agent_name: str | None = None,
+        response_id: str | None = None,
+        finish_reason: str | None = None,
+        error_type: str | None = None,
+        usage_known: bool = True,
+    ) -> bool:
+        """Report one model call, or ``call_count`` calls aggregated.
+
+        Args:
+            provider: OTel ``gen_ai.provider.name`` style value (``openai``, ``anthropic``...).
+            model: Model that served the call.
+            input_tokens: All input tokens, INCLUDING cached and cache-write tokens.
+            output_tokens: Output tokens.
+            cached_input_tokens: Cache-read tokens (part of ``input_tokens``).
+            cache_write_tokens: Cache-write tokens (part of ``input_tokens``).
+            cost_usd: Cost reported by the framework. Wins over registered prices.
+            call_count: Number of calls this record stands for.
+            agent_name: Agent or subagent that made the call.
+            response_id: Provider response ID, used to de-duplicate reports.
+            finish_reason: Provider finish/stop reason.
+            error_type: Set when the call failed (``rate_limit``, ``timeout``...).
+            usage_known: ``False`` when token counts are unavailable (e.g. a stream cut off before
+                its usage arrived), so the call is left unpriced instead of priced at $0.
+
+        Returns:
+            ``False`` when the call was already reported or the interaction has ended.
+        """
+        self.flush_prompt()  # a call recorded by hand counts as the first call too
+        with self._lock:
+            if self._ended:
+                logger.debug("rudderstack.ai: call reported after interaction %s ended", self.id)
+                return False
+            if response_id:
+                key = (provider or "", response_id)  # response IDs are unique per provider only
+                if key in self._seen_response_ids:
+                    # Already reported (e.g. by a provider wrapper); a framework may add the agent.
+                    if agent_name:
+                        for seen in self._calls:
+                            if (seen.provider or "", seen.response_id) == key and seen.agent_name is None:
+                                seen.agent_name = agent_name
+                    return False
+                self._seen_response_ids.add(key)
+            # An invalid framework cost is ignored, so registered prices can apply instead.
+            if cost_usd is not None and not (
+                isinstance(cost_usd, int | float) and math.isfinite(cost_usd) and cost_usd >= 0
+            ):
+                cost_usd = None
+            input_tokens = _count(input_tokens)
+            output_tokens = _count(output_tokens)
+            cached_input_tokens = _count(cached_input_tokens)
+            cache_write_tokens = _count(cache_write_tokens)
+            if error_type == "cancelled":
+                cost_usd = None  # a cancelled call is never priced
+            if cost_usd is None:
+                # Failed calls are generally not billed ($0); a cancelled call's usage is at best
+                # partial, so it stays unpriced rather than understating the cost.
+                if error_type is None:
+                    if usage_known:
+                        cost_usd = estimate_cost(
+                            provider,
+                            model,
+                            input_tokens,
+                            output_tokens,
+                            cached_input_tokens,
+                            cache_write_tokens,
+                        )
+                elif error_type != "cancelled":
+                    cost_usd = 0.0
+            call = _Call(
+                provider,
+                model,
+                agent_name,
+                max(_count(call_count), 1),
+                input_tokens,
+                output_tokens,
+                cached_input_tokens,
+                cost_usd,
+                finish_reason,
+                error_type,
+                response_id,
+            )
+            self._calls.append(call)
+        if _config.emit_llm_calls:
+            self._emit_llm_call(call, response_id)
+        return True
+
+    def _emit_llm_call(self, call: _Call, response_id: str | None) -> None:
+        props = self._base_properties()
+        props.update(
+            {
+                "provider": call.provider,
+                "model": call.model,
+                "input_tokens": call.input_tokens,
+                "output_tokens": call.output_tokens,
+                "total_tokens": call.input_tokens + call.output_tokens,
+                "cached_input_tokens": call.cached_input_tokens,
+            }
+        )
+        optional = {
+            "cost_usd": call.cost_usd,
+            "response_id": response_id,
+            "finish_reason": call.finish_reason,
+            "error_type": call.error_type,
+            "agent_name": call.agent_name,
+        }
+        props.update({k: v for k, v in optional.items() if v is not None})
+        self._send("ai_llm_response_received", props)
+
+    def note_outcome(self, status: ResponseStatus, error_type: str | None = None) -> None:
+        """Record how the work so far ended, for an interaction someone else will end.
+
+        Used by adapters that run inside a caller's interaction (e.g. a failed Claude Agent SDK
+        run). It sets the status of :meth:`end` unless a call is recorded afterwards, so the
+        last step still decides.
+        """
+        with self._lock:
+            self._outcome_hint = (status, error_type, len(self._calls))
+
+    def record_tool_call(self, count: int = 1, *, tool_call_ids: Iterable[str | None] | None = None) -> None:
+        """Count tool calls made while producing the answer.
+
+        Args:
+            count: Number of calls, used when ``tool_call_ids`` is not given.
+            tool_call_ids: Provider tool call IDs. A call already counted under the same ID (e.g.
+                by a provider wrapper and then by a framework callback) is not counted again;
+                ``None`` entries always count.
+        """
+        with self._lock:
+            if tool_call_ids is None:
+                self._tool_calls += _count(count)
+                return
+            for tool_call_id in tool_call_ids:
+                if not tool_call_id:  # no (or an empty) ID: always counted
+                    self._tool_calls += 1
+                elif tool_call_id not in self._seen_tool_call_ids:
+                    self._seen_tool_call_ids.add(tool_call_id)
+                    self._tool_calls += 1
+
+    def mark_first_token(self) -> None:
+        """Record time to first token. Only the first call counts."""
+        with self._lock:
+            if self._first_token is None:
+                self._first_token = time.monotonic()
+
+    def track_stream(self, stream: _OpenStream) -> None:
+        """Register an open provider stream, so ending first still counts it (as cancelled)."""
+        with self._lock:
+            self._open_streams.append(stream)
+
+    def untrack_stream(self, stream: _OpenStream) -> None:
+        """Forget a stream registered with :meth:`track_stream`."""
+        with self._lock:
+            if stream in self._open_streams:
+                self._open_streams.remove(stream)
+
+    # ---------------------------------------------------------------- lifecycle
+
+    @contextlib.contextmanager
+    def activate(self) -> Iterator[Interaction]:
+        """Make this the current interaction for code inside the block."""
+        token = _interaction_var.set(self)
+        try:
+            yield self
+        finally:
+            _interaction_var.reset(token)
+
+    @overload
+    def bind(self, stream: AsyncIterable[T]) -> AsyncIterator[T]: ...
+
+    @overload
+    def bind(self, stream: Iterable[T]) -> Iterator[T]: ...
+
+    def bind(self, stream: Iterable[T] | AsyncIterable[T]) -> Iterator[T] | AsyncIterator[T]:
+        """Wrap a (sync or async) generator that streams the answer to the client.
+
+        The interaction stays active while the stream is consumed and ends when the
+        stream finishes, not when the request handler returns, so the response event
+        carries the real token counts.
+
+        Args:
+            stream: The iterable your web framework will consume.
+
+        Returns:
+            An iterator with the same items.
+        """
+        self._deferred = True
+        if isinstance(stream, AsyncIterable):
+            return self._bind_async(stream)
+        return self._bind_sync(stream)
+
+    def _bind_sync(self, stream: Iterable[T]) -> Iterator[T]:
+        iterator: Iterator[T] | None = None
+        try:
+            iterator = iter(stream)
+            while True:
+                token = _interaction_var.set(self)
+                try:
+                    item = next(iterator)
+                except StopIteration:
+                    break
+                finally:
+                    _interaction_var.reset(token)
+                yield item
+        except GeneratorExit:
+            # The client went away: release whatever the source holds (an HTTP stream, a file).
+            closer = getattr(iterator, "close", None)
+            if closer is not None:
+                safe_call(closer)
+            self.end(status="cancelled")
+            raise
+        except BaseException as exc:
+            self.end(status=status_for_exception(exc), error_type=error_type_for_exception(exc))
+            raise
+        else:
+            self.end()
+
+    async def _bind_async(self, stream: AsyncIterable[T]) -> AsyncIterator[T]:
+        iterator: AsyncIterator[T] | None = None
+        try:
+            iterator = aiter(stream)
+            while True:
+                token = _interaction_var.set(self)
+                try:
+                    item = await anext(iterator)
+                except StopAsyncIteration:
+                    break
+                finally:
+                    _interaction_var.reset(token)
+                yield item
+        except GeneratorExit:
+            closer = getattr(iterator, "aclose", None)
+            if closer is not None:
+                try:
+                    await closer()
+                except Exception:
+                    logger.debug("rudderstack.ai: failed to close the bound stream", exc_info=True)
+            self.end(status="cancelled")
+            raise
+        except BaseException as exc:
+            self.end(status=status_for_exception(exc), error_type=error_type_for_exception(exc))
+            raise
+        else:
+            self.end()
+
+    def end(
+        self,
+        *,
+        status: ResponseStatus | None = None,
+        error_type: str | None = None,
+        response_text: str | None = None,
+        trace_id: str | None = None,
+        extra_properties: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Emit ``ai_response_received``. Only the first call emits; later calls are no-ops.
+
+        Args:
+            status: Override the status. By default the last call decides: a failed retry
+                followed by success is ``success``; a failed final call is ``error`` or ``timeout``.
+            error_type: Error category for a non-success status.
+            response_text: The answer. Sent only with content capture on.
+            trace_id: Shortcut for :meth:`set_trace_id`.
+            extra_properties: Custom properties added to the event. SDK-owned names (``response_status``,
+                ``response_text``, ``total_cost_usd``...) are ignored, so they can't override computed values.
+
+        Returns:
+            The emitted properties, or ``None`` when already ended.
+        """
+        with self._lock:
+            if self._ending:
+                return None
+            self._ending = True
+            open_streams, self._open_streams = self._open_streams, []
+        # Close out streams still open (e.g. an async stream abandoned with `break`) before
+        # `_ended` is set, so their calls are still recorded.
+        for stream in open_streams:
+            try:
+                stream.finish_cancelled()
+            except Exception:
+                logger.debug("rudderstack.ai: failed to close stream", exc_info=True)
+        with self._lock:
+            self._ended = True
+        if trace_id:
+            self.trace_id = trace_id
+        self.flush_prompt()
+        try:
+            computed = self._build_response_properties(status, error_type, response_text)
+            extras = {k: v for k, v in (extra_properties or {}).items() if k not in _RESERVED_PROPERTIES}
+            props = {**extras, **computed}
+        except Exception:
+            logger.debug("rudderstack.ai: failed to build response event", exc_info=True)
+            return None
+        self._send("ai_response_received", props)
+        return props
+
+    def _build_response_properties(
+        self, status: str | None, error_type: str | None, response_text: str | None
+    ) -> dict[str, Any]:
+        with self._lock:
+            calls = list(self._calls)
+            tool_calls = self._tool_calls
+        successful = [c for c in calls if c.error_type is None]
+        hint = self._outcome_hint
+        if status is None and hint is not None and hint[2] == len(calls):
+            status, error_type = hint[0], error_type or hint[1]
+        if status is None:
+            last_error = calls[-1].error_type if calls else None
+            if last_error is not None:
+                status = last_error if last_error in ("timeout", "cancelled") else "error"
+                error_type = error_type or last_error
+            else:
+                status = "success"
+        if status == "cancelled":
+            error_type = error_type or "cancelled"  # a cancelled answer always says so
+        if status not in _RESPONSE_STATUSES:
+            raise ValueError(f"invalid response_status {status!r}")
+
+        props = self._base_properties()
+        props["response_status"] = status
+        props["trigger"] = self.trigger
+
+        primary: tuple[str | None, str | None] | None = None
+        override = self._primary
+        # An explicit primary model applies unless a successful call was recorded after it.
+        if override is not None and not any(c.error_type is None for c in calls[override[2] :]):
+            primary = (override[0], override[1])
+        if primary is None and successful:
+            primary = (successful[-1].provider, successful[-1].model)
+        elif primary is None and calls:  # no call succeeded: report the last attempted model
+            primary = (calls[-1].provider, calls[-1].model)
+        if primary is not None:
+            if primary[1]:
+                props["primary_model"] = primary[1]
+            if primary[0]:
+                props["primary_provider"] = primary[0]
+
+        props["latency_ms"] = int((time.monotonic() - self._started) * 1000)
+        if self._first_token is not None:
+            props["time_to_first_token_ms"] = int((self._first_token - self._started) * 1000)
+
+        props["llm_call_count"] = sum(c.call_count for c in calls)
+        props["tool_call_count"] = tool_calls
+        props["total_input_tokens"] = sum(c.input_tokens for c in calls)
+        props["total_output_tokens"] = sum(c.output_tokens for c in calls)
+        props["total_tokens"] = props["total_input_tokens"] + props["total_output_tokens"]
+        props["total_cached_input_tokens"] = sum(c.cached_input_tokens for c in calls)
+        # Total cost only when EVERY call was priced: a partial total silently understates spend.
+        costs = [c.cost_usd for c in calls]
+        if calls and all(cost is not None for cost in costs):
+            props["total_cost_usd"] = round(sum(cost or 0.0 for cost in costs), 8)
+        if successful and successful[-1].finish_reason:
+            props["finish_reason"] = successful[-1].finish_reason
+        if status != "success" and error_type:
+            props["error_type"] = error_type
+        if self.intent:
+            props["intent"] = self.intent
+        if self.outcome:
+            props["outcome"] = self.outcome
+        breakdown = _breakdown(calls)
+        if breakdown:
+            props["usage_breakdown"] = breakdown
+        if response_text is not None and self.capture_content:
+            props["response_text"] = response_text
+        if self.trace_id:
+            props["trace_id"] = self.trace_id
+        return props
+
+
+def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:
+    groups: dict[tuple[str | None, str | None, str | None], dict[str, Any]] = {}
+    priced: dict[tuple[str | None, str | None, str | None], bool] = {}
+    for c in calls:
+        key = (c.agent_name, c.provider, c.model)
+        entry = groups.setdefault(
+            key,
+            {
+                "agent_name": c.agent_name,
+                "provider": c.provider,
+                "model": c.model,
+                "call_count": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cached_input_tokens": 0,
+                "cost_usd": 0.0,
+            },
+        )
+        entry["call_count"] += c.call_count
+        entry["input_tokens"] += c.input_tokens
+        entry["output_tokens"] += c.output_tokens
+        entry["cached_input_tokens"] += c.cached_input_tokens
+        priced[key] = priced.get(key, True) and c.cost_usd is not None
+        if c.cost_usd is not None:
+            entry["cost_usd"] += c.cost_usd
+    out = []
+    for key, entry in groups.items():
+        if priced[key]:
+            entry["cost_usd"] = round(entry["cost_usd"], 8)
+        else:
+            entry.pop("cost_usd")
+        if entry["agent_name"] is None:
+            entry.pop("agent_name")
+        entry["total_tokens"] = entry["input_tokens"] + entry["output_tokens"]
+        out.append(entry)
+    return out
+
+
+# --------------------------------------------------------------------------- public helpers
+
+
+def start_interaction(
+    *,
+    input_method: str | None = None,
+    prompt_text: str | None = None,
+    emit_prompt: bool = True,
+    trigger: Trigger = "user",
+    user_id: str | None = None,
+    anonymous_id: str | None = None,
+    conversation_id: str | None = None,
+    interaction_id: str | None = None,
+    feature: str | None = None,
+    intent: str | None = None,
+    trace_id: str | None = None,
+    analytics: AnalyticsClient | None = None,
+    capture_content: bool | None = None,
+    integration: str | None = None,
+    context: Mapping[str, Any] | None = None,
+) -> Interaction:
+    """Create an interaction without activating it, for frameworks with their own lifecycle hooks.
+
+    Queues ``ai_user_prompt_created`` unless ``emit_prompt=False`` or ``trigger="system"``.
+    Call :meth:`Interaction.end` (or :meth:`Interaction.bind` a stream) to emit
+    ``ai_response_received``; wrap the work in :meth:`Interaction.activate` so adapters see it.
+
+    Args:
+        input_method: How the prompt was entered, e.g. ``text``.
+        prompt_text: The prompt. Sent only with content capture on.
+        emit_prompt: Queue the prompt event.
+        trigger: ``user`` for a user prompt, ``system`` for background work.
+        user_id: RudderStack ``userId``. Falls back to :func:`ai_context`.
+        anonymous_id: RudderStack ``anonymousId``. Falls back to :func:`ai_context`.
+        conversation_id: Conversation ID. Falls back to :func:`ai_context`, else minted.
+        interaction_id: Use your own interaction ID instead of a generated one.
+        feature: AI feature name. Falls back to :func:`ai_context`.
+        intent: App-set intent, sent on the prompt and response events.
+        trace_id: Tracing tool ID, sent on the response event.
+        analytics: RudderStack client for this interaction.
+        capture_content: Override the global content capture setting.
+        integration: Adapter tag (``openai``...). Set by adapters.
+        context: ``context`` for this interaction's track calls, replacing the :func:`ai_context`
+            one. A ``wrapperLibrary`` here is nested inside ours.
+
+    Returns:
+        The new :class:`Interaction`.
+    """
+    interaction = Interaction(
+        user_id=user_id,
+        anonymous_id=anonymous_id,
+        conversation_id=conversation_id,
+        interaction_id=interaction_id,
+        feature=feature,
+        intent=intent,
+        trace_id=trace_id,
+        trigger=trigger,
+        analytics=analytics,
+        capture_content=capture_content,
+        integration=integration,
+        context=context,
+    )
+    if emit_prompt and trigger == "user":
+        interaction.emit_prompt(input_method=input_method, prompt_text=prompt_text)
+    return interaction
+
+
+@contextlib.contextmanager
+def ai_interaction(
+    *,
+    user_id: str | None = None,
+    anonymous_id: str | None = None,
+    conversation_id: str | None = None,
+    feature: str | None = None,
+    intent: str | None = None,
+    trace_id: str | None = None,
+    input_method: str | None = None,
+    prompt_text: str | None = None,
+    interaction_id: str | None = None,
+    analytics: AnalyticsClient | None = None,
+    capture_content: bool | None = None,
+    context: Mapping[str, Any] | None = None,
+) -> Iterator[Interaction]:
+    """Track one prompt and its answer. Every instrumented model call inside is aggregated.
+
+    Identity falls back to :func:`ai_context`. The interaction ends (emitting
+    ``ai_response_received``) when the block exits, unless a stream was passed to
+    :meth:`Interaction.bind`, in which case it ends when that stream finishes. An
+    exception escaping the block sets the status (``error``, ``timeout``, ``cancelled``)
+    and is re-raised unchanged.
+
+    Args:
+        user_id: RudderStack ``userId``.
+        anonymous_id: RudderStack ``anonymousId``.
+        conversation_id: Conversation ID; minted when unknown.
+        feature: AI feature name.
+        intent: App-set intent, sent on the prompt and response events.
+        trace_id: Tracing tool ID, sent on the response event.
+        input_method: How the prompt was entered, e.g. ``text``.
+        prompt_text: The prompt. Sent only with content capture on.
+        interaction_id: Use your own interaction ID.
+        analytics: RudderStack client for this interaction.
+        capture_content: Override the global content capture setting.
+        context: ``context`` for this interaction's track calls, replacing the :func:`ai_context`
+            one. A ``wrapperLibrary`` here is nested inside ours.
+
+    Yields:
+        The active :class:`Interaction`.
+    """
+    interaction = start_interaction(
+        user_id=user_id,
+        anonymous_id=anonymous_id,
+        conversation_id=conversation_id,
+        feature=feature,
+        intent=intent,
+        trace_id=trace_id,
+        input_method=input_method,
+        prompt_text=prompt_text,
+        interaction_id=interaction_id,
+        analytics=analytics,
+        capture_content=capture_content,
+        context=context,
+    )
+    with interaction.activate():
+        try:
+            yield interaction
+        except BaseException as exc:
+            interaction.end(status=status_for_exception(exc), error_type=error_type_for_exception(exc))
+            raise
+    if not interaction._deferred:
+        interaction.end()
+
+
+def track_action(
+    action_type: ActionType | str,
+    *,
+    interaction_id: str,
+    conversation_id: str | None = None,
+    action_details: Mapping[str, Any] | None = None,
+    user_id: str | None = None,
+    anonymous_id: str | None = None,
+    analytics: AnalyticsClient | None = None,
+    context: Mapping[str, Any] | None = None,
+) -> None:
+    """Emit ``ai_user_action`` server-side, e.g. from a feedback endpoint.
+
+    The event is dropped with a warning when no ``conversation_id`` is given or in context,
+    since the spec requires it. ``feedback_text`` in ``action_details`` is sent only with
+    content capture on.
+
+    Args:
+        action_type: ``feedback_given``, ``copied_response``, ``shared``, ``reported`` or ``regenerated``.
+        interaction_id: The ``interaction_id`` of the answer acted on.
+        conversation_id: Conversation ID. Falls back to :func:`ai_context`.
+        action_details: e.g. ``{"feedback_type": "thumbs", "feedback_value": False}``.
+        user_id: RudderStack ``userId``. Falls back to :func:`ai_context`.
+        anonymous_id: RudderStack ``anonymousId``. Falls back to :func:`ai_context`.
+        analytics: RudderStack client. Falls back to :func:`ai_context`, then :func:`configure`.
+        context: The event's ``context``, replacing the :func:`ai_context` one. A
+            ``wrapperLibrary`` here is nested inside ours.
+    """
+    try:
+        if action_type not in ACTION_TYPES:
+            logger.warning("rudderstack.ai: non-standard action_type %r", action_type)
+        ctx = _ctx_var.get() or AIContext()
+        conversation_id = conversation_id or ctx.conversation_id
+        if not conversation_id or not interaction_id:
+            logger.warning("rudderstack.ai: ai_user_action needs conversation_id and interaction_id; dropped")
+            return
+        props: dict[str, Any] = {
+            "conversation_id": conversation_id,
+            "interaction_id": interaction_id,
+            "action_type": action_type,
+        }
+        if action_details:
+            details = dict(action_details)
+            # Free text is content: opt-in only. The active interaction's setting wins over the global one.
+            active = _interaction_var.get()
+            capture = active.capture_content if active is not None else _config.capture_content
+            if not capture:
+                details.pop("feedback_text", None)
+            # The spec types these as strings: drop a wrong-typed value rather than send an invalid event.
+            for key in ("feedback_type", "feedback_text"):
+                if key in details and not isinstance(details[key], str):
+                    logger.warning("rudderstack.ai: action_details.%s must be a string; dropped", key)
+                    details.pop(key)
+            props["action_details"] = details
+        _emit(
+            analytics or ctx.analytics or _config.analytics,
+            "ai_user_action",
+            user_id or ctx.user_id,
+            anonymous_id or ctx.anonymous_id,
+            props,
+            integration=MANUAL,
+            context=context if context is not None else ctx.context,
+        )
+    except Exception:
+        logger.debug("rudderstack.ai: failed to track action", exc_info=True)
+
+
+def resolve_interaction_for_call(
+    analytics: AnalyticsClient | None = None, integration: str | None = None
+) -> tuple[Interaction, bool]:
+    """Return the interaction an adapter should report a starting model call into.
+
+    That is the active interaction, or an ephemeral one for a call made outside any
+    interaction, which still produces a conformant event: ``trigger`` is ``user`` when
+    identity is in context, else ``system``.
+
+    Returns:
+        ``(interaction, is_ephemeral)``.
+    """
+    active = _interaction_var.get()
+    if active is not None and not active.ended:
+        active.note_integration(integration)
+        active.adopt_analytics(analytics)
+        active.flush_prompt()  # a model call is starting
+        return active, False
+    ctx = _ctx_var.get()
+    trigger: Trigger = "user" if ctx is not None and (ctx.user_id or ctx.anonymous_id) else "system"
+    interaction = Interaction(trigger=trigger, integration=integration)
+    interaction.adopt_analytics(analytics)
+    return interaction, True
+
+
+def error_type_for_exception(exc: BaseException) -> str:
+    """Map an exception to a spec ``error_type`` (same rules as the Node.js package)."""
+    name = type(exc).__name__.lower()
+    status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
+    if status == 429 or "ratelimit" in name:
+        return "rate_limit"
+    if status in (408, 504) or isinstance(exc, TimeoutError) or "timeout" in name:
+        return "timeout"
+    if isinstance(exc, (asyncio.CancelledError, GeneratorExit, KeyboardInterrupt)) or (
+        "cancel" in name or "abort" in name
+    ):
+        return "cancelled"
+    if status in (401, 403) or "authentication" in name or "permissiondenied" in name:
+        return "auth_error"
+    if status in (400, 422) or "badrequest" in name or "unprocessable" in name:
+        return "invalid_request"
+    if "connection" in name:
+        return "connection_error"
+    return "api_error"
+
+
+_RECORDED = "_rudderstack_ai_recorded"
+
+
+def mark_recorded(exc: BaseException) -> None:
+    """Flag an exception whose failed call was already recorded (by a provider wrapper)."""
+    try:
+        setattr(exc, _RECORDED, True)
+    except Exception:  # exceptions without a __dict__
+        logger.debug("rudderstack.ai: could not mark %r as recorded", exc)
+
+
+def was_recorded(exc: BaseException) -> bool:
+    """Whether :func:`mark_recorded` flagged ``exc``, so a framework callback doesn't count it again."""
+    return getattr(exc, _RECORDED, False) is True
+
+
+def status_for_exception(exc: BaseException) -> ResponseStatus:
+    """Map an exception to a ``response_status``."""
+    kind = error_type_for_exception(exc)
+    if kind == "timeout":
+        return "timeout"
+    if kind == "cancelled":
+        return "cancelled"
+    return "error"
+
+
+def safe_call(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """Run tracking logic, swallowing any failure: tracking must never break the call."""
+    try:
+        return fn(*args, **kwargs)
+    except Exception:
+        logger.debug("rudderstack.ai: tracking error (ignored)", exc_info=True)
+        return None

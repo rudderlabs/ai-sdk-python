@@ -1,0 +1,259 @@
+"""OpenAI integration: wrap an ``openai.OpenAI`` / ``openai.AsyncOpenAI`` client.
+
+Example:
+    >>> from openai import OpenAI
+    >>> from rudderstack.ai.openai import wrap_openai
+    >>> client = wrap_openai(OpenAI(), analytics=rudder_client)  # doctest: +SKIP
+
+Tracked: ``chat.completions.create`` / ``parse`` / ``stream`` and ``responses.create`` /
+``parse`` / ``stream``, on sync and async clients, streaming or not. Everything else
+passes straight through to the real client. Works with ``AzureOpenAI`` and any
+OpenAI-compatible endpoint (OpenRouter, vLLM, LiteLLM proxy...): pass ``provider=`` to label it.
+"""
+
+from __future__ import annotations
+
+from typing import Any, cast
+
+from ._core import AnalyticsClient, Interaction
+from ._intercept import BaseStreamObserver, build_interceptor, build_stream_helper_interceptor, get
+from ._proxy import ClientProxy, Interceptor, Path
+
+__all__ = ["wrap_openai"]
+
+INTEGRATION = "openai"
+
+
+# ------------------------------------------------------------------ chat completions
+
+
+def _record_chat_completion(provider: str) -> Any:
+    def on_response(interaction: Interaction, response: Any, requested_model: str | None) -> None:
+        usage = get(response, "usage")
+        choices = get(response, "choices") or []
+        # With n > 1 every choice can call tools; usage and finish reason stay request / first-choice level.
+        tool_calls = [call for choice in choices for call in get(get(choice, "message"), "tool_calls") or []]
+        interaction.record_call(
+            provider=provider,
+            model=get(response, "model") or requested_model,
+            input_tokens=get(usage, "prompt_tokens", 0) or 0,  # includes cached tokens
+            output_tokens=get(usage, "completion_tokens", 0) or 0,
+            cached_input_tokens=get(get(usage, "prompt_tokens_details"), "cached_tokens", 0) or 0,
+            response_id=get(response, "id"),
+            finish_reason=get(choices[0], "finish_reason") if choices else None,
+            usage_known=usage is not None,
+        )
+        if tool_calls:
+            interaction.record_tool_call(tool_call_ids=[get(call, "id") for call in tool_calls])
+
+    return on_response
+
+
+def _inject_usage(kwargs: dict[str, Any]) -> bool:
+    """Ask for usage in the final chunk. True when WE added it, so that chunk can be hidden."""
+    options = dict(kwargs.get("stream_options") or {})
+    if options.get("include_usage"):
+        return False
+    options["include_usage"] = True
+    kwargs["stream_options"] = options
+    return True
+
+
+class _ChatStreamObserver(BaseStreamObserver):
+    def __init__(
+        self, interaction: Interaction, ephemeral: bool, model: str | None, provider: str, injected: bool
+    ) -> None:
+        super().__init__(interaction, ephemeral, model, provider)
+        self.injected = injected
+        # (choice index, tool call index) -> ID, sent with the tool call's first delta
+        self.tool_ids: dict[tuple[Any, Any], str | None] = {}
+
+    def on_chunk(self, chunk: Any) -> bool:
+        self.model = get(chunk, "model") or self.model
+        self.response_id = get(chunk, "id") or self.response_id
+        usage = get(chunk, "usage")
+        if usage is not None:
+            self.input_tokens = get(usage, "prompt_tokens", 0) or 0
+            self.output_tokens = get(usage, "completion_tokens", 0) or 0
+            self.cached_input_tokens = get(get(usage, "prompt_tokens_details"), "cached_tokens", 0) or 0
+        choices = get(chunk, "choices") or []
+        for choice in choices:
+            delta = get(choice, "delta")
+            if get(delta, "content") or get(delta, "tool_calls"):
+                self.interaction.mark_first_token()
+            for tool_call in get(delta, "tool_calls") or []:
+                key = (get(choice, "index"), get(tool_call, "index"))
+                self.tool_ids[key] = self.tool_ids.get(key) or get(tool_call, "id")
+            if get(choice, "finish_reason") and get(choice, "index", 0) == 0:  # the primary choice
+                self.finish_reason = get(choice, "finish_reason")
+        self.tool_call_ids = list(self.tool_ids.values())
+        # Hide the usage-only chunk we asked for, so the caller sees no difference.
+        return not (self.injected and not choices and usage is not None)
+
+
+def _chat_observer(provider: str) -> Any:
+    def make(
+        interaction: Interaction, ephemeral: bool, model: str | None, injected: Any
+    ) -> _ChatStreamObserver:
+        return _ChatStreamObserver(interaction, ephemeral, model, provider, bool(injected))
+
+    return make
+
+
+# ------------------------------------------------------------------ responses API
+
+
+def _record_response(provider: str) -> Any:
+    def on_response(interaction: Interaction, response: Any, requested_model: str | None) -> None:
+        usage = get(response, "usage")
+        output = get(response, "output") or []
+        # Every tool the model invoked, hosted ones too (web_search_call, mcp_call, ...): output
+        # items of type "*_call". Their results ("*_call_output") and mcp_list_tools don't count.
+        tool_calls = [item for item in output if str(get(item, "type") or "").endswith("_call")]
+        status = get(response, "status")
+        # A failed or cancelled response arrives as a normal object, not an exception. The
+        # provider's failure code (e.g. server_error) is not a spec error_type: it maps to api_error.
+        error_type = {"failed": "api_error", "cancelled": "cancelled"}.get(status)
+        if status == "completed":
+            finish_reason = "stop"
+        elif status == "incomplete":
+            finish_reason = get(get(response, "incomplete_details"), "reason") or status
+        else:
+            finish_reason = status
+        interaction.record_call(
+            provider=provider,
+            model=get(response, "model") or requested_model,
+            input_tokens=get(usage, "input_tokens", 0) or 0,  # includes cached tokens
+            output_tokens=get(usage, "output_tokens", 0) or 0,
+            cached_input_tokens=get(get(usage, "input_tokens_details"), "cached_tokens", 0) or 0,
+            response_id=get(response, "id"),
+            finish_reason=finish_reason,
+            error_type=error_type,
+            # A cancelled response keeps its tokens but stays unpriced, like any cancelled call.
+            usage_known=usage is not None and status != "cancelled",
+        )
+        if tool_calls:
+            ids = [get(item, "call_id") or get(item, "id") for item in tool_calls]
+            interaction.record_tool_call(tool_call_ids=ids)
+
+    return on_response
+
+
+class _ResponsesStreamObserver(BaseStreamObserver):
+    def __init__(self, interaction: Interaction, ephemeral: bool, model: str | None, provider: str) -> None:
+        super().__init__(interaction, ephemeral, model, provider)
+        self.final_response: Any = None
+        self.record = _record_response(provider)
+
+    def on_chunk(self, chunk: Any) -> bool:
+        kind = get(chunk, "type") or ""
+        if kind.endswith(".delta"):
+            self.interaction.mark_first_token()
+        if kind in ("response.completed", "response.incomplete", "response.failed", "response.cancelled"):
+            self.final_response = get(chunk, "response")
+        elif kind == "response.output_item.added":
+            # Tool calls as they start, so a stream that never completes still reports them.
+            item = get(chunk, "item")
+            if str(get(item, "type") or "").endswith("_call"):
+                self.tool_call_ids.append(get(item, "call_id") or get(item, "id"))
+        return True
+
+    def finish(self, status: str | None, exc: BaseException | None) -> None:
+        if self.final_response is not None and status != "error":
+            self.record(self.interaction, self.final_response, self.model)
+            if self.ephemeral:
+                self.interaction.end()  # status derived from the recorded call
+            return
+        if status is None:
+            # The stream ended cleanly but without a terminal event: a truncated response.
+            self.interaction.record_call(provider=self.provider, model=self.model, error_type="api_error")
+            if self.tool_call_ids:
+                self.interaction.record_tool_call(tool_call_ids=self.tool_call_ids)
+            if self.ephemeral:
+                self.interaction.end()
+            return
+        super().finish(status, exc)
+
+
+def _responses_observer(provider: str) -> Any:
+    def make(
+        interaction: Interaction, ephemeral: bool, model: str | None, _state: Any
+    ) -> _ResponsesStreamObserver:
+        return _ResponsesStreamObserver(interaction, ephemeral, model, provider)
+
+    return make
+
+
+def _is_background(kwargs: dict[str, Any]) -> bool:
+    return kwargs.get("background") is True
+
+
+# ------------------------------------------------------------------ public API
+
+
+def wrap_openai[ClientT](
+    client: ClientT, *, analytics: AnalyticsClient | None = None, provider: str = "openai"
+) -> ClientT:
+    """Return a proxy of ``client`` that reports every model call to RudderStack.
+
+    The original client is untouched (``proxy.unwrapped`` returns it), and the proxy keeps
+    the client's type for editors and type checkers. ``with_options()`` and ``copy()``
+    return instrumented clients too.
+
+    Args:
+        client: An ``openai.OpenAI``, ``AsyncOpenAI``, ``AzureOpenAI`` or ``AsyncAzureOpenAI``.
+        analytics: RudderStack client for these calls. Used when neither the interaction
+            nor :func:`~rudderstack.ai.ai_context` sets one; falls back to
+            :func:`~rudderstack.ai.configure`.
+        provider: ``primary_provider`` label, e.g. ``azure.ai.openai`` or ``openrouter``.
+
+    Returns:
+        The instrumented client.
+    """
+    interceptors: dict[Path, Interceptor] = {
+        ("chat", "completions", "create"): build_interceptor(
+            provider=provider,
+            integration=INTEGRATION,
+            analytics=analytics,
+            on_response=_record_chat_completion(provider),
+            make_observer=_chat_observer(provider),
+            prepare_stream=_inject_usage,
+        ),
+        ("chat", "completions", "parse"): build_interceptor(
+            provider=provider,
+            integration=INTEGRATION,
+            analytics=analytics,
+            on_response=_record_chat_completion(provider),
+            make_observer=_chat_observer(provider),
+        ),
+        ("chat", "completions", "stream"): build_stream_helper_interceptor(
+            provider=provider,
+            integration=INTEGRATION,
+            analytics=analytics,
+            make_observer=_chat_observer(provider),
+            prepare_stream=_inject_usage,
+        ),
+        ("responses", "create"): build_interceptor(
+            provider=provider,
+            integration=INTEGRATION,
+            analytics=analytics,
+            # A background response is only queued here; its outcome and usage come later.
+            untracked=_is_background,
+            on_response=_record_response(provider),
+            make_observer=_responses_observer(provider),
+        ),
+        ("responses", "parse"): build_interceptor(
+            provider=provider,
+            integration=INTEGRATION,
+            analytics=analytics,
+            on_response=_record_response(provider),
+            make_observer=_responses_observer(provider),
+        ),
+        ("responses", "stream"): build_stream_helper_interceptor(
+            provider=provider,
+            integration=INTEGRATION,
+            analytics=analytics,
+            make_observer=_responses_observer(provider),
+        ),
+    }
+    return cast(ClientT, ClientProxy(client, interceptors))

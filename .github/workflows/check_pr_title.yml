@@ -1,0 +1,24 @@
+name: Check PR title
+
+on:
+  pull_request:
+    branches: ['main', 'develop']
+    types: ['opened', 'reopened', 'edited', 'synchronize']
+
+permissions:
+  contents: read
+
+jobs:
+  check_pr_title:
+    name: Check PR title
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+
+      - name: Check PR title
+        uses: rudderlabs/github-action-check-pr-title@e5718471c8eebd75c51a10ccce35f2cf33d18c04 # v1.0.12
