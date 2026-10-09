@@ -502,3 +502,68 @@ def test_events_tagged_with_openai_integration(analytics, client):
         client.chat.completions.create(model="gpt-4o-mini", messages=[])
     client.chat.completions.create(model="gpt-4o-mini", messages=[])  # orphan call
     assert analytics.integrations() == ["openai"] * 3
+
+
+def test_tool_calls_in_every_choice_are_counted(analytics, client, chat):
+    def choice(index, call_id):
+        return {
+            "index": index,
+            "finish_reason": "tool_calls",
+            "message": {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {"id": call_id, "type": "function", "function": {"name": "f", "arguments": "{}"}}
+                ],
+            },
+        }
+
+    chat(
+        {"json": {**CHAT_RESPONSE, "id": "chatcmpl-n", "choices": [choice(0, "call_a"), choice(1, "call_b")]}}
+    )
+    with ai_interaction(user_id="u"):
+        client.chat.completions.create(model="gpt-4o-mini", messages=[], n=2)
+    assert analytics.one("ai_response_received")["properties"]["tool_call_count"] == 2
+
+
+def test_streamed_tool_calls_in_every_choice_are_counted(analytics, client, chat):
+    base = {"id": "chatcmpl-sn", "object": "chat.completion.chunk", "created": 1, "model": "gpt-4o-mini"}
+
+    def delta(choice, call_id):
+        return {
+            **base,
+            "choices": [
+                {
+                    "index": choice,
+                    "finish_reason": None,
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": call_id,
+                                "type": "function",
+                                "function": {"name": "f", "arguments": "{}"},
+                            }
+                        ]
+                    },
+                }
+            ],
+        }
+
+    chunks = [
+        delta(0, "call_a"),
+        delta(1, "call_b"),
+        {**base, "choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10}},
+    ]
+    chat({"sse": sse(chunks)})
+    with ai_interaction(user_id="u"):
+        list(client.chat.completions.create(model="gpt-4o-mini", messages=[], n=2, stream=True))
+    assert analytics.one("ai_response_received")["properties"]["tool_call_count"] == 2
+
+
+def test_background_responses_are_not_tracked(analytics, client):
+    queued = {**RESPONSES_RESPONSE, "id": "resp_bg", "status": "queued", "output": [], "usage": None}
+    analytics.server.script("responses", {"json": queued})
+    result = client.responses.create(model="gpt-4.1", input="hi", background=True)
+    assert result.status == "queued"
+    assert analytics.events == []  # no false success: the outcome isn't known yet

@@ -31,8 +31,8 @@ def _record_chat_completion(provider: str) -> Any:
     def on_response(interaction: Interaction, response: Any, requested_model: str | None) -> None:
         usage = get(response, "usage")
         choices = get(response, "choices") or []
-        message = get(choices[0], "message") if choices else None
-        tool_calls = get(message, "tool_calls") or []
+        # With n > 1 every choice can call tools; usage and finish reason stay request / first-choice level.
+        tool_calls = [call for choice in choices for call in get(get(choice, "message"), "tool_calls") or []]
         interaction.record_call(
             provider=provider,
             model=get(response, "model") or requested_model,
@@ -65,7 +65,8 @@ class _ChatStreamObserver(BaseStreamObserver):
     ) -> None:
         super().__init__(interaction, ephemeral, model, provider)
         self.injected = injected
-        self.tool_ids: dict[Any, str | None] = {}  # tool call index -> ID (sent with its first delta)
+        # (choice index, tool call index) -> ID, sent with the tool call's first delta
+        self.tool_ids: dict[tuple[Any, Any], str | None] = {}
 
     def on_chunk(self, chunk: Any) -> bool:
         self.model = get(chunk, "model") or self.model
@@ -81,8 +82,8 @@ class _ChatStreamObserver(BaseStreamObserver):
             if get(delta, "content") or get(delta, "tool_calls"):
                 self.interaction.mark_first_token()
             for tool_call in get(delta, "tool_calls") or []:
-                index = get(tool_call, "index")
-                self.tool_ids[index] = self.tool_ids.get(index) or get(tool_call, "id")
+                key = (get(choice, "index"), get(tool_call, "index"))
+                self.tool_ids[key] = self.tool_ids.get(key) or get(tool_call, "id")
             if get(choice, "finish_reason"):
                 self.finish_reason = get(choice, "finish_reason")
         self.tool_call_ids = list(self.tool_ids.values())
@@ -169,6 +170,10 @@ def _responses_observer(provider: str) -> Any:
     return make
 
 
+def _is_background(kwargs: dict[str, Any]) -> bool:
+    return kwargs.get("background") is True
+
+
 # ------------------------------------------------------------------ public API
 
 
@@ -218,6 +223,8 @@ def wrap_openai[ClientT](
             provider=provider,
             integration=INTEGRATION,
             analytics=analytics,
+            # A background response is only queued here; its outcome and usage come later.
+            untracked=_is_background,
             on_response=_record_response(provider),
             make_observer=_responses_observer(provider),
         ),
