@@ -64,6 +64,7 @@ class _MessagesStreamObserver(BaseStreamObserver):
     def __init__(self, interaction: Interaction, ephemeral: bool, model: str | None, provider: str) -> None:
         super().__init__(interaction, ephemeral, model, provider)
         self.uncached_input = 0
+        self.stopped = False
 
     def _update_usage(self, usage: Any) -> None:
         # message_delta may omit fields or send null: only overwrite what is reported
@@ -101,7 +102,20 @@ class _MessagesStreamObserver(BaseStreamObserver):
             if usage is not None:
                 self._update_usage(usage)
             self.finish_reason = get(get(chunk, "delta"), "stop_reason") or self.finish_reason
+        elif kind == "message_stop":
+            self.stopped = True
         return True
+
+    def finish(self, status: str | None, exc: BaseException | None) -> None:
+        if status is None and not self.stopped:
+            # The stream ended cleanly but without message_stop: a truncated response.
+            self.interaction.record_call(provider=self.provider, model=self.model, error_type="api_error")
+            if self.tool_call_ids:
+                self.interaction.record_tool_call(tool_call_ids=self.tool_call_ids)
+            if self.ephemeral:
+                self.interaction.end()
+            return
+        super().finish(status, exc)
 
 
 def _observer(provider: str) -> Any:

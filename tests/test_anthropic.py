@@ -349,3 +349,12 @@ def test_tool_use_before_a_stream_failure_is_counted(analytics, client, messages
         list(client.messages.create(model="claude-test", max_tokens=10, messages=[], stream=True))
     p = analytics.one("ai_response_received")["properties"]
     assert p["response_status"] == "error" and p["tool_call_count"] == 1
+
+
+def test_stream_ending_without_message_stop_is_an_error(analytics, client, messages):
+    truncated = sse_events().split("event: message_stop")[0]
+    messages({"sse": truncated})
+    with ai_interaction(user_id="u"):
+        list(client.messages.create(model="claude-test", max_tokens=10, messages=[], stream=True))
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "error" and p["error_type"] == "api_error"
