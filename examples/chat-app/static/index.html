@@ -16,12 +16,14 @@
       .feedback button[aria-pressed="true"] { opacity: 1; }
       form { display: flex; gap: 0.5rem; }
       input { flex: 1; padding: 0.6rem; font: inherit; }
+      .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     </style>
   </head>
   <body>
     <h1>Chat</h1>
     <div id="log" aria-live="polite"></div>
     <form id="chat">
+      <label for="message" class="visually-hidden">Message</label>
       <input id="message" autocomplete="off" placeholder="Ask anything" required />
       <button>Send</button>
     </form>
