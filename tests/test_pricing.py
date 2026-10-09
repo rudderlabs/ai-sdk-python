@@ -1,3 +1,7 @@
+import math
+
+import pytest
+
 from rudderstack.ai._pricing import clear_prices, estimate_cost, lookup_price, register_price
 
 
@@ -36,3 +40,19 @@ def test_cached_and_cache_write_rates_default_to_input_rate():
     register_price("m", input_per_mtok=2, output_per_mtok=4)
     # 1M total input of which 0.5M cached and 0.25M cache writes, all at the input rate
     assert estimate_cost(None, "m", 1_000_000, 1_000_000, 500_000, 250_000) == 6.0
+
+
+@pytest.mark.parametrize("bad", [-1.0, math.nan, math.inf, -math.inf])
+@pytest.mark.parametrize(
+    "field", ["input_per_mtok", "output_per_mtok", "cached_input_per_mtok", "cache_write_per_mtok"]
+)
+def test_invalid_rates_are_rejected(field, bad):
+    rates = {"input_per_mtok": 1.0, "output_per_mtok": 1.0, field: bad}
+    with pytest.raises(ValueError, match=field):
+        register_price("m", **rates)
+    assert lookup_price(None, "m") is None
+
+
+def test_empty_model_is_rejected():
+    with pytest.raises(ValueError, match="model"):
+        register_price("", input_per_mtok=1, output_per_mtok=1)

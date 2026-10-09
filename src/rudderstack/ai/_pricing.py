@@ -7,6 +7,7 @@ is omitted. Prices are USD per 1M tokens.
 
 from __future__ import annotations
 
+import math
 import threading
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
@@ -56,7 +57,22 @@ def register_price(
         cached_input_per_mtok: USD per 1M cache-read tokens. Defaults to ``input_per_mtok``.
         cache_write_per_mtok: USD per 1M cache-write tokens. Defaults to ``input_per_mtok``.
         provider: Restrict the price to one provider (e.g. ``azure.ai.openai``). ``None`` matches any.
+
+    Raises:
+        ValueError: ``model`` is empty, or a rate is negative, infinite or NaN.
     """
+    if not model:
+        raise ValueError("register_price: model must be a non-empty string")
+    rates = {
+        "input_per_mtok": input_per_mtok,
+        "output_per_mtok": output_per_mtok,
+        "cached_input_per_mtok": cached_input_per_mtok,
+        "cache_write_per_mtok": cache_write_per_mtok,
+    }
+    for name, rate in rates.items():
+        # A negative or non-finite rate would produce a cost the event schema rejects.
+        if rate is not None and not (math.isfinite(rate) and rate >= 0):
+            raise ValueError(f"register_price: {name} must be a finite number >= 0, got {rate!r}")
     key = ((provider or "").lower() or None, model.lower())
     price = Price(input_per_mtok, output_per_mtok, cached_input_per_mtok, cache_write_per_mtok)
     with _lock:
