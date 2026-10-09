@@ -129,7 +129,8 @@ def _record_response(provider: str) -> Any:
             response_id=get(response, "id"),
             finish_reason=finish_reason,
             error_type=error_type,
-            usage_known=usage is not None,
+            # A cancelled response keeps its tokens but stays unpriced, like any cancelled call.
+            usage_known=usage is not None and status != "cancelled",
         )
         if tool_calls:
             ids = [get(item, "call_id") or get(item, "id") for item in tool_calls]
@@ -150,6 +151,11 @@ class _ResponsesStreamObserver(BaseStreamObserver):
             self.interaction.mark_first_token()
         if kind in ("response.completed", "response.incomplete", "response.failed", "response.cancelled"):
             self.final_response = get(chunk, "response")
+        elif kind == "response.output_item.added":
+            # Tool calls as they start, so a stream that never completes still reports them.
+            item = get(chunk, "item")
+            if str(get(item, "type") or "").endswith("_call"):
+                self.tool_call_ids.append(get(item, "call_id") or get(item, "id"))
         return True
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
@@ -161,6 +167,8 @@ class _ResponsesStreamObserver(BaseStreamObserver):
         if status is None:
             # The stream ended cleanly but without a terminal event: a truncated response.
             self.interaction.record_call(provider=self.provider, model=self.model, error_type="api_error")
+            if self.tool_call_ids:
+                self.interaction.record_tool_call(tool_call_ids=self.tool_call_ids)
             if self.ephemeral:
                 self.interaction.end()
             return

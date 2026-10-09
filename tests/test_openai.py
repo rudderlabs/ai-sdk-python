@@ -612,3 +612,29 @@ def test_cancelled_response_stream_is_cancelled(analytics, client):
     with ai_interaction(user_id="u"):
         list(client.responses.create(model="gpt-4.1", input="hi", stream=True))
     assert analytics.one("ai_response_received")["properties"]["response_status"] == "cancelled"
+
+
+def test_cancelled_response_is_not_priced(analytics, client, prices):
+    analytics.server.script(
+        "responses", {"json": {**RESPONSES_RESPONSE, "id": "resp_cp", "status": "cancelled"}}
+    )
+    with ai_interaction(user_id="u"):
+        client.responses.create(model="gpt-4.1", input="hi")
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["total_input_tokens"] == 300 and "total_cost_usd" not in p
+
+
+def test_tool_items_seen_before_a_truncated_responses_stream_are_counted(analytics, client):
+    final = {
+        **RESPONSES_RESPONSE,
+        "id": "resp_t",
+        "output": [
+            {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "f", "arguments": "{}"}
+        ],
+    }
+    events = responses_sse(final).split("event: response.function_call_arguments.done")[0]
+    analytics.server.script("responses", {"sse": events})
+    with ai_interaction(user_id="u"):
+        list(client.responses.create(model="gpt-4.1", input="hi", stream=True))
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "error" and p["tool_call_count"] == 1
