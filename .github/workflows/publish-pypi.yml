@@ -39,6 +39,7 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           python-version: '3.12'
+          enable-cache: false # no cache in a release job: a poisoned cache could reach the published artifacts
 
       - name: Validate release tag and package version
         id: version
