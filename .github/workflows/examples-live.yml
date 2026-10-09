@@ -30,7 +30,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2 (newest release on the org allow-list)
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v8.3.2 (newest release on the org allow-list)
         with:
           version: ${{ env.UV_VERSION }}
           python-version: '3.12'
