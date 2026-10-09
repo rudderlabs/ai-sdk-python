@@ -214,9 +214,7 @@ class _StreamManagerProxy:
             logger.debug(
                 "rudderstack.ai: %s stream helper has no _raw_stream; call untracked", self._provider
             )
-            if self._ephemeral:
-                self._interaction.end()
-            return stream
+            return stream  # not observed, so nothing is emitted for it
         observer = safe_call(
             self._make_observer, self._interaction, self._ephemeral, self._model, self._state
         )
