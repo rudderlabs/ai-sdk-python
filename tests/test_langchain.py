@@ -365,3 +365,16 @@ def test_failure_seen_by_provider_wrapper_and_handler_counts_once(analytics, ser
             handler.on_llm_error(exc, run_id=run_id)
     p = analytics.one("ai_response_received")["properties"]
     assert p["llm_call_count"] == 1 and p["error_type"] == "rate_limit"
+
+
+def test_handler_agent_name_is_the_fallback(analytics):
+    model = GenericFakeChatModel(messages=iter([ai("hi", "gpt-4o-mini", 10, 2, rid="an1")]))
+    tagged = GenericFakeChatModel(messages=iter([ai("hi", "gpt-4o-mini", 10, 2, rid="an2")]))
+    handler = RudderStackCallbackHandler(agent_name="assistant")
+    with ai_interaction(user_id="u"):
+        model.invoke("q", config={"callbacks": [handler]})
+        tagged.invoke("q", config={"callbacks": [handler], "tags": ["agent:triage"]})
+    names = sorted(
+        e["agent_name"] for e in analytics.one("ai_response_received")["properties"]["usage_breakdown"]
+    )
+    assert names == ["assistant", "triage"]  # metadata or tags win over the handler default

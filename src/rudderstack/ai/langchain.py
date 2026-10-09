@@ -99,18 +99,25 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             :func:`~rudderstack.ai.ai_context` sets one; falls back to :func:`~rudderstack.ai.configure`.
         emit_prompt: Send ``ai_user_prompt_created`` for interactions the handler opens.
         trigger: ``user``, or ``system`` for background agents.
+        agent_name: ``agent_name`` for runs whose metadata and tags don't name an agent.
     """
 
     raise_error = False  # never let tracking break the chain
     run_inline = True  # no thread hop in async runs: the caller's context stays visible
 
     def __init__(
-        self, *, analytics: AnalyticsClient | None = None, emit_prompt: bool = True, trigger: Trigger = "user"
+        self,
+        *,
+        analytics: AnalyticsClient | None = None,
+        emit_prompt: bool = True,
+        trigger: Trigger = "user",
+        agent_name: str | None = None,
     ) -> None:
         super().__init__()
         self.analytics = analytics
         self.emit_prompt = emit_prompt
         self.trigger: Trigger = trigger
+        self.agent_name = agent_name
         self._runs: dict[UUID, _RunInfo] = {}
         self._lock = threading.Lock()
 
@@ -148,7 +155,9 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                     info = _RunInfo(interaction, owned=True)
                 info.interaction.note_integration(INTEGRATION)
                 info.interaction.adopt_analytics(self.analytics)
-            info.agent_name = _agent_name(metadata, tags) or (parent.agent_name if parent else None)
+            info.agent_name = (
+                _agent_name(metadata, tags) or (parent.agent_name if parent else None) or self.agent_name
+            )
             self._runs[run_id] = info
             return info
 
