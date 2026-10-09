@@ -221,6 +221,33 @@ async def test_error_result_text_is_not_sent_as_response_text(analytics):
     assert "response_text" not in analytics.one("ai_response_received")["properties"]
 
 
+async def test_error_result_inside_caller_interaction_sets_its_status(analytics):
+    script = [*SCRIPT[:1], result_frame(is_error=True, subtype="error_max_turns")]
+    with ai_interaction(user_id="u"):
+        async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script)):
+            pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "error" and p["error_type"] == "max_turns"
+
+
+async def test_early_close_inside_caller_interaction_is_cancelled(analytics):
+    with ai_interaction(user_id="u"):
+        messages = tracked_query(prompt="q", transport=ScriptedCLITransport(SCRIPT))
+        async for _ in messages:
+            break
+        await messages.aclose()
+    assert analytics.one("ai_response_received")["properties"]["response_status"] == "cancelled"
+
+
+async def test_later_successful_call_overrides_a_failed_query(analytics):
+    script = [result_frame(is_error=True, subtype="error_max_turns")]
+    with ai_interaction(user_id="u") as interaction:
+        async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script)):
+            pass
+        interaction.record_call(provider="anthropic", model="m", input_tokens=1, output_tokens=1)
+    assert analytics.one("ai_response_received")["properties"]["response_status"] == "success"
+
+
 async def test_tracked_query_error_result(analytics):
     script = [*SCRIPT[:1], result_frame(is_error=True, subtype="error_max_turns")]
     async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):

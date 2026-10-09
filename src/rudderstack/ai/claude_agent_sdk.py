@@ -166,9 +166,11 @@ def record_claude_result(
         top = max(model_usage.items(), key=lambda kv: get(kv[1], "costUSD", 0) or 0)[0]
         interaction.set_primary_model(top, "anthropic")
 
-    if not (end or owned):
-        return None
     status, error_type = _status(result)
+    if not (end or owned):
+        if status != "success":
+            interaction.note_outcome(status, error_type)  # the caller's end() reports it
+        return None
     stop_reason = get(result, "stop_reason")
     return interaction.end(
         status=status,
@@ -275,18 +277,26 @@ async def tracked_messages(
                 )
             yield message
     except GeneratorExit:
-        if owned and not saw_result:
-            interaction.end(status="cancelled")
+        if not saw_result:
+            _finish(interaction, owned, "cancelled", "cancelled")
         closer = getattr(messages, "aclose", None)
         if closer is not None:
             await closer()
         raise
     except BaseException as exc:
-        if owned and not saw_result:
-            interaction.end(status=status_for_exception(exc), error_type=error_type_for_exception(exc))
+        if not saw_result:
+            _finish(interaction, owned, status_for_exception(exc), error_type_for_exception(exc))
         raise
-    if owned and not saw_result:  # the stream ended without a result (CLI exited early)
-        interaction.end(status="error", error_type="no_result")
+    if not saw_result:  # the stream ended without a result (CLI exited early)
+        _finish(interaction, owned, "error", "no_result")
+
+
+def _finish(interaction: Interaction, owned: bool, status: ResponseStatus, error_type: str) -> None:
+    """End an interaction we opened, or leave the outcome for the caller who owns it."""
+    if owned:
+        interaction.end(status=status, error_type=error_type)
+    else:
+        interaction.note_outcome(status, error_type)
 
 
 async def tracked_query(

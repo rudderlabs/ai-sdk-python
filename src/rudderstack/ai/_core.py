@@ -335,6 +335,7 @@ class Interaction:
         self._seen_response_ids: set[str] = set()
         self._tool_calls = 0
         self._seen_tool_call_ids: set[str] = set()
+        self._outcome_hint: tuple[ResponseStatus, str | None, int] | None = None
         self._primary: tuple[str | None, str | None] | None = None
         self._pending_prompt: dict[str, Any] | None = None
         self._prompt_time: datetime | None = None
@@ -551,6 +552,16 @@ class Interaction:
         props.update({k: v for k, v in optional.items() if v is not None})
         self._send("ai_llm_response_received", props)
 
+    def note_outcome(self, status: ResponseStatus, error_type: str | None = None) -> None:
+        """Record how the work so far ended, for an interaction someone else will end.
+
+        Used by adapters that run inside a caller's interaction (e.g. a failed Claude Agent SDK
+        run). It sets the status of :meth:`end` unless a call is recorded afterwards, so the
+        last step still decides.
+        """
+        with self._lock:
+            self._outcome_hint = (status, error_type, len(self._calls))
+
     def record_tool_call(self, count: int = 1, *, tool_call_ids: Iterable[str | None] | None = None) -> None:
         """Count tool calls made while producing the answer.
 
@@ -721,6 +732,9 @@ class Interaction:
             calls = list(self._calls)
             tool_calls = self._tool_calls
         successful = [c for c in calls if c.error_type is None]
+        hint = self._outcome_hint
+        if status is None and hint is not None and hint[2] == len(calls):
+            status, error_type = hint[0], error_type or hint[1]
         if status is None:
             last_error = calls[-1].error_type if calls else None
             if last_error is not None:
