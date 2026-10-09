@@ -506,8 +506,9 @@ class Interaction:
                     return False
                 self._seen_response_ids.add(response_id)
             if cost_usd is None:
-                # Failed calls are generally not billed; a cancelled call is billed for what it used.
-                if error_type is None or error_type == "cancelled":
+                # Failed calls are generally not billed ($0); a cancelled call's usage is at best
+                # partial, so it stays unpriced rather than understating the cost.
+                if error_type is None:
                     if usage_known:
                         cost_usd = estimate_cost(
                             provider,
@@ -517,7 +518,7 @@ class Interaction:
                             cached_input_tokens,
                             cache_write_tokens,
                         )
-                else:
+                elif error_type != "cancelled":
                     cost_usd = 0.0
             call = _Call(
                 provider,

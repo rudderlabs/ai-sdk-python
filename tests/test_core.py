@@ -311,6 +311,14 @@ def test_final_call_timing_out_is_a_timeout(analytics):
     assert p["response_status"] == "timeout" and p["total_cost_usd"] == 0
 
 
+def test_cancelled_calls_are_never_priced(analytics):
+    register_price("m", input_per_mtok=1, output_per_mtok=1)
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="m", error_type="cancelled")
+    p = analytics.one("ai_response_received")["properties"]
+    assert "total_cost_usd" not in p and "cost_usd" not in p["usage_breakdown"][0]
+
+
 def test_final_call_cancelled_is_cancelled(analytics):
     with ai_interaction(user_id="u") as interaction:
         interaction.record_call(provider="openai", model="m", input_tokens=1, output_tokens=1)
