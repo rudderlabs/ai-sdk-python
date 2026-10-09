@@ -151,7 +151,7 @@ Action types: `feedback_given`, `copied_response`, `shared`, `reported`, `regene
 - **`ai_context`** sets identity once per request: `user_id`, `anonymous_id`, `conversation_id`, `feature`, and optionally a client and extra track `context`. It uses `contextvars`, so concurrent requests and asyncio tasks don't mix. Nested contexts inherit what they don't set.
 - **`ai_interaction`** is one prompt and one answer. Every instrumented model call inside it is aggregated, and `ai_response_received` is sent when the block exits. An exception leaving the block sets the status (`error`, `timeout` or `cancelled`) and is re-raised unchanged.
 - **Adapters** (`wrap_openai`, `wrap_anthropic`, the LangChain handler, `tracked_query`) only report calls into the active interaction. Calls are de-duplicated on the provider response ID, so a wrapped client used by LangChain with the handler attached is counted once.
-- **Calls outside an interaction** still produce a valid event of their own: `trigger: "user"` when identity is in context, otherwise `trigger: "system"` with `anonymousId: "ai_system"` and a minted `conversation_id`. No prompt event is sent for them.
+- **Calls outside an interaction** still produce a valid event of their own: `trigger: "user"` when identity is in context, otherwise `trigger: "system"` with `anonymousId: "ai_system"` and a minted `conversation_id`. The SDK never invents an `anonymousId` when a `userId` is set: forward the browser SDK's `anonymousId` yourself to stitch profiles. No prompt event is sent for them.
 - **The prompt event is held** until the first model call starts (or the interaction ends), so it goes through the same client and carries the same integration tag as the answer. It keeps its original timestamp.
 
 ### Streaming to the browser
@@ -264,15 +264,14 @@ Every public function and class has a docstring with the details; the package sh
 
 ## Events
 
-All four events are `track` calls. Every event has `spec_version`, `conversation_id` and `interaction_id`, plus `feature` when set. The JSON Schema is in [`spec/ai-events-v0.2.schema.json`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/ai-events-v0.2.schema.json); use it in a tracking plan.
+All four events are `track` calls. Every event has `conversation_id` and `interaction_id`, plus `feature` when set; the spec version travels in `context.wrapperLibrary.specVersion`. IDs the SDK mints (`interaction_id`, and `conversation_id` when you don't give one) are UUID v4 strings; IDs you pass are used as given. The JSON Schema is in [`spec/ai-events-v0.2.schema.json`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/ai-events-v0.2.schema.json); use it in a tracking plan.
 
 ### `ai_user_prompt_created`
 
 ```json
 {
-  "spec_version": "0.2.0",
-  "conversation_id": "conv_7f3a9c",
-  "interaction_id": "int_680e60991e714bef",
+  "conversation_id": "7d1f3c2a-9b4e-4c8d-a6f1-2e5b8c9d0a3f",
+  "interaction_id": "0b6e2f4a-3c1d-4e7f-9a8b-5c6d7e8f9a0b",
   "feature": "support_chat",
   "input_method": "text",
   "intent": "refund_status"
@@ -287,9 +286,8 @@ One per answer: an OpenAI tool loop with two model calls, priced with a register
 
 ```json
 {
-  "spec_version": "0.2.0",
-  "conversation_id": "conv_7f3a9c",
-  "interaction_id": "int_680e60991e714bef",
+  "conversation_id": "7d1f3c2a-9b4e-4c8d-a6f1-2e5b8c9d0a3f",
+  "interaction_id": "0b6e2f4a-3c1d-4e7f-9a8b-5c6d7e8f9a0b",
   "feature": "support_chat",
   "response_status": "success",
   "trigger": "user",
@@ -314,6 +312,7 @@ One per answer: an OpenAI tool loop with two model calls, priced with a register
       "input_tokens": 60,
       "output_tokens": 24,
       "cached_input_tokens": 0,
+      "total_tokens": 84,
       "cost_usd": 0.000063
     }
   ],
@@ -324,7 +323,7 @@ One per answer: an OpenAI tool loop with two model calls, priced with a register
 | Property | Notes |
 | --- | --- |
 | `response_status` | `success`, `error`, `timeout` or `cancelled`. The last call decides: a failed call followed by a successful retry is `success`; a last call that failed is `error`, or `timeout` / `cancelled` when it timed out or was cancelled (including a stream closed before it completed). |
-| `error_type` | On non-success: `rate_limit`, `timeout`, `cancelled`, `auth_error`, `invalid_request`, `connection_error`, `api_error`, or a framework value (e.g. `max_turns`). A failed OpenAI Responses object (`status: failed`) is `api_error`. |
+| `error_type` | On non-success: `rate_limit` (every HTTP 429, including OpenAI's `insufficient_quota`), `timeout`, `cancelled`, `auth_error`, `invalid_request`, `connection_error`, `api_error`, or a framework value (e.g. `max_turns`). A failed OpenAI Responses object (`status: failed`) is `api_error`. |
 | `trigger` | `user`, or `system` for calls without identity. |
 | `primary_model`, `primary_provider` | The model of the last successful call (the main agent's model for the Claude Agent SDK). Providers use OTel `gen_ai.provider.name` values. |
 | `latency_ms`, `time_to_first_token_ms` | From the start of the interaction. |
@@ -332,7 +331,7 @@ One per answer: an OpenAI tool loop with two model calls, priced with a register
 | `total_input_tokens` | Includes cached and cache-write tokens, for every provider. |
 | `total_cached_input_tokens` | Cache reads. |
 | `total_cost_usd` | Only when every call was priced. |
-| `usage_breakdown` | One entry per agent, provider and model, with `call_count`. Entries sum to the totals. `agent_name` appears for agent frameworks. |
+| `usage_breakdown` | One entry per agent, provider and model, with `call_count` and `total_tokens`. Entries sum to the totals. `agent_name` appears for agent frameworks. |
 | `intent`, `outcome`, `trace_id` | Set by your app. |
 | `response_text` | Content capture only. |
 
@@ -340,9 +339,8 @@ One per answer: an OpenAI tool loop with two model calls, priced with a register
 
 ```json
 {
-  "spec_version": "0.2.0",
-  "conversation_id": "conv_7f3a9c",
-  "interaction_id": "int_680e60991e714bef",
+  "conversation_id": "7d1f3c2a-9b4e-4c8d-a6f1-2e5b8c9d0a3f",
+  "interaction_id": "0b6e2f4a-3c1d-4e7f-9a8b-5c6d7e8f9a0b",
   "action_type": "feedback_given",
   "action_details": {"feedback_type": "thumbs", "feedback_value": true}
 }
@@ -354,9 +352,8 @@ Off by default (`emit_llm_calls=True`). One per model call, for debugging:
 
 ```json
 {
-  "spec_version": "0.2.0",
-  "conversation_id": "conv_7f3a9c",
-  "interaction_id": "int_680e60991e714bef",
+  "conversation_id": "7d1f3c2a-9b4e-4c8d-a6f1-2e5b8c9d0a3f",
+  "interaction_id": "0b6e2f4a-3c1d-4e7f-9a8b-5c6d7e8f9a0b",
   "feature": "support_chat",
   "provider": "openai",
   "model": "gpt-4.1-mini",
@@ -408,7 +405,7 @@ Every event carries `context.wrapperLibrary` beside the core SDK's `context.libr
 ```json
 {
   "library": {"name": "analytics-python", "version": "2.1.9"},
-  "wrapperLibrary": {"name": "rudderstack-ai", "version": "0.1.0", "integration": "openai"}
+  "wrapperLibrary": {"name": "rudderstack-ai", "version": "0.1.0", "integration": "openai", "specVersion": "0.2.0"}
 }
 ```
 
@@ -438,7 +435,7 @@ CI runs the test suite with the lowest and the highest versions each range allow
 
 ## Examples
 
-[`examples/`](https://github.com/rudderlabs/ai-sdk-python/tree/main/examples) has a runnable app per integration and a FastAPI support service with a feedback endpoint. Each runs against the real APIs with your keys, or offline against the bundled mock server.
+[`examples/`](https://github.com/rudderlabs/ai-sdk-python/tree/main/examples) has a runnable app per integration and a full-stack chat app (FastAPI, Anthropic and the RudderStack JavaScript SDK). Each runs against the real APIs with your keys, or offline against the bundled mock server.
 
 ## Contributing and security
 
