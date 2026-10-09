@@ -111,9 +111,9 @@ def _record_response(provider: str) -> Any:
         # items of type "*_call". Their results ("*_call_output") and mcp_list_tools don't count.
         tool_calls = [item for item in output if str(get(item, "type") or "").endswith("_call")]
         status = get(response, "status")
-        # A failed response arrives as a normal object, not an exception. The provider's code
-        # (e.g. server_error) is not a spec error_type, so it maps to api_error.
-        error_type = "api_error" if status == "failed" else None
+        # A failed or cancelled response arrives as a normal object, not an exception. The
+        # provider's failure code (e.g. server_error) is not a spec error_type: it maps to api_error.
+        error_type = {"failed": "api_error", "cancelled": "cancelled"}.get(status)
         if status == "completed":
             finish_reason = "stop"
         elif status == "incomplete":
@@ -148,7 +148,7 @@ class _ResponsesStreamObserver(BaseStreamObserver):
         kind = get(chunk, "type") or ""
         if kind.endswith(".delta"):
             self.interaction.mark_first_token()
-        if kind in ("response.completed", "response.incomplete", "response.failed"):
+        if kind in ("response.completed", "response.incomplete", "response.failed", "response.cancelled"):
             self.final_response = get(chunk, "response")
         return True
 

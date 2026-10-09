@@ -594,3 +594,21 @@ async def test_async_close_after_break_closes_the_provider_stream(analytics, asy
     await anext(iterator)
     await iterator.aclose()
     assert stream.response.is_closed
+
+
+def test_cancelled_response_is_cancelled(analytics, client):
+    analytics.server.script(
+        "responses", {"json": {**RESPONSES_RESPONSE, "id": "resp_c", "status": "cancelled"}}
+    )
+    with ai_interaction(user_id="u"):
+        client.responses.create(model="gpt-4.1", input="hi")
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "cancelled" and p["error_type"] == "cancelled"
+
+
+def test_cancelled_response_stream_is_cancelled(analytics, client):
+    final = {**RESPONSES_RESPONSE, "id": "resp_cs", "status": "cancelled"}
+    analytics.server.script("responses", {"sse": responses_sse(final)})
+    with ai_interaction(user_id="u"):
+        list(client.responses.create(model="gpt-4.1", input="hi", stream=True))
+    assert analytics.one("ai_response_received")["properties"]["response_status"] == "cancelled"
