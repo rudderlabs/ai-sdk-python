@@ -337,3 +337,15 @@ def test_events_tagged_with_anthropic_integration(analytics, client):
         client.messages.create(model="claude-test", max_tokens=10, messages=[])
     client.messages.create(model="claude-test", max_tokens=10, messages=[])  # orphan call
     assert analytics.integrations() == ["anthropic"] * 3
+
+
+def test_tool_use_before_a_stream_failure_is_counted(analytics, client, messages):
+    broken = sse_events(tool=True).split("event: content_block_stop")[0]
+    broken += (
+        'event: error\ndata: {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}}\n\n'
+    )
+    messages({"sse": broken})
+    with pytest.raises(anthropic.APIStatusError), ai_interaction(user_id="u"):
+        list(client.messages.create(model="claude-test", max_tokens=10, messages=[], stream=True))
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "error" and p["tool_call_count"] == 1

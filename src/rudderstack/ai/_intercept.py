@@ -268,6 +268,8 @@ class BaseStreamObserver(StreamObserver):
         if status == "error" and exc is not None:
             kind = error_type_for_exception(exc)
             self.interaction.record_call(provider=self.provider, model=self.model, error_type=kind)
+            if self.tool_call_ids:  # tools the model invoked before the stream failed
+                self.interaction.record_tool_call(tool_call_ids=self.tool_call_ids)
             if self.ephemeral:
                 self.interaction.end(status=status_for_exception(exc), error_type=kind)
             return
