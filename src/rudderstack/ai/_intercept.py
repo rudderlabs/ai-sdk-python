@@ -47,11 +47,17 @@ def build_interceptor(
     on_response: OnResponse,
     make_observer: MakeObserver,
     prepare_stream: Prepare | None = None,
+    untracked: Callable[[dict[str, Any]], bool] | None = None,
 ) -> Interceptor:
-    """Interceptor for a ``create``-style method (``stream=True`` returns a stream)."""
+    """Interceptor for a ``create``-style method (``stream=True`` returns a stream).
+
+    ``untracked(kwargs)`` returning ``True`` passes the call through without tracking it.
+    """
 
     def interceptor(original: Callable[..., Any]) -> Callable[..., Any]:
         def wrapper(*args: Any, **kwargs: Any) -> Any:
+            if untracked is not None and safe_call(untracked, kwargs):
+                return original(*args, **kwargs)
             is_stream = kwargs.get("stream") is True
             state = safe_call(prepare_stream, kwargs) if (is_stream and prepare_stream) else None
             resolved = safe_call(resolve_interaction_for_call, analytics, integration)
