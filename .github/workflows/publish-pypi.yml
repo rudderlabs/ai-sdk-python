@@ -57,8 +57,8 @@ jobs:
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
-      # The first release is uploaded by hand (see RELEASING.md); its GitHub release must
-      # not fail here, so an existing version is skipped instead of re-uploaded.
+      # A version already on PyPI (uploaded by hand, as 0.1.0 was) is skipped instead of
+      # re-uploaded, so re-running a release does not fail here.
       - name: Check whether this version is already on PyPI
         id: pypi
         env:
