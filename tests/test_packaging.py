@@ -1,0 +1,40 @@
+"""Package shape: implicit namespace shared with rudder-sdk-python, typed, versioned."""
+
+import importlib.metadata
+import pathlib
+import tomllib
+
+import rudderstack.analytics
+
+import rudderstack
+import rudderstack.ai
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+def test_rudderstack_is_an_implicit_namespace_shared_with_the_core_sdk():
+    assert getattr(rudderstack, "__file__", None) is None  # no rudderstack/__init__.py anywhere
+    portions = {pathlib.Path(p).resolve() for p in rudderstack.__path__}
+    assert pathlib.Path(rudderstack.ai.__file__).resolve().parent.parent in portions
+    assert pathlib.Path(rudderstack.analytics.__file__).resolve().parent.parent in portions
+    assert not (ROOT / "src" / "rudderstack" / "__init__.py").exists()
+
+
+def test_typed_marker_ships():
+    assert (pathlib.Path(rudderstack.ai.__file__).parent / "py.typed").exists()
+
+
+def test_versions_agree():
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    assert rudderstack.ai.__version__ == project["version"] == importlib.metadata.version("rudderstack-ai")
+
+
+def test_public_api():
+    assert set(rudderstack.ai.__all__) >= {
+        "configure",
+        "register_price",
+        "ai_context",
+        "ai_interaction",
+        "start_interaction",
+        "track_action",
+    }

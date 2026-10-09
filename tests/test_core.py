@@ -1,0 +1,663 @@
+import asyncio
+import time
+from datetime import datetime
+
+import pytest
+
+import rudderstack.ai
+from conftest import assert_conforms
+from rudderstack.ai import (
+    __version__,
+    ai_context,
+    ai_interaction,
+    current_context,
+    current_interaction,
+    register_price,
+    start_interaction,
+    track_action,
+)
+from rudderstack.ai._core import (
+    error_type_for_exception,
+    resolve_interaction_for_call,
+    status_for_exception,
+    wrapper_context,
+)
+
+
+def test_multi_model_interaction_emits_one_event_with_breakdown(analytics, prices):
+    with ai_context(user_id="user_42", conversation_id="conv_1", feature="support_bot"):
+        with ai_interaction(input_method="text") as interaction:
+            interaction.record_call(
+                provider="openai",
+                model="gpt-4o-mini",
+                input_tokens=1000,
+                output_tokens=100,
+                agent_name="planner",
+            )
+            interaction.record_call(
+                provider="openai",
+                model="gpt-4o-mini",
+                input_tokens=900,
+                output_tokens=110,
+                agent_name="planner",
+            )
+            interaction.record_call(
+                provider="anthropic",
+                model="claude-sonnet-4-5-20250929",
+                input_tokens=3580,
+                output_tokens=430,
+                cached_input_tokens=3200,
+                agent_name="writer",
+                finish_reason="end_turn",
+            )
+            interaction.record_tool_call(2)
+
+    prompt = analytics.one("ai_user_prompt_created")
+    response = analytics.one("ai_response_received")
+    p = response["properties"]
+    assert prompt["properties"]["interaction_id"] == p["interaction_id"]
+    assert prompt["properties"]["input_method"] == "text"
+    assert response["userId"] == "user_42"
+    assert p["spec_version"] == "0.2.0" and p["feature"] == "support_bot"
+    assert p["response_status"] == "success" and p["trigger"] == "user"
+    assert p["llm_call_count"] == 3 and p["tool_call_count"] == 2
+    assert p["primary_model"] == "claude-sonnet-4-5-20250929" and p["primary_provider"] == "anthropic"
+    assert p["total_input_tokens"] == 5480 and p["total_output_tokens"] == 640
+    assert p["total_tokens"] == 5480 + 640
+    assert p["total_cached_input_tokens"] == 3200
+    assert p["finish_reason"] == "end_turn"
+    assert p["latency_ms"] >= 0
+    # totals equal the sum of the breakdown (spec rule 3)
+    assert len(p["usage_breakdown"]) == 2
+    assert round(sum(e["cost_usd"] for e in p["usage_breakdown"]), 8) == p["total_cost_usd"]
+    planner = next(e for e in p["usage_breakdown"] if e.get("agent_name") == "planner")
+    assert planner["call_count"] == 2 and planner["input_tokens"] == 1900
+
+
+def test_no_prices_means_tokens_only(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="gpt-4o", input_tokens=10, output_tokens=5)
+    p = analytics.one("ai_response_received")["properties"]
+    assert "total_cost_usd" not in p and "cost_usd" not in p["usage_breakdown"][0]
+    assert "agent_name" not in p["usage_breakdown"][0]
+    assert p["total_tokens"] == 15
+
+
+def test_register_price_matches_dated_model_and_provider(analytics):
+    register_price("gpt-4o", input_per_mtok=2.0, output_per_mtok=8.0, cached_input_per_mtok=1.0)
+    register_price("gpt-4o", input_per_mtok=1.0, output_per_mtok=1.0, provider="azure.ai.openai")
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(
+            provider="openai",
+            model="gpt-4o-2024-08-06",
+            input_tokens=1_000_000,
+            output_tokens=1_000_000,
+            cached_input_tokens=500_000,
+        )
+        interaction.record_call(
+            provider="azure.ai.openai", model="gpt-4o", input_tokens=1_000_000, output_tokens=1_000_000
+        )
+    breakdown = analytics.one("ai_response_received")["properties"]["usage_breakdown"]
+    by_provider = {e["provider"]: e["cost_usd"] for e in breakdown}
+    assert by_provider["openai"] == pytest.approx(0.5 * 2 + 0.5 * 1 + 8)
+    assert by_provider["azure.ai.openai"] == pytest.approx(2.0)
+
+
+def test_price_objects_and_cache_write_rate(analytics):
+    rudderstack.ai.configure(
+        prices={
+            "claude-x": rudderstack.ai.Price(
+                input_per_mtok=1.0, output_per_mtok=2.0, cache_write_per_mtok=4.0
+            )
+        }
+    )
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(
+            provider="anthropic",
+            model="claude-x",
+            input_tokens=3_000_000,
+            output_tokens=0,
+            cache_write_tokens=1_000_000,
+        )
+    assert analytics.one("ai_response_received")["properties"]["total_cost_usd"] == pytest.approx(2.0 + 4.0)
+
+
+def test_total_cost_omitted_when_any_call_unpriced(analytics):
+    rudderstack.ai.configure(prices={"gpt-4o": {"input_per_mtok": 2.5, "output_per_mtok": 10}})
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="gpt-4o", input_tokens=10, output_tokens=5)
+        interaction.record_call(provider="acme", model="in-house-llm", input_tokens=10, output_tokens=5)
+    p = analytics.one("ai_response_received")["properties"]
+    assert "total_cost_usd" not in p
+    priced = [e for e in p["usage_breakdown"] if "cost_usd" in e]
+    assert len(priced) == 1 and priced[0]["model"] == "gpt-4o"
+
+
+def test_unknown_usage_is_unpriced_not_zero(analytics):
+    register_price("gpt-4o", input_per_mtok=2.5, output_per_mtok=10)
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="gpt-4o", usage_known=False)
+    assert "total_cost_usd" not in analytics.one("ai_response_received")["properties"]
+
+
+def test_framework_cost_wins_over_registered_price(analytics):
+    register_price("claude-opus-4-1", input_per_mtok=100, output_per_mtok=100)
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(
+            provider="anthropic", model="claude-opus-4-1", input_tokens=10, output_tokens=5, cost_usd=0.01
+        )
+    assert analytics.one("ai_response_received")["properties"]["total_cost_usd"] == 0.01
+
+
+def test_intent_outcome_and_trace_id(analytics):
+    with ai_interaction(user_id="u", intent="refund_request", trace_id="trace-1") as interaction:
+        interaction.set_outcome("resolved")
+    prompt = analytics.one("ai_user_prompt_created")["properties"]
+    p = analytics.one("ai_response_received")["properties"]
+    assert prompt["intent"] == "refund_request" and p["intent"] == "refund_request"
+    assert p["outcome"] == "resolved" and p["trace_id"] == "trace-1"
+    assert "outcome" not in prompt and "trace_id" not in prompt
+
+
+def test_set_intent_after_prompt_goes_on_response_only(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        resolve_interaction_for_call()  # first model call starts: prompt is sent
+        interaction.set_intent("order_status")
+        interaction.set_trace_id("trace-2")
+    assert "intent" not in analytics.one("ai_user_prompt_created")["properties"]
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["intent"] == "order_status" and p["trace_id"] == "trace-2"
+
+
+def test_identity_kwargs_on_ai_interaction_without_context(analytics):
+    with ai_interaction(user_id="user_7", anonymous_id="anon_7", conversation_id="conv_7") as interaction:
+        assert interaction.interaction_id == interaction.id
+    for event in analytics.events:
+        assert event["userId"] == "user_7" and event["anonymousId"] == "anon_7"
+        assert event["properties"]["conversation_id"] == "conv_7"
+        assert event["properties"]["interaction_id"] == interaction.id
+
+
+def test_custom_interaction_id_and_minted_conversation_id(analytics):
+    with ai_interaction(user_id="u", interaction_id="int_custom"):
+        pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["interaction_id"] == "int_custom" and p["conversation_id"].startswith("conv_")
+
+
+def test_nested_context_inherits_fields():
+    with ai_context(user_id="u1", conversation_id="c1", feature="f1"):
+        with ai_context(feature="f2"):
+            ctx = current_context()
+            assert ctx is not None
+            assert (ctx.user_id, ctx.conversation_id, ctx.feature) == ("u1", "c1", "f2")
+        assert current_context().feature == "f1"
+    assert current_context() is None
+
+
+def test_emit_llm_calls_is_off_by_default_and_opt_in(analytics, prices):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(
+            provider="openai",
+            model="gpt-4o-mini",
+            input_tokens=10,
+            output_tokens=5,
+            response_id="chatcmpl-1",
+            finish_reason="stop",
+        )
+    assert analytics.named("ai_llm_response_received") == []
+
+    rudderstack.ai.configure(emit_llm_calls=True)
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(
+            provider="openai",
+            model="gpt-4o-mini",
+            input_tokens=10,
+            output_tokens=5,
+            response_id="chatcmpl-2",
+            finish_reason="stop",
+            agent_name="writer",
+        )
+        interaction.record_call(provider="openai", model="gpt-4o-mini", error_type="rate_limit")
+    calls = analytics.named("ai_llm_response_received")
+    assert len(calls) == 2
+    first = calls[0]["properties"]
+    assert first["interaction_id"] == interaction.id and first["response_id"] == "chatcmpl-2"
+    assert first["total_tokens"] == 15 and first["agent_name"] == "writer" and "cost_usd" in first
+    assert calls[1]["properties"]["error_type"] == "rate_limit"
+    assert analytics.names()[-4:] == [
+        "ai_user_prompt_created",
+        "ai_llm_response_received",
+        "ai_llm_response_received",
+        "ai_response_received",
+    ]
+
+
+def test_exception_inside_interaction_sets_error_status_and_reraises(analytics):
+    class RateLimitError(Exception):
+        pass
+
+    with pytest.raises(RateLimitError), ai_interaction(user_id="u"):
+        raise RateLimitError("slow down")
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "error" and p["error_type"] == "rate_limit"
+
+
+def test_failed_call_then_successful_retry_is_success(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="gpt-4o", error_type="rate_limit")
+        interaction.record_call(provider="openai", model="gpt-4o", input_tokens=10, output_tokens=5)
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "success" and p["llm_call_count"] == 2
+    assert "error_type" not in p
+
+
+def test_final_call_failing_after_a_successful_step_is_an_error(analytics):
+    with ai_interaction(user_id="u") as interaction:  # app caught the error and showed an apology
+        interaction.record_call(provider="openai", model="planner", input_tokens=10, output_tokens=5)
+        interaction.record_call(provider="openai", model="writer", error_type="api_error")
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "error" and p["error_type"] == "api_error"
+    assert p["primary_model"] == "planner"
+
+
+def test_final_call_timing_out_is_a_timeout(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="m", error_type="timeout")
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "timeout" and p["total_cost_usd"] == 0
+
+
+def test_set_primary_model_overrides_default(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="a", input_tokens=1, output_tokens=1)
+        interaction.record_call(provider="openai", model="b", input_tokens=1, output_tokens=1)
+        interaction.set_primary_model("a", "openai")
+    assert analytics.one("ai_response_received")["properties"]["primary_model"] == "a"
+
+
+def test_orphan_call_without_identity_is_system_triggered_and_conformant(analytics):
+    interaction, ephemeral = resolve_interaction_for_call()
+    assert ephemeral
+    interaction.record_call(provider="openai", model="gpt-4o-mini", input_tokens=5, output_tokens=5)
+    interaction.end()
+    event = analytics.one("ai_response_received")
+    assert event["properties"]["trigger"] == "system"
+    assert event["anonymousId"] == "ai_system"
+
+
+def test_orphan_call_with_identity_in_context_is_user_triggered(analytics):
+    with ai_context(user_id="u"):
+        interaction, ephemeral = resolve_interaction_for_call()
+    interaction.end()
+    assert ephemeral and analytics.one("ai_response_received")["properties"]["trigger"] == "user"
+
+
+def test_dedupe_on_provider_response_id(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        assert interaction.record_call(
+            provider="openai", model="gpt-4o", input_tokens=1, output_tokens=1, response_id="chatcmpl-1"
+        )
+        assert not interaction.record_call(
+            provider="openai", model="gpt-4o", input_tokens=1, output_tokens=1, response_id="chatcmpl-1"
+        )
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
+
+
+def test_end_is_idempotent_and_late_calls_are_ignored(analytics):
+    interaction = start_interaction(user_id="u")
+    assert interaction.end() is not None
+    assert interaction.end(status="error") is None
+    assert interaction.ended
+    assert not interaction.record_call(provider="openai", model="m", input_tokens=1, output_tokens=1)
+    assert len(analytics.named("ai_response_received")) == 1
+
+
+def test_invalid_status_is_not_emitted(analytics):
+    interaction = start_interaction(user_id="u")
+    assert interaction.end(status="bogus") is None  # type: ignore[arg-type]
+    assert analytics.named("ai_response_received") == []
+
+
+def test_system_trigger_skips_prompt(analytics):
+    interaction = start_interaction(user_id="u", trigger="system")
+    interaction.end()
+    assert analytics.names() == ["ai_response_received"]
+
+
+def test_extra_properties_and_response_text(analytics):
+    interaction = start_interaction(user_id="u", capture_content=True)
+    interaction.end(response_text="hello", extra_properties={"region": "eu"}, trace_id="t-9")
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_text"] == "hello" and p["region"] == "eu" and p["trace_id"] == "t-9"
+
+
+def test_bound_sync_stream_ends_when_stream_finishes_not_when_block_exits(analytics):
+    def generate():
+        current_interaction().record_call(
+            provider="openai", model="gpt-4o-mini", input_tokens=50, output_tokens=20
+        )
+        yield "hello "
+        yield "world"
+
+    with ai_interaction(user_id="u") as interaction:
+        stream = interaction.bind(generate())
+    assert analytics.named("ai_response_received") == []  # handler returned, stream not consumed
+    assert current_interaction() is None
+    assert "".join(stream) == "hello world"
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["total_output_tokens"] == 20 and p["response_status"] == "success"
+
+
+def test_bound_stream_closed_early_is_cancelled(analytics):
+    def generate():
+        yield "a"
+        yield "b"
+
+    interaction = start_interaction(user_id="u")
+    stream = interaction.bind(generate())
+    next(stream)
+    stream.close()
+    assert analytics.one("ai_response_received")["properties"]["response_status"] == "cancelled"
+
+
+def test_bound_stream_error_is_reraised_with_status(analytics):
+    def generate():
+        yield "a"
+        raise TimeoutError("upstream")
+
+    interaction = start_interaction(user_id="u")
+    with pytest.raises(TimeoutError):
+        list(interaction.bind(generate()))
+    assert analytics.one("ai_response_received")["properties"]["response_status"] == "timeout"
+
+
+async def test_bound_async_stream(analytics):
+    async def generate():
+        current_interaction().record_call(
+            provider="anthropic", model="claude-haiku-4-5", input_tokens=10, output_tokens=3
+        )
+        yield "x"
+        await asyncio.sleep(0)
+        yield "y"
+
+    interaction = start_interaction(user_id="u")
+    chunks = [c async for c in interaction.bind(generate())]
+    assert chunks == ["x", "y"]
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
+
+
+async def test_bound_async_stream_closed_early_and_failing(analytics):
+    async def generate():
+        yield "x"
+        raise ConnectionError("reset")
+
+    stream = start_interaction(user_id="u").bind(generate())
+    assert await anext(stream) == "x"
+    await stream.aclose()
+    with pytest.raises(ConnectionError):
+        async for _ in start_interaction(user_id="u").bind(generate()):
+            pass
+    statuses = [e["properties"]["response_status"] for e in analytics.named("ai_response_received")]
+    errors = [e["properties"].get("error_type") for e in analytics.named("ai_response_received")]
+    assert statuses == ["cancelled", "error"] and errors[1] == "connection_error"
+
+
+async def test_concurrent_async_interactions_do_not_mix(analytics):
+    async def handle(user):
+        with ai_interaction(user_id=user) as interaction:
+            await asyncio.sleep(0)
+            current_interaction().record_call(provider="openai", model="m", input_tokens=1, output_tokens=1)
+            await asyncio.sleep(0)
+        return interaction.id
+
+    ids = await asyncio.gather(*(handle(f"u{i}") for i in range(5)))
+    events = analytics.named("ai_response_received")
+    assert sorted(e["properties"]["interaction_id"] for e in events) == sorted(ids)
+    assert all(e["properties"]["llm_call_count"] == 1 for e in events)
+
+
+def test_track_action_server_side(analytics):
+    with ai_context(user_id="user_42", conversation_id="conv_1"):
+        track_action(
+            "feedback_given",
+            interaction_id="int_1",
+            action_details={
+                "feedback_type": "thumbs",
+                "feedback_value": False,
+                "feedback_text": "wrong answer",
+            },
+        )
+    event = analytics.one("ai_user_action")
+    assert event["userId"] == "user_42"
+    assert event["properties"]["action_type"] == "feedback_given"
+    assert event["properties"]["action_details"] == {"feedback_type": "thumbs", "feedback_value": False}
+
+
+def test_track_action_keeps_feedback_text_with_capture_on(analytics):
+    rudderstack.ai.configure(capture_content=True)
+    track_action(
+        "feedback_given",
+        interaction_id="i",
+        conversation_id="c",
+        user_id="u",
+        action_details={"feedback_text": "great"},
+    )
+    assert analytics.one("ai_user_action")["properties"]["action_details"] == {"feedback_text": "great"}
+
+
+def test_track_action_without_conversation_id_is_dropped_not_raised(analytics, caplog):
+    track_action("copied_response", interaction_id="int_1", user_id="u")
+    assert analytics.events == []
+    assert "conversation_id" in caplog.text
+
+
+def test_track_action_non_standard_type_warns_but_sends(local_analytics, caplog):
+    track_action("bookmarked", interaction_id="i", conversation_id="c", analytics=local_analytics.client)
+    assert "non-standard action_type" in caplog.text
+    assert local_analytics.names() == ["ai_user_action"]
+    local_analytics.server.reset()  # not a spec value: keep it out of the conformance check
+
+
+def test_content_capture_is_opt_in(analytics):
+    with ai_interaction(user_id="u", prompt_text="secret prompt") as interaction:
+        interaction.record_call(provider="openai", model="gpt-4o", input_tokens=1, output_tokens=1)
+    assert "prompt_text" not in analytics.one("ai_user_prompt_created")["properties"]
+
+    rudderstack.ai.configure(capture_content=True)
+    with ai_interaction(user_id="u", prompt_text="hello"):
+        pass
+    assert analytics.named("ai_user_prompt_created")[-1]["properties"]["prompt_text"] == "hello"
+
+
+# ---------------------------------------------------------------- analytics resolution
+
+
+def test_resolution_order_explicit_then_context_then_adapter_then_global(analytics, make_client):
+    explicit, ctx_client, adapter = make_client(), make_client(), make_client()
+
+    with ai_context(user_id="u", analytics=ctx_client.client), ai_interaction(analytics=explicit.client):
+        resolve_interaction_for_call(analytics=adapter.client)
+    assert explicit.names() == ["ai_user_prompt_created", "ai_response_received"]
+
+    with ai_context(user_id="u", analytics=ctx_client.client), ai_interaction():
+        resolve_interaction_for_call(analytics=adapter.client)
+    assert len(ctx_client.events) == 2
+
+    with ai_interaction(user_id="u"):
+        resolve_interaction_for_call(analytics=adapter.client)
+    assert len(adapter.events) == 2
+
+    with ai_interaction(user_id="u") as interaction:
+        pass
+    assert analytics.one("ai_response_received")["properties"]["interaction_id"] == interaction.id
+
+
+def test_held_prompt_keeps_its_creation_time(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        time.sleep(0.2)
+        interaction.record_call(provider="openai", model="m", input_tokens=1, output_tokens=1)
+    prompt = datetime.fromisoformat(analytics.one("ai_user_prompt_created")["timestamp"])
+    response = datetime.fromisoformat(analytics.one("ai_response_received")["timestamp"])
+    assert (response - prompt).total_seconds() >= 0.15
+
+
+def test_prompt_waits_for_adapter_client_then_flushes_first(local_analytics):
+    with ai_interaction(user_id="u", intent="refund_request") as interaction:
+        assert local_analytics.events == []  # no client known yet: prompt is held
+        resolve_interaction_for_call(analytics=local_analytics.client)
+        assert local_analytics.names() == ["ai_user_prompt_created"]
+        interaction.record_call(provider="openai", model="m", input_tokens=1, output_tokens=1)
+    assert local_analytics.names() == ["ai_user_prompt_created", "ai_response_received"]
+    for event in local_analytics.events:
+        assert_conforms(event)
+
+
+def test_no_client_anywhere_drops_quietly(local_analytics):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="m", input_tokens=1, output_tokens=1)
+    assert local_analytics.server.events == []
+
+
+def test_tracking_errors_never_reach_the_caller(local_analytics):
+    class Broken:
+        def track(self, *args, **kwargs):
+            raise RuntimeError("queue full")
+
+    with ai_interaction(user_id="u", analytics=Broken()) as interaction:
+        interaction.record_call(provider="openai", model="m", input_tokens=1, output_tokens=1)
+    track_action("shared", interaction_id=interaction.id, conversation_id="c", analytics=Broken())
+
+
+def test_write_key_setup_mode_does_not_exist():
+    with pytest.raises(TypeError):
+        rudderstack.ai.configure(write_key="wk", data_plane_url="https://dp.example.com")  # type: ignore[call-arg]
+
+
+def test_module_level_rudderstack_analytics_works_as_client(server):
+    import rudderstack.analytics as rudder_analytics
+
+    rudder_analytics.write_key = "module-wk"
+    rudder_analytics.dataPlaneUrl = server.url
+    rudder_analytics.sync_mode = True
+    rudder_analytics.default_client = None
+    try:
+        rudderstack.ai.configure(analytics=rudder_analytics)
+        with ai_interaction(user_id="u", conversation_id="c"):
+            pass
+    finally:
+        rudderstack.ai.configure(analytics=None)
+        rudder_analytics.default_client = None
+    events = [e for e in server.events if e["_write_key"] == "module-wk"]
+    assert [e["event"] for e in events] == ["ai_user_prompt_created", "ai_response_received"]
+
+
+# ---------------------------------------------------------------- adoption tagging
+
+
+def test_every_event_carries_wrapper_library(analytics):
+    with ai_interaction(user_id="u", conversation_id="c") as interaction:
+        pass
+    track_action("shared", interaction_id=interaction.id, conversation_id="c", user_id="u")
+    assert analytics.integrations() == ["manual"] * 3
+    context = analytics.events[0]["context"]
+    assert context["wrapperLibrary"] == {
+        "name": "rudderstack-ai",
+        "version": __version__,
+        "integration": "manual",
+    }
+    assert context["library"]["name"] == "analytics-python"  # the core SDK's tag is untouched
+
+
+def test_existing_wrapper_library_is_nested(analytics):
+    outer = {"name": "acme-copilot-kit", "version": "2.0.0"}
+    with ai_context(
+        user_id="u", conversation_id="c", context={"wrapperLibrary": outer, "app": {"build": "7"}}
+    ):
+        track_action("shared", interaction_id="int_1")
+        with ai_interaction():
+            pass
+    for event in analytics.events:
+        assert event["context"]["wrapperLibrary"]["wrapperLibrary"] == outer
+        assert event["context"]["wrapperLibrary"]["name"] == "rudderstack-ai"
+        assert event["context"]["app"] == {"build": "7"}
+
+
+def test_wrapper_context_does_not_mutate_input():
+    base = {"wrapperLibrary": {"name": "outer"}}
+    out = wrapper_context("openai", base)
+    assert base == {"wrapperLibrary": {"name": "outer"}}
+    assert out["wrapperLibrary"]["integration"] == "openai"
+
+
+def test_integration_is_the_first_adapter_to_record(analytics):
+    rudderstack.ai.configure(emit_llm_calls=True)
+    with ai_interaction(user_id="u") as interaction:
+        resolve_interaction_for_call(integration="langchain")
+        resolve_interaction_for_call(integration="openai")
+        interaction.record_call(provider="openai", model="m", input_tokens=1, output_tokens=1)
+    assert analytics.integrations() == ["langchain"] * 3  # prompt was held until the first call
+
+
+def test_prompt_held_until_first_call_even_with_explicit_client(local_analytics):
+    with ai_interaction(user_id="u", analytics=local_analytics.client) as interaction:
+        assert local_analytics.events == []  # held, as in Node.js
+        resolve_interaction_for_call(integration="openai")
+        assert local_analytics.names() == ["ai_user_prompt_created"]
+        interaction.record_call(provider="openai", model="m", input_tokens=1, output_tokens=1)
+    assert local_analytics.integrations() == ["openai", "openai"]
+
+
+def test_prompt_held_with_context_client_and_manual_record_call(local_analytics):
+    with (
+        ai_context(user_id="u", analytics=local_analytics.client),
+        ai_interaction(intent="refund_request") as i,
+    ):
+        assert local_analytics.events == []
+        i.record_call(provider="openai", model="m", input_tokens=1, output_tokens=1)
+        assert local_analytics.names() == ["ai_user_prompt_created"]
+    assert local_analytics.events[0]["properties"]["intent"] == "refund_request"
+
+
+# ---------------------------------------------------------------- error mapping (same rules as Node.js)
+
+
+class _StatusError(Exception):
+    def __init__(self, status_code):
+        super().__init__(status_code)
+        self.status_code = status_code
+
+
+class APITimeoutError(Exception):
+    pass
+
+
+class APIConnectionError(Exception):
+    pass
+
+
+class AuthenticationError(Exception):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("exc", "kind", "status"),
+    [
+        (_StatusError(429), "rate_limit", "error"),
+        (_StatusError(401), "auth_error", "error"),
+        (_StatusError(403), "auth_error", "error"),
+        (_StatusError(400), "invalid_request", "error"),
+        (_StatusError(422), "invalid_request", "error"),
+        (_StatusError(500), "api_error", "error"),
+        (TimeoutError(), "timeout", "timeout"),
+        (APITimeoutError(), "timeout", "timeout"),
+        (asyncio.CancelledError(), "cancelled", "cancelled"),
+        (KeyboardInterrupt(), "cancelled", "cancelled"),
+        (APIConnectionError(), "connection_error", "error"),
+        (AuthenticationError(), "auth_error", "error"),
+        (ValueError(), "api_error", "error"),
+    ],
+)
+def test_error_mapping(exc, kind, status):
+    assert error_type_for_exception(exc) == kind
+    assert status_for_exception(exc) == status

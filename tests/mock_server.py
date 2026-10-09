@@ -1,0 +1,546 @@
+"""Local stand-in for the OpenAI, Anthropic and RudderStack data plane HTTP APIs.
+
+Tests and the example apps point the real SDK clients at this server (``OPENAI_BASE_URL``,
+``ANTHROPIC_BASE_URL``, the RudderStack data plane URL), so everything above the socket is
+the real code path. Standard library only, so it runs before any dependency is installed.
+
+By default it answers like a tiny model: it calls the first tool offered when no tool result
+is in the conversation yet, otherwise it answers in text. Tests that need exact payloads queue
+them with :meth:`MockServer.script`.
+
+Run it standalone to try the examples without API keys::
+
+    python tests/mock_server.py --port 8787
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import contextlib
+import gzip
+import itertools
+import json
+import threading
+from collections import defaultdict, deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+from urllib.parse import urlparse
+
+RATE_LIMITED = "mock-rate-limited"
+OVERLOADED = "mock-overloaded"
+FAILED = "mock-failed"
+
+Script = dict[str, Any]
+
+
+def _sse(events: list[tuple[str | None, Any]]) -> str:
+    out = []
+    for name, data in events:
+        payload = data if isinstance(data, str) else json.dumps(data)
+        out.append((f"event: {name}\n" if name else "") + f"data: {payload}\n\n")
+    return "".join(out)
+
+
+def _sample_args(schema: dict[str, Any] | None) -> dict[str, Any]:
+    """Arguments that satisfy a tool's JSON schema well enough for demo tools."""
+    props = (schema or {}).get("properties") or {}
+    args: dict[str, Any] = {}
+    for name, spec in props.items():
+        kind = spec.get("type") if isinstance(spec, dict) else None
+        args[name] = 7 if kind in ("integer", "number") else (True if kind == "boolean" else "7")
+    return args
+
+
+def _text_of(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
+    return ""
+
+
+def _write_key(authorization: str | None) -> str | None:
+    """The write key from the data plane's HTTP basic auth (``write_key:``)."""
+    if not authorization or not authorization.lower().startswith("basic "):
+        return None
+    try:
+        return base64.b64decode(authorization[6:]).decode().split(":", 1)[0]
+    except ValueError:
+        return None
+
+
+def responses_sse(final: dict[str, Any]) -> str:
+    """The Responses API event stream that ends in ``final``, in the order the real API sends it."""
+    events: list[dict[str, Any]] = [
+        {
+            "type": "response.created",
+            "response": {**final, "status": "in_progress", "output": [], "usage": None},
+        }
+    ]
+    for index, item in enumerate(final.get("output") or []):
+        if item["type"] == "message":
+            events.append(
+                {
+                    "type": "response.output_item.added",
+                    "output_index": index,
+                    "item": {**item, "status": "in_progress", "content": []},
+                }
+            )
+            for part_index, part in enumerate(item["content"]):
+                where = {"item_id": item["id"], "output_index": index, "content_index": part_index}
+                events += [
+                    {"type": "response.content_part.added", **where, "part": {**part, "text": ""}},
+                    {"type": "response.output_text.delta", **where, "delta": part["text"], "logprobs": []},
+                    {"type": "response.output_text.done", **where, "text": part["text"], "logprobs": []},
+                    {"type": "response.content_part.done", **where, "part": part},
+                ]
+        elif item["type"] == "function_call":
+            where = {"item_id": item["id"], "output_index": index}
+            events += [
+                {
+                    "type": "response.output_item.added",
+                    "output_index": index,
+                    "item": {**item, "status": "in_progress", "arguments": ""},
+                },
+                {"type": "response.function_call_arguments.delta", **where, "delta": item["arguments"]},
+                {
+                    "type": "response.function_call_arguments.done",
+                    **where,
+                    "arguments": item["arguments"],
+                    "name": item["name"],
+                },
+            ]
+        events.append({"type": "response.output_item.done", "output_index": index, "item": item})
+    events.append({"type": f"response.{final['status']}", "response": final})
+    return _sse([(e["type"], {**e, "sequence_number": n}) for n, e in enumerate(events)])
+
+
+class _State:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.scripts: dict[str, deque[Script]] = defaultdict(deque)
+        self.requests: list[dict[str, Any]] = []
+        self.events: list[dict[str, Any]] = []
+        self.ids = itertools.count(1)
+
+
+class MockServer:
+    """Threaded HTTP server; use as a context manager or call :meth:`start` / :meth:`stop`."""
+
+    def __init__(self, host: str = "127.0.0.1", port: int = 0) -> None:
+        self.state = _State()
+        handler = type("Handler", (_Handler,), {"state": self.state})
+        self._httpd = ThreadingHTTPServer((host, port), handler)
+        self._httpd.daemon_threads = True
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+
+    @property
+    def url(self) -> str:
+        """Base URL, e.g. ``http://127.0.0.1:52341``."""
+        host, port = self._httpd.server_address[:2]
+        return f"http://{host!s}:{port}"
+
+    @property
+    def openai_base_url(self) -> str:
+        """Value for ``OPENAI_BASE_URL``."""
+        return f"{self.url}/v1"
+
+    def start(self) -> MockServer:
+        """Start serving in a background thread."""
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        """Stop serving and release the port."""
+        self._httpd.shutdown()
+        self._httpd.server_close()
+
+    def __enter__(self) -> MockServer:
+        return self.start()
+
+    def __exit__(self, *exc: object) -> None:
+        self.stop()
+
+    def script(self, route: str, *items: Script) -> None:
+        """Queue exact replies for ``route`` (``chat``, ``responses`` or ``messages``).
+
+        Each item is ``{"json": body, "status": 200}`` or ``{"sse": text}``.
+        """
+        with self.state.lock:
+            self.state.scripts[route].extend(items)
+
+    @property
+    def requests(self) -> list[dict[str, Any]]:
+        """Bodies of the model requests received so far, with ``_path`` added."""
+        with self.state.lock:
+            return list(self.state.requests)
+
+    @property
+    def events(self) -> list[dict[str, Any]]:
+        """RudderStack messages received on ``/v1/batch``."""
+        with self.state.lock:
+            return list(self.state.events)
+
+    def reset(self) -> None:
+        """Forget received requests, events and unused scripts."""
+        with self.state.lock:
+            self.state.requests.clear()
+            self.state.events.clear()
+            self.state.scripts.clear()
+
+
+class _Handler(BaseHTTPRequestHandler):
+    state: _State
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+    # ------------------------------------------------------------------ plumbing
+
+    def _body(self) -> Any:
+        raw = self.rfile.read(int(self.headers.get("content-length") or 0))
+        if self.headers.get("content-encoding") == "gzip":
+            raw = gzip.decompress(raw)
+        return json.loads(raw) if raw else {}
+
+    def _send(self, status: int, body: Any = None, *, sse: str | None = None) -> None:
+        data = (sse if sse is not None else json.dumps(body if body is not None else {})).encode()
+        self.send_response(status)
+        self.send_header("content-type", "text/event-stream" if sse is not None else "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.send_header("request-id", "req_mock")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _scripted(self, route: str) -> bool:
+        with self.state.lock:
+            queue = self.state.scripts.get(route)
+            item = queue.popleft() if queue else None
+        if item is None:
+            return False
+        if "sse" in item:
+            self._send(item.get("status", 200), sse=item["sse"])
+        else:
+            self._send(item.get("status", 200), item.get("json"))
+        return True
+
+    def _next_id(self) -> int:
+        return next(self.state.ids)
+
+    def do_GET(self) -> None:
+        path = urlparse(self.path).path
+        if path == "/_mock/events":
+            with self.state.lock:
+                self._send(200, {"events": self.state.events})
+        elif path == "/_mock/requests":
+            with self.state.lock:
+                self._send(200, {"requests": self.state.requests})
+        elif path == "/_mock/health":
+            self._send(200, {"ok": True})
+        else:
+            self._send(404, {"error": {"type": "not_found", "message": path}})
+
+    def do_DELETE(self) -> None:
+        if urlparse(self.path).path == "/_mock/events":
+            with self.state.lock:
+                self.state.events.clear()
+                self.state.requests.clear()
+            self._send(200, {})
+        else:
+            self._send(404, {})
+
+    def do_HEAD(self) -> None:
+        self._send(200, {})
+
+    def do_POST(self) -> None:
+        path = urlparse(self.path).path
+        body = self._body()
+        if path.endswith("/v1/batch"):
+            write_key = _write_key(self.headers.get("authorization"))
+            with self.state.lock:
+                self.state.events.extend({**m, "_write_key": write_key} for m in body.get("batch", []))
+            self._send(200, {})
+            return
+        with self.state.lock:
+            self.state.requests.append({**body, "_path": path})
+        if path.endswith("/chat/completions"):
+            self._chat(body)
+        elif path.endswith("/responses"):
+            self._responses(body)
+        elif path.endswith("/messages/count_tokens"):
+            self._send(200, {"input_tokens": 20})
+        elif path.endswith("/messages"):
+            self._messages(body)
+        else:
+            self._send(404, {"error": {"type": "not_found", "message": path}})
+
+    # ------------------------------------------------------------------ OpenAI chat completions
+
+    def _chat(self, body: dict[str, Any]) -> None:
+        if self._scripted("chat"):
+            return
+        model = body.get("model", "mock-model")
+        if model == RATE_LIMITED:
+            self._send(429, {"error": {"message": "slow down", "type": "rate_limit_exceeded"}})
+            return
+        if model == OVERLOADED:
+            self._send(500, {"error": {"message": "overloaded", "type": "server_error"}})
+            return
+        messages = body.get("messages") or []
+        cid = f"chatcmpl-mock{self._next_id()}"
+        usage = {
+            "prompt_tokens": 20 + 5 * len(messages),
+            "completion_tokens": 12,
+            "total_tokens": 32 + 5 * len(messages),
+            "prompt_tokens_details": {"cached_tokens": 0},
+        }
+        tools = body.get("tools") or []
+        wants_tool = bool(tools) and not any(m.get("role") == "tool" for m in messages)
+        if wants_tool:
+            fn = tools[0].get("function", {})
+            call = {
+                "id": f"call_{cid}",
+                "type": "function",
+                "function": {
+                    "name": fn.get("name"),
+                    "arguments": json.dumps(_sample_args(fn.get("parameters"))),
+                },
+            }
+            message: dict[str, Any] = {"role": "assistant", "content": None, "tool_calls": [call]}
+            finish = "tool_calls"
+        else:
+            last = next((m for m in reversed(messages) if m.get("role") == "user"), {})
+            message = {"role": "assistant", "content": f"Mock answer: {_text_of(last.get('content'))[:60]}"}
+            finish = "stop"
+        if not body.get("stream"):
+            self._send(
+                200,
+                {
+                    "id": cid,
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": model,
+                    "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+                    "usage": usage,
+                },
+            )
+            return
+        base = {"id": cid, "object": "chat.completion.chunk", "created": 1, "model": model}
+        chunks: list[dict[str, Any]] = [
+            {
+                **base,
+                "choices": [
+                    {"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}
+                ],
+            }
+        ]
+        if wants_tool:
+            call = message["tool_calls"][0]
+            chunks.append(
+                {
+                    **base,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "finish_reason": None,
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": call["id"],
+                                        "type": "function",
+                                        "function": {
+                                            "name": call["function"]["name"],
+                                            "arguments": call["function"]["arguments"],
+                                        },
+                                    }
+                                ]
+                            },
+                        }
+                    ],
+                }
+            )
+        else:
+            for word in message["content"].split(" "):
+                chunks.append(
+                    {
+                        **base,
+                        "choices": [{"index": 0, "delta": {"content": word + " "}, "finish_reason": None}],
+                    }
+                )
+        chunks.append({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]})
+        if (body.get("stream_options") or {}).get("include_usage"):
+            chunks.append({**base, "choices": [], "usage": usage})
+        self._send(200, sse=_sse([(None, c) for c in chunks] + [(None, "[DONE]")]))
+
+    # ------------------------------------------------------------------ OpenAI responses
+
+    def _responses(self, body: dict[str, Any]) -> None:
+        if self._scripted("responses"):
+            return
+        model = body.get("model", "mock-model")
+        if model == RATE_LIMITED:
+            self._send(429, {"error": {"message": "slow down", "type": "rate_limit_exceeded"}})
+            return
+        items = body.get("input")
+        items = items if isinstance(items, list) else [{"role": "user", "content": items or ""}]
+        rid = f"resp_mock{self._next_id()}"
+        tools = [t for t in body.get("tools") or [] if t.get("type") == "function"]
+        wants_tool = bool(tools) and not any(i.get("type") == "function_call_output" for i in items)
+        if wants_tool:
+            output: list[dict[str, Any]] = [
+                {
+                    "type": "function_call",
+                    "id": f"fc_{rid}",
+                    "call_id": f"call_{rid}",
+                    "name": tools[0]["name"],
+                    "status": "completed",
+                    "arguments": json.dumps(_sample_args(tools[0].get("parameters"))),
+                }
+            ]
+            text = ""
+        else:
+            last = next((i for i in reversed(items) if i.get("role") == "user"), {})
+            text = f"Mock answer: {_text_of(last.get('content'))[:60]}"
+            output = [
+                {
+                    "type": "message",
+                    "id": f"msg_{rid}",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": text, "annotations": []}],
+                }
+            ]
+        status = "failed" if model == FAILED else "completed"
+        final = {
+            "id": rid,
+            "object": "response",
+            "created_at": 1,
+            "model": model,
+            "status": status,
+            "output": output,
+            "parallel_tool_calls": True,
+            "tool_choice": "auto",
+            "tools": [],
+            "error": {"code": "server_error", "message": "mock failure"} if status == "failed" else None,
+            "usage": {
+                "input_tokens": 20 + 5 * len(items),
+                "output_tokens": 12,
+                "total_tokens": 32 + 5 * len(items),
+                "input_tokens_details": {"cached_tokens": 0},
+                "output_tokens_details": {"reasoning_tokens": 0},
+            },
+        }
+        if not body.get("stream"):
+            self._send(200, final)
+            return
+        self._send(200, sse=responses_sse(final))
+
+    # ------------------------------------------------------------------ Anthropic messages
+
+    def _messages(self, body: dict[str, Any]) -> None:
+        if self._scripted("messages"):
+            return
+        model = body.get("model", "mock-model")
+        if model == RATE_LIMITED:
+            self._send(429, {"type": "error", "error": {"type": "rate_limit_error", "message": "slow down"}})
+            return
+        if model == OVERLOADED:
+            self._send(529, {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}})
+            return
+        messages = body.get("messages") or []
+        mid = f"msg_mock{self._next_id()}"
+        tools = [t for t in body.get("tools") or [] if "input_schema" in t]
+        has_result = any(
+            isinstance(m.get("content"), list)
+            and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in m["content"])
+            for m in messages
+        )
+        if tools and not has_result:
+            block: dict[str, Any] = {
+                "type": "tool_use",
+                "id": f"toolu_{mid}",
+                "name": tools[0]["name"],
+                "input": _sample_args(tools[0].get("input_schema")),
+            }
+            stop = "tool_use"
+        else:
+            last = next((m for m in reversed(messages) if m.get("role") == "user"), {})
+            block = {"type": "text", "text": f"Mock answer: {_text_of(last.get('content'))[:60]}"}
+            stop = "end_turn"
+        usage = {
+            "input_tokens": 20 + 5 * len(messages),
+            "output_tokens": 12,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+        }
+        message = {
+            "id": mid,
+            "type": "message",
+            "role": "assistant",
+            "model": model,
+            "content": [block],
+            "stop_reason": stop,
+            "stop_sequence": None,
+            "usage": usage,
+        }
+        if not body.get("stream"):
+            self._send(200, message)
+            return
+        start_block = {**block, "input": {}} if block["type"] == "tool_use" else {"type": "text", "text": ""}
+        delta = (
+            {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
+            if block["type"] == "tool_use"
+            else {"type": "text_delta", "text": block["text"]}
+        )
+        events = [
+            (
+                "message_start",
+                {
+                    "type": "message_start",
+                    "message": {
+                        **message,
+                        "content": [],
+                        "stop_reason": None,
+                        "usage": {**usage, "output_tokens": 1},
+                    },
+                },
+            ),
+            (
+                "content_block_start",
+                {"type": "content_block_start", "index": 0, "content_block": start_block},
+            ),
+            ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": delta}),
+            ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+            (
+                "message_delta",
+                {
+                    "type": "message_delta",
+                    "delta": {"stop_reason": stop, "stop_sequence": None},
+                    "usage": {"output_tokens": usage["output_tokens"]},
+                },
+            ),
+            ("message_stop", {"type": "message_stop"}),
+        ]
+        self._send(200, sse=_sse(list(events)))
+
+
+def main() -> None:
+    """Serve until interrupted."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8787)
+    args = parser.parse_args()
+    server = MockServer(args.host, args.port)
+    print(f"Mock LLM + data plane on {server.url}", flush=True)
+    print(f"  OPENAI_BASE_URL={server.openai_base_url}", flush=True)
+    print(f"  ANTHROPIC_BASE_URL={server.url}", flush=True)
+    print(f"  RUDDERSTACK_DATA_PLANE_URL={server.url}", flush=True)
+    with contextlib.suppress(KeyboardInterrupt):
+        server._httpd.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
