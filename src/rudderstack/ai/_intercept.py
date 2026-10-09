@@ -16,6 +16,7 @@ from ._core import (
     Interaction,
     error_type_for_exception,
     logger,
+    mark_recorded,
     resolve_interaction_for_call,
     safe_call,
     status_for_exception,
@@ -148,6 +149,7 @@ def record_error(
         return
     kind = error_type_for_exception(exc)
     safe_call(interaction.record_call, provider=provider, model=model, error_type=kind)
+    mark_recorded(exc)
     if ephemeral:
         safe_call(interaction.end, status=status_for_exception(exc), error_type=kind)
 
@@ -268,6 +270,7 @@ class BaseStreamObserver(StreamObserver):
         if status == "error" and exc is not None:
             kind = error_type_for_exception(exc)
             self.interaction.record_call(provider=self.provider, model=self.model, error_type=kind)
+            mark_recorded(exc)
             if self.tool_call_ids:  # tools the model invoked before the stream failed
                 self.interaction.record_tool_call(tool_call_ids=self.tool_call_ids)
             if self.ephemeral:

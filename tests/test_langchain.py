@@ -348,3 +348,20 @@ def test_handler_owned_run_with_context_client_tags_prompt_too(local_analytics):
     with ai_context(user_id="u", analytics=local_analytics.client):
         model.invoke("hello", config={"callbacks": [RudderStackCallbackHandler()]})
     assert local_analytics.integrations() == ["langchain"] * 2
+
+
+def test_failure_seen_by_provider_wrapper_and_handler_counts_once(analytics, server):
+    from uuid import uuid4
+
+    client = wrap_openai(openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0))
+    handler = RudderStackCallbackHandler()
+    run_id = uuid4()
+    with ai_interaction(user_id="u"):
+        # A LangChain chat model whose request goes through the wrapped client: both see the failure.
+        handler.on_chat_model_start({}, [[]], run_id=run_id, metadata={"ls_provider": "openai"})
+        try:
+            client.chat.completions.create(model="mock-rate-limited", messages=[])
+        except openai.RateLimitError as exc:
+            handler.on_llm_error(exc, run_id=run_id)
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["llm_call_count"] == 1 and p["error_type"] == "rate_limit"

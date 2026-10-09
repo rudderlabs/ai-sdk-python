@@ -1080,6 +1080,22 @@ def error_type_for_exception(exc: BaseException) -> str:
     return "api_error"
 
 
+_RECORDED = "_rudderstack_ai_recorded"
+
+
+def mark_recorded(exc: BaseException) -> None:
+    """Flag an exception whose failed call was already recorded (by a provider wrapper)."""
+    try:
+        setattr(exc, _RECORDED, True)
+    except Exception:  # exceptions without a __dict__
+        logger.debug("rudderstack.ai: could not mark %r as recorded", exc)
+
+
+def was_recorded(exc: BaseException) -> bool:
+    """Whether :func:`mark_recorded` flagged ``exc``, so a framework callback doesn't count it again."""
+    return getattr(exc, _RECORDED, False) is True
+
+
 def status_for_exception(exc: BaseException) -> ResponseStatus:
     """Map an exception to a ``response_status``."""
     kind = error_type_for_exception(exc)

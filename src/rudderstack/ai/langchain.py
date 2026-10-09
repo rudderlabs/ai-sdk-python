@@ -42,6 +42,7 @@ from ._core import (
     safe_call,
     start_interaction,
     status_for_exception,
+    was_recorded,
 )
 
 if TYPE_CHECKING:
@@ -272,13 +273,14 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         if info is None:
             return
         kind = error_type_for_exception(error)
-        safe_call(
-            info.interaction.record_call,
-            provider=info.provider,
-            model=info.model,
-            agent_name=info.agent_name,
-            error_type=kind,
-        )
+        if not was_recorded(error):  # a wrapped provider client already counted this failure
+            safe_call(
+                info.interaction.record_call,
+                provider=info.provider,
+                model=info.model,
+                agent_name=info.agent_name,
+                error_type=kind,
+            )
         if info.owned:
             safe_call(info.interaction.end, status=status_for_exception(error), error_type=kind)
 
