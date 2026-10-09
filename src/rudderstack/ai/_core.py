@@ -258,6 +258,7 @@ class _Call:
     cost_usd: float | None
     finish_reason: str | None
     error_type: str | None
+    response_id: str | None = None
 
 
 def _merge_context(
@@ -497,6 +498,11 @@ class Interaction:
                 return False
             if response_id:
                 if response_id in self._seen_response_ids:
+                    # Already reported (e.g. by a provider wrapper); a framework may add the agent.
+                    if agent_name:
+                        for seen in self._calls:
+                            if seen.response_id == response_id and seen.agent_name is None:
+                                seen.agent_name = agent_name
                     return False
                 self._seen_response_ids.add(response_id)
             if cost_usd is None:
@@ -524,6 +530,7 @@ class Interaction:
                 cost_usd,
                 finish_reason,
                 error_type,
+                response_id,
             )
             self._calls.append(call)
         if _config.emit_llm_calls:

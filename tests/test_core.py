@@ -395,6 +395,23 @@ def test_dedupe_on_provider_response_id(analytics):
     assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
 
 
+def test_duplicate_report_adds_agent_name_to_the_first(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(
+            provider="openai", model="m", input_tokens=1, output_tokens=1, response_id="r1"
+        )
+        interaction.record_call(
+            provider="openai",
+            model="m",
+            input_tokens=1,
+            output_tokens=1,
+            response_id="r1",
+            agent_name="planner",
+        )
+    (entry,) = analytics.one("ai_response_received")["properties"]["usage_breakdown"]
+    assert entry["agent_name"] == "planner" and entry["call_count"] == 1
+
+
 def test_end_is_idempotent_and_late_calls_are_ignored(analytics):
     interaction = start_interaction(user_id="u")
     assert interaction.end() is not None
