@@ -22,6 +22,7 @@ points to its Usage and Cost API for invoice reconciliation.
 from __future__ import annotations
 
 import contextlib
+import re
 from collections import Counter
 from collections.abc import AsyncGenerator, AsyncIterable
 from typing import Any
@@ -63,6 +64,14 @@ _HTTP_ERRORS = {
     408: "timeout",
     504: "timeout",
 }
+
+
+def _api_model_id(alias: str, seen: set[str]) -> str:
+    """The dated model ID (``<alias>-YYYYMMDD``) seen in the run for ``alias``, else ``alias``."""
+    if alias in seen:
+        return alias
+    dated = sorted(m for m in seen if re.fullmatch(re.escape(alias) + r"-\d{8}", m))
+    return dated[-1] if dated else alias
 
 
 def _status(result: Any) -> tuple[ResponseStatus, str | None]:
@@ -111,8 +120,13 @@ def record_claude_result(
             owned = True
     interaction.note_integration(INTEGRATION)
 
-    model_usage: dict[str, Any] = get(result, "model_usage") or {}
     calls_by_model = calls_by_model or {}
+    seen = set(calls_by_model) | ({primary_model} if primary_model else set())
+    # The CLI keys model_usage by alias (claude-haiku-4-5); report the API's model ID seen in
+    # assistant messages (claude-haiku-4-5-20251001) instead, so every event names one model.
+    model_usage: dict[str, Any] = {
+        _api_model_id(alias, seen): usage for alias, usage in (get(result, "model_usage") or {}).items()
+    }
     if model_usage:
         for model, usage in model_usage.items():
             cache_read = get(usage, "cacheReadInputTokens", 0) or 0

@@ -156,6 +156,34 @@ async def test_tracked_query_is_a_drop_in_for_query(analytics):
     assert analytics.integrations() == ["claude-agent-sdk"] * 2
 
 
+async def test_model_usage_aliases_map_to_the_dated_api_model(analytics):
+    dated, alias, internal = "claude-haiku-4-5-20251001", "claude-haiku-4-5", "claude-haiku-5-5"
+    usage = {
+        "inputTokens": 10,
+        "outputTokens": 5,
+        "cacheReadInputTokens": 0,
+        "cacheCreationInputTokens": 0,
+        "webSearchRequests": 0,
+        "contextWindow": 200000,
+        "maxOutputTokens": 32000,
+        "provider": "firstParty",
+    }
+    script = [
+        assistant("a1", dated, [{"type": "text", "text": "Checking."}]),
+        assistant("a2", dated, [{"type": "text", "text": "Done."}]),
+        {
+            **result_frame(),
+            "modelUsage": {alias: {**usage, "costUSD": 0.02}, internal: {**usage, "costUSD": 0.001}},
+        },
+    ]
+    async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
+        pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["primary_model"] == dated
+    calls = {e["model"]: e["call_count"] for e in p["usage_breakdown"]}
+    assert calls == {dated: 2, internal: 1}  # never seen in an assistant message: alias kept
+
+
 async def test_content_capture_sends_prompt_and_result(analytics):
     import rudderstack.ai
 
