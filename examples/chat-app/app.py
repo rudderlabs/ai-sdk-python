@@ -92,8 +92,9 @@ async def chat(
     request: ChatRequest, user_id: UserId = None, anonymous_id: AnonymousId = None
 ) -> StreamingResponse:
     conversation_id = request.conversation_id or str(uuid.uuid4())
-    messages = history[conversation_id]
-    messages.append({"role": "user", "content": request.message})
+    question = {"role": "user", "content": request.message}
+    # A copy: overlapping requests for one conversation don't interleave their turns.
+    messages = [*history[conversation_id], question]
     with (
         ai_context(
             user_id=user_id, anonymous_id=anonymous_id, conversation_id=conversation_id, feature="chat"
@@ -112,11 +113,10 @@ async def chat(
                         yield text
             except anthropic.AnthropicError as exc:
                 # The wrapper already recorded the failed call, so the answer is sent as an error.
-                messages.pop()
                 yield f"\n[The model provider failed: {type(exc).__name__}]"
                 return
             answer = "".join(parts)
-            messages.append({"role": "assistant", "content": answer})
+            history[conversation_id] += [question, {"role": "assistant", "content": answer}]
             turn.end(response_text=answer)
 
         # bind(): the interaction ends when the stream finishes, not when this handler returns.
