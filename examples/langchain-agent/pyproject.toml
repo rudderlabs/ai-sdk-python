@@ -6,6 +6,7 @@ requires-python = ">=3.12"
 dependencies = [
     "rudderstack-ai[langchain]",
     "langchain==1.4.4",
+    "langchain-anthropic==1.7.5",
     "langchain-openai==1.7.0",
     "rudder-sdk-python==2.1.9",
     "python-dotenv==1.2.4",

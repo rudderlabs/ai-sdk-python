@@ -6,20 +6,24 @@ Each folder is a small, runnable app that uses `rudderstack-ai` from this checko
 | --- | --- | --- |
 | [`openai-quickstart`](openai-quickstart) | `wrap_openai` | plain and streamed answers, feedback |
 | [`anthropic-quickstart`](anthropic-quickstart) | `wrap_anthropic` | a tool loop as one answer, `messages.stream()` |
-| [`langchain-agent`](langchain-agent) | `RudderStackCallbackHandler` | a LangChain agent run as one answer |
+| [`langchain-agent`](langchain-agent) | `RudderStackCallbackHandler` | a LangChain agent run as one answer (Anthropic or OpenAI) |
 | [`claude-agent-sdk-quickstart`](claude-agent-sdk-quickstart) | `tracked_query` | SDK-reported cost, MCP tool |
-| [`support-api`](support-api) | `wrap_openai` + FastAPI | request-scoped identity, streaming with `bind()`, feedback endpoint |
+| [`chat-app`](chat-app) | `wrap_anthropic` + FastAPI + RudderStack JavaScript SDK | full-stack chat: browser `anonymousId` forwarded to the server, streaming with `bind()`, thumbs feedback |
 
 ## Configure
 
 Copy `.env.example` to `.env` in the example folder and fill in real values. `.env` is gitignored.
 
+Every example forwards both identities (`user_id` and the browser SDK's `anonymous_id`; the scripts use a labelled placeholder) and turns content capture on, so its events carry prompt and answer text. Content capture is off by default in the library: review it for PII before enabling it in production. On a provider error (e.g. a 429), the scripts print one line, still deliver the `response_status: error` event, and exit with code 1.
+
 | Variable | Used by |
 | --- | --- |
 | `RUDDERSTACK_WRITE_KEY` | all |
 | `RUDDERSTACK_DATA_PLANE_URL` | all |
-| `OPENAI_API_KEY` | OpenAI, LangChain, support API |
-| `ANTHROPIC_API_KEY` | Anthropic, Claude Agent SDK |
+| `ANTHROPIC_API_KEY` | Anthropic, LangChain, Claude Agent SDK, chat app |
+| `OPENAI_API_KEY` | OpenAI, LangChain (with `LLM_PROVIDER=openai`) |
+| `LLM_PROVIDER` | LangChain: `anthropic` or `openai`; defaults to `anthropic` when `ANTHROPIC_API_KEY` is set |
+| `PORT` | chat app (default 3000) |
 | `OPENAI_MODEL`, `ANTHROPIC_MODEL` | optional model override |
 | `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL` | optional; point at the local mock to run without keys |
 

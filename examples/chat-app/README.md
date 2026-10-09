@@ -1,0 +1,26 @@
+# Chat app (FastAPI + Anthropic + RudderStack JavaScript SDK)
+
+A small full-stack chat: a static page and a FastAPI backend that streams answers from Anthropic through a client wrapped with `wrap_anthropic`.
+
+- The page loads the RudderStack JavaScript SDK (v3, from the CDN) with the write key and data plane URL from `/config`, and sends the SDK's `anonymousId` and a demo user ID to the backend as `x-anonymous-id` / `x-user-id` headers, so the server's AI events join the browser profile.
+- `POST /api/chat` streams the answer and returns `x-interaction-id` / `x-conversation-id` headers; `interaction.bind()` keeps the interaction open until the stream ends.
+- `POST /api/feedback` sends 👍 / 👎 as `ai_user_action` with that interaction ID.
+- Content capture is on in this example, so prompt and answer text are sent (it is off by default in the library).
+- A provider error (e.g. a 429) is shown in the chat and recorded as `response_status: error`; events are flushed on shutdown.
+
+## Run
+
+```bash
+cp .env.example .env   # then fill in the real values
+uv run main.py         # http://localhost:3000, or set PORT
+```
+
+## Events sent
+
+| Action | Events |
+| --- | --- |
+| Page load | `page` and `identify` from the JavaScript SDK |
+| Each message | `ai_user_prompt_created` (`prompt_text`), `ai_response_received` (tokens, latency, `time_to_first_token_ms`, `response_text`) |
+| 👍 / 👎 | `ai_user_action` (`feedback_given`, `feedback_value: true/false`) |
+
+All server events carry `userId: demo_user_1` and the browser's `anonymousId`.

@@ -1,6 +1,6 @@
 # LangChain agent
 
-A LangChain `create_agent` agent with a tool, tracked by `RudderStackCallbackHandler`. The handler opens one interaction per agent run, using identity from the run's `metadata`, and reports every model and tool call into it. The same handler works for LangGraph graphs and Deep Agents.
+A LangChain `create_agent` agent with a tool, on Anthropic (`ChatAnthropic`) or OpenAI (`ChatOpenAI`), tracked by `RudderStackCallbackHandler`. Set `LLM_PROVIDER=anthropic|openai`; it defaults to Anthropic when `ANTHROPIC_API_KEY` is set. The app wraps the run in `ai_interaction` to attach the prompt and answer text; without one, the handler opens an interaction per run from the run's `metadata`. The same handler works for LangGraph graphs and Deep Agents.
 
 ## Run
 

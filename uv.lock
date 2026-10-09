@@ -10,10 +10,10 @@ resolution-markers = [
 [manifest]
 members = [
     "example-anthropic-quickstart",
+    "example-chat-app",
     "example-claude-agent-sdk-quickstart",
     "example-langchain-agent",
     "example-openai-quickstart",
-    "example-support-api",
     "rudderstack-ai",
 ]
 
@@ -672,6 +672,27 @@ requires-dist = [
 ]
 
 [[package]]
+name = "example-chat-app"
+version = "0.0.0"
+source = { virtual = "examples/chat-app" }
+dependencies = [
+    { name = "fastapi" },
+    { name = "python-dotenv" },
+    { name = "rudder-sdk-python" },
+    { name = "rudderstack-ai", extra = ["anthropic"] },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastapi", specifier = "==0.143.0" },
+    { name = "python-dotenv", specifier = "==1.2.4" },
+    { name = "rudder-sdk-python", specifier = "==2.1.9" },
+    { name = "rudderstack-ai", extras = ["anthropic"], editable = "." },
+    { name = "uvicorn", specifier = "==0.54.0" },
+]
+
+[[package]]
 name = "example-claude-agent-sdk-quickstart"
 version = "0.0.0"
 source = { virtual = "examples/claude-agent-sdk-quickstart" }
@@ -694,6 +715,7 @@ version = "0.0.0"
 source = { virtual = "examples/langchain-agent" }
 dependencies = [
     { name = "langchain" },
+    { name = "langchain-anthropic" },
     { name = "langchain-openai" },
     { name = "python-dotenv" },
     { name = "rudder-sdk-python" },
@@ -703,6 +725,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "langchain", specifier = "==1.4.4" },
+    { name = "langchain-anthropic", specifier = "==1.7.5" },
     { name = "langchain-openai", specifier = "==1.7.0" },
     { name = "python-dotenv", specifier = "==1.2.4" },
     { name = "rudder-sdk-python", specifier = "==2.1.9" },
@@ -724,27 +747,6 @@ requires-dist = [
     { name = "python-dotenv", specifier = "==1.2.4" },
     { name = "rudder-sdk-python", specifier = "==2.1.9" },
     { name = "rudderstack-ai", extras = ["openai"], editable = "." },
-]
-
-[[package]]
-name = "example-support-api"
-version = "0.0.0"
-source = { virtual = "examples/support-api" }
-dependencies = [
-    { name = "fastapi" },
-    { name = "python-dotenv" },
-    { name = "rudder-sdk-python" },
-    { name = "rudderstack-ai", extra = ["openai"] },
-    { name = "uvicorn" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "fastapi", specifier = "==0.143.0" },
-    { name = "python-dotenv", specifier = "==1.2.4" },
-    { name = "rudder-sdk-python", specifier = "==2.1.9" },
-    { name = "rudderstack-ai", extras = ["openai"], editable = "." },
-    { name = "uvicorn", specifier = "==0.54.0" },
 ]
 
 [[package]]

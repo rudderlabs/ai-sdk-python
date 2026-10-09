@@ -28,6 +28,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 RATE_LIMITED = "mock-rate-limited"
+INSUFFICIENT_QUOTA = "mock-insufficient-quota"  # OpenAI's 429 for an account out of credit
 OVERLOADED = "mock-overloaded"
 FAILED = "mock-failed"
 
@@ -286,14 +287,31 @@ class _Handler(BaseHTTPRequestHandler):
         else:
             self._send(404, {"error": {"type": "not_found", "message": path}})
 
+    def _openai_error(self, model: str) -> bool:
+        if model == RATE_LIMITED:
+            self._send(429, {"error": {"message": "slow down", "type": "rate_limit_exceeded"}})
+        elif model == INSUFFICIENT_QUOTA:
+            self._send(
+                429,
+                {
+                    "error": {
+                        "message": "You exceeded your current quota.",
+                        "type": "insufficient_quota",
+                        "code": "insufficient_quota",
+                    }
+                },
+            )
+        else:
+            return False
+        return True
+
     # ------------------------------------------------------------------ OpenAI chat completions
 
     def _chat(self, body: dict[str, Any]) -> None:
         if self._scripted("chat"):
             return
         model = body.get("model", "mock-model")
-        if model == RATE_LIMITED:
-            self._send(429, {"error": {"message": "slow down", "type": "rate_limit_exceeded"}})
+        if self._openai_error(model):
             return
         if model == OVERLOADED:
             self._send(500, {"error": {"message": "overloaded", "type": "server_error"}})
@@ -391,8 +409,7 @@ class _Handler(BaseHTTPRequestHandler):
         if self._scripted("responses"):
             return
         model = body.get("model", "mock-model")
-        if model == RATE_LIMITED:
-            self._send(429, {"error": {"message": "slow down", "type": "rate_limit_exceeded"}})
+        if self._openai_error(model):
             return
         items = body.get("input")
         items = items if isinstance(items, list) else [{"role": "user", "content": items or ""}]

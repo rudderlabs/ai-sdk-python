@@ -1,10 +1,12 @@
 """Anthropic quickstart: a tool-using answer (two model calls, one event) and a streamed answer."""
 
 import os
+import sys
 import uuid
 from pathlib import Path
 from typing import Any
 
+import anthropic
 import rudderstack.analytics as rudder_analytics
 from anthropic import Anthropic
 from dotenv import load_dotenv
@@ -16,10 +18,14 @@ load_dotenv(Path(__file__).with_name(".env"))
 
 rudder_analytics.write_key = os.environ["RUDDERSTACK_WRITE_KEY"]
 rudder_analytics.dataPlaneUrl = os.environ["RUDDERSTACK_DATA_PLANE_URL"]
-configure(analytics=rudder_analytics)
+# Content capture is opt-in (off by default): review prompts and answers for PII before production use.
+configure(analytics=rudder_analytics, capture_content=True)
 
 client = wrap_anthropic(Anthropic())  # reads ANTHROPIC_API_KEY, and ANTHROPIC_BASE_URL when set
 MODEL = os.getenv("ANTHROPIC_MODEL", "claude-haiku-4-5")
+# Placeholder: forward the anonymousId the RudderStack JavaScript SDK set in the user's browser.
+ANONYMOUS_ID = "3f2b8c1e-7a4d-4e9b-b6c5-0d1e2f3a4b5c"
+USER_ID = "user_42"
 
 TOOLS: list[Any] = [
     {
@@ -58,25 +64,35 @@ def answer_with_tools(question: str) -> str:
 
 
 def main() -> None:
-    with ai_context(user_id="user_42", conversation_id=f"conv_{uuid.uuid4().hex[:12]}", feature="order_help"):
-        with ai_interaction(intent="refund_status") as interaction:
-            print(answer_with_tools("Where is the refund for order 7?"))
+    conversation_id = str(uuid.uuid4())
+    with ai_context(
+        user_id=USER_ID, anonymous_id=ANONYMOUS_ID, conversation_id=conversation_id, feature="order_help"
+    ):
+        question = "Where is the refund for order 7?"
+        with ai_interaction(intent="refund_status", prompt_text=question) as interaction:
+            answer = answer_with_tools(question)
             interaction.set_outcome("resolved")
+            interaction.end(response_text=answer)
+        print(answer)
 
-        with (
-            ai_interaction(intent="small_talk"),
-            client.messages.stream(
-                model=MODEL,
-                max_tokens=256,
-                messages=[{"role": "user", "content": "Say hello in five words."}],
-            ) as stream,
-        ):
-            for text in stream.text_stream:
-                print(text, end="", flush=True)
+        question = "Say hello in five words."
+        with ai_interaction(intent="small_talk", prompt_text=question) as interaction:
+            with client.messages.stream(
+                model=MODEL, max_tokens=256, messages=[{"role": "user", "content": question}]
+            ) as stream:
+                for text in stream.text_stream:
+                    print(text, end="", flush=True)
+                final = stream.get_final_message()
+            interaction.end(response_text="".join(b.text for b in final.content if b.type == "text"))
         print()
-
-    rudder_analytics.flush()
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except anthropic.AnthropicError as exc:
+        # The interaction already recorded the failure (response_status "error"); just report it.
+        print(f"Anthropic request failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        sys.exit(1)
+    finally:
+        rudder_analytics.flush()  # deliver queued events, including the error event, before exiting

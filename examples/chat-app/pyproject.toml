@@ -1,10 +1,10 @@
 [project]
-name = "example-support-api"
+name = "example-chat-app"
 version = "0.0.0"
-description = "rudderstack-ai example: FastAPI support chat with feedback"
+description = "rudderstack-ai example: full-stack chat app (FastAPI + Anthropic + the RudderStack JavaScript SDK)"
 requires-python = ">=3.12"
 dependencies = [
-    "rudderstack-ai[openai]",
+    "rudderstack-ai[anthropic]",
     "fastapi==0.143.0",
     "uvicorn==0.54.0",
     "rudder-sdk-python==2.1.9",
