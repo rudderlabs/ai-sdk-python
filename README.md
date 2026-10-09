@@ -327,7 +327,7 @@ One per answer: an OpenAI tool loop with two model calls, priced with a register
 | `trigger` | `user`, or `system` for calls without identity. |
 | `primary_model`, `primary_provider` | The model of the last successful call (the main agent's model for the Claude Agent SDK); when no call succeeded, the model of the last attempted call. Providers use OTel `gen_ai.provider.name` values. |
 | `latency_ms`, `time_to_first_token_ms` | From the start of the interaction. |
-| `llm_call_count`, `tool_call_count` | `tool_call_count` counts every tool the model invoked, provider-hosted ones included: Anthropic `tool_use`, `server_tool_use` and `mcp_tool_use` blocks; OpenAI function calls and Responses built-in tool calls (`web_search_call`, `file_search_call`, `code_interpreter_call`, `mcp_call`...). |
+| `llm_call_count`, `tool_call_count` | `tool_call_count` counts every tool the model invoked, provider-hosted ones included: Anthropic `tool_use`, `server_tool_use` and `mcp_tool_use` blocks; OpenAI function calls and Responses built-in tool calls (`web_search_call`, `file_search_call`, `code_interpreter_call`, `mcp_call`...). A tool call reported by both a provider wrapper and the LangChain handler counts once (matched by its tool call ID). |
 | `total_input_tokens` | Includes cached and cache-write tokens, for every provider. |
 | `total_cached_input_tokens` | Cache reads. |
 | `total_cost_usd` | Only when every call was priced. |
@@ -382,6 +382,8 @@ No price table ships with the package: list prices change and many teams pay neg
 1. **Framework-reported.** The Claude Agent SDK's `total_cost_usd` / per-model `costUSD`.
 2. **Your prices.** `register_price()` or `configure(prices=...)` (merged; `clear_prices()` empties the registry), in USD per 1M tokens. A name matches exactly or by longest prefix, so `gpt-4.1-mini` also prices `gpt-4.1-mini-2025-04-14`. A price registered with `provider=` wins over one for any provider.
 3. **None.** Events carry tokens only.
+
+`register_price` raises `ValueError` for an empty model name or a negative, infinite or NaN rate.
 
 ```python
 from rudderstack.ai import register_price
