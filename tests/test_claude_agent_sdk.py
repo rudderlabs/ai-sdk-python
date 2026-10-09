@@ -193,6 +193,14 @@ async def test_primary_provider_follows_the_main_models_usage_entry(analytics):
     assert p["primary_model"] == MAIN and p["primary_provider"] == "aws.bedrock"
 
 
+async def test_server_tool_use_blocks_are_counted(analytics):
+    content = [{"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "x"}}]
+    script = [assistant("s1", MAIN, content), result_frame()]
+    async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
+        pass
+    assert analytics.one("ai_response_received")["properties"]["tool_call_count"] == 1
+
+
 async def test_content_capture_sends_prompt_and_result(analytics):
     import rudderstack.ai
 

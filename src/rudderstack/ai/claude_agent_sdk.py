@@ -200,8 +200,9 @@ class _Observer:
             self.seen.add(message_id)
             self.calls[message.model] += 1
         for block in message.content:
-            if isinstance(block, ToolUseBlock):
-                self.interaction.record_tool_call(tool_call_ids=[block.id])
+            # Client tools and server tools (web search, web fetch...) are both tool calls.
+            if isinstance(block, ToolUseBlock) or type(block).__name__ == "ServerToolUseBlock":
+                self.interaction.record_tool_call(tool_call_ids=[getattr(block, "id", None)])
             elif isinstance(block, TextBlock) and block.text:
                 self.interaction.mark_first_token()
 
