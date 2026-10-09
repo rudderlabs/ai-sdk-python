@@ -28,7 +28,8 @@ dependencies = []
 # Ranges are the tested window: CI runs the lowest and the highest versions they allow.
 openai = ["openai>=2.0.0,<4"]
 anthropic = ["anthropic>=1.0.0,<2"]
-langchain = ["langchain-core>=1.0.0,<2"]
+# 1.2.0: on_tool_start receives the tool call ID, used to count each tool call once.
+langchain = ["langchain-core>=1.2.0,<2"]
 claude-agent-sdk = ["claude-agent-sdk>=0.2.82,<0.3"]
 all = ["rudderstack-ai[openai,anthropic,langchain,claude-agent-sdk]"]
 

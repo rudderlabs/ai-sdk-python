@@ -420,7 +420,7 @@ Every event carries `context.wrapperLibrary` beside the core SDK's `context.libr
 | Python | 3.12+ | 3.12, 3.13, 3.14 |
 | `openai` | `>=2.0.0,<4` | 2.0.0 (lowest), latest 3.x |
 | `anthropic` | `>=1.0.0,<2` | 1.0.0 (lowest), latest 1.x |
-| `langchain-core` | `>=1.0.0,<2` | 1.0.0 (lowest), latest 1.x; LangGraph 1.x and Deep Agents 0.7 with the latest |
+| `langchain-core` | `>=1.2.0,<2` | 1.2.0 (lowest), latest 1.x; LangGraph 1.x and Deep Agents 0.7 with the latest |
 | `claude-agent-sdk` | `>=0.2.82,<0.3` | 0.2.82 (lowest), latest 0.2.x |
 | `rudder-sdk-python` | 2.x (any object with its `track()` signature) | 2.1.9 |
 

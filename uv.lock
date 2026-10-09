@@ -2402,7 +2402,7 @@ test = [
 requires-dist = [
     { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=1.0.0,<2" },
     { name = "claude-agent-sdk", marker = "extra == 'claude-agent-sdk'", specifier = ">=0.2.82,<0.3" },
-    { name = "langchain-core", marker = "extra == 'langchain'", specifier = ">=1.0.0,<2" },
+    { name = "langchain-core", marker = "extra == 'langchain'", specifier = ">=1.2.0,<2" },
     { name = "openai", marker = "extra == 'openai'", specifier = ">=2.0.0,<4" },
     { name = "rudderstack-ai", extras = ["openai", "anthropic", "langchain", "claude-agent-sdk"], marker = "extra == 'all'" },
 ]
