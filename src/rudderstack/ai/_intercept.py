@@ -1,0 +1,283 @@
+"""Interceptors for provider methods, shared by the OpenAI and Anthropic wrappers.
+
+One implementation covers sync and async clients, streaming and non-streaming: the
+wrapper calls the original method and inspects what comes back (an awaitable means an
+async client; ``stream=True`` means a stream to wrap).
+"""
+
+from __future__ import annotations
+
+import inspect
+from collections.abc import Callable
+from typing import Any
+
+from ._core import (
+    AnalyticsClient,
+    Interaction,
+    error_type_for_exception,
+    logger,
+    resolve_interaction_for_call,
+    safe_call,
+    status_for_exception,
+)
+from ._proxy import AsyncStreamProxy, Interceptor, StreamObserver, SyncStreamProxy, is_async_stream
+
+# on_response(interaction, response, requested_model)
+OnResponse = Callable[[Interaction, Any, str | None], None]
+# make_observer(interaction, ephemeral, requested_model, prepare_state)
+MakeObserver = Callable[[Interaction, bool, str | None, Any], StreamObserver]
+# prepare(kwargs) -> state; may mutate kwargs before a streaming call
+Prepare = Callable[[dict[str, Any]], Any]
+
+
+def get(obj: Any, name: str, default: Any = None) -> Any:
+    """Read a field from an SDK model or a plain dict."""
+    if obj is None:
+        return default
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+def build_interceptor(
+    *,
+    provider: str,
+    integration: str,
+    analytics: AnalyticsClient | None,
+    on_response: OnResponse,
+    make_observer: MakeObserver,
+    prepare_stream: Prepare | None = None,
+) -> Interceptor:
+    """Interceptor for a ``create``-style method (``stream=True`` returns a stream)."""
+
+    def interceptor(original: Callable[..., Any]) -> Callable[..., Any]:
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            is_stream = kwargs.get("stream") is True
+            state = safe_call(prepare_stream, kwargs) if (is_stream and prepare_stream) else None
+            resolved = safe_call(resolve_interaction_for_call, analytics, integration)
+            interaction, ephemeral = resolved if resolved else (None, False)
+            model = kwargs.get("model")
+            try:
+                result = original(*args, **kwargs)
+            except BaseException as exc:
+                record_error(interaction, ephemeral, provider, model, exc)
+                raise
+            if inspect.isawaitable(result):
+                return _finish_async(
+                    result,
+                    interaction,
+                    ephemeral,
+                    provider,
+                    model,
+                    is_stream,
+                    state,
+                    on_response,
+                    make_observer,
+                )
+            return _handle(
+                result, interaction, ephemeral, model, is_stream, state, on_response, make_observer
+            )
+
+        wrapper.__wrapped__ = original  # type: ignore[attr-defined]
+        wrapper.__doc__ = original.__doc__
+        return wrapper
+
+    return interceptor
+
+
+async def _finish_async(
+    awaitable: Any,
+    interaction: Interaction | None,
+    ephemeral: bool,
+    provider: str,
+    model: str | None,
+    is_stream: bool,
+    state: Any,
+    on_response: OnResponse,
+    make_observer: MakeObserver,
+) -> Any:
+    try:
+        result = await awaitable
+    except BaseException as exc:
+        record_error(interaction, ephemeral, provider, model, exc)
+        raise
+    return _handle(result, interaction, ephemeral, model, is_stream, state, on_response, make_observer)
+
+
+def _handle(
+    result: Any,
+    interaction: Interaction | None,
+    ephemeral: bool,
+    model: str | None,
+    is_stream: bool,
+    state: Any,
+    on_response: OnResponse,
+    make_observer: MakeObserver,
+) -> Any:
+    if interaction is None:
+        return result
+    if is_stream:
+        observer = safe_call(make_observer, interaction, ephemeral, model, state)
+        if observer is None:
+            return result
+        return wrap_stream(result, observer, interaction, ephemeral)
+    safe_call(on_response, interaction, result, model)
+    if ephemeral:
+        safe_call(interaction.end)
+    return result
+
+
+def wrap_stream(stream: Any, observer: StreamObserver, interaction: Interaction, ephemeral: bool) -> Any:
+    """Wrap a raw provider stream so the observer sees every chunk."""
+    proxy_cls = AsyncStreamProxy if is_async_stream(stream) else SyncStreamProxy
+    # Ephemeral interactions end with their only stream, so they need no registration.
+    return proxy_cls(stream, observer, None if ephemeral else interaction)
+
+
+def record_error(
+    interaction: Interaction | None, ephemeral: bool, provider: str, model: str | None, exc: BaseException
+) -> None:
+    """Record a failed call (and end its ephemeral interaction)."""
+    if interaction is None:
+        return
+    kind = error_type_for_exception(exc)
+    safe_call(interaction.record_call, provider=provider, model=model, error_type=kind)
+    if ephemeral:
+        safe_call(interaction.end, status=status_for_exception(exc), error_type=kind)
+
+
+def build_stream_helper_interceptor(
+    *,
+    provider: str,
+    integration: str,
+    analytics: AnalyticsClient | None,
+    make_observer: MakeObserver,
+    prepare_stream: Prepare | None = None,
+) -> Interceptor:
+    """Interceptor for a ``.stream()`` helper that returns a stream manager.
+
+    The helpers of both SDKs call the real ``create`` internally (not through the proxy)
+    and read a private ``_raw_stream``. On enter we swap that raw stream for an observing
+    proxy, so iteration, ``text_stream``, ``get_final_*()`` and ``until_done()`` are all
+    seen. If a future SDK renames the attribute, the call still works but goes untracked.
+    """
+
+    def interceptor(original: Callable[..., Any]) -> Callable[..., Any]:
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            state = safe_call(prepare_stream, kwargs) if prepare_stream else None
+            manager = original(*args, **kwargs)
+            resolved = safe_call(resolve_interaction_for_call, analytics, integration)
+            if resolved is None:
+                return manager
+            interaction, ephemeral = resolved
+            return _StreamManagerProxy(
+                manager, interaction, ephemeral, provider, kwargs.get("model"), make_observer, state
+            )
+
+        wrapper.__wrapped__ = original  # type: ignore[attr-defined]
+        wrapper.__doc__ = original.__doc__
+        return wrapper
+
+    return interceptor
+
+
+class _StreamManagerProxy:
+    def __init__(
+        self,
+        manager: Any,
+        interaction: Interaction,
+        ephemeral: bool,
+        provider: str,
+        model: str | None,
+        make_observer: MakeObserver,
+        state: Any,
+    ) -> None:
+        self._manager = manager
+        self._interaction = interaction
+        self._ephemeral = ephemeral
+        self._provider = provider
+        self._model = model
+        self._make_observer = make_observer
+        self._state = state
+
+    def _observe(self, stream: Any) -> Any:
+        raw = getattr(stream, "_raw_stream", None)
+        if raw is None:
+            logger.debug(
+                "rudderstack.ai: %s stream helper has no _raw_stream; call untracked", self._provider
+            )
+            if self._ephemeral:
+                self._interaction.end()
+            return stream
+        observer = safe_call(
+            self._make_observer, self._interaction, self._ephemeral, self._model, self._state
+        )
+        if observer is not None:
+            stream._raw_stream = wrap_stream(raw, observer, self._interaction, self._ephemeral)
+        return stream
+
+    def __enter__(self) -> Any:
+        try:
+            stream = self._manager.__enter__()
+        except BaseException as exc:
+            record_error(self._interaction, self._ephemeral, self._provider, self._model, exc)
+            raise
+        return safe_call(self._observe, stream) or stream
+
+    def __exit__(self, *exc_info: Any) -> Any:
+        return self._manager.__exit__(*exc_info)
+
+    async def __aenter__(self) -> Any:
+        try:
+            stream = await self._manager.__aenter__()
+        except BaseException as exc:
+            record_error(self._interaction, self._ephemeral, self._provider, self._model, exc)
+            raise
+        return safe_call(self._observe, stream) or stream
+
+    async def __aexit__(self, *exc_info: Any) -> Any:
+        return await self._manager.__aexit__(*exc_info)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._manager, name)
+
+
+class BaseStreamObserver(StreamObserver):
+    """Common finish logic: record usage (or the error) and end ephemeral interactions."""
+
+    def __init__(self, interaction: Interaction, ephemeral: bool, model: str | None, provider: str) -> None:
+        self.interaction = interaction
+        self.ephemeral = ephemeral
+        self.model = model
+        self.provider = provider
+        self.response_id: str | None = None
+        self.input_tokens: int | None = None
+        self.output_tokens: int | None = None
+        self.cached_input_tokens = 0
+        self.cache_write_tokens = 0
+        self.finish_reason: str | None = None
+        self.tool_calls = 0
+
+    def finish(self, status: str | None, exc: BaseException | None) -> None:
+        if status == "error" and exc is not None:
+            kind = error_type_for_exception(exc)
+            self.interaction.record_call(provider=self.provider, model=self.model, error_type=kind)
+            if self.ephemeral:
+                self.interaction.end(status=status_for_exception(exc), error_type=kind)
+            return
+        usage_known = self.input_tokens is not None or self.output_tokens is not None
+        self.interaction.record_call(
+            provider=self.provider,
+            model=self.model,
+            input_tokens=self.input_tokens or 0,
+            output_tokens=self.output_tokens or 0,
+            cached_input_tokens=self.cached_input_tokens,
+            cache_write_tokens=self.cache_write_tokens,
+            response_id=self.response_id,
+            finish_reason=self.finish_reason,
+            usage_known=usage_known,
+        )
+        if self.tool_calls:
+            self.interaction.record_tool_call(self.tool_calls)
+        if self.ephemeral:
+            self.interaction.end(status="cancelled" if status == "cancelled" else None)

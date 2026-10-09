@@ -1,0 +1,156 @@
+"""Anthropic integration: wrap an ``anthropic.Anthropic`` / ``anthropic.AsyncAnthropic`` client.
+
+Example:
+    >>> from anthropic import Anthropic
+    >>> from rudderstack.ai.anthropic import wrap_anthropic
+    >>> client = wrap_anthropic(Anthropic(), analytics=rudder_client)  # doctest: +SKIP
+
+Tracked: ``messages.create`` (incl. ``stream=True``), ``messages.parse``, the
+``messages.stream()`` helper, and the same three under ``beta.messages``; sync and async.
+
+Token normalisation (spec v0.2): Anthropic reports cache reads and writes separately
+from ``input_tokens``. Events report ``input_tokens`` as the total (uncached + cache
+read + cache write) so totals mean the same for every provider; cache reads are also
+counted in ``cached_input_tokens``.
+"""
+
+from __future__ import annotations
+
+from typing import Any, cast
+
+from ._core import AnalyticsClient, Interaction
+from ._intercept import BaseStreamObserver, build_interceptor, build_stream_helper_interceptor, get
+from ._proxy import ClientProxy, Interceptor, Path
+
+__all__ = ["wrap_anthropic"]
+
+INTEGRATION = "anthropic"
+
+
+def _normalise_usage(usage: Any) -> tuple[int, int, int]:
+    uncached = get(usage, "input_tokens", 0) or 0
+    cache_read = get(usage, "cache_read_input_tokens", 0) or 0
+    cache_write = get(usage, "cache_creation_input_tokens", 0) or 0
+    return uncached + cache_read + cache_write, cache_read, cache_write
+
+
+def _record_message(provider: str) -> Any:
+    def on_response(interaction: Interaction, message: Any, requested_model: str | None) -> None:
+        usage = get(message, "usage")
+        total_in, cache_read, cache_write = _normalise_usage(usage)
+        content = get(message, "content") or []
+        tool_uses = [block for block in content if get(block, "type") == "tool_use"]
+        interaction.record_call(
+            provider=provider,
+            model=get(message, "model") or requested_model,
+            input_tokens=total_in,
+            output_tokens=get(usage, "output_tokens", 0) or 0,
+            cached_input_tokens=cache_read,
+            cache_write_tokens=cache_write,
+            response_id=get(message, "id"),
+            finish_reason=get(message, "stop_reason"),
+            usage_known=usage is not None,
+        )
+        if tool_uses:
+            interaction.record_tool_call(len(tool_uses))
+
+    return on_response
+
+
+class _MessagesStreamObserver(BaseStreamObserver):
+    def __init__(self, interaction: Interaction, ephemeral: bool, model: str | None, provider: str) -> None:
+        super().__init__(interaction, ephemeral, model, provider)
+        self.uncached_input = 0
+
+    def _update_usage(self, usage: Any) -> None:
+        # message_delta may omit fields or send null: only overwrite what is reported
+        # (values are cumulative), so cache counts from message_start survive.
+        value = get(usage, "input_tokens")
+        if value is not None:
+            self.uncached_input = value
+        value = get(usage, "cache_read_input_tokens")
+        if value is not None:
+            self.cached_input_tokens = value
+        value = get(usage, "cache_creation_input_tokens")
+        if value is not None:
+            self.cache_write_tokens = value
+        value = get(usage, "output_tokens")
+        if value is not None:
+            self.output_tokens = value
+        self.input_tokens = self.uncached_input + self.cached_input_tokens + self.cache_write_tokens
+
+    def on_chunk(self, chunk: Any) -> bool:
+        kind = get(chunk, "type")
+        if kind == "message_start":
+            message = get(chunk, "message")
+            self.model = get(message, "model") or self.model
+            self.response_id = get(message, "id")
+            usage = get(message, "usage")
+            if usage is not None:
+                self._update_usage(usage)
+        elif kind == "content_block_start":
+            if get(get(chunk, "content_block"), "type") == "tool_use":
+                self.tool_calls += 1
+        elif kind == "content_block_delta":
+            self.interaction.mark_first_token()
+        elif kind == "message_delta":
+            usage = get(chunk, "usage")
+            if usage is not None:
+                self._update_usage(usage)
+            self.finish_reason = get(get(chunk, "delta"), "stop_reason") or self.finish_reason
+        return True
+
+
+def _observer(provider: str) -> Any:
+    def make(
+        interaction: Interaction, ephemeral: bool, model: str | None, _state: Any
+    ) -> _MessagesStreamObserver:
+        return _MessagesStreamObserver(interaction, ephemeral, model, provider)
+
+    return make
+
+
+def wrap_anthropic[ClientT](
+    client: ClientT, *, analytics: AnalyticsClient | None = None, provider: str = "anthropic"
+) -> ClientT:
+    """Return a proxy of ``client`` that reports every Messages API call to RudderStack.
+
+    The original client is untouched (``proxy.unwrapped`` returns it), and the proxy keeps
+    the client's type for editors and type checkers. ``with_options()`` and ``copy()``
+    return instrumented clients too.
+
+    Args:
+        client: An ``anthropic.Anthropic`` or ``AsyncAnthropic`` (also Bedrock, Vertex, Foundry clients).
+        analytics: RudderStack client for these calls. Used when neither the interaction
+            nor :func:`~rudderstack.ai.ai_context` sets one; falls back to
+            :func:`~rudderstack.ai.configure`.
+        provider: ``primary_provider`` label, e.g. ``aws.bedrock`` for ``AnthropicBedrock``.
+
+    Returns:
+        The instrumented client.
+    """
+    on_response = _record_message(provider)
+    make_observer = _observer(provider)
+    interceptors: dict[Path, Interceptor] = {}
+    for prefix in (("messages",), ("beta", "messages")):
+        interceptors[(*prefix, "create")] = build_interceptor(
+            provider=provider,
+            integration=INTEGRATION,
+            analytics=analytics,
+            on_response=on_response,
+            make_observer=make_observer,
+        )
+        interceptors[(*prefix, "parse")] = build_interceptor(
+            provider=provider,
+            integration=INTEGRATION,
+            analytics=analytics,
+            on_response=on_response,
+            make_observer=make_observer,
+        )
+        interceptors[(*prefix, "stream")] = build_stream_helper_interceptor(
+            provider=provider,
+            integration=INTEGRATION,
+            analytics=analytics,
+            make_observer=make_observer,
+        )
+    return cast(ClientT, ClientProxy(client, interceptors))
