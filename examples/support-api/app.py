@@ -23,7 +23,7 @@ from rudderstack.ai.openai import wrap_openai
 
 load_dotenv(Path(__file__).with_name(".env"))
 
-MODEL = os.getenv("OPENAI_MODEL", "gpt-5.4-mini")
+MODEL = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
 SYSTEM = "You are a concise support agent for an online store. Use lookup_order for order questions."
 TOOLS: list[Any] = [
     {

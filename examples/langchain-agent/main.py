@@ -25,7 +25,7 @@ def lookup_order(order_id: str) -> str:
 
 
 # ChatOpenAI reads OPENAI_API_KEY, and OPENAI_BASE_URL when set.
-model = ChatOpenAI(model=os.getenv("OPENAI_MODEL", "gpt-5.4-mini"))
+model = ChatOpenAI(model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"))
 agent = create_agent(
     model, tools=[lookup_order], system_prompt="You are a concise support agent.", name="support"
 )

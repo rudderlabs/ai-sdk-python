@@ -66,7 +66,7 @@ client = wrap_openai(OpenAI())
 
 with ai_context(user_id=user.id, conversation_id=chat.id, feature="support_bot"):
     with ai_interaction(intent="refund_request") as interaction:
-        reply = client.chat.completions.create(model="gpt-5.4-mini", messages=messages)
+        reply = client.chat.completions.create(model="gpt-4.1-mini", messages=messages)
         interaction.set_outcome("resolved")
 
 return {"answer": reply.choices[0].message.content, "interaction_id": interaction.id}
@@ -86,7 +86,7 @@ from rudderstack.ai.anthropic import wrap_anthropic
 client = wrap_anthropic(Anthropic())
 
 with ai_interaction(user_id=user.id, conversation_id=chat.id, feature="writer"):
-    with client.messages.stream(model="claude-haiku-5-5", max_tokens=1024, messages=messages) as stream:
+    with client.messages.stream(model="claude-haiku-4-5", max_tokens=1024, messages=messages) as stream:
         for text in stream.text_stream:
             print(text, end="")
 ```
@@ -163,7 +163,7 @@ from fastapi.responses import StreamingResponse
 
 with ai_interaction(user_id=user.id, conversation_id=chat.id) as interaction:
     async def tokens():
-        stream = await client.chat.completions.create(model="gpt-5.4-mini", messages=messages, stream=True)
+        stream = await client.chat.completions.create(model="gpt-4.1-mini", messages=messages, stream=True)
         async for chunk in stream:
             if chunk.choices and chunk.choices[0].delta.content:
                 yield chunk.choices[0].delta.content
@@ -209,7 +209,7 @@ import rudderstack.ai
 
 rudderstack.ai.configure(
     analytics=rudder_analytics,   # global fallback client
-    prices={"gpt-5.4-mini": {"input_per_mtok": 0.25, "output_per_mtok": 2.00, "cached_input_per_mtok": 0.025}},
+    prices={"gpt-4.1-mini": {"input_per_mtok": 0.25, "output_per_mtok": 2.00, "cached_input_per_mtok": 0.025}},
     capture_content=False,        # prompt_text, response_text, feedback_text
     emit_llm_calls=False,         # also send one ai_llm_response_received per model call
 )
@@ -284,7 +284,7 @@ One per answer: an OpenAI tool loop with two model calls, priced with a register
   "feature": "support_chat",
   "response_status": "success",
   "trigger": "user",
-  "primary_model": "gpt-5.4-mini",
+  "primary_model": "gpt-4.1-mini",
   "primary_provider": "openai",
   "latency_ms": 1840,
   "llm_call_count": 2,
@@ -300,7 +300,7 @@ One per answer: an OpenAI tool loop with two model calls, priced with a register
   "usage_breakdown": [
     {
       "provider": "openai",
-      "model": "gpt-5.4-mini",
+      "model": "gpt-4.1-mini",
       "call_count": 2,
       "input_tokens": 60,
       "output_tokens": 24,
@@ -350,7 +350,7 @@ Off by default (`emit_llm_calls=True`). One per model call, for debugging:
   "interaction_id": "int_680e60991e714bef",
   "feature": "support_chat",
   "provider": "openai",
-  "model": "gpt-5.4-mini",
+  "model": "gpt-4.1-mini",
   "input_tokens": 25,
   "output_tokens": 12,
   "total_tokens": 37,
@@ -374,14 +374,14 @@ Where the text comes from: `prompt_text` from `ai_interaction(prompt_text=...)` 
 No price table ships with the package: list prices change and many teams pay negotiated rates. Cost is resolved in this order:
 
 1. **Framework-reported.** The Claude Agent SDK's `total_cost_usd` / per-model `costUSD`.
-2. **Your prices.** `register_price()` or `configure(prices=...)`, in USD per 1M tokens. A name matches exactly or by longest prefix, so `gpt-5.4-mini` also prices `gpt-5.4-mini-2026-03-17`. A price registered with `provider=` wins over one for any provider.
+2. **Your prices.** `register_price()` or `configure(prices=...)`, in USD per 1M tokens. A name matches exactly or by longest prefix, so `gpt-4.1-mini` also prices `gpt-4.1-mini-2025-04-14`. A price registered with `provider=` wins over one for any provider.
 3. **None.** Events carry tokens only.
 
 ```python
 from rudderstack.ai import register_price
 
 register_price(
-    "claude-haiku-5-5",
+    "claude-haiku-4-5",
     input_per_mtok=1.00, output_per_mtok=5.00,           # your rates
     cached_input_per_mtok=0.10, cache_write_per_mtok=1.25,
     provider="anthropic",

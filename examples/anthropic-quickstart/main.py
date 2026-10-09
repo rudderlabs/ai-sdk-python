@@ -19,7 +19,7 @@ rudder_analytics.dataPlaneUrl = os.environ["RUDDERSTACK_DATA_PLANE_URL"]
 configure(analytics=rudder_analytics)
 
 client = wrap_anthropic(Anthropic())  # reads ANTHROPIC_API_KEY, and ANTHROPIC_BASE_URL when set
-MODEL = os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5")
+MODEL = os.getenv("ANTHROPIC_MODEL", "claude-haiku-4-5")
 
 TOOLS: list[Any] = [
     {

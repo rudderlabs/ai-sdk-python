@@ -26,7 +26,7 @@ async def lookup_order(args: dict[str, Any]) -> dict[str, Any]:
 
 # The CLI the SDK runs reads ANTHROPIC_API_KEY, and ANTHROPIC_BASE_URL when set, from this environment.
 options = ClaudeAgentOptions(
-    model=os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5"),
+    model=os.getenv("ANTHROPIC_MODEL", "claude-haiku-4-5"),
     system_prompt="You are a concise support agent. Use lookup_order for order questions.",
     mcp_servers={"support": create_sdk_mcp_server("support", tools=[lookup_order])},
     tools=[],  # no built-in Claude Code tools, only ours
