@@ -350,6 +350,15 @@ def test_failed_last_call_after_a_success_keeps_the_successful_model(analytics):
     assert analytics.one("ai_response_received")["properties"]["primary_model"] == "ok"
 
 
+def test_tool_calls_with_ids_are_counted_once_across_adapters(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_tool_call(tool_call_ids=["call_1", "call_2"])  # provider adapter
+        interaction.record_tool_call(tool_call_ids=["call_1"])  # framework callback, same call
+        interaction.record_tool_call(tool_call_ids=[None])  # no ID: always counted
+        interaction.record_tool_call()
+    assert analytics.one("ai_response_received")["properties"]["tool_call_count"] == 4
+
+
 def test_set_primary_model_overrides_default(analytics):
     with ai_interaction(user_id="u") as interaction:
         interaction.record_call(provider="openai", model="a", input_tokens=1, output_tokens=1)

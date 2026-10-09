@@ -136,6 +136,24 @@ def test_chat_openai_with_wrapped_client_counts_each_call_once(analytics, server
     assert p["total_input_tokens"] == 25 and p["total_output_tokens"] == 12
 
 
+def test_tool_call_seen_by_provider_wrapper_and_handler_counts_once(analytics, server):
+    tools = [{"type": "function", "function": {"name": "lookup_order", "parameters": {"type": "object"}}}]
+    client = wrap_openai(openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0))
+    handler = RudderStackCallbackHandler()
+    with ai_interaction(user_id="u", conversation_id="c"):
+        reply = client.chat.completions.create(
+            model="gpt-4o-mini", messages=[{"role": "user", "content": "x"}], tools=tools
+        )
+        call = reply.choices[0].message.tool_calls[0]
+        # The app runs the requested tool through LangChain with the handler attached.
+        lookup_order.invoke(
+            {"name": "lookup_order", "args": {"order_id": "7"}, "id": call.id, "type": "tool_call"},
+            config={"callbacks": [handler]},
+        )
+        lookup_order.invoke({"order_id": "8"}, config={"callbacks": [handler]})  # no tool call ID
+    assert analytics.one("ai_response_received")["properties"]["tool_call_count"] == 2
+
+
 def test_chat_openai_against_mock_records_usage(analytics, server):
     ChatOpenAI = pytest.importorskip("langchain_openai").ChatOpenAI
 

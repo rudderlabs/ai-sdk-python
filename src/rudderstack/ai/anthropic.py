@@ -55,7 +55,7 @@ def _record_message(provider: str) -> Any:
             usage_known=usage is not None,
         )
         if tool_uses:
-            interaction.record_tool_call(len(tool_uses))
+            interaction.record_tool_call(tool_call_ids=[get(block, "id") for block in tool_uses])
 
     return on_response
 
@@ -93,7 +93,7 @@ class _MessagesStreamObserver(BaseStreamObserver):
                 self._update_usage(usage)
         elif kind == "content_block_start":
             if get(get(chunk, "content_block"), "type") in _TOOL_BLOCKS:
-                self.tool_calls += 1
+                self.tool_call_ids.append(get(get(chunk, "content_block"), "id"))
         elif kind == "content_block_delta":
             self.interaction.mark_first_token()
         elif kind == "message_delta":

@@ -44,7 +44,7 @@ def _record_chat_completion(provider: str) -> Any:
             usage_known=usage is not None,
         )
         if tool_calls:
-            interaction.record_tool_call(len(tool_calls))
+            interaction.record_tool_call(tool_call_ids=[get(call, "id") for call in tool_calls])
 
     return on_response
 
@@ -65,7 +65,7 @@ class _ChatStreamObserver(BaseStreamObserver):
     ) -> None:
         super().__init__(interaction, ephemeral, model, provider)
         self.injected = injected
-        self.tool_indices: set[Any] = set()
+        self.tool_ids: dict[Any, str | None] = {}  # tool call index -> ID (sent with its first delta)
 
     def on_chunk(self, chunk: Any) -> bool:
         self.model = get(chunk, "model") or self.model
@@ -81,10 +81,11 @@ class _ChatStreamObserver(BaseStreamObserver):
             if get(delta, "content") or get(delta, "tool_calls"):
                 self.interaction.mark_first_token()
             for tool_call in get(delta, "tool_calls") or []:
-                self.tool_indices.add(get(tool_call, "index"))
+                index = get(tool_call, "index")
+                self.tool_ids[index] = self.tool_ids.get(index) or get(tool_call, "id")
             if get(choice, "finish_reason"):
                 self.finish_reason = get(choice, "finish_reason")
-        self.tool_calls = len(self.tool_indices)
+        self.tool_call_ids = list(self.tool_ids.values())
         # Hide the usage-only chunk we asked for, so the caller sees no difference.
         return not (self.injected and not choices and usage is not None)
 
@@ -130,7 +131,8 @@ def _record_response(provider: str) -> Any:
             usage_known=usage is not None,
         )
         if tool_calls:
-            interaction.record_tool_call(len(tool_calls))
+            ids = [get(item, "call_id") or get(item, "id") for item in tool_calls]
+            interaction.record_tool_call(tool_call_ids=ids)
 
     return on_response
 

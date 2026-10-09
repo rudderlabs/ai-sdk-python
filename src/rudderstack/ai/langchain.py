@@ -326,7 +326,8 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
 
         def start() -> None:
             info = self._attach(run_id, parent_run_id, metadata, tags)
-            info.interaction.record_tool_call()
+            # The provider's tool call ID: a wrapped provider client may have counted it already.
+            info.interaction.record_tool_call(tool_call_ids=[kwargs.get("tool_call_id")])
 
         safe_call(start)
 

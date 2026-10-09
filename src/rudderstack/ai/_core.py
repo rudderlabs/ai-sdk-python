@@ -334,6 +334,7 @@ class Interaction:
         self._calls: list[_Call] = []
         self._seen_response_ids: set[str] = set()
         self._tool_calls = 0
+        self._seen_tool_call_ids: set[str] = set()
         self._primary: tuple[str | None, str | None] | None = None
         self._pending_prompt: dict[str, Any] | None = None
         self._prompt_time: datetime | None = None
@@ -550,10 +551,25 @@ class Interaction:
         props.update({k: v for k, v in optional.items() if v is not None})
         self._send("ai_llm_response_received", props)
 
-    def record_tool_call(self, count: int = 1) -> None:
-        """Count tool calls made while producing the answer."""
+    def record_tool_call(self, count: int = 1, *, tool_call_ids: Iterable[str | None] | None = None) -> None:
+        """Count tool calls made while producing the answer.
+
+        Args:
+            count: Number of calls, used when ``tool_call_ids`` is not given.
+            tool_call_ids: Provider tool call IDs. A call already counted under the same ID (e.g.
+                by a provider wrapper and then by a framework callback) is not counted again;
+                ``None`` entries always count.
+        """
         with self._lock:
-            self._tool_calls += count
+            if tool_call_ids is None:
+                self._tool_calls += count
+                return
+            for tool_call_id in tool_call_ids:
+                if tool_call_id is None:
+                    self._tool_calls += 1
+                elif tool_call_id not in self._seen_tool_call_ids:
+                    self._seen_tool_call_ids.add(tool_call_id)
+                    self._tool_calls += 1
 
     def mark_first_token(self) -> None:
         """Record time to first token. Only the first call counts."""

@@ -199,7 +199,7 @@ class _Observer:
             self.calls[message.model] += 1
         for block in message.content:
             if isinstance(block, ToolUseBlock):
-                self.interaction.record_tool_call()
+                self.interaction.record_tool_call(tool_call_ids=[block.id])
             elif isinstance(block, TextBlock) and block.text:
                 self.interaction.mark_first_token()
 

@@ -256,7 +256,7 @@ class BaseStreamObserver(StreamObserver):
         self.cached_input_tokens = 0
         self.cache_write_tokens = 0
         self.finish_reason: str | None = None
-        self.tool_calls = 0
+        self.tool_call_ids: list[str | None] = []
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
         if status == "error" and exc is not None:
@@ -282,7 +282,7 @@ class BaseStreamObserver(StreamObserver):
             finish_reason=self.finish_reason,
             usage_known=usage_known,
         )
-        if self.tool_calls:
-            self.interaction.record_tool_call(self.tool_calls)
+        if self.tool_call_ids:
+            self.interaction.record_tool_call(tool_call_ids=self.tool_call_ids)
         if self.ephemeral:
             self.interaction.end()  # status derived from the recorded call
