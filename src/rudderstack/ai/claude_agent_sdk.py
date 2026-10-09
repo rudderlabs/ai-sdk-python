@@ -22,6 +22,7 @@ points to its Usage and Cost API for invoice reconciliation.
 from __future__ import annotations
 
 import contextlib
+import math
 import re
 from collections import Counter
 from collections.abc import AsyncGenerator, AsyncIterable
@@ -64,6 +65,18 @@ _HTTP_ERRORS = {
     408: "timeout",
     504: "timeout",
 }
+
+
+def _number(value: Any) -> float:
+    """A finite non-negative number from SDK data, else 0."""
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value < 0:
+        return 0.0
+    return float(value)
+
+
+def _int(value: Any) -> int:
+    """A token or turn count from SDK data (invalid values count as 0)."""
+    return round(_number(value))
 
 
 def _api_model_id(alias: str, seen: set[str]) -> str:
@@ -120,6 +133,7 @@ def record_claude_result(
             owned = True
     interaction.note_integration(INTEGRATION)
 
+    standalone = calls_by_model is None
     calls_by_model = calls_by_model or {}
     seen = set(calls_by_model) | ({primary_model} if primary_model else set())
     # The CLI keys model_usage by alias (claude-haiku-4-5); report the API's model ID seen in
@@ -127,41 +141,49 @@ def record_claude_result(
     model_usage: dict[str, Any] = {
         _api_model_id(alias, seen): usage for alias, usage in (get(result, "model_usage") or {}).items()
     }
+    turns = max(_int(get(result, "num_turns")), 1)
+    stop_reason = get(result, "stop_reason")
+    if not primary_model and model_usage:
+        # The model that cost the most is usually the main agent's model.
+        primary_model = max(model_usage.items(), key=lambda kv: _number(get(kv[1], "costUSD")))[0]
+    if standalone and primary_model:
+        # A standalone result has no per-call detail: num_turns for the main model, 1 for the others.
+        calls_by_model = {primary_model: turns}
     if model_usage:
-        for model, usage in model_usage.items():
-            cache_read = get(usage, "cacheReadInputTokens", 0) or 0
-            cache_write = get(usage, "cacheCreationInputTokens", 0) or 0
+        # The main model's call is recorded last and carries the result's stop reason.
+        for model, usage in sorted(model_usage.items(), key=lambda kv: kv[0] == primary_model):
+            cache_read = _int(get(usage, "cacheReadInputTokens"))
+            cache_write = _int(get(usage, "cacheCreationInputTokens"))
             label = get(usage, "provider")
             interaction.record_call(
                 provider=_PROVIDERS.get(label, label or "anthropic"),
                 model=model,
                 # the SDK's inputTokens excludes cache reads and writes: normalise to the total
-                input_tokens=(get(usage, "inputTokens", 0) or 0) + cache_read + cache_write,
-                output_tokens=get(usage, "outputTokens", 0) or 0,
+                input_tokens=_int(get(usage, "inputTokens")) + cache_read + cache_write,
+                output_tokens=_int(get(usage, "outputTokens")),
                 cached_input_tokens=cache_read,
                 cache_write_tokens=cache_write,
                 cost_usd=get(usage, "costUSD"),  # SDK-reported cost wins over registered prices
                 call_count=calls_by_model.get(model, 1),
+                finish_reason=stop_reason if model == primary_model else None,
             )
     else:
         usage = get(result, "usage") or {}
-        cache_read = get(usage, "cache_read_input_tokens", 0) or 0
-        cache_write = get(usage, "cache_creation_input_tokens", 0) or 0
+        cache_read = _int(get(usage, "cache_read_input_tokens"))
+        cache_write = _int(get(usage, "cache_creation_input_tokens"))
         interaction.record_call(
             provider="anthropic",
             model=primary_model,
-            input_tokens=(get(usage, "input_tokens", 0) or 0) + cache_read + cache_write,
-            output_tokens=get(usage, "output_tokens", 0) or 0,
+            input_tokens=_int(get(usage, "input_tokens")) + cache_read + cache_write,
+            output_tokens=_int(get(usage, "output_tokens")),
             cached_input_tokens=cache_read,
             cache_write_tokens=cache_write,
             cost_usd=get(result, "total_cost_usd"),
-            call_count=max(get(result, "num_turns", 1) or 1, 1),
+            call_count=turns,
+            finish_reason=stop_reason,
             usage_known=bool(usage),
         )
 
-    if not primary_model and model_usage:
-        # The model that cost the most is usually the main agent's model.
-        primary_model = max(model_usage.items(), key=lambda kv: get(kv[1], "costUSD", 0) or 0)[0]
     if primary_model:
         label = get(model_usage.get(primary_model), "provider")  # the provider that served it
         interaction.set_primary_model(primary_model, _PROVIDERS.get(label, label or "anthropic"))
@@ -171,12 +193,10 @@ def record_claude_result(
         if status != "success":
             interaction.note_outcome(status, error_type)  # the caller's end() reports it
         return None
-    stop_reason = get(result, "stop_reason")
     return interaction.end(
         status=status,
         error_type=error_type,
         response_text=get(result, "result") if status == "success" else None,  # on errors it holds the error
-        extra_properties={"finish_reason": stop_reason} if stop_reason else None,
     )
 
 

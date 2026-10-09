@@ -385,3 +385,21 @@ async def test_owned_query_with_adapter_client_tags_prompt_too(local_analytics):
     ):
         pass
     assert local_analytics.integrations() == ["claude-agent-sdk"] * 2
+
+
+def test_standalone_result_counts_calls_from_num_turns(analytics):
+    message = ResultMessage(
+        subtype="success",
+        duration_ms=1,
+        duration_api_ms=1,
+        is_error=False,
+        num_turns=4,
+        session_id="s",
+        model_usage=MODEL_USAGE,
+    )
+    record_claude_result(message, user_id="u")
+    calls = {
+        e["model"]: e["call_count"]
+        for e in analytics.one("ai_response_received")["properties"]["usage_breakdown"]
+    }
+    assert calls == {MAIN: 4, SUB: 1}  # the most expensive model gets num_turns
