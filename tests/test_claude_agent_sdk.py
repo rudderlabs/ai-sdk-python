@@ -183,6 +183,16 @@ async def test_tracked_query_inside_caller_interaction_with_adapter_client(local
     assert p["total_cost_usd"] == pytest.approx(0.2415)
 
 
+async def test_error_result_text_is_not_sent_as_response_text(analytics):
+    import rudderstack.ai
+
+    rudderstack.ai.configure(capture_content=True)
+    script = [result_frame(is_error=True, subtype="error_during_execution")]
+    async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
+        pass
+    assert "response_text" not in analytics.one("ai_response_received")["properties"]
+
+
 async def test_tracked_query_error_result(analytics):
     script = [*SCRIPT[:1], result_frame(is_error=True, subtype="error_max_turns")]
     async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):

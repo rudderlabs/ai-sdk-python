@@ -159,7 +159,7 @@ def record_claude_result(
     return interaction.end(
         status=status,
         error_type=error_type,
-        response_text=get(result, "result"),
+        response_text=get(result, "result") if status == "success" else None,  # on errors it holds the error
         extra_properties={"finish_reason": stop_reason} if stop_reason else None,
     )
 
