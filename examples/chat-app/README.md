@@ -5,6 +5,7 @@ A small full-stack chat: a static page and a FastAPI backend that streams answer
 - The page loads the RudderStack JavaScript SDK (v3, from the CDN) with the write key and data plane URL from `/config`, and sends the SDK's `anonymousId` and a demo user ID to the backend as `x-anonymous-id` / `x-user-id` headers, so the server's AI events join the browser profile.
 - `POST /api/chat` streams the answer and returns `x-interaction-id` / `x-conversation-id` headers; `interaction.bind()` keeps the interaction open until the stream ends.
 - `POST /api/feedback` sends 👍 / 👎 as `ai_user_action` with that interaction ID.
+- The backend registers a price for `claude-haiku-4-5`, so answers carry `total_cost_usd`.
 - Content capture is on in this example, so prompt and answer text are sent (it is off by default in the library).
 - A provider error (e.g. a 429) is shown in the chat and recorded as `response_status: error`; events are flushed on shutdown.
 

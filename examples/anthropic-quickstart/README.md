@@ -16,4 +16,4 @@ uv run main.py
 | `ai_user_prompt_created` | 2 | |
 | `ai_response_received` | 2 | the first has `llm_call_count: 2`, `tool_call_count: 1`, `outcome: resolved` |
 
-Anthropic cache reads and writes are folded into `total_input_tokens`; cache reads also appear in `total_cached_input_tokens`.
+Anthropic cache reads and writes are folded into `total_input_tokens`; cache reads also appear in `total_cached_input_tokens`. The example registers a price for `claude-haiku-4-5` (replace it with your rates), so the events carry `cost_usd` and `total_cost_usd`; for another `ANTHROPIC_MODEL`, register its price too.

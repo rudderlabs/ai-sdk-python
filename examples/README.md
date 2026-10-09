@@ -24,6 +24,7 @@ Every example forwards both identities (`user_id` and the browser SDK's `anonymo
 | `OPENAI_API_KEY` | OpenAI, LangChain (with `LLM_PROVIDER=openai`) |
 | `LLM_PROVIDER` | LangChain: `anthropic` or `openai`; defaults to `anthropic` when `ANTHROPIC_API_KEY` is set |
 | `PORT` | chat app (default 3000) |
+| `RUDDERSTACK_JS_WRITE_KEY`, `RUDDERSTACK_CONFIG_URL` | chat app page: a JavaScript source's write key (falls back to `RUDDERSTACK_WRITE_KEY`) and an optional `configUrl` |
 | `OPENAI_MODEL`, `ANTHROPIC_MODEL` | optional model override |
 | `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL` | optional; point at the local mock to run without keys |
 

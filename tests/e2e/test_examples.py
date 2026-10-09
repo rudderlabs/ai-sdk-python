@@ -162,8 +162,8 @@ def test_example_script(data_plane, example, needs, integration, names):
     if example in ("anthropic-quickstart", "langchain-agent", "claude-agent-sdk-quickstart"):
         assert answers[0]["tool_call_count"] >= 1  # the mock model always uses the tool once
         assert answers[0]["llm_call_count"] >= 2
-    if example == "claude-agent-sdk-quickstart":
-        assert "total_cost_usd" in answers[0]  # reported by the SDK, no prices registered
+    if example in ("claude-agent-sdk-quickstart", "anthropic-quickstart"):
+        assert "total_cost_usd" in answers[0]  # SDK-reported / registered price
 
 
 @pytest.mark.e2e
@@ -289,6 +289,7 @@ def test_chat_app(data_plane):
     first, second = events[1]["properties"], events[3]["properties"]
     assert events[0]["properties"]["prompt_text"] == "Where is my refund for order 7?"
     assert first["response_status"] == "success" and "time_to_first_token_ms" in first
+    assert "total_cost_usd" in first  # the app registers a price for its model
     assert second["conversation_id"] == first["conversation_id"]
     action = events[4]["properties"]
     assert action["interaction_id"] == first["interaction_id"]

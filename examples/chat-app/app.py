@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from rudderstack.analytics.client import Client
 
-from rudderstack.ai import ai_context, ai_interaction, configure, track_action
+from rudderstack.ai import ai_context, ai_interaction, configure, register_price, track_action
 from rudderstack.ai.anthropic import wrap_anthropic
 
 load_dotenv(Path(__file__).with_name(".env"))
@@ -35,6 +35,16 @@ SYSTEM = "You are a friendly, concise assistant."
 rudder = Client(WRITE_KEY, host=DATA_PLANE_URL)
 # Content capture is opt-in (off by default): review prompts and answers for PII before production use.
 configure(analytics=rudder, capture_content=True)
+# No prices ship with rudderstack-ai. Register yours (USD per 1M tokens) to get
+# cost_usd and total_cost_usd; without them events carry tokens only.
+register_price(
+    "claude-haiku-4-5",
+    input_per_mtok=1,
+    output_per_mtok=5,
+    cached_input_per_mtok=0.1,
+    cache_write_per_mtok=1.25,
+    provider="anthropic",
+)
 claude = wrap_anthropic(
     anthropic.AsyncAnthropic()
 )  # reads ANTHROPIC_API_KEY, and ANTHROPIC_BASE_URL when set

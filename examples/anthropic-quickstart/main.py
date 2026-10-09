@@ -11,7 +11,7 @@ import rudderstack.analytics as rudder_analytics
 from anthropic import Anthropic
 from dotenv import load_dotenv
 
-from rudderstack.ai import ai_context, ai_interaction, configure
+from rudderstack.ai import ai_context, ai_interaction, configure, register_price
 from rudderstack.ai.anthropic import wrap_anthropic
 
 load_dotenv(Path(__file__).with_name(".env"))
@@ -20,6 +20,16 @@ rudder_analytics.write_key = os.environ["RUDDERSTACK_WRITE_KEY"]
 rudder_analytics.dataPlaneUrl = os.environ["RUDDERSTACK_DATA_PLANE_URL"]
 # Content capture is opt-in (off by default): review prompts and answers for PII before production use.
 configure(analytics=rudder_analytics, capture_content=True)
+# No prices ship with rudderstack-ai. Register yours (USD per 1M tokens) to get
+# cost_usd and total_cost_usd; without them events carry tokens only.
+register_price(
+    "claude-haiku-4-5",
+    input_per_mtok=1,
+    output_per_mtok=5,
+    cached_input_per_mtok=0.1,
+    cache_write_per_mtok=1.25,
+    provider="anthropic",
+)
 
 client = wrap_anthropic(Anthropic())  # reads ANTHROPIC_API_KEY, and ANTHROPIC_BASE_URL when set
 MODEL = os.getenv("ANTHROPIC_MODEL", "claude-haiku-4-5")
