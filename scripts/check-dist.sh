@@ -25,7 +25,9 @@ if grep -qE '^rudderstack/__init__.py[[:space:]]' <<<"$contents"; then
   echo "wheel must not ship rudderstack/__init__.py: it would shadow rudder-sdk-python" >&2
   exit 1
 fi
-if tar -tzf "$sdist" | grep -qE '/src/rudderstack/__init__.py$'; then
+# Listing captured first: `grep -q` exiting early would SIGPIPE tar and, with pipefail, hide a match.
+sdist_contents=$(tar -tzf "$sdist")
+if grep -qE '/src/rudderstack/__init__.py$' <<<"$sdist_contents"; then
   echo "sdist must not ship src/rudderstack/__init__.py" >&2
   exit 1
 fi
