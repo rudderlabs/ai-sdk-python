@@ -158,6 +158,12 @@ class _ResponsesStreamObserver(BaseStreamObserver):
             if self.ephemeral:
                 self.interaction.end()  # status derived from the recorded call
             return
+        if status is None:
+            # The stream ended cleanly but without a terminal event: a truncated response.
+            self.interaction.record_call(provider=self.provider, model=self.model, error_type="api_error")
+            if self.ephemeral:
+                self.interaction.end()
+            return
         super().finish(status, exc)
 
 

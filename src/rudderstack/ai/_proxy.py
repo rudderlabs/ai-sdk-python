@@ -12,7 +12,7 @@ import inspect
 from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 
-from ._core import Interaction, safe_call
+from ._core import Interaction, logger, safe_call
 
 Path = tuple[str, ...]
 Interceptor = Callable[[Callable[..., Any]], Callable[..., Any]]
@@ -134,6 +134,10 @@ class SyncStreamProxy(_StreamProxyBase):
                     yield chunk
         except GeneratorExit:
             self._finish("cancelled")
+            # The caller stopped early: release the HTTP response too.
+            closer = getattr(self._stream, "close", None)
+            if closer is not None:
+                safe_call(closer)
             raise
         except BaseException as exc:
             self._finish("error", exc)
@@ -176,6 +180,15 @@ class AsyncStreamProxy(_StreamProxyBase):
                     yield chunk
         except GeneratorExit:
             self._finish("cancelled")
+            # The caller closed the iterator early: release the HTTP response too.
+            closer = getattr(self._stream, "close", None)
+            if closer is not None:
+                try:
+                    result = closer()
+                    if inspect.isawaitable(result):
+                        await result
+                except Exception:
+                    logger.debug("rudderstack.ai: failed to close stream", exc_info=True)
             raise
         except BaseException as exc:
             self._finish("error", exc)

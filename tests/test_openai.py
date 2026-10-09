@@ -567,3 +567,30 @@ def test_background_responses_are_not_tracked(analytics, client):
     result = client.responses.create(model="gpt-4.1", input="hi", background=True)
     assert result.status == "queued"
     assert analytics.events == []  # no false success: the outcome isn't known yet
+
+
+def test_truncated_responses_stream_is_an_error(analytics, client):
+    events = responses_sse(RESPONSES_RESPONSE).split("event: response.completed")[0]  # no terminal event
+    analytics.server.script("responses", {"sse": events})
+    with ai_interaction(user_id="u"):
+        list(client.responses.create(model="gpt-4.1", input="hi", stream=True))
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "error" and p["error_type"] == "api_error"
+
+
+def test_breaking_out_closes_the_provider_stream(analytics, client, chat):
+    chat({"sse": sse(stream_chunks())})
+    with ai_interaction(user_id="u"):
+        stream = client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True)
+        for _ in stream:
+            break
+    assert stream.response.is_closed
+
+
+async def test_async_close_after_break_closes_the_provider_stream(analytics, async_client, chat):
+    chat({"sse": sse(stream_chunks())})
+    stream = await async_client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True)
+    iterator = aiter(stream)
+    await anext(iterator)
+    await iterator.aclose()
+    assert stream.response.is_closed
