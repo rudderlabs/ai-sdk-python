@@ -1,0 +1,13 @@
+# Changelog
+
+## 0.1.0 (2026-10-09)
+
+
+### Features
+
+* initial release of rudderstack-ai ([#1](https://github.com/rudderlabs/ai-sdk-python/issues/1)) ([a670238](https://github.com/rudderlabs/ai-sdk-python/commit/a670238eb7fb0ac6d4081c73a7526159383d00d9))
+
+
+### Miscellaneous
+
+* initial commit ([b2b129b](https://github.com/rudderlabs/ai-sdk-python/commit/b2b129ba29c2bd2d704611c7b4940c8cf382b6d7))

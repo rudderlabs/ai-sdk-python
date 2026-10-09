@@ -1,6 +1,6 @@
 [project]
 name = "rudderstack-ai"
-version = "0.0.0"
+version = "0.1.0"
 description = "Automatic RudderStack AI events (spec v0.2) for OpenAI, Anthropic, LangChain and the Claude Agent SDK."
 readme = "README.md"
 license = "MIT"
