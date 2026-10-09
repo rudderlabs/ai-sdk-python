@@ -61,8 +61,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="Chat app", lifespan=lifespan)
 
-# The browser sends who it is: the app's user ID and the anonymousId of the RudderStack JavaScript
-# SDK, so server-side AI events join the same profile as the browser's events.
+# The browser sends the anonymousId of the RudderStack JavaScript SDK, so server-side AI events
+# join the same profile as the browser's events. Demo only: the user ID comes from a header too;
+# in production take it from your authenticated session, never from a client-controlled value.
 UserId = Annotated[str | None, Header(alias="x-user-id")]
 AnonymousId = Annotated[str | None, Header(alias="x-anonymous-id")]
 
