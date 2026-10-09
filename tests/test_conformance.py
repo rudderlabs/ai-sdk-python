@@ -1,7 +1,7 @@
 """Cross-SDK conformance: run every scenario of spec/fixtures/conformance-v0.2.json.
 
-The fixture is shared byte for byte with the Node.js SDK (@rudderstack/ai), and its format
-is described next to it in the Node.js repository (FIXTURE-FORMAT.md). Each scenario runs
+The fixture is shared byte for byte with the Node.js SDK (@rudderstack/ai); its format is
+described next to it in spec/fixtures/FIXTURE-FORMAT.md. Each scenario runs
 the real SDKs against the mock server with its exact replies; the emitted events are
 normalised and compared with ``expected``.
 """

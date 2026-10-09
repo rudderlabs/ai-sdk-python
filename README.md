@@ -224,7 +224,7 @@ rudderstack.ai.configure(
 )
 ```
 
-`configure()` changes only the arguments you pass. The prices above are placeholders: use your own rates.
+`configure()` changes only the arguments you pass; `prices` are merged into the registered prices (call `clear_prices()` to start over). The prices above are placeholders: use your own rates.
 
 | Option | Default | Description |
 | --- | --- | --- |
@@ -371,16 +371,16 @@ The Claude Agent SDK reports usage per model, not per call, so there it sends on
 
 ## Privacy and content capture
 
-By default no free text leaves your server: `prompt_text`, `response_text` and `action_details.feedback_text` are stripped. Turn them on globally with `configure(capture_content=True)` or per interaction with `ai_interaction(capture_content=True)`. Treat captured text as personal data.
+By default no free text leaves your server: `prompt_text`, `response_text` and `action_details.feedback_text` are stripped. Turn them on globally with `configure(capture_content=True)` or per interaction with `ai_interaction(capture_content=True)`. Treat captured text as personal data. (The examples turn it on so you can see the fields.)
 
-Where the text comes from: `prompt_text` from `ai_interaction(prompt_text=...)` or the `tracked_query` prompt; `response_text` from `interaction.end(response_text=...)` or the Claude Agent SDK result; `feedback_text` from `track_action(action_details=...)`.
+Where the text comes from: `prompt_text` from `ai_interaction(prompt_text=...)` or the `tracked_query` prompt; `response_text` from `interaction.end(response_text=...)` or the Claude Agent SDK result (successful runs only); `feedback_text` from `track_action(action_details=...)`.
 
 ## Cost
 
 No price table ships with the package: list prices change and many teams pay negotiated rates. Cost is resolved in this order:
 
 1. **Framework-reported.** The Claude Agent SDK's `total_cost_usd` / per-model `costUSD`.
-2. **Your prices.** `register_price()` or `configure(prices=...)`, in USD per 1M tokens. A name matches exactly or by longest prefix, so `gpt-4.1-mini` also prices `gpt-4.1-mini-2025-04-14`. A price registered with `provider=` wins over one for any provider.
+2. **Your prices.** `register_price()` or `configure(prices=...)` (merged; `clear_prices()` empties the registry), in USD per 1M tokens. A name matches exactly or by longest prefix, so `gpt-4.1-mini` also prices `gpt-4.1-mini-2025-04-14`. A price registered with `provider=` wins over one for any provider.
 3. **None.** Events carry tokens only.
 
 ```python

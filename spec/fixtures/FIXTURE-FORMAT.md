@@ -1,0 +1,99 @@
+# Conformance fixture format (`conformance-v0.2.json`)
+
+One JSON file, shared by the Node.js (`@rudderstack/ai`) and Python (`rudderstack-ai`) SDKs. Each SDK has a driver that runs every scenario and compares the events it emits with `expected`. Keys are snake_case; drivers map them to their own option names (camelCase in Node.js).
+
+```json
+{
+  "fixture_version": 1,
+  "spec_version": "0.2.0",
+  "description": "...",
+  "scenarios": [
+    { "name": "...", "description": "...", "config": {}, "replies": {}, "steps": [], "expected": [] }
+  ]
+}
+```
+
+## Per scenario
+
+Start each scenario from a clean state: a fresh in-memory RudderStack client set as the global client, `capture_content` and `emit_llm_calls` from `config` (both default `false`), an empty price table, and an empty reply queue on the mock LLM server.
+
+### `config`
+
+`{ "capture_content"?: boolean, "emit_llm_calls"?: boolean }`, passed to `configure`.
+
+### `replies`
+
+Exact provider replies, queued per route and served in order, one per request:
+
+| Route | Endpoint |
+| --- | --- |
+| `openai.chat` | `POST /v1/chat/completions` |
+| `openai.responses` | `POST /v1/responses` |
+| `anthropic.messages` | `POST /v1/messages` |
+
+Each reply is one of:
+
+- `{ "status"?: number, "json": any }`: a JSON body (`status` defaults to 200).
+- `{ "status"?: number, "sse": [{ "event"?: string, "data": any }] }`: a `text/event-stream` body; each entry becomes `event: <event>\ndata: <data>\n\n`, with `data` JSON-encoded unless it is a string (`"[DONE]"`).
+- `{ "hang": true }`: accept the request and never answer (the client times out or aborts).
+
+Replies are complete and fixed; drivers must not rely on any default mock behaviour. Chat streams always end with a usage chunk (`choices: []`), as the API does when `stream_options.include_usage` is set; the SDKs request it.
+
+### Clients
+
+Provider clients point at the mock (`OPENAI_BASE_URL` = `<mock>/v1`, Anthropic base URL = `<mock>`), use any API key, and have **retries disabled** (`maxRetries` / `max_retries` = 0). LangChain steps use a `ChatOpenAI` on the same mock.
+
+### `steps`
+
+Run in order. Ops:
+
+| `op` | Fields | Meaning |
+| --- | --- | --- |
+| `interaction` | `options`, `steps`, `expect_error`? | Run `steps` inside `aiInteraction(options)` / `ai_interaction(**options)`. Option keys: `user_id`, `anonymous_id`, `conversation_id`, `feature`, `intent`, `trace_id`, `input_method`, `prompt_text`. With `expect_error`, the interaction raises and the driver swallows the error. |
+| `context` | `values`, `steps` | Run `steps` inside `aiContext(values)` / `ai_context(**values)`. Keys: `user_id`, `anonymous_id`, `conversation_id`, `feature`, `context`. |
+| `call` | `api`, `params`, `consume`?, `timeout_ms`?, `abort_after_ms`?, `expect_error`? | One call through the SDK's wrapped client. `params` is the request body as passed to the client. `api`: `openai.chat` (`chat.completions.create`), `openai.responses` (`responses.create`), `anthropic.messages` (`messages.create`), `anthropic.messages.stream` (the `messages.stream()` helper: iterate it, then read the final message). Streams (`params.stream: true`, and the helper) are iterated to the end, or with `consume: "first_chunk"` the driver stops after the first chunk (`break`). `timeout_ms` sets the client request timeout; `abort_after_ms` aborts the request (AbortSignal / task cancellation) after that delay. With `expect_error`, the call raises and the driver swallows the error inside the interaction. |
+| `raise` | `message` | Raise an application error (a plain `Error` / `Exception`) inside the current interaction. |
+| `set_intent` / `set_outcome` | `value` | On the current interaction. |
+| `end` | `response_text` | End the current interaction now, with that response text. |
+| `track_action` | `options` | `trackAction` / `track_action` with `action_type`, `interaction_id`, `conversation_id`?, `user_id`?, `anonymous_id`?, `action_details`?. `interaction_id: "$last"` means the ID of the most recent interaction in this scenario. |
+| `register_price` | `model`, `input_per_mtok`, `output_per_mtok`, `cached_input_per_mtok`?, `cache_write_per_mtok`?, `provider`? | Register one price. |
+| `configure_prices` | `prices` (`{ model: price }`) | `configure(prices=...)`: merged into the registered prices. |
+| `clear_prices` | | Empty the price table. |
+| `langchain_invoke` | `model`, `input`, `metadata`?, `tags`?, `handler`? | `ChatOpenAI(model).invoke(input)` with one `RudderStackCallbackHandler` (options from `handler`: `emit_prompt`, `trigger`, `agent_name`) and the given run `metadata` / `tags`. |
+
+## `expected` and normalisation
+
+`expected` lists every track call the scenario must produce, in emission order. Before comparing, normalise each emitted message to:
+
+```json
+{ "event": "...", "userId"?: "...", "anonymousId"?: "...", "properties": {}, "context": {} }
+```
+
+- Keep only `event`, `userId`, `anonymousId` (omit when unset or null), `properties` and `context`. Drop every other envelope field (`messageId`, `timestamp`, `originalTimestamp`, `sentAt`, `type`, `integrations`, ...).
+- `context`: drop `library`; in `context.wrapperLibrary` drop the top-level `name` and `version` (each SDK sends its own) and keep `specVersion` and `integration`; a nested outer `wrapperLibrary` is kept as is.
+- IDs minted by the SDK are UUID v4 strings. An `interaction_id` that is a UUID v4 becomes `$int1`, `$int2`, ... and a `conversation_id` that is one becomes `$conv1`, ..., numbered in order of first appearance within the scenario. Other (caller-supplied) IDs are compared literally.
+- `latency_ms` and `time_to_first_token_ms`, when present with a number >= 0, become `"<number>"`. Present vs absent still matters.
+
+Then compare:
+
+- Objects by key set and values; key order is ignored. A missing or extra key is a difference.
+- Arrays by length and position.
+- Numbers by value with a relative tolerance of 1e-9 (`0` equals `0.0`).
+- Everything else strictly.
+
+Each emitted event must also validate against `spec/ai-events-v0.2.schema.json` (the drivers' usual schema check).
+
+## Rules the expected events encode
+
+- No `spec_version` property: every event carries `context.wrapperLibrary.specVersion: "0.2.0"` on the SDK's own level.
+- Minted `interaction_id` and fallback `conversation_id` values are UUID v4; the SDK never invents an `anonymousId` when a `userId` is set (`ai_system` only when there is no identity).
+- Every `usage_breakdown` entry has `total_tokens` (input + output).
+
+- The last model call decides the status: a failed final call gives `response_status: error` (or `timeout` / `cancelled`) and its `error_type`, even after earlier successes; a successful retry is a success. An error raised out of the interaction sets the status from that error.
+- An intent set before the first model call is on the held `ai_user_prompt_created` too.
+- A stream closed before it completed (`break`, abort) is a cancelled call: `error_type: cancelled`, tokens seen so far, no `cost_usd`; the answer is `cancelled` when it was the last call.
+- Failed calls cost 0; cancelled calls are unpriced; `total_cost_usd` only when every call is priced.
+- A failed Responses API response keeps its usage; its per-call event has `finish_reason: failed` and `error_type: api_error`.
+- `tool_call_count` counts every tool the model invoked, including Anthropic `server_tool_use` / `mcp_tool_use` and Responses API `*_call` items.
+- Prices: longest prefix wins, a provider-specific price beats a generic one for the same model, `configure(prices)` merges.
+- LangChain outside an interaction: the handler opens a `user`-triggered interaction (prompt event included) with identity from run metadata; `agent_name` from `agent_name` / `lc_agent_name` metadata or an `agent:<name>` tag.
