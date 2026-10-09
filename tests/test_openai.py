@@ -638,3 +638,16 @@ def test_tool_items_seen_before_a_truncated_responses_stream_are_counted(analyti
         list(client.responses.create(model="gpt-4.1", input="hi", stream=True))
     p = analytics.one("ai_response_received")["properties"]
     assert p["response_status"] == "error" and p["tool_call_count"] == 1
+
+
+def test_streamed_finish_reason_comes_from_the_first_choice(analytics, client, chat):
+    base = {"id": "chatcmpl-fr", "object": "chat.completion.chunk", "created": 1, "model": "gpt-4o-mini"}
+    chunks = [
+        {**base, "choices": [{"index": 0, "delta": {"content": "a"}, "finish_reason": "stop"}]},
+        {**base, "choices": [{"index": 1, "delta": {"content": "b"}, "finish_reason": "length"}]},
+        {**base, "choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}},
+    ]
+    chat({"sse": sse(chunks)})
+    with ai_interaction(user_id="u"):
+        list(client.chat.completions.create(model="gpt-4o-mini", messages=[], n=2, stream=True))
+    assert analytics.one("ai_response_received")["properties"]["finish_reason"] == "stop"

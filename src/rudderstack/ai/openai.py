@@ -84,7 +84,7 @@ class _ChatStreamObserver(BaseStreamObserver):
             for tool_call in get(delta, "tool_calls") or []:
                 key = (get(choice, "index"), get(tool_call, "index"))
                 self.tool_ids[key] = self.tool_ids.get(key) or get(tool_call, "id")
-            if get(choice, "finish_reason"):
+            if get(choice, "finish_reason") and get(choice, "index", 0) == 0:  # the primary choice
                 self.finish_reason = get(choice, "finish_reason")
         self.tool_call_ids = list(self.tool_ids.values())
         # Hide the usage-only chunk we asked for, so the caller sees no difference.
