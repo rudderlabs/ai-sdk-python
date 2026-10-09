@@ -123,6 +123,7 @@ class _State:
         self.requests: list[dict[str, Any]] = []
         self.events: list[dict[str, Any]] = []
         self.ids = itertools.count(1)
+        self.release = threading.Event()
 
 
 class MockServer:
@@ -153,6 +154,7 @@ class MockServer:
 
     def stop(self) -> None:
         """Stop serving and release the port."""
+        self.state.release.set()
         self._httpd.shutdown()
         self._httpd.server_close()
 
@@ -165,7 +167,8 @@ class MockServer:
     def script(self, route: str, *items: Script) -> None:
         """Queue exact replies for ``route`` (``chat``, ``responses`` or ``messages``).
 
-        Each item is ``{"json": body, "status": 200}`` or ``{"sse": text}``.
+        Each item is ``{"json": body, "status": 200}``, ``{"sse": text}`` or ``{"hang": True}``
+        (never answer, until :meth:`reset` or :meth:`stop`).
         """
         with self.state.lock:
             self.state.scripts[route].extend(items)
@@ -188,6 +191,8 @@ class MockServer:
             self.state.requests.clear()
             self.state.events.clear()
             self.state.scripts.clear()
+            self.state.release.set()  # free hanging requests
+            self.state.release = threading.Event()
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -220,6 +225,11 @@ class _Handler(BaseHTTPRequestHandler):
             item = queue.popleft() if queue else None
         if item is None:
             return False
+        if item.get("hang"):
+            # Never answer: the client times out or aborts. Released on reset/stop.
+            self.state.release.wait(60)
+            self.close_connection = True
+            return True
         if "sse" in item:
             self._send(item.get("status", 200), sse=item["sse"])
         else:

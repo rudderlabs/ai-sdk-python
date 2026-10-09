@@ -204,3 +204,31 @@ jobs:
 
       - name: Run the examples and validate their events against the spec
         run: uv run --no-sync pytest -m e2e -v
+
+  conformance:
+    name: Cross-SDK conformance fixture
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2 (newest release on the org allow-list)
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: '3.12'
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --locked --all-extras
+
+      # spec/fixtures/conformance-v0.2.json is shared byte for byte with @rudderstack/ai.
+      - name: Run every scenario of the shared fixture
+        run: uv run --no-sync pytest tests/test_conformance.py -v
