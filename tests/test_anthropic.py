@@ -195,6 +195,39 @@ def test_messages_stream_helper_exited_early_is_counted_unpriced(analytics, clie
         next(iter(stream))
     p = analytics.one("ai_response_received")["properties"]
     assert p["llm_call_count"] == 1
+    assert p["response_status"] == "cancelled" and "total_cost_usd" not in p
+
+
+def test_server_and_mcp_tool_use_are_counted(analytics, client, messages):
+    reply = {
+        **MESSAGE,
+        "id": "msg_tools",
+        "content": [
+            {"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "x"}},
+            {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": []},
+            {"type": "mcp_tool_use", "id": "mcptoolu_1", "name": "lookup", "server_name": "s", "input": {}},
+            {"type": "tool_use", "id": "toolu_1", "name": "lookup_order", "input": {}},
+            {"type": "text", "text": "done"},
+        ],
+    }
+    messages({"json": reply})
+    with ai_interaction(user_id="u"):
+        client.beta.messages.create(model="claude-test", max_tokens=10, messages=[])
+    assert analytics.one("ai_response_received")["properties"]["tool_call_count"] == 3
+
+
+def test_streamed_server_tool_use_is_counted(analytics, client, messages):
+    sse = sse_events().replace(
+        '"content_block": {"type": "text", "text": ""}',
+        '"content_block": {"type": "server_tool_use", "id": "srv_1", "name": "web_search", "input": {}}',
+    )
+    sse = sse.replace(
+        '{"type": "text_delta", "text": "Hi"}', '{"type": "input_json_delta", "partial_json": "{}"}'
+    )
+    messages({"sse": sse})
+    with ai_interaction(user_id="u"):
+        list(client.messages.create(model="claude-test", max_tokens=10, messages=[], stream=True))
+    assert analytics.one("ai_response_received")["properties"]["tool_call_count"] == 1
 
 
 async def test_messages_stream_helper_async(analytics, async_client, messages):

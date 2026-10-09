@@ -255,6 +255,15 @@ class _Call:
     error_type: str | None
 
 
+def _merge_context(
+    base: Mapping[str, Any] | None, override: Mapping[str, Any] | None
+) -> dict[str, Any] | None:
+    """Context for track calls: the call-level ``context`` over the ``ai_context`` one."""
+    if not base and not override:
+        return None
+    return {**(base or {}), **(override or {})}
+
+
 def _new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:16]}"
 
@@ -296,6 +305,7 @@ class Interaction:
         analytics: AnalyticsClient | None = None,
         capture_content: bool | None = None,
         integration: str | None = None,
+        context: Mapping[str, Any] | None = None,
     ) -> None:
         ctx = _ctx_var.get() or AIContext()
         self.user_id = user_id or ctx.user_id
@@ -312,7 +322,7 @@ class Interaction:
         # Resolution order: explicit > context > adapter (adopt_analytics) > global.
         self._analytics = analytics or ctx.analytics
         self._adapter_analytics: AnalyticsClient | None = None
-        self._track_context = ctx.context
+        self._track_context = _merge_context(ctx.context, context)
 
         self._started = time.monotonic()
         self._first_token: float | None = None
@@ -483,12 +493,20 @@ class Interaction:
                 if response_id in self._seen_response_ids:
                     return False
                 self._seen_response_ids.add(response_id)
-            if cost_usd is None and error_type is None and usage_known:
-                cost_usd = estimate_cost(
-                    provider, model, input_tokens, output_tokens, cached_input_tokens, cache_write_tokens
-                )
-            elif error_type is not None and cost_usd is None:
-                cost_usd = 0.0  # failed calls are generally not billed
+            if cost_usd is None:
+                # Failed calls are generally not billed; a cancelled call is billed for what it used.
+                if error_type is None or error_type == "cancelled":
+                    if usage_known:
+                        cost_usd = estimate_cost(
+                            provider,
+                            model,
+                            input_tokens,
+                            output_tokens,
+                            cached_input_tokens,
+                            cache_write_tokens,
+                        )
+                else:
+                    cost_usd = 0.0
             call = _Call(
                 provider,
                 model,
@@ -684,9 +702,10 @@ class Interaction:
             tool_calls = self._tool_calls
         successful = [c for c in calls if c.error_type is None]
         if status is None:
-            if calls and calls[-1].error_type is not None:
-                status = "timeout" if calls[-1].error_type == "timeout" else "error"
-                error_type = error_type or calls[-1].error_type
+            last_error = calls[-1].error_type if calls else None
+            if last_error is not None:
+                status = last_error if last_error in ("timeout", "cancelled") else "error"
+                error_type = error_type or last_error
             else:
                 status = "success"
         if status not in _RESPONSE_STATUSES:
@@ -793,6 +812,7 @@ def start_interaction(
     analytics: AnalyticsClient | None = None,
     capture_content: bool | None = None,
     integration: str | None = None,
+    context: Mapping[str, Any] | None = None,
 ) -> Interaction:
     """Create an interaction without activating it, for frameworks with their own lifecycle hooks.
 
@@ -815,6 +835,8 @@ def start_interaction(
         analytics: RudderStack client for this interaction.
         capture_content: Override the global content capture setting.
         integration: Adapter tag (``openai``...). Set by adapters.
+        context: Merged into the ``context`` of this interaction's track calls, over the
+            :func:`ai_context` one. A ``wrapperLibrary`` here is nested inside ours.
 
     Returns:
         The new :class:`Interaction`.
@@ -831,6 +853,7 @@ def start_interaction(
         analytics=analytics,
         capture_content=capture_content,
         integration=integration,
+        context=context,
     )
     if emit_prompt and trigger == "user":
         interaction.emit_prompt(input_method=input_method, prompt_text=prompt_text)
@@ -851,6 +874,7 @@ def ai_interaction(
     interaction_id: str | None = None,
     analytics: AnalyticsClient | None = None,
     capture_content: bool | None = None,
+    context: Mapping[str, Any] | None = None,
 ) -> Iterator[Interaction]:
     """Track one prompt and its answer. Every instrumented model call inside is aggregated.
 
@@ -872,6 +896,8 @@ def ai_interaction(
         interaction_id: Use your own interaction ID.
         analytics: RudderStack client for this interaction.
         capture_content: Override the global content capture setting.
+        context: Merged into the ``context`` of this interaction's track calls, over the
+            :func:`ai_context` one. A ``wrapperLibrary`` here is nested inside ours.
 
     Yields:
         The active :class:`Interaction`.
@@ -888,6 +914,7 @@ def ai_interaction(
         interaction_id=interaction_id,
         analytics=analytics,
         capture_content=capture_content,
+        context=context,
     )
     with interaction.activate():
         try:
@@ -908,6 +935,7 @@ def track_action(
     user_id: str | None = None,
     anonymous_id: str | None = None,
     analytics: AnalyticsClient | None = None,
+    context: Mapping[str, Any] | None = None,
 ) -> None:
     """Emit ``ai_user_action`` server-side, e.g. from a feedback endpoint.
 
@@ -923,6 +951,8 @@ def track_action(
         user_id: RudderStack ``userId``. Falls back to :func:`ai_context`.
         anonymous_id: RudderStack ``anonymousId``. Falls back to :func:`ai_context`.
         analytics: RudderStack client. Falls back to :func:`ai_context`, then :func:`configure`.
+        context: Merged into the event's ``context``, over the :func:`ai_context` one. A
+            ``wrapperLibrary`` here is nested inside ours.
     """
     try:
         if action_type not in ACTION_TYPES:
@@ -950,7 +980,7 @@ def track_action(
             anonymous_id or ctx.anonymous_id,
             props,
             integration=MANUAL,
-            context=ctx.context,
+            context=_merge_context(ctx.context, context),
         )
     except Exception:
         logger.debug("rudderstack.ai: failed to track action", exc_info=True)

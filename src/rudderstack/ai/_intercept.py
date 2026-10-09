@@ -265,8 +265,13 @@ class BaseStreamObserver(StreamObserver):
             if self.ephemeral:
                 self.interaction.end(status=status_for_exception(exc), error_type=kind)
             return
-        usage_known = self.input_tokens is not None or self.output_tokens is not None
+        # Closed or abandoned before the end: a cancelled call. Its usage is at best partial,
+        # so it stays unpriced rather than understating the cost.
+        usage_known = status != "cancelled" and (
+            self.input_tokens is not None or self.output_tokens is not None
+        )
         self.interaction.record_call(
+            error_type="cancelled" if status == "cancelled" else None,
             provider=self.provider,
             model=self.model,
             input_tokens=self.input_tokens or 0,
@@ -280,4 +285,4 @@ class BaseStreamObserver(StreamObserver):
         if self.tool_calls:
             self.interaction.record_tool_call(self.tool_calls)
         if self.ephemeral:
-            self.interaction.end(status="cancelled" if status == "cancelled" else None)
+            self.interaction.end()  # status derived from the recorded call

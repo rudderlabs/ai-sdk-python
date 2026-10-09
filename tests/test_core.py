@@ -159,6 +159,31 @@ def test_intent_outcome_and_trace_id(analytics):
     assert "outcome" not in prompt and "trace_id" not in prompt
 
 
+def test_set_intent_before_first_call_goes_on_held_prompt(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.set_intent("refund_request")
+        resolve_interaction_for_call()
+    assert analytics.one("ai_user_prompt_created")["properties"]["intent"] == "refund_request"
+
+
+def test_configure_prices_merges_and_clear_prices_resets(analytics):
+    rudderstack.ai.configure(prices={"gpt-4o": {"input_per_mtok": 1, "output_per_mtok": 1}})
+    rudderstack.ai.configure(prices={"gpt-4o-mini": {"input_per_mtok": 2, "output_per_mtok": 2}})
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(
+            provider="openai", model="gpt-4o-2024", input_tokens=1_000_000, output_tokens=0
+        )
+        interaction.record_call(
+            provider="openai", model="gpt-4o-mini-x", input_tokens=1_000_000, output_tokens=0
+        )
+    costs = [e["cost_usd"] for e in analytics.one("ai_response_received")["properties"]["usage_breakdown"]]
+    assert costs == [1.0, 2.0]  # both registrations kept; longest prefix wins
+    rudderstack.ai.clear_prices()
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="gpt-4o", input_tokens=1, output_tokens=1)
+    assert "total_cost_usd" not in analytics.named("ai_response_received")[-1]["properties"]
+
+
 def test_set_intent_after_prompt_goes_on_response_only(analytics):
     with ai_interaction(user_id="u") as interaction:
         resolve_interaction_for_call()  # first model call starts: prompt is sent
@@ -266,6 +291,29 @@ def test_final_call_timing_out_is_a_timeout(analytics):
         interaction.record_call(provider="openai", model="m", error_type="timeout")
     p = analytics.one("ai_response_received")["properties"]
     assert p["response_status"] == "timeout" and p["total_cost_usd"] == 0
+
+
+def test_final_call_cancelled_is_cancelled(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="m", input_tokens=1, output_tokens=1)
+        interaction.record_call(provider="openai", model="m", error_type="cancelled")
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "cancelled" and p["error_type"] == "cancelled"
+
+
+async def test_cancelled_call_caught_inside_interaction_is_cancelled(analytics):
+    async def call():
+        await asyncio.sleep(10)
+
+    with ai_interaction(user_id="u") as interaction:
+        task = asyncio.ensure_future(call())
+        await asyncio.sleep(0)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError as exc:
+            interaction.record_call(provider="openai", model="m", error_type=error_type_for_exception(exc))
+    assert analytics.one("ai_response_received")["properties"]["response_status"] == "cancelled"
 
 
 def test_set_primary_model_overrides_default(analytics):
@@ -581,6 +629,24 @@ def test_existing_wrapper_library_is_nested(analytics):
         assert event["context"]["wrapperLibrary"]["wrapperLibrary"] == outer
         assert event["context"]["wrapperLibrary"]["name"] == "rudderstack-ai"
         assert event["context"]["app"] == {"build": "7"}
+
+
+def test_context_parameter_on_interaction_and_action(analytics):
+    outer = {"name": "acme-copilot-kit", "version": "2.0.0"}
+    with ai_context(user_id="u", conversation_id="c", context={"app": {"build": "7"}, "locale": "en"}):
+        with ai_interaction(context={"wrapperLibrary": outer, "locale": "fr"}):
+            pass
+        track_action(
+            "shared", interaction_id="i", context={"wrapperLibrary": outer, "page": {"path": "/chat"}}
+        )
+    for event in analytics.events:
+        context = event["context"]
+        assert context["app"] == {"build": "7"}  # from ai_context
+        assert context["wrapperLibrary"]["name"] == "rudderstack-ai"
+        assert context["wrapperLibrary"]["wrapperLibrary"] == outer
+    prompt, response, action = analytics.events
+    assert prompt["context"]["locale"] == response["context"]["locale"] == "fr"  # call-level wins
+    assert action["context"]["page"] == {"path": "/chat"} and action["context"]["locale"] == "en"
 
 
 def test_wrapper_context_does_not_mutate_input():

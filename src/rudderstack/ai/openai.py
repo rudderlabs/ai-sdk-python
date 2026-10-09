@@ -105,10 +105,13 @@ def _record_response(provider: str) -> Any:
     def on_response(interaction: Interaction, response: Any, requested_model: str | None) -> None:
         usage = get(response, "usage")
         output = get(response, "output") or []
-        tool_calls = [item for item in output if get(item, "type") in ("function_call", "custom_tool_call")]
+        # Every tool the model invoked, hosted ones too (web_search_call, mcp_call, ...): output
+        # items of type "*_call". Their results ("*_call_output") and mcp_list_tools don't count.
+        tool_calls = [item for item in output if str(get(item, "type") or "").endswith("_call")]
         status = get(response, "status")
-        # A failed response arrives as a normal object, not an exception: record it as an error.
-        error_type = (get(get(response, "error"), "code") or "api_error") if status == "failed" else None
+        # A failed response arrives as a normal object, not an exception. The provider's code
+        # (e.g. server_error) is not a spec error_type, so it maps to api_error.
+        error_type = "api_error" if status == "failed" else None
         if status == "completed":
             finish_reason = "stop"
         elif status == "incomplete":

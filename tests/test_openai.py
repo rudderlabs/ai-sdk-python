@@ -325,7 +325,19 @@ def test_failed_response_stream_is_an_error_not_a_success(analytics, client):
     with ai_interaction(user_id="u"):
         list(client.responses.create(model="mock-failed", input="hi", stream=True))
     p = analytics.one("ai_response_received")["properties"]
-    assert p["response_status"] == "error" and p["error_type"] == "server_error"
+    assert (
+        p["response_status"] == "error" and p["error_type"] == "api_error"
+    )  # spec value, not the provider code
+    assert p["total_input_tokens"] == 25  # the reported usage is kept
+
+
+def test_failed_response_keeps_usage_and_failed_finish_reason(analytics, client):
+    rudderstack.ai.configure(emit_llm_calls=True)
+    with ai_interaction(user_id="u"):
+        client.responses.create(model="mock-failed", input="hi")
+    call = analytics.one("ai_llm_response_received")["properties"]
+    assert call["error_type"] == "api_error" and call["finish_reason"] == "failed"
+    assert call["input_tokens"] == 25 and call["output_tokens"] == 12
 
 
 def test_orphan_responses_stream(analytics, client):
@@ -433,6 +445,49 @@ async def test_async_stream_abandoned_inside_interaction_still_counts(analytics,
     p = analytics.one("ai_response_received")["properties"]
     await stream.close()  # releases the connection; the call was already recorded
     assert p["llm_call_count"] == 1 and "total_cost_usd" not in p
+    assert p["response_status"] == "cancelled" and p["error_type"] == "cancelled"
+
+
+def test_stream_broken_out_of_inside_interaction_is_cancelled(analytics, client, chat):
+    chat({"sse": sse(stream_chunks())})
+    with ai_interaction(user_id="u"):
+        for _ in client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True):
+            break
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "cancelled" and p["llm_call_count"] == 1
+
+
+def test_cancelled_stream_followed_by_a_successful_call_is_success(analytics, client, chat):
+    chat({"sse": sse(stream_chunks())})
+    with ai_interaction(user_id="u"):
+        for _ in client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True):
+            break
+        client.chat.completions.create(model="gpt-4o-mini", messages=[])
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "success" and p["llm_call_count"] == 2
+
+
+def test_responses_built_in_tool_calls_are_counted(analytics, client):
+    reply = {**RESPONSES_RESPONSE, "id": "resp_tools"}
+    reply["output"] = [
+        {"type": "web_search_call", "id": "ws_1", "status": "completed"},
+        {"type": "file_search_call", "id": "fs_1", "status": "completed", "queries": []},
+        {
+            "type": "code_interpreter_call",
+            "id": "ci_1",
+            "status": "completed",
+            "container_id": "c",
+            "code": "",
+        },
+        {"type": "mcp_call", "id": "mcp_1", "name": "t", "server_label": "s", "arguments": "{}"},
+        {"type": "function_call", "id": "fc_1", "call_id": "c1", "name": "f", "arguments": "{}"},
+        {"type": "mcp_list_tools", "id": "ml_1", "server_label": "s", "tools": []},
+        *RESPONSES_RESPONSE["output"],
+    ]
+    analytics.server.script("responses", {"json": reply})
+    with ai_interaction(user_id="u"):
+        client.responses.create(model="gpt-4.1", input="hi")
+    assert analytics.one("ai_response_received")["properties"]["tool_call_count"] == 5
 
 
 async def test_async_stream_closed_explicitly(analytics, async_client, chat):

@@ -24,6 +24,9 @@ from ._proxy import ClientProxy, Interceptor, Path
 
 __all__ = ["wrap_anthropic"]
 
+# Every tool the model invoked: client, server (web search, code execution) and MCP connector tools.
+_TOOL_BLOCKS = frozenset({"tool_use", "server_tool_use", "mcp_tool_use"})
+
 INTEGRATION = "anthropic"
 
 
@@ -39,7 +42,7 @@ def _record_message(provider: str) -> Any:
         usage = get(message, "usage")
         total_in, cache_read, cache_write = _normalise_usage(usage)
         content = get(message, "content") or []
-        tool_uses = [block for block in content if get(block, "type") == "tool_use"]
+        tool_uses = [block for block in content if get(block, "type") in _TOOL_BLOCKS]
         interaction.record_call(
             provider=provider,
             model=get(message, "model") or requested_model,
@@ -89,7 +92,7 @@ class _MessagesStreamObserver(BaseStreamObserver):
             if usage is not None:
                 self._update_usage(usage)
         elif kind == "content_block_start":
-            if get(get(chunk, "content_block"), "type") == "tool_use":
+            if get(get(chunk, "content_block"), "type") in _TOOL_BLOCKS:
                 self.tool_calls += 1
         elif kind == "content_block_delta":
             self.interaction.mark_first_token()
