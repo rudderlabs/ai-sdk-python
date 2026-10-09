@@ -53,7 +53,7 @@ _PROVIDERS = {
     "anthropicAws": "aws.bedrock",
     "vertex": "gcp.vertex_ai",
     "anthropicGoogleCloud": "gcp.vertex_ai",
-    "foundry": "azure.ai.foundry",
+    "foundry": "azure.ai.inference",
 }
 _HTTP_ERRORS = {
     429: "rate_limit",

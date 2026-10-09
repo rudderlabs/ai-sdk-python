@@ -201,6 +201,16 @@ async def test_server_tool_use_blocks_are_counted(analytics):
     assert analytics.one("ai_response_received")["properties"]["tool_call_count"] == 1
 
 
+async def test_foundry_maps_to_the_otel_azure_ai_inference_name(analytics):
+    script = [
+        *SCRIPT[:-1],
+        {**result_frame(), "modelUsage": {MAIN: {**MODEL_USAGE[MAIN], "provider": "foundry"}}},
+    ]
+    async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
+        pass
+    assert analytics.one("ai_response_received")["properties"]["primary_provider"] == "azure.ai.inference"
+
+
 async def test_content_capture_sends_prompt_and_result(analytics):
     import rudderstack.ai
 
