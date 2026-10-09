@@ -19,23 +19,28 @@ form.addEventListener('submit', async (event) => {
   addMessage('user', message);
   const reply = addMessage('assistant', '');
 
-  const response = await fetch('/api/chat', {
-    method: 'POST',
-    headers: identityHeaders({ 'content-type': 'application/json' }),
-    body: JSON.stringify({ message, conversation_id: conversationId }),
-  });
-  conversationId = response.headers.get('x-conversation-id');
-  const interactionId = response.headers.get('x-interaction-id');
+  try {
+    const response = await fetch('/api/chat', {
+      method: 'POST',
+      headers: identityHeaders({ 'content-type': 'application/json' }),
+      body: JSON.stringify({ message, conversation_id: conversationId }),
+    });
+    conversationId = response.headers.get('x-conversation-id');
+    const interactionId = response.headers.get('x-interaction-id');
 
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    reply.textContent += value;
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      reply.textContent += value;
+    }
+    addFeedback(reply, interactionId, conversationId);
+  } catch (error) {
+    reply.textContent += `\n[Request failed: ${error.message}]`;
+  } finally {
+    form.inert = false;
+    input.focus();
   }
-  addFeedback(reply, interactionId, conversationId);
-  form.inert = false;
-  input.focus();
 });
 
 function identityHeaders(headers) {

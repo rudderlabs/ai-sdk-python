@@ -12,6 +12,7 @@ from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
     ClaudeSDKError,
+    ResultMessage,
     TextBlock,
     create_sdk_mcp_server,
     tool,
@@ -50,7 +51,12 @@ options = ClaudeAgentOptions(
 )
 
 
+class RunFailed(Exception):
+    """The agent run ended with an error result (already recorded by tracked_query)."""
+
+
 async def main() -> None:
+    failure: ResultMessage | None = None
     with ai_context(user_id=USER_ID, anonymous_id=ANONYMOUS_ID, conversation_id=str(uuid.uuid4())):
         async for message in tracked_query(
             prompt="Where is the refund for order 7?",
@@ -62,12 +68,16 @@ async def main() -> None:
                 for block in message.content:
                     if isinstance(block, TextBlock):
                         print(block.text)
+            elif isinstance(message, ResultMessage) and message.is_error:
+                failure = message  # let the stream finish, then fail
+    if failure is not None:
+        raise RunFailed(failure.result or failure.subtype)
 
 
 if __name__ == "__main__":
     try:
         asyncio.run(main())
-    except ClaudeSDKError as exc:
+    except (ClaudeSDKError, RunFailed) as exc:
         # The interaction already recorded the failure (response_status "error"); just report it.
         print(f"Claude Agent SDK request failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         sys.exit(1)
