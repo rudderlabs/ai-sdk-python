@@ -371,7 +371,7 @@ The Claude Agent SDK reports usage per model, not per call, so there it sends on
 
 ## Privacy and content capture
 
-By default no free text leaves your server: `prompt_text`, `response_text` and `action_details.feedback_text` are stripped. Turn them on globally with `configure(capture_content=True)` or per interaction with `ai_interaction(capture_content=True)`. Treat captured text as personal data. (The examples turn it on so you can see the fields.)
+By default no free text leaves your server: `prompt_text`, `response_text` and `action_details.feedback_text` are stripped. `configure(capture_content=True)` turns all three on; `ai_interaction(capture_content=True)` turns on prompt and response text for that interaction only (feedback text follows the global setting, since `track_action` has no interaction). Treat captured text as personal data. (The examples turn it on so you can see the fields.)
 
 Where the text comes from: `prompt_text` from `ai_interaction(prompt_text=...)` or the `tracked_query` prompt; `response_text` from `interaction.end(response_text=...)` or the Claude Agent SDK result (successful runs only); `feedback_text` from `track_action(action_details=...)`.
 

@@ -19,4 +19,4 @@ We may fix vulnerabilities in older versions depending on the severity of the is
 
 ## Data handling
 
-`rudderstack-ai` sends events only through the RudderStack client you pass to it. Prompt, response and feedback text are not sent unless you turn on content capture (`configure(capture_content=True)`). Releases are published to PyPI from GitHub Actions with Trusted Publishing and carry build attestations.
+`rudderstack-ai` sends events only through the RudderStack client you pass to it. Prompt, response and feedback text are not sent unless you turn on content capture: globally with `configure(capture_content=True)` (prompt, response and feedback text), or for one interaction with `ai_interaction(capture_content=True)` (prompt and response text). Releases are published to PyPI from GitHub Actions with Trusted Publishing and carry build attestations.
