@@ -1,57 +1,45 @@
 # Releasing rudderstack-ai
 
-Releases are cut from `main`. Development happens on `develop` until the first release; after that, changes reach `main` through pull requests with Conventional Commit titles.
+Releases are cut from `main` by release-please. Development happens on `develop`; changes reach `main` through pull requests merged with a merge commit (not squash), so the Conventional Commits on `develop` stay visible to release-please.
 
-The version lives in three places that must agree: `pyproject.toml` (`project.version`), `src/rudderstack/ai/_version.py` and `.release-please-manifest.json`. release-please keeps them (and the package's entry in `uv.lock`) in sync after the first release.
+The version lives in `pyproject.toml` (`project.version`), `src/rudderstack/ai/_version.py`, the package's own entry in `uv.lock` and `.release-please-manifest.json`. release-please updates all four. Before the first release they are `0.0.0`.
 
-## First release (manual, 0.1.0)
+## Prerequisites (once)
 
-The first upload is done by hand, because PyPI Trusted Publishing for a new project is set up after the project exists (or as a pending publisher).
+- The release GitHub App is installed on this repository; its credentials come from the org-level `RELEASE_APP_CLIENT_ID` variable and `RELEASE_PRIVATE_KEY` secret. For release notifications, `SLACK_BOT_TOKEN` and `SLACK_RELEASE_CHANNEL_ID`.
+- A `pypi` environment exists in the repository (Settings, Environments), restricted to `main` and tags, optionally with required reviewers.
+- For publishing from CI: a (pending) trusted publisher on PyPI for `rudderstack-ai`:
 
-1. Merge `develop` into `main` and check out `main`. Confirm the version is `0.1.0` in all three places and CI is green.
-2. Build and check the distributions:
+  | Field | Value |
+  | --- | --- |
+  | Owner | `rudderlabs` |
+  | Repository | `ai-sdk-python` |
+  | Workflow | `publish-pypi.yml` |
+  | Environment | `pypi` |
 
-   ```sh
-   uv build --no-sources --package rudderstack-ai
-   ./scripts/check-dist.sh
-   ```
+## First release (0.1.0)
 
-3. Upload with a PyPI API token from an account that will own the project:
+1. Open a pull request `develop` → `main` and merge it with a **merge commit**.
+2. release-please opens `chore: release 0.1.0` (from `0.0.0`, `feat` commits bump the minor version before 1.0). Review the version and `CHANGELOG.md`, then merge it. release-please tags `v0.1.0` and publishes the GitHub release.
+3. Publishing the release starts the `Publish to PyPI` workflow. Choose one way to publish, not both:
+   - **From CI (recommended):** with the pending trusted publisher configured, the workflow builds from the tag and publishes 0.1.0 with attestations. Nothing else to do.
+   - **From your machine:** publish *before* the workflow's publish job runs (or approve it only afterwards, if the `pypi` environment has reviewers). The workflow checks PyPI first and skips the upload when 0.1.0 already exists; if both race, the second upload is rejected by PyPI and the job fails harmlessly.
 
-   ```sh
-   UV_PUBLISH_TOKEN=pypi-... uv publish dist/*
-   ```
+     ```sh
+     git fetch --tags
+     git checkout v0.1.0
+     uv build --no-sources --package rudderstack-ai
+     ./scripts/check-dist.sh
+     UV_PUBLISH_TOKEN=pypi-... uv publish dist/*
+     ```
 
-   Verify the page at <https://pypi.org/project/rudderstack-ai/> and install it in a clean environment:
+     Afterwards, add the trusted publisher above and delete the API token (or scope it to this project).
+4. Verify <https://pypi.org/project/rudderstack-ai/> and install it in a clean environment:
 
    ```sh
    uv run --no-project --with rudderstack-ai==0.1.0 --with rudder-sdk-python \
      python -c "import rudderstack.ai, rudderstack.analytics; print(rudderstack.ai.__version__)"
    ```
-
-4. Tag the released commit and create the GitHub release, so release-please can find it:
-
-   ```sh
-   git tag v0.1.0
-   git push origin v0.1.0
-   gh release create v0.1.0 --title v0.1.0 --notes "Initial release."
-   ```
-
-   Publishing the release starts the `Publish to PyPI` workflow; it sees that 0.1.0 is already on PyPI and skips the upload.
-
-5. Set up automated publishing:
-   - On PyPI, add a trusted publisher to `rudderstack-ai` (Manage project, Publishing):
-
-     | Field | Value |
-     | --- | --- |
-     | Owner | `rudderlabs` |
-     | Repository | `ai-sdk-python` |
-     | Workflow | `publish-pypi.yml` |
-     | Environment | `pypi` |
-
-   - In the GitHub repository, create the `pypi` environment (Settings, Environments). Restrict it to `main` and tags, and add required reviewers if you want a manual gate.
-   - Delete the API token used for the first upload, or scope it to this project.
-   - Make sure the repository can use the release GitHub App (`RELEASE_APP_CLIENT_ID` variable and `RELEASE_PRIVATE_KEY` secret, as in the other SDK repositories) and, for release notifications, `SLACK_BOT_TOKEN` and `SLACK_RELEASE_CHANNEL_ID`.
 
 ## Every release after that
 
@@ -61,7 +49,7 @@ The first upload is done by hand, because PyPI Trusted Publishing for a new proj
 4. The `Publish to PyPI` workflow builds from the tag, checks that the tag matches the package version, runs the distribution checks, and publishes with Trusted Publishing (OIDC, no stored token) and attestations. Slack gets the result.
 5. Verify the version on PyPI.
 
-release-please continues from the manually released version: the manifest says `0.1.0` and the `v0.1.0` release marks where the next changelog starts.
+Each release PR starts from the previous `v*` release, so the changelog only lists what changed since.
 
 ## Authentication
 
