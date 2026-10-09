@@ -31,10 +31,8 @@ FIXTURE = json.loads(
     (pathlib.Path(__file__).resolve().parents[1] / "spec" / "fixtures" / "conformance-v0.2.json").read_text()
 )
 ROUTES = {"openai.chat": "chat", "openai.responses": "responses", "anthropic.messages": "messages"}
-MINTED = {
-    "interaction_id": re.compile(r"^int_[0-9a-f]{16}$"),
-    "conversation_id": re.compile(r"^conv_[0-9a-f]{16}$"),
-}
+_UUID4 = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+MINTED = {"interaction_id": _UUID4, "conversation_id": _UUID4}  # SDK-minted IDs are UUID v4
 
 
 def to_reply(reply: dict[str, Any]) -> dict[str, Any]:

@@ -68,7 +68,12 @@ def wrapper_context(integration: str | None, context: Mapping[str, Any] | None =
     is kept, nested inside ours.
     """
     out = dict(context or {})
-    tag: dict[str, Any] = {"name": WRAPPER_NAME, "version": __version__, "integration": integration or MANUAL}
+    tag: dict[str, Any] = {
+        "name": WRAPPER_NAME,
+        "version": __version__,
+        "integration": integration or MANUAL,
+        "specVersion": SPEC_VERSION,  # on our level only: an outer tag below is kept as given
+    }
     if out.get("wrapperLibrary"):
         tag["wrapperLibrary"] = out["wrapperLibrary"]
     out["wrapperLibrary"] = tag
@@ -264,8 +269,8 @@ def _merge_context(
     return {**(base or {}), **(override or {})}
 
 
-def _new_id(prefix: str) -> str:
-    return f"{prefix}_{uuid.uuid4().hex[:16]}"
+def _new_id() -> str:
+    return str(uuid.uuid4())
 
 
 class Interaction:
@@ -310,8 +315,8 @@ class Interaction:
         ctx = _ctx_var.get() or AIContext()
         self.user_id = user_id or ctx.user_id
         self.anonymous_id = anonymous_id or ctx.anonymous_id
-        self.conversation_id: str = conversation_id or ctx.conversation_id or _new_id("conv")
-        self.id: str = interaction_id or _new_id("int")
+        self.conversation_id: str = conversation_id or ctx.conversation_id or _new_id()
+        self.id: str = interaction_id or _new_id()
         self.feature = feature or ctx.feature
         self.intent = intent
         self.outcome: str | None = None
@@ -386,7 +391,6 @@ class Interaction:
 
     def _base_properties(self) -> dict[str, Any]:
         props: dict[str, Any] = {
-            "spec_version": SPEC_VERSION,
             "conversation_id": self.conversation_id,
             "interaction_id": self.id,
         }
@@ -789,6 +793,7 @@ def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:
             entry.pop("cost_usd")
         if entry["agent_name"] is None:
             entry.pop("agent_name")
+        entry["total_tokens"] = entry["input_tokens"] + entry["output_tokens"]
         out.append(entry)
     return out
 
@@ -963,7 +968,6 @@ def track_action(
             logger.warning("rudderstack.ai: ai_user_action needs conversation_id and interaction_id; dropped")
             return
         props: dict[str, Any] = {
-            "spec_version": SPEC_VERSION,
             "conversation_id": conversation_id,
             "interaction_id": interaction_id,
             "action_type": action_type,

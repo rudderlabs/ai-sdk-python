@@ -1,5 +1,6 @@
 import asyncio
 import time
+import uuid
 from datetime import datetime
 
 import pytest
@@ -58,7 +59,8 @@ def test_multi_model_interaction_emits_one_event_with_breakdown(analytics, price
     assert prompt["properties"]["interaction_id"] == p["interaction_id"]
     assert prompt["properties"]["input_method"] == "text"
     assert response["userId"] == "user_42"
-    assert p["spec_version"] == "0.2.0" and p["feature"] == "support_bot"
+    assert "spec_version" not in p and p["feature"] == "support_bot"
+    assert response["context"]["wrapperLibrary"]["specVersion"] == "0.2.0"
     assert p["response_status"] == "success" and p["trigger"] == "user"
     assert p["llm_call_count"] == 3 and p["tool_call_count"] == 2
     assert p["primary_model"] == "claude-sonnet-4-5-20250929" and p["primary_provider"] == "anthropic"
@@ -72,6 +74,8 @@ def test_multi_model_interaction_emits_one_event_with_breakdown(analytics, price
     assert round(sum(e["cost_usd"] for e in p["usage_breakdown"]), 8) == p["total_cost_usd"]
     planner = next(e for e in p["usage_breakdown"] if e.get("agent_name") == "planner")
     assert planner["call_count"] == 2 and planner["input_tokens"] == 1900
+    assert planner["total_tokens"] == 1900 + 210
+    assert all(e["total_tokens"] == e["input_tokens"] + e["output_tokens"] for e in p["usage_breakdown"])
 
 
 def test_no_prices_means_tokens_only(analytics):
@@ -207,7 +211,21 @@ def test_custom_interaction_id_and_minted_conversation_id(analytics):
     with ai_interaction(user_id="u", interaction_id="int_custom"):
         pass
     p = analytics.one("ai_response_received")["properties"]
-    assert p["interaction_id"] == "int_custom" and p["conversation_id"].startswith("conv_")
+    assert p["interaction_id"] == "int_custom"  # caller-supplied IDs are kept as given
+    assert str(uuid.UUID(p["conversation_id"], version=4)) == p["conversation_id"]
+
+
+def test_minted_ids_are_uuid4(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        pass
+    for value in (interaction.id, interaction.conversation_id):
+        assert str(uuid.UUID(value, version=4)) == value
+
+
+def test_no_anonymous_id_is_invented_when_user_id_is_set(analytics):
+    with ai_interaction(user_id="u"):
+        pass
+    assert all(e.get("anonymousId") is None for e in analytics.events)
 
 
 def test_nested_context_inherits_fields():
@@ -613,7 +631,9 @@ def test_every_event_carries_wrapper_library(analytics):
         "name": "rudderstack-ai",
         "version": __version__,
         "integration": "manual",
+        "specVersion": "0.2.0",
     }
+    assert all("spec_version" not in e["properties"] for e in analytics.events)
     assert context["library"]["name"] == "analytics-python"  # the core SDK's tag is untouched
 
 
@@ -626,8 +646,9 @@ def test_existing_wrapper_library_is_nested(analytics):
         with ai_interaction():
             pass
     for event in analytics.events:
-        assert event["context"]["wrapperLibrary"]["wrapperLibrary"] == outer
+        assert event["context"]["wrapperLibrary"]["wrapperLibrary"] == outer  # outer level kept as is
         assert event["context"]["wrapperLibrary"]["name"] == "rudderstack-ai"
+        assert event["context"]["wrapperLibrary"]["specVersion"] == "0.2.0"  # on our level only
         assert event["context"]["app"] == {"build": "7"}
 
 

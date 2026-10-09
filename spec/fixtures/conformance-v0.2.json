@@ -74,7 +74,6 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_chat",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -83,6 +82,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -91,7 +91,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_chat",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -116,6 +115,7 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ],
@@ -123,6 +123,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -327,13 +328,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_chat_stream",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -342,7 +343,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_chat_stream",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -366,12 +366,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -450,13 +452,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_responses",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -465,7 +467,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_responses",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -488,12 +489,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -692,13 +695,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_responses_stream",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -707,7 +710,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_responses_stream",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -731,12 +733,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -804,13 +808,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_anthropic_create",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "anthropic"
             }
           }
@@ -819,7 +823,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_anthropic_create",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -842,12 +845,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "anthropic"
             }
           }
@@ -967,13 +972,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_anthropic_create_stream",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "anthropic"
             }
           }
@@ -982,7 +987,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_anthropic_create_stream",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -1006,12 +1010,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "anthropic"
             }
           }
@@ -1130,13 +1136,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_anthropic_stream_helper",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "anthropic"
             }
           }
@@ -1145,7 +1151,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_anthropic_stream_helper",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -1169,12 +1174,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "anthropic"
             }
           }
@@ -1229,13 +1236,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_429",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -1244,7 +1251,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_429",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -1266,6 +1272,7 @@
                 "call_count": 1,
                 "input_tokens": 0,
                 "output_tokens": 0,
+                "total_tokens": 0,
                 "cached_input_tokens": 0,
                 "cost_usd": 0
               }
@@ -1273,6 +1280,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -1329,13 +1337,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_anthropic_429",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "anthropic"
             }
           }
@@ -1344,7 +1352,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_anthropic_429",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -1366,6 +1373,7 @@
                 "call_count": 1,
                 "input_tokens": 0,
                 "output_tokens": 0,
+                "total_tokens": 0,
                 "cached_input_tokens": 0,
                 "cost_usd": 0
               }
@@ -1373,6 +1381,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "anthropic"
             }
           }
@@ -1466,13 +1475,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_429_then_success",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -1481,7 +1490,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_429_then_success",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -1504,6 +1512,7 @@
                 "call_count": 1,
                 "input_tokens": 0,
                 "output_tokens": 0,
+                "total_tokens": 0,
                 "cached_input_tokens": 0,
                 "cost_usd": 0
               },
@@ -1513,12 +1522,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -1612,13 +1623,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_success_then_429_caught",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -1627,7 +1638,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_success_then_429_caught",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -1651,6 +1661,7 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               },
               {
@@ -1659,6 +1670,7 @@
                 "call_count": 1,
                 "input_tokens": 0,
                 "output_tokens": 0,
+                "total_tokens": 0,
                 "cached_input_tokens": 0,
                 "cost_usd": 0
               }
@@ -1666,6 +1678,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -1715,13 +1728,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_timeout",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -1730,7 +1743,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_timeout",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -1752,6 +1764,7 @@
                 "call_count": 1,
                 "input_tokens": 0,
                 "output_tokens": 0,
+                "total_tokens": 0,
                 "cached_input_tokens": 0,
                 "cost_usd": 0
               }
@@ -1759,6 +1772,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -1964,13 +1978,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_stream_break",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -1979,7 +1993,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_stream_break",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -2000,12 +2013,14 @@
                 "call_count": 1,
                 "input_tokens": 0,
                 "output_tokens": 0,
+                "total_tokens": 0,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -2081,13 +2096,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_app_error_after_success",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -2096,7 +2111,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_app_error_after_success",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -2120,12 +2134,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -2337,13 +2353,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_two_calls_tool_loop",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -2352,7 +2368,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_two_calls_tool_loop",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -2375,6 +2390,7 @@
                 "call_count": 2,
                 "input_tokens": 60,
                 "output_tokens": 24,
+                "total_tokens": 84,
                 "cached_input_tokens": 0
               },
               {
@@ -2383,12 +2399,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -2602,13 +2620,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_emit_llm_calls",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -2617,7 +2635,6 @@
           "event": "ai_llm_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_emit_llm_calls",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -2632,6 +2649,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -2640,7 +2658,6 @@
           "event": "ai_llm_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_emit_llm_calls",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -2655,6 +2672,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -2663,7 +2681,6 @@
           "event": "ai_llm_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_emit_llm_calls",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -2678,6 +2695,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -2686,7 +2704,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_emit_llm_calls",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -2709,6 +2726,7 @@
                 "call_count": 2,
                 "input_tokens": 60,
                 "output_tokens": 24,
+                "total_tokens": 84,
                 "cached_input_tokens": 0
               },
               {
@@ -2717,12 +2735,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -2814,7 +2834,6 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_content_capture_on",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -2822,6 +2841,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -2830,7 +2850,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_content_capture_on",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -2853,6 +2872,7 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ],
@@ -2860,6 +2880,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -2868,7 +2889,6 @@
           "event": "ai_user_action",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_content_capture_on",
             "interaction_id": "$int1",
             "action_type": "feedback_given",
@@ -2880,6 +2900,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "manual"
             }
           }
@@ -2969,13 +2990,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_content_capture_off",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -2984,7 +3005,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_content_capture_off",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -3007,12 +3027,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -3021,7 +3043,6 @@
           "event": "ai_user_action",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_content_capture_off",
             "interaction_id": "$int1",
             "action_type": "feedback_given",
@@ -3032,6 +3053,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "manual"
             }
           }
@@ -3148,13 +3170,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_custom_price",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -3163,7 +3185,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_custom_price",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -3187,6 +3208,7 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0,
                 "cost_usd": 0.0000292
               },
@@ -3196,6 +3218,7 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0,
                 "cost_usd": 0.0000292
               }
@@ -3203,6 +3226,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -3283,13 +3307,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_price_provider_specific_vs_generic",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "anthropic"
             }
           }
@@ -3298,7 +3322,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_price_provider_specific_vs_generic",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -3322,6 +3345,7 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0,
                 "cost_usd": 0.00017
               }
@@ -3329,6 +3353,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "anthropic"
             }
           }
@@ -3409,13 +3434,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_price_provider_specific_registered_first",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "anthropic"
             }
           }
@@ -3424,7 +3449,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_price_provider_specific_registered_first",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -3448,6 +3472,7 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0,
                 "cost_usd": 0.00017
               }
@@ -3455,6 +3480,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "anthropic"
             }
           }
@@ -3540,13 +3566,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_price_configure_after_register",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -3555,7 +3581,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_price_configure_after_register",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -3579,6 +3604,7 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0,
                 "cost_usd": 0.0000292
               }
@@ -3586,6 +3612,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -3665,13 +3692,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_price_clear",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -3680,7 +3707,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_price_clear",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -3703,12 +3729,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -3824,13 +3852,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_partial_price",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -3839,7 +3867,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_partial_price",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -3862,6 +3889,7 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0,
                 "cost_usd": 0.0000292
               },
@@ -3871,12 +3899,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -3908,7 +3938,6 @@
           "event": "ai_user_action",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_track_action_with_conv",
             "interaction_id": "int_given",
             "action_type": "feedback_given",
@@ -3919,6 +3948,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "manual"
             }
           }
@@ -3953,13 +3983,13 @@
           "event": "ai_user_action",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_track_action_conv_from_context",
             "interaction_id": "int_given",
             "action_type": "copied_response"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "manual"
             }
           }
@@ -4003,13 +4033,13 @@
           "event": "ai_user_action",
           "anonymousId": "ai_system",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_track_action_anonymous",
             "interaction_id": "int_given",
             "action_type": "shared"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "manual"
             }
           }
@@ -4084,7 +4114,6 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_set_intent_before_call",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -4092,6 +4121,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -4100,7 +4130,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_set_intent_before_call",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -4124,12 +4153,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -4205,7 +4236,6 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_set_intent_after_call",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -4213,6 +4243,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -4221,7 +4252,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_set_intent_after_call",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -4245,12 +4275,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -4311,7 +4343,6 @@
           "event": "ai_response_received",
           "anonymousId": "ai_system",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "$conv1",
             "interaction_id": "$int1",
             "response_status": "success",
@@ -4333,12 +4364,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -4409,7 +4442,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_outside_interaction_with_context",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -4432,12 +4464,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -4524,13 +4558,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_nested_wrapper_context",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai",
               "wrapperLibrary": {
                 "name": "outer-lib",
@@ -4546,7 +4580,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_nested_wrapper_context",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -4569,12 +4602,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai",
               "wrapperLibrary": {
                 "name": "outer-lib",
@@ -4615,7 +4650,6 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_interaction_no_calls",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -4623,6 +4657,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "manual"
             }
           }
@@ -4631,7 +4666,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_interaction_no_calls",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -4649,6 +4683,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "manual"
             }
           }
@@ -4711,13 +4746,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_langchain_in_interaction",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "langchain"
             }
           }
@@ -4726,7 +4761,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_langchain_in_interaction",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -4749,12 +4783,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "langchain"
             }
           }
@@ -4815,13 +4851,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_langchain_outside_metadata",
             "interaction_id": "$int1",
             "intent": "x"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "langchain"
             }
           }
@@ -4830,7 +4866,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_langchain_outside_metadata",
             "interaction_id": "$int1",
             "response_status": "success",
@@ -4854,12 +4889,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "langchain"
             }
           }
@@ -4920,7 +4957,6 @@
           "event": "ai_response_received",
           "anonymousId": "ai_system",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_langchain_outside_system_no_prompt",
             "interaction_id": "$int1",
             "response_status": "success",
@@ -4943,13 +4979,259 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "langchain"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "openai_insufficient_quota",
+      "description": "A 429 insufficient_quota (exhausted credits) maps to rate_limit like any 429.",
+      "config": {},
+      "replies": {
+        "openai.chat": [
+          {
+            "status": 429,
+            "json": {
+              "error": {
+                "message": "You exceeded your current quota",
+                "type": "insufficient_quota",
+                "code": "insufficient_quota"
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_openai_insufficient_quota",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            }
+          ],
+          "expect_error": true
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_insufficient_quota",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_insufficient_quota",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "error",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_cost_usd": 0,
+            "error_type": "rate_limit",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "cached_input_tokens": 0,
+                "cost_usd": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "identity_user_and_anonymous",
+      "description": "userId and the forwarded anonymousId are both sent; neither is invented.",
+      "config": {},
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-1",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "gpt-4.1-mini",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer: Where is my refund?"
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 25,
+                "completion_tokens": 12,
+                "total_tokens": 37,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_identity_user_and_anonymous",
+            "feature": "parity",
+            "anonymous_id": "00000000-0000-4000-8000-000000000000"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "op": "track_action",
+          "options": {
+            "action_type": "feedback_given",
+            "interaction_id": "$last",
+            "conversation_id": "conv_identity_user_and_anonymous",
+            "user_id": "user_1",
+            "anonymous_id": "00000000-0000-4000-8000-000000000000"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "anonymousId": "00000000-0000-4000-8000-000000000000",
+          "properties": {
+            "conversation_id": "conv_identity_user_and_anonymous",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "anonymousId": "00000000-0000-4000-8000-000000000000",
+          "properties": {
+            "conversation_id": "conv_identity_user_and_anonymous",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "cached_input_tokens": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_user_action",
+          "userId": "user_1",
+          "anonymousId": "00000000-0000-4000-8000-000000000000",
+          "properties": {
+            "conversation_id": "conv_identity_user_and_anonymous",
+            "interaction_id": "$int1",
+            "action_type": "feedback_given"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
             }
           }
         }
@@ -5003,13 +5285,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_500",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -5018,7 +5300,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_500",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -5040,6 +5321,7 @@
                 "call_count": 1,
                 "input_tokens": 0,
                 "output_tokens": 0,
+                "total_tokens": 0,
                 "cached_input_tokens": 0,
                 "cost_usd": 0
               }
@@ -5047,6 +5329,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -5103,13 +5386,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_anthropic_529",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "anthropic"
             }
           }
@@ -5118,7 +5401,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_anthropic_529",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -5140,6 +5422,7 @@
                 "call_count": 1,
                 "input_tokens": 0,
                 "output_tokens": 0,
+                "total_tokens": 0,
                 "cached_input_tokens": 0,
                 "cost_usd": 0
               }
@@ -5147,6 +5430,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "anthropic"
             }
           }
@@ -5230,13 +5514,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_responses_failed",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -5245,7 +5529,6 @@
           "event": "ai_llm_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_responses_failed",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -5262,6 +5545,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -5270,7 +5554,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_responses_failed",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -5292,6 +5575,7 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0,
                 "cost_usd": 0
               }
@@ -5299,6 +5583,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -5419,13 +5704,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_responses_builtin_tools",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -5434,7 +5719,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_responses_builtin_tools",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -5457,12 +5741,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -5609,13 +5895,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_chat_stream_tool",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -5624,7 +5910,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_chat_stream_tool",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -5648,12 +5933,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -5739,13 +6026,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_anthropic_tool_use",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "anthropic"
             }
           }
@@ -5754,7 +6041,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_anthropic_tool_use",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -5777,12 +6063,14 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "total_tokens": 37,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "anthropic"
             }
           }
@@ -5832,13 +6120,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_cancel_caught",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -5847,7 +6135,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_cancel_caught",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -5868,12 +6155,14 @@
                 "call_count": 1,
                 "input_tokens": 0,
                 "output_tokens": 0,
+                "total_tokens": 0,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -5923,13 +6212,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_cancel_propagates",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -5938,7 +6227,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_cancel_propagates",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -5959,12 +6247,14 @@
                 "call_count": 1,
                 "input_tokens": 0,
                 "output_tokens": 0,
+                "total_tokens": 0,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -6051,13 +6341,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_anthropic_server_tool",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "anthropic"
             }
           }
@@ -6066,7 +6356,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_anthropic_server_tool",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -6089,12 +6378,14 @@
                 "call_count": 1,
                 "input_tokens": 20,
                 "output_tokens": 12,
+                "total_tokens": 32,
                 "cached_input_tokens": 0
               }
             ]
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "anthropic"
             }
           }
@@ -6170,13 +6461,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_anthropic_cache_price",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "anthropic"
             }
           }
@@ -6185,7 +6476,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_anthropic_cache_price",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -6209,6 +6499,7 @@
                 "call_count": 1,
                 "input_tokens": 170,
                 "output_tokens": 12,
+                "total_tokens": 182,
                 "cached_input_tokens": 100,
                 "cost_usd": 0.0001525
               }
@@ -6216,6 +6507,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "anthropic"
             }
           }
@@ -6293,13 +6585,13 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_cached_price",
             "interaction_id": "$int1",
             "feature": "parity"
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
@@ -6308,7 +6600,6 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "spec_version": "0.2.0",
             "conversation_id": "conv_openai_cached_price",
             "interaction_id": "$int1",
             "feature": "parity",
@@ -6332,6 +6623,7 @@
                 "call_count": 1,
                 "input_tokens": 40,
                 "output_tokens": 12,
+                "total_tokens": 52,
                 "cached_input_tokens": 30,
                 "cost_usd": 0.0000262
               }
@@ -6339,6 +6631,7 @@
           },
           "context": {
             "wrapperLibrary": {
+              "specVersion": "0.2.0",
               "integration": "openai"
             }
           }
