@@ -9,10 +9,12 @@ const log = document.querySelector('#log');
 const input = document.querySelector('#message');
 let conversationId = null;
 
-document.querySelector('#chat').addEventListener('submit', async (event) => {
+const form = document.querySelector('#chat');
+form.addEventListener('submit', async (event) => {
   event.preventDefault();
   const message = input.value.trim();
-  if (!message) return;
+  if (!message || form.inert) return;
+  form.inert = true; // one request at a time, so every message joins the same conversation
   input.value = '';
   addMessage('user', message);
   const reply = addMessage('assistant', '');
@@ -32,6 +34,8 @@ document.querySelector('#chat').addEventListener('submit', async (event) => {
     reply.textContent += value;
   }
   addFeedback(reply, interactionId, conversationId);
+  form.inert = false;
+  input.focus();
 });
 
 function identityHeaders(headers) {
