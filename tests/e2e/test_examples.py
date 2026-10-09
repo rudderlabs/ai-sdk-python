@@ -212,7 +212,12 @@ class ChatApp:
         self.proc = subprocess.Popen(
             [sys.executable, "main.py"],
             cwd=EXAMPLES / "chat-app",
-            env=example_env(server, self.write_key, live, "ANTHROPIC", model=model) | {"PORT": str(port)},
+            env=example_env(server, self.write_key, live, "ANTHROPIC", model=model)
+            | {
+                "PORT": str(port),
+                "RUDDERSTACK_JS_WRITE_KEY": "js-write-key",
+                "RUDDERSTACK_CONFIG_URL": "https://api.example.com",
+            },
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -243,7 +248,12 @@ class ChatApp:
 def exercise_chat_app(server: MockServer, live: bool) -> list[dict[str, Any]]:
     app = ChatApp(server, live)
     with app as http:
-        assert http.get("/config").json() == {"writeKey": app.write_key, "dataPlaneUrl": server.url}
+        # The page gets the JavaScript source's key and the optional control plane URL.
+        assert http.get("/config").json() == {
+            "writeKey": "js-write-key",
+            "dataPlaneUrl": server.url,
+            "configUrl": "https://api.example.com",
+        }
         assert '<script type="module" src="/app.js">' in http.get("/").text
         first = http.post("/api/chat", json={"message": "Where is my refund for order 7?"})
         assert first.status_code == 200 and first.text

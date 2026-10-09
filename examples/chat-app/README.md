@@ -8,6 +8,10 @@ A small full-stack chat: a static page and a FastAPI backend that streams answer
 - Content capture is on in this example, so prompt and answer text are sent (it is off by default in the library).
 - A provider error (e.g. a 429) is shown in the chat and recorded as `response_status: error`; events are flushed on shutdown.
 
+## Sources
+
+Create a JavaScript source for the page and set its write key as `RUDDERSTACK_JS_WRITE_KEY`; the server uses your Python source (`RUDDERSTACK_WRITE_KEY`). The browser SDK rejects a server source's write key. `RUDDERSTACK_CONFIG_URL` (optional) is passed to the browser SDK as `configUrl`, for non-production control planes. If the browser SDK can't load, the chat still works; the server events then carry only the user ID.
+
 ## Run
 
 ```bash

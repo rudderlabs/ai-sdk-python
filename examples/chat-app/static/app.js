@@ -2,8 +2,8 @@
 // user ID) to the backend, so the server's AI events join the browser profile.
 const USER_ID = 'demo_user_1'; // demo: use your signed-in user's ID
 
-const { writeKey, dataPlaneUrl } = await (await fetch('/config')).json();
-const anonymousId = await loadRudderStack(writeKey, dataPlaneUrl);
+const { writeKey, dataPlaneUrl, configUrl } = await (await fetch('/config')).json();
+const anonymousId = await loadRudderStack(writeKey, dataPlaneUrl, configUrl);
 
 const log = document.querySelector('#log');
 const input = document.querySelector('#message');
@@ -68,7 +68,7 @@ function addFeedback(reply, interactionId, conversation) {
 
 // A compact form of the official v3 loading snippet (modern browsers only): queue calls until
 // the SDK loads from the CDN, then resolve with its anonymousId.
-function loadRudderStack(key, url) {
+function loadRudderStack(key, url, configUrl) {
   const methods = ['load', 'ready', 'page', 'track', 'identify', 'alias', 'group', 'reset', 'setAnonymousId'];
   const ra = (window.rudderanalytics = []);
   for (const method of methods) ra[method] = (...args) => ra.push([method, ...args]);
@@ -78,7 +78,7 @@ function loadRudderStack(key, url) {
   script.async = true;
   document.head.append(script);
   return new Promise((resolve) => {
-    ra.load(key, url);
+    ra.load(key, url, configUrl ? { configUrl } : {});
     ra.identify(USER_ID);
     ra.page();
     ra.ready(() => resolve(window.rudderanalytics.getAnonymousId()));
