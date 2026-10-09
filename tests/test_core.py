@@ -334,6 +334,22 @@ async def test_cancelled_call_caught_inside_interaction_is_cancelled(analytics):
     assert analytics.one("ai_response_received")["properties"]["response_status"] == "cancelled"
 
 
+def test_failed_answer_reports_the_attempted_model(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="first", error_type="rate_limit")
+        interaction.record_call(provider="anthropic", model="second", error_type="api_error")
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "error"
+    assert p["primary_model"] == "second" and p["primary_provider"] == "anthropic"  # the last attempt
+
+
+def test_failed_last_call_after_a_success_keeps_the_successful_model(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="ok", input_tokens=1, output_tokens=1)
+        interaction.record_call(provider="anthropic", model="failed", error_type="api_error")
+    assert analytics.one("ai_response_received")["properties"]["primary_model"] == "ok"
+
+
 def test_set_primary_model_overrides_default(analytics):
     with ai_interaction(user_id="u") as interaction:
         interaction.record_call(provider="openai", model="a", input_tokens=1, output_tokens=1)

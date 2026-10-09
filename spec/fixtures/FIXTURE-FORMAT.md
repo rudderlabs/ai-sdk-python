@@ -91,6 +91,7 @@ Each emitted event must also validate against `spec/ai-events-v0.2.schema.json` 
 
 - The last model call decides the status: a failed final call gives `response_status: error` (or `timeout` / `cancelled`) and its `error_type`, even after earlier successes; a successful retry is a success. An error raised out of the interaction sets the status from that error.
 - An intent set before the first model call is on the held `ai_user_prompt_created` too.
+- `primary_model` / `primary_provider`: the last successful call; when no call succeeded (an error, timeout or cancelled answer), the last attempted call.
 - A stream closed before it completed (`break`, abort) is a cancelled call: `error_type: cancelled`, tokens seen so far, no `cost_usd`; the answer is `cancelled` when it was the last call.
 - Failed calls cost 0; cancelled calls are unpriced; `total_cost_usd` only when every call is priced.
 - A failed Responses API response keeps its usage; its per-call event has `finish_reason: failed` and `error_type: api_error`.

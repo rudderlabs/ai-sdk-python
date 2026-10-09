@@ -722,6 +722,8 @@ class Interaction:
         primary = self._primary
         if primary is None and successful:
             primary = (successful[-1].provider, successful[-1].model)
+        elif primary is None and calls:  # no call succeeded: report the last attempted model
+            primary = (calls[-1].provider, calls[-1].model)
         if primary is not None:
             if primary[1]:
                 props["primary_model"] = primary[1]
