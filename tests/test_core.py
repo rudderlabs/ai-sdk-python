@@ -452,6 +452,38 @@ def test_bound_stream_closed_early_is_cancelled(analytics):
     assert analytics.one("ai_response_received")["properties"]["response_status"] == "cancelled"
 
 
+def test_closing_a_bound_stream_closes_its_source(analytics):
+    closed = []
+
+    def generate():
+        try:
+            yield "a"
+            yield "b"
+        finally:
+            closed.append(True)
+
+    stream = start_interaction(user_id="u").bind(generate())
+    next(stream)
+    stream.close()
+    assert closed == [True]
+
+
+async def test_closing_a_bound_async_stream_closes_its_source(analytics):
+    closed = []
+
+    async def generate():
+        try:
+            yield "a"
+            yield "b"
+        finally:
+            closed.append(True)
+
+    stream = start_interaction(user_id="u").bind(generate())
+    await anext(stream)
+    await stream.aclose()
+    assert closed == [True]
+
+
 def test_bound_stream_error_is_reraised_with_status(analytics):
     def generate():
         yield "a"

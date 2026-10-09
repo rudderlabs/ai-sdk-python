@@ -635,6 +635,7 @@ class Interaction:
         return self._bind_sync(stream)
 
     def _bind_sync(self, stream: Iterable[T]) -> Iterator[T]:
+        iterator: Iterator[T] | None = None
         try:
             iterator = iter(stream)
             while True:
@@ -647,6 +648,10 @@ class Interaction:
                     _interaction_var.reset(token)
                 yield item
         except GeneratorExit:
+            # The client went away: release whatever the source holds (an HTTP stream, a file).
+            closer = getattr(iterator, "close", None)
+            if closer is not None:
+                safe_call(closer)
             self.end(status="cancelled")
             raise
         except BaseException as exc:
@@ -656,6 +661,7 @@ class Interaction:
             self.end()
 
     async def _bind_async(self, stream: AsyncIterable[T]) -> AsyncIterator[T]:
+        iterator: AsyncIterator[T] | None = None
         try:
             iterator = aiter(stream)
             while True:
@@ -668,6 +674,12 @@ class Interaction:
                     _interaction_var.reset(token)
                 yield item
         except GeneratorExit:
+            closer = getattr(iterator, "aclose", None)
+            if closer is not None:
+                try:
+                    await closer()
+                except Exception:
+                    logger.debug("rudderstack.ai: failed to close the bound stream", exc_info=True)
             self.end(status="cancelled")
             raise
         except BaseException as exc:
