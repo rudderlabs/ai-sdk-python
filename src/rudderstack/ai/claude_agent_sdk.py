@@ -159,12 +159,12 @@ def record_claude_result(
             usage_known=bool(usage),
         )
 
-    if primary_model:
-        interaction.set_primary_model(primary_model, "anthropic")
-    elif model_usage:
+    if not primary_model and model_usage:
         # The model that cost the most is usually the main agent's model.
-        top = max(model_usage.items(), key=lambda kv: get(kv[1], "costUSD", 0) or 0)[0]
-        interaction.set_primary_model(top, "anthropic")
+        primary_model = max(model_usage.items(), key=lambda kv: get(kv[1], "costUSD", 0) or 0)[0]
+    if primary_model:
+        label = get(model_usage.get(primary_model), "provider")  # the provider that served it
+        interaction.set_primary_model(primary_model, _PROVIDERS.get(label, label or "anthropic"))
 
     status, error_type = _status(result)
     if not (end or owned):

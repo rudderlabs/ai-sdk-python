@@ -184,6 +184,15 @@ async def test_model_usage_aliases_map_to_the_dated_api_model(analytics):
     assert calls == {dated: 2, internal: 1}  # never seen in an assistant message: alias kept
 
 
+async def test_primary_provider_follows_the_main_models_usage_entry(analytics):
+    usage = {**MODEL_USAGE[MAIN], "provider": "bedrock"}
+    script = [*SCRIPT[:-1], {**result_frame(), "modelUsage": {MAIN: usage, SUB: MODEL_USAGE[SUB]}}]
+    async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
+        pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["primary_model"] == MAIN and p["primary_provider"] == "aws.bedrock"
+
+
 async def test_content_capture_sends_prompt_and_result(analytics):
     import rudderstack.ai
 
