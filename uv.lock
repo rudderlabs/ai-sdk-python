@@ -7,6 +7,25 @@ resolution-markers = [
     "python_full_version < '3.14'",
 ]
 
+[manifest]
+members = [
+    "example-anthropic-quickstart",
+    "example-claude-agent-sdk-quickstart",
+    "example-langchain-agent",
+    "example-openai-quickstart",
+    "example-support-api",
+    "rudderstack-ai",
+]
+
+[[package]]
+name = "annotated-doc"
+version = "0.0.5"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/5a/8e/38aa427ed5402449e226975b649c5dc73ccadfefeb95e6aecb8f8ea4b6b6/annotated_doc-0.0.5.tar.gz", hash = "sha256:c7e58ce09192557605d8bbd92836d7e1d520ac9580096042c0bfd197efacf1bb", size = 10758, upload-time = "2026-07-28T13:50:58.129Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/3e/30/e900b21425a860e195f32e37657aa1f7c7f2b1bfb26f03ca209b90933c06/annotated_doc-0.0.5-py3-none-any.whl", hash = "sha256:117bac03a25ede5df5440e855b32d556049ca169ead221505badf432fed4b101", size = 5302, upload-time = "2026-07-28T13:50:57.239Z" },
+]
+
 [[package]]
 name = "annotated-types"
 version = "0.8.0"
@@ -633,6 +652,116 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/39/a4/5180d9afc57e8fca05601dd652bdff19604c218814037fe90ffc7625a50a/docutils-0.23.tar.gz", hash = "sha256:746f5060322511280a1e50eb76846ed6bf2342984b2ac04dc42caa1a8d78799e", size = 2303823, upload-time = "2026-05-27T17:41:06.934Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/32/91/30151a39f7570f448ed84529390628a651d7f27c87d73c9b887f8189695e/docutils-0.23-py3-none-any.whl", hash = "sha256:25d013af9bf23bc1c7b2b093dff4208166c53a94786c9e447808335ef1185fea", size = 634701, upload-time = "2026-05-27T17:40:58.442Z" },
+]
+
+[[package]]
+name = "example-anthropic-quickstart"
+version = "0.0.0"
+source = { virtual = "examples/anthropic-quickstart" }
+dependencies = [
+    { name = "python-dotenv" },
+    { name = "rudder-sdk-python" },
+    { name = "rudderstack-ai", extra = ["anthropic"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "python-dotenv", specifier = "==1.2.4" },
+    { name = "rudder-sdk-python", specifier = "==2.1.9" },
+    { name = "rudderstack-ai", extras = ["anthropic"], editable = "." },
+]
+
+[[package]]
+name = "example-claude-agent-sdk-quickstart"
+version = "0.0.0"
+source = { virtual = "examples/claude-agent-sdk-quickstart" }
+dependencies = [
+    { name = "python-dotenv" },
+    { name = "rudder-sdk-python" },
+    { name = "rudderstack-ai", extra = ["claude-agent-sdk"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "python-dotenv", specifier = "==1.2.4" },
+    { name = "rudder-sdk-python", specifier = "==2.1.9" },
+    { name = "rudderstack-ai", extras = ["claude-agent-sdk"], editable = "." },
+]
+
+[[package]]
+name = "example-langchain-agent"
+version = "0.0.0"
+source = { virtual = "examples/langchain-agent" }
+dependencies = [
+    { name = "langchain" },
+    { name = "langchain-openai" },
+    { name = "python-dotenv" },
+    { name = "rudder-sdk-python" },
+    { name = "rudderstack-ai", extra = ["langchain"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "langchain", specifier = "==1.4.4" },
+    { name = "langchain-openai", specifier = "==1.7.0" },
+    { name = "python-dotenv", specifier = "==1.2.4" },
+    { name = "rudder-sdk-python", specifier = "==2.1.9" },
+    { name = "rudderstack-ai", extras = ["langchain"], editable = "." },
+]
+
+[[package]]
+name = "example-openai-quickstart"
+version = "0.0.0"
+source = { virtual = "examples/openai-quickstart" }
+dependencies = [
+    { name = "python-dotenv" },
+    { name = "rudder-sdk-python" },
+    { name = "rudderstack-ai", extra = ["openai"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "python-dotenv", specifier = "==1.2.4" },
+    { name = "rudder-sdk-python", specifier = "==2.1.9" },
+    { name = "rudderstack-ai", extras = ["openai"], editable = "." },
+]
+
+[[package]]
+name = "example-support-api"
+version = "0.0.0"
+source = { virtual = "examples/support-api" }
+dependencies = [
+    { name = "fastapi" },
+    { name = "python-dotenv" },
+    { name = "rudder-sdk-python" },
+    { name = "rudderstack-ai", extra = ["openai"] },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastapi", specifier = "==0.143.0" },
+    { name = "python-dotenv", specifier = "==1.2.4" },
+    { name = "rudder-sdk-python", specifier = "==2.1.9" },
+    { name = "rudderstack-ai", extras = ["openai"], editable = "." },
+    { name = "uvicorn", specifier = "==0.54.0" },
+]
+
+[[package]]
+name = "fastapi"
+version = "0.143.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "annotated-doc" },
+    { name = "opentelemetry-api" },
+    { name = "pydantic" },
+    { name = "starlette" },
+    { name = "typing-extensions" },
+    { name = "typing-inspection" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/0b/d7/6a8753ab6c1d432dc53703c3e1b92974a94531b7d047c32bbaae461ea844/fastapi-0.143.0.tar.gz", hash = "sha256:1acffe48206a80917cf7dac21992b5c44b25384e8902bf745c1fd9dabcf6c51f", size = 468391, upload-time = "2026-10-08T12:29:46.54Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/bd/f4/27e386913417ad32aae42bba48b0c0cce40e9ff2fba1a871ca2702c37324/fastapi-0.143.0-py3-none-any.whl", hash = "sha256:3e9395fd35276425b61b516a31fdd7c77fe2af83e41b4da22e30696fb1304c5d", size = 144665, upload-time = "2026-10-08T12:29:44.853Z" },
 ]
 
 [[package]]

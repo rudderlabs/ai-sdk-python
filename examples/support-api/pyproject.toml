@@ -1,0 +1,18 @@
+[project]
+name = "example-support-api"
+version = "0.0.0"
+description = "rudderstack-ai example: FastAPI support chat with feedback"
+requires-python = ">=3.12"
+dependencies = [
+    "rudderstack-ai[openai]",
+    "fastapi==0.143.0",
+    "uvicorn==0.54.0",
+    "rudder-sdk-python==2.1.9",
+    "python-dotenv==1.2.4",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+rudderstack-ai = { workspace = true }

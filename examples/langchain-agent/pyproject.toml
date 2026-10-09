@@ -1,0 +1,18 @@
+[project]
+name = "example-langchain-agent"
+version = "0.0.0"
+description = "rudderstack-ai example: LangChain agent with the callback handler"
+requires-python = ">=3.12"
+dependencies = [
+    "rudderstack-ai[langchain]",
+    "langchain==1.4.4",
+    "langchain-openai==1.7.0",
+    "rudder-sdk-python==2.1.9",
+    "python-dotenv==1.2.4",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+rudderstack-ai = { workspace = true }

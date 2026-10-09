@@ -123,7 +123,7 @@ def test_same_provider_response_reported_twice_is_deduplicated(analytics):
 
 
 def test_chat_openai_with_wrapped_client_counts_each_call_once(analytics, server):
-    from langchain_openai import ChatOpenAI
+    ChatOpenAI = pytest.importorskip("langchain_openai").ChatOpenAI
 
     raw = openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0)
     model = ChatOpenAI(model="gpt-4o-mini", api_key="test", base_url=f"{server.url}/v1", max_retries=0)
@@ -137,7 +137,7 @@ def test_chat_openai_with_wrapped_client_counts_each_call_once(analytics, server
 
 
 def test_chat_openai_against_mock_records_usage(analytics, server):
-    from langchain_openai import ChatOpenAI
+    ChatOpenAI = pytest.importorskip("langchain_openai").ChatOpenAI
 
     model = ChatOpenAI(model="gpt-4o-mini", api_key="test", base_url=f"{server.url}/v1", max_retries=0)
     model.invoke("hello", config={"callbacks": [RudderStackCallbackHandler()], "metadata": {"user_id": "u"}})
@@ -147,7 +147,7 @@ def test_chat_openai_against_mock_records_usage(analytics, server):
 
 
 def test_model_error_marks_interaction_failed(analytics, server):
-    from langchain_openai import ChatOpenAI
+    ChatOpenAI = pytest.importorskip("langchain_openai").ChatOpenAI
 
     model = ChatOpenAI(model="mock-rate-limited", api_key="test", base_url=f"{server.url}/v1", max_retries=0)
     with pytest.raises(openai.RateLimitError):
@@ -187,7 +187,8 @@ def test_llm_output_token_usage_fallback(analytics):
 def test_langgraph_graph(analytics):
     from typing import TypedDict
 
-    from langgraph.graph import END, START, StateGraph
+    graph_module = pytest.importorskip("langgraph.graph")
+    END, START, StateGraph = graph_module.END, graph_module.START, graph_module.StateGraph
 
     planner = GenericFakeChatModel(messages=iter([ai("look up order 7", "gpt-4o-mini", 800, 30, rid="p1")]))
     writer = GenericFakeChatModel(messages=iter([ai("Your refund is done.", "gpt-4o", 1500, 60, rid="w1")]))
@@ -234,7 +235,7 @@ class ToolCallingFake(GenericFakeChatModel):
 
 
 def test_deep_agents_subagent_usage_is_attributed(analytics):
-    from deepagents import create_deep_agent
+    create_deep_agent = pytest.importorskip("deepagents").create_deep_agent
 
     def call(name, args, cid):
         return [{"name": name, "args": args, "id": cid, "type": "tool_call"}]

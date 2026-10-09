@@ -4,6 +4,7 @@ The examples' end-to-end tests run the bundled Claude Code CLI against the mock 
 """
 
 import asyncio
+import dataclasses
 import json
 
 import pytest
@@ -198,6 +199,10 @@ async def test_api_error_status_on_success_subtype(analytics):
     assert p["response_status"] == "error" and p["error_type"] == "rate_limit"
 
 
+@pytest.mark.skipif(
+    "terminal_reason" not in {f.name for f in dataclasses.fields(ResultMessage)},
+    reason="this claude-agent-sdk version does not report terminal_reason",
+)
 async def test_aborted_turn_is_cancelled(analytics):
     script = [result_frame(terminal_reason="aborted_streaming")]
     async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
