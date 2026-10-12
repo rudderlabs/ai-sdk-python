@@ -500,7 +500,7 @@ from traceloop.sdk import Traceloop
 Traceloop.init(processor=[create_span_processor(), *your_processors])
 ```
 
-If your vendor or the distro already set the global SDK `TracerProvider`, `register_tracing()` adds the processor to it and returns a handle whose `shutdown()` leaves that provider running. It raises `RuntimeError` when the global provider is not an SDK `TracerProvider` (add `create_span_processor()` to the provider your instrumentation uses instead) or already has a RudderStack processor.
+If your vendor or the distro already set the global SDK `TracerProvider`, `register_tracing()` adds the processor to it and returns a handle whose `shutdown()` leaves that provider running. It raises `RuntimeError` when the global provider is not an SDK `TracerProvider` (add `create_span_processor()` to the provider your instrumentation uses instead) or already has a RudderStack processor. This differs from the Node.js SDK, whose `registerTracing()` throws on an existing provider because OpenTelemetry JS providers take processors only at construction.
 
 **No OpenTelemetry yet**: `register_tracing()` creates a `TracerProvider`, makes it global and adds the processor:
 
