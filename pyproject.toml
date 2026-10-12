@@ -1,14 +1,16 @@
 [project]
 name = "rudderstack-ai"
 version = "0.1.1"
-description = "Automatic RudderStack AI events (spec v0.2) for OpenAI, Anthropic, LangChain and the Claude Agent SDK."
+description = "Automatic RudderStack AI events (spec v0.2) for OpenAI, Anthropic, LangChain and the Claude Agent SDK, plus OpenTelemetry AI tracing."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE.md"]
 authors = [{ name = "RudderStack", email = "sdk@rudderstack.com" }]
 maintainers = [{ name = "RudderStack", email = "sdk@rudderstack.com" }]
 requires-python = ">=3.12"
-keywords = ["rudderstack", "analytics", "ai", "llm", "openai", "anthropic", "langchain", "claude"]
+keywords = [
+    "rudderstack", "analytics", "ai", "llm", "openai", "anthropic", "langchain", "claude", "opentelemetry", "tracing",
+]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -31,7 +33,13 @@ anthropic = ["anthropic>=1.0.0,<2"]
 # 1.2.0: on_tool_start receives the tool call ID, used to count each tool call once.
 langchain = ["langchain-core>=1.2.0,<2"]
 claude-agent-sdk = ["claude-agent-sdk>=0.2.82,<0.3"]
-all = ["rudderstack-ai[openai,anthropic,langchain,claude-agent-sdk]"]
+# rudderstack.ai.tracing only; the rest of the package never imports OpenTelemetry.
+tracing = [
+    "opentelemetry-api>=1.30.0,<2",
+    "opentelemetry-sdk>=1.30.0,<2",
+    "opentelemetry-exporter-otlp-proto-common>=1.30.0,<2",
+]
+all = ["rudderstack-ai[openai,anthropic,langchain,claude-agent-sdk,tracing]"]
 
 [project.urls]
 Homepage = "https://github.com/rudderlabs/ai-sdk-python"
@@ -49,6 +57,7 @@ lint = [
     "ruff==0.16.10",
     "mypy==2.4.0",
     "types-jsonschema==4.26.0.20261006",
+    "types-protobuf==7.35.1.20260906",
 ]
 test = [
     "pytest==9.1.1",
@@ -106,6 +115,7 @@ ignore = [
 "tests/**" = ["D", "S", "B018", "PT018", "SIM117"]
 "examples/**" = ["D100", "D101", "D103", "D104", "S104"]
 "src/rudderstack/ai/_*.py" = ["D102"]
+"src/rudderstack/ai/tracing/_*.py" = ["D102"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
@@ -126,9 +136,16 @@ addopts = ["--strict-markers", "--strict-config", "-ra", "-m", "not e2e and not 
 markers = [
     "e2e: runs the example apps against the local mock LLM server and data plane",
     "live: runs the example apps against real provider APIs and a real data plane",
+    "otlp_receiver: posts emitted OTLP payloads to a real OpenTelemetry Collector (OTLP_RECEIVER_URL)",
 ]
 # Sockets of provider clients the tests drop are reclaimed by GC; the library opens none itself.
-filterwarnings = ["error", "ignore::ResourceWarning", "ignore::DeprecationWarning:rudderstack.analytics.*"]
+filterwarnings = [
+    "error",
+    "ignore::ResourceWarning",
+    "ignore::DeprecationWarning:rudderstack.analytics.*",
+    # backoff (used by rudder-sdk-python's upload thread) calls asyncio.iscoroutinefunction, deprecated in 3.14.
+    "ignore::DeprecationWarning:backoff.*",
+]
 
 [tool.coverage.run]
 source = ["rudderstack.ai"]
