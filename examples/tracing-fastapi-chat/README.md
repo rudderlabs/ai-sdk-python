@@ -1,6 +1,6 @@
-# FastAPI chat
+# Tracing: FastAPI chat
 
-A `POST /chat` endpoint backed by the async OpenAI client. FastAPI and OpenAI are both instrumented; only the LLM span is exported (HTTP spans are not AI spans), and it keeps the HTTP span as its parent. The endpoint puts `user.id` and `session.id` in OpenTelemetry baggage, and `BaggageSpanProcessor` copies them onto every span, so events are attributed to the calling user. The FastAPI lifespan flushes on shutdown.
+Tracing only, with `rudderstack-ai[tracing]`. A `POST /chat` endpoint backed by the async OpenAI client. FastAPI and OpenAI are both instrumented; only the LLM span is exported (HTTP spans are not AI spans), and it keeps the HTTP span as its parent. The endpoint puts `user.id` and `session.id` in OpenTelemetry baggage, and `BaggageSpanProcessor` copies them onto every span, so events are attributed to the calling user. The FastAPI lifespan flushes on shutdown.
 
 ## Run
 
@@ -13,6 +13,8 @@ uv run uvicorn app:app --port 8000
 curl -s localhost:8000/chat -H 'content-type: application/json' \
   -d '{"message": "What is the capital of France?", "user_id": "u-1", "session_id": "s-1"}'
 ```
+
+Without keys, point it at the mock server (`tests/mock_server.py`, see [the examples README](../README.md#run-without-api-keys)); the reply is then `Mock answer: ...`. For spans joined to product events through `ai_context` / `ai_interaction` instead of baggage, see [`chat-app`](../chat-app) with `RUDDERSTACK_TRACING=1`.
 
 ## Events sent
 

@@ -8,22 +8,26 @@ Each folder is a small, runnable app that uses `rudderstack-ai` from this checko
 | [`anthropic-quickstart`](anthropic-quickstart) | `wrap_anthropic` | a tool loop as one answer, `messages.stream()` |
 | [`langchain-agent`](langchain-agent) | `RudderStackCallbackHandler` | a LangChain agent run as one answer (Anthropic or OpenAI) |
 | [`claude-agent-sdk-quickstart`](claude-agent-sdk-quickstart) | `tracked_query` | SDK-reported cost, MCP tool |
-| [`chat-app`](chat-app) | `wrap_anthropic` + FastAPI + RudderStack JavaScript SDK | full-stack chat: browser `anonymousId` forwarded to the server, streaming with `bind()`, thumbs feedback |
+| [`chat-app`](chat-app) | `wrap_anthropic` + FastAPI + RudderStack JavaScript SDK | full-stack chat: browser `anonymousId` forwarded to the server, streaming with `bind()`, thumbs feedback; with `RUDDERSTACK_TRACING=1`, OpenTelemetry spans joined to the answers by `trace_id` and `interaction_id` |
+| [`tracing-openai`](tracing-openai) | `register_tracing` + `opentelemetry-instrumentation-openai-v2` | tracing only: plain and streamed chat completions as `ai_otel_span` events |
+| [`tracing-langchain-openinference`](tracing-langchain-openinference) | `register_tracing` + OpenInference LangChain | tracing only: a chain as one trace, `user.id` / `session.id` via `using_attributes` |
+| [`tracing-fastapi-chat`](tracing-fastapi-chat) | `register_tracing` + openai-v2 + FastAPI | tracing only: per-request identity via baggage, HTTP spans filtered out, flush on shutdown |
 
 ## Configure
 
 Copy `.env.example` to `.env` in the example folder and fill in real values. `.env` is gitignored.
 
-Every example forwards both identities (`user_id` and the browser SDK's `anonymous_id`; the scripts use a labelled placeholder) and turns content capture on, so its events carry prompt and answer text. Content capture is off by default in the library: review it for PII before enabling it in production. On a provider error (e.g. a 429), the scripts print one line, still deliver the `response_status: error` event, and exit with code 1.
+Every product-events example forwards both identities (`user_id` and the browser SDK's `anonymous_id`; the scripts use a labelled placeholder) and turns content capture on, so its events carry prompt and answer text. Content capture is off by default in the library: review it for PII before enabling it in production. On a provider error (e.g. a 429), the scripts print one line, still deliver the `response_status: error` event, and exit with code 1. The `tracing-*` examples keep content capture off and take identity from span attributes (`user.id`, `session.id`).
 
 | Variable | Used by |
 | --- | --- |
 | `RUDDERSTACK_WRITE_KEY` | all |
 | `RUDDERSTACK_DATA_PLANE_URL` | all |
 | `ANTHROPIC_API_KEY` | Anthropic, LangChain, Claude Agent SDK, chat app |
-| `OPENAI_API_KEY` | OpenAI, LangChain (with `LLM_PROVIDER=openai`) |
+| `OPENAI_API_KEY` | OpenAI, LangChain (with `LLM_PROVIDER=openai`), tracing examples |
 | `LLM_PROVIDER` | LangChain: `anthropic` or `openai`; defaults to `anthropic` when `ANTHROPIC_API_KEY` is set |
 | `PORT` | chat app (default 3000) |
+| `RUDDERSTACK_TRACING` | chat app: `1` also sends the Anthropic calls' OpenTelemetry spans |
 | `RUDDERSTACK_JS_WRITE_KEY`, `RUDDERSTACK_CONFIG_URL` | chat app page: a JavaScript source's write key (falls back to `RUDDERSTACK_WRITE_KEY`) and an optional `configUrl` |
 | `OPENAI_MODEL`, `ANTHROPIC_MODEL` | optional model override |
 | `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL` | optional; point at the local mock to run without keys |
@@ -47,4 +51,4 @@ uv run main.py
 curl -s http://127.0.0.1:8787/_mock/events   # what reached the "data plane"
 ```
 
-CI runs every example this way and validates each event against [`spec/ai-events-v0.2.schema.json`](../spec/ai-events-v0.2.schema.json): `uv run pytest -m e2e`. With real keys exported, `uv run pytest -m live` runs them against the real APIs (events still go to the mock data plane so they can be checked).
+CI runs every example this way and validates each event against [`spec/ai-events-v0.2.schema.json`](../spec/ai-events-v0.2.schema.json), and each `ai_otel_span` event against [`spec/ai-otel-span-v0.1.schema.json`](../spec/ai-otel-span-v0.1.schema.json) plus a strict OTLP/JSON parse: `uv run pytest -m e2e`. With real keys exported, `uv run pytest -m live` runs them against the real APIs (events still go to the mock data plane so they can be checked).
