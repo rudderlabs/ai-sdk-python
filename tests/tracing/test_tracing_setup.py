@@ -1,17 +1,23 @@
 from __future__ import annotations
 
-import logging
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from opentelemetry import trace
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.util._once import Once
 
+import rudderstack.ai
+from rudderstack.ai import ai_interaction
 from rudderstack.ai.tracing import create_span_processor, register_tracing
 from tracing_support import GEN_AI_ATTRS, validate_event
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from rudderstack.analytics import Client
 
     from mock_server import MockServer
@@ -63,22 +69,93 @@ def test_register_tracing_creates_provider(server: MockServer, rudder_client: Cl
     validate_event(event)
 
 
-def test_register_tracing_sets_global_once(
-    server: MockServer, rudder_client: Client, caplog: pytest.LogCaptureFixture
+@pytest.fixture
+def no_global_provider() -> Iterator[None]:
+    """OpenTelemetry sets the global provider once per process; reset it around the test."""
+
+    def clear() -> None:
+        trace._TRACER_PROVIDER_SET_ONCE = Once()
+        trace._TRACER_PROVIDER = None
+
+    clear()
+    yield
+    clear()
+
+
+def test_register_tracing_sets_a_new_global_provider(
+    server: MockServer, rudder_client: Client, no_global_provider: None
+) -> None:
+    handle = register_tracing(rudder_client, processor="simple")
+    assert handle.owns_provider
+    assert trace.get_tracer_provider() is handle.tracer_provider
+    with trace.get_tracer("t").start_as_current_span("chat", attributes=GEN_AI_ATTRS):
+        pass
+    assert handle.force_flush()
+    assert len(server.events) == 1
+    handle.shutdown()
+
+
+def test_register_tracing_joins_an_existing_global_provider(
+    server: MockServer, rudder_client: Client, no_global_provider: None
+) -> None:
+    # The app's own OpenTelemetry setup, with another vendor's processor.
+    app_provider = TracerProvider()
+    vendor = InMemorySpanExporter()
+    app_provider.add_span_processor(SimpleSpanProcessor(vendor))
+    trace.set_tracer_provider(app_provider)
+
+    rudderstack.ai.configure(analytics=rudder_client)
+    handle = register_tracing(processor="simple")
+    assert handle.tracer_provider is app_provider
+    assert not handle.owns_provider
+
+    tracer = trace.get_tracer("t")
+    with ai_interaction() as interaction:
+        with (
+            tracer.start_as_current_span("request"),
+            tracer.start_as_current_span("chat", attributes=GEN_AI_ATTRS),
+        ):
+            pass
+        interaction.record_call(provider="openai", model="gpt-5", input_tokens=12, output_tokens=7)
+    assert handle.force_flush()
+
+    vendor_spans = vendor.get_finished_spans()
+    assert sorted(s.name for s in vendor_spans) == ["chat", "request"]
+    assert len({s.context.span_id for s in vendor_spans}) == 2
+    [event] = [e for e in server.events if e["event"] == "ai_otel_span"]  # only the AI span, once
+    validate_event(event)
+    [answer] = [e for e in server.events if e["event"] == "ai_response_received"]
+    assert event["properties"]["interaction_id"] == answer["properties"]["interaction_id"] == interaction.id
+    assert event["properties"]["trace_id"] == answer["properties"]["trace_id"]
+
+    handle.shutdown()  # ours only: the app's provider keeps exporting to the vendor
+    with tracer.start_as_current_span("after"):
+        pass
+    assert [s.name for s in vendor.get_finished_spans()][-1] == "after"
+    app_provider.shutdown()
+
+
+def test_register_tracing_twice_raises(
+    server: MockServer, rudder_client: Client, no_global_provider: None
 ) -> None:
     first = register_tracing(rudder_client, processor="simple")
-    assert trace.get_tracer_provider() is first.tracer_provider
+    with pytest.raises(RuntimeError, match="already"):
+        register_tracing(rudder_client, processor="simple")
+    with pytest.raises(RuntimeError, match="already"):
+        register_tracing(rudder_client, tracer_provider=first.tracer_provider)
     with trace.get_tracer("t").start_as_current_span("chat", attributes=GEN_AI_ATTRS):
         pass
     assert first.force_flush()
     assert len(server.events) == 1
-
-    with caplog.at_level(logging.WARNING):
-        second = register_tracing(rudder_client, processor="simple")
-    assert trace.get_tracer_provider() is first.tracer_provider
-    assert "already set" in caplog.text
     first.shutdown()
-    second.shutdown()
+
+
+def test_register_tracing_rejects_a_non_sdk_global_provider(
+    rudder_client: Client, no_global_provider: None
+) -> None:
+    trace.set_tracer_provider(trace.NoOpTracerProvider())
+    with pytest.raises(RuntimeError, match="create_span_processor"):
+        register_tracing(rudder_client)
 
 
 @pytest.mark.parametrize("propagate", [True, False])

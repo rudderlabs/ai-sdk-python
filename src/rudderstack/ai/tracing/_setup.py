@@ -182,14 +182,15 @@ def register_tracing(
 ) -> TracingHandle:
     """Send AI spans to RudderStack in one call.
 
-    Adds a :class:`RudderStackSpanProcessor` to ``tracer_provider``, or to a new
-    ``TracerProvider`` (with ``resource``) that becomes the global provider when ``set_global``.
+    Adds a :class:`RudderStackSpanProcessor` to ``tracer_provider``; else, with ``set_global``, to
+    the app's global SDK provider if one is set; else to a new ``TracerProvider`` (with
+    ``resource``) that becomes the global provider when ``set_global``.
 
     Args:
         analytics: Your RudderStack client. Defaults to the one set with :func:`rudderstack.ai.configure`.
         tracer_provider: An existing SDK tracer provider to add the processor to.
-        resource: Resource for a new tracer provider; ignored when ``tracer_provider`` is given.
-        set_global: Make a newly created provider the global OpenTelemetry tracer provider.
+        resource: Resource for a new tracer provider; ignored when a provider is reused.
+        set_global: Use the global SDK provider if set, else make the new provider global.
         processor: ``"batch"`` or ``"simple"``, see :func:`create_span_processor`.
         propagate_identity: See :func:`create_span_processor`.
         **options: Exporter options, see :class:`RudderStackSpanExporter`.
@@ -199,15 +200,41 @@ def register_tracing(
 
     Raises:
         ValueError: Neither ``analytics`` nor a :func:`rudderstack.ai.configure` client is set.
+        RuntimeError: The provider already has a RudderStack processor, or the global provider is
+            not an SDK ``TracerProvider`` (use :func:`create_span_processor` with yours).
     """
+    if tracer_provider is None and set_global:
+        tracer_provider = _existing_global_provider()
+    owns_provider = tracer_provider is None
+    if tracer_provider is not None and _has_rudderstack_processor(tracer_provider):
+        raise RuntimeError(
+            "RudderStack tracing is already registered on this tracer provider; reuse the first handle"
+        )
     span_processor = create_span_processor(
         analytics, processor=processor, propagate_identity=propagate_identity, **options
     )
-    owns_provider = tracer_provider is None
     provider = tracer_provider if tracer_provider is not None else TracerProvider(resource=resource)
     provider.add_span_processor(span_processor)
     if owns_provider and set_global:
         trace.set_tracer_provider(provider)
-        if trace.get_tracer_provider() is not provider:
-            logger.warning("a global tracer provider was already set; pass it as tracer_provider= instead")
     return TracingHandle(tracer_provider=provider, span_processor=span_processor, owns_provider=owns_provider)
+
+
+def _existing_global_provider() -> TracerProvider | None:
+    """The app's global SDK provider, if it set one; raises for a provider we cannot add a processor to."""
+    current = trace.get_tracer_provider()
+    if isinstance(current, trace.ProxyTracerProvider):
+        return None
+    if isinstance(current, TracerProvider):
+        return current
+    raise RuntimeError(
+        f"the global tracer provider is a {type(current).__name__}, not an OpenTelemetry SDK TracerProvider, "
+        "so register_tracing cannot add to it; add create_span_processor() to the provider your "
+        "instrumentation uses instead"
+    )
+
+
+def _has_rudderstack_processor(provider: TracerProvider) -> bool:
+    # The SDK keeps no public list of processors; a missing private attribute just skips the check.
+    processors = getattr(getattr(provider, "_active_span_processor", None), "_span_processors", ())
+    return any(isinstance(p, RudderStackSpanProcessor) for p in processors)
