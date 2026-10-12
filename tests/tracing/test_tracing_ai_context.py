@@ -238,3 +238,12 @@ def test_interaction_ids_are_uuids(make_harness: Any) -> None:
         pass
     [event] = h.events()
     assert uuid.UUID(event["properties"]["interaction_id"]) == uuid.UUID(interaction.id)
+
+
+def test_capture_content_is_read_at_export_time(make_harness: Any) -> None:
+    h = make_harness()
+    rudderstack.ai.configure(capture_content=True)  # after the exporter was built
+    with h.tracer.start_as_current_span("chat", attributes={**CHAT, "gen_ai.input.messages": "secret"}):
+        pass
+    [event] = h.events()
+    assert "gen_ai.input.messages" in _otlp_attributes(event)
