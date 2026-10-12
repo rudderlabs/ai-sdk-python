@@ -127,6 +127,39 @@ def test_identity_from_span_then_resource(make_harness: Any) -> None:
     assert event["properties"]["session_id"] == "s-1"
 
 
+TRACELOOP = "traceloop.association.properties."
+
+
+@pytest.mark.parametrize(
+    ("attributes", "user_id", "anonymous_id"),
+    [
+        # What Traceloop.set_association_properties({"user_id": ..., "session_id": ...}) stamps.
+        ({TRACELOOP + "user_id": "tl-u", TRACELOOP + "session_id": "tl-s"}, "tl-u", "tl-s"),
+        (
+            {
+                TRACELOOP + "user_id": "tl-u",
+                TRACELOOP + "session_id": "tl-s",
+                "user.id": "u",
+                "session.id": "s",
+            },
+            "u",
+            "s",
+        ),
+        ({TRACELOOP + "session_id": "tl-s", "rudderstack.anonymous_id": "anon"}, None, "anon"),
+    ],
+)
+def test_identity_from_traceloop_association_properties(
+    make_harness: Any, attributes: dict[str, str], user_id: str | None, anonymous_id: str
+) -> None:
+    h = make_harness()
+    with h.tracer.start_as_current_span("chat", attributes={**GEN_AI_ATTRS, **attributes}):
+        pass
+    [event] = h.events()
+    validate_event(event)
+    assert event.get("userId") == user_id
+    assert event["anonymousId"] == anonymous_id
+
+
 def test_custom_identity_resolver_and_failure_fallback(
     make_harness: Any, caplog: pytest.LogCaptureFixture
 ) -> None:

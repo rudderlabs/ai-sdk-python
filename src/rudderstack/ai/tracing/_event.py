@@ -30,6 +30,9 @@ ANONYMOUS_ID_ATTRIBUTE = "rudderstack.anonymous_id"
 INTERACTION_ID_ATTRIBUTE = "rudderstack.interaction_id"
 """Set inside :func:`~rudderstack.ai.ai_interaction`; copied to ``properties.interaction_id``."""
 CONVERSATION_ID_ATTRIBUTE = "gen_ai.conversation.id"
+# Stamped by Traceloop's span processor from Traceloop.set_association_properties({"user_id", "session_id"}).
+TRACELOOP_USER_ID_ATTRIBUTE = "traceloop.association.properties.user_id"
+TRACELOOP_SESSION_ID_ATTRIBUTE = "traceloop.association.properties.session_id"
 _STATUS = {StatusCode.OK: "ok", StatusCode.ERROR: "error"}
 
 
@@ -77,12 +80,17 @@ def is_ai_span(span: ReadableSpan) -> bool:
 def default_resolve_identity(span: ReadableSpan) -> Identity:
     """``user.id`` → ``user_id``; ``rudderstack.anonymous_id``, else ``session.id`` → ``anonymous_id``.
 
-    Each from the span, then its resource.
+    Each from the span, then its resource. Traceloop's ``traceloop.association.properties.user_id`` /
+    ``.session_id`` are the last fallbacks.
     """
     identity: Identity = {}
-    user_id = span_or_resource_string(span, "user.id")
-    anonymous_id = span_or_resource_string(span, ANONYMOUS_ID_ATTRIBUTE) or span_or_resource_string(
-        span, "session.id"
+    user_id = span_or_resource_string(span, "user.id") or span_or_resource_string(
+        span, TRACELOOP_USER_ID_ATTRIBUTE
+    )
+    anonymous_id = (
+        span_or_resource_string(span, ANONYMOUS_ID_ATTRIBUTE)
+        or span_or_resource_string(span, "session.id")
+        or span_or_resource_string(span, TRACELOOP_SESSION_ID_ATTRIBUTE)
     )
     if user_id:
         identity["user_id"] = user_id
