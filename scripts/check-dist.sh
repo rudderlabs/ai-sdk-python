@@ -18,7 +18,8 @@ uv run --no-sync twine check --strict dist/*
 uv run --no-sync check-wheel-contents "$wheel"
 
 contents=$(python3 -m zipfile -l "$wheel")
-for required in rudderstack/ai/__init__.py rudderstack/ai/py.typed rudderstack/ai/openai.py; do
+for required in rudderstack/ai/__init__.py rudderstack/ai/py.typed rudderstack/ai/openai.py \
+  rudderstack/ai/tracing/__init__.py rudderstack/ai/tracing/_exporter.py; do
   grep -qE "^${required}[[:space:]]" <<<"$contents" || { echo "wheel is missing $required" >&2; exit 1; }
 done
 if grep -qE '^rudderstack/__init__.py[[:space:]]' <<<"$contents"; then
@@ -32,7 +33,8 @@ if grep -qE '/src/rudderstack/__init__.py$' <<<"$sdist_contents"; then
   exit 1
 fi
 
-# Fresh environment: our wheel plus the core SDK must share the namespace.
+# Fresh environment: our wheel plus the core SDK must share the namespace, and without the
+# tracing extra nothing loads (or needs) OpenTelemetry.
 smoke=$(mktemp -d)
 trap 'rm -rf "$smoke"' EXIT
 uv venv --quiet "$smoke/venv"
@@ -47,5 +49,21 @@ import rudderstack.analytics
 assert getattr(rudderstack, "__file__", None) is None, "rudderstack must be an implicit namespace package"
 assert rudderstack.ai.__version__ == importlib.metadata.version("rudderstack-ai")
 print(f"rudderstack-ai {rudderstack.ai.__version__} and rudder-sdk-python share the rudderstack namespace")
+
+import sys
+
+import rudderstack.ai.anthropic
+import rudderstack.ai.openai
+
+assert not [m for m in sys.modules if m.startswith("opentelemetry")], "OpenTelemetry loaded without tracing"
+try:
+    import rudderstack.ai.tracing
+except ImportError as exc:
+    assert "rudderstack-ai[tracing]" in str(exc), exc
+else:
+    raise AssertionError("rudderstack.ai.tracing imported without the tracing extra")
+print("without the tracing extra: no OpenTelemetry installed or loaded")
 PY
+uv pip install --quiet --python "$smoke/venv" "${wheel}[tracing]"
+"$smoke/venv/bin/python" -c 'import rudderstack.ai.tracing as t; print(f"with the tracing extra: {t.__name__} {t.__version__}")'
 echo "dist checks passed"
