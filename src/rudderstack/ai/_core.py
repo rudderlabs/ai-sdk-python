@@ -38,7 +38,7 @@ ACTION_TYPES = frozenset({"feedback_given", "copied_response", "shared", "report
 ResponseStatus = Literal["success", "error", "timeout", "cancelled"]
 Trigger = Literal["user", "system"]
 ActionType = Literal["feedback_given", "copied_response", "shared", "reported", "regenerated"]
-Integration = Literal["openai", "anthropic", "langchain", "claude-agent-sdk", "manual"]
+Integration = Literal["openai", "anthropic", "langchain", "claude-agent-sdk", "manual", "tracing"]
 
 _RESPONSE_STATUSES = frozenset({"success", "error", "timeout", "cancelled"})
 MANUAL: Integration = "manual"  # integration tag when no adapter recorded anything
@@ -645,8 +645,8 @@ class Interaction:
                     and not seen.matched
                     and (seen.provider or "") == (provider or "")
                     and not (seen.response_id and response_id)
-                    and seen.started_ns < ended
-                    and started < seen.ended_ns
+                    and seen.started_ns <= ended
+                    and started <= seen.ended_ns
                 ):
                     seen.matched = True
                     if agent_name and seen.agent_name is None:
