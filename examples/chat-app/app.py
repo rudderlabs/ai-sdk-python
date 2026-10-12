@@ -45,6 +45,18 @@ register_price(
     cache_write_per_mtok=1.25,
     provider="anthropic",
 )
+
+# Opt-in OpenTelemetry tracing (RUDDERSTACK_TRACING=1): the Anthropic calls' spans go to RudderStack as
+# ai_otel_span events, joined to the AI events by trace_id and interaction_id.
+tracing = None
+if os.getenv("RUDDERSTACK_TRACING") == "1":
+    from opentelemetry.instrumentation.anthropic import AnthropicInstrumentor
+
+    from rudderstack.ai.tracing import register_tracing
+
+    tracing = register_tracing()  # the client and content capture setting from configure()
+    AnthropicInstrumentor().instrument(tracer_provider=tracing.tracer_provider)
+
 claude = wrap_anthropic(
     anthropic.AsyncAnthropic()
 )  # reads ANTHROPIC_API_KEY, and ANTHROPIC_BASE_URL when set
@@ -56,6 +68,8 @@ history: dict[str, list[Any]] = defaultdict(list)
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     yield
+    if tracing is not None:
+        tracing.shutdown()  # export pending spans
     rudder.flush()  # deliver queued events before the process exits
 
 

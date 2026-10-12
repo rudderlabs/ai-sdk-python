@@ -204,7 +204,9 @@ CHAT_IDENTITY = {"x-user-id": "demo_user_1", "x-anonymous-id": "b7a1f0e2-5c3d-4e
 class ChatApp:
     """The chat-app example under uvicorn, on a free port."""
 
-    def __init__(self, server: MockServer, live: bool, model: str | None = None) -> None:
+    def __init__(
+        self, server: MockServer, live: bool, model: str | None = None, env: dict[str, str] | None = None
+    ) -> None:
         self.write_key = f"wk_chat_{uuid.uuid4().hex[:6]}"
         self.server = server
         port = free_port()
@@ -217,7 +219,8 @@ class ChatApp:
                 "PORT": str(port),
                 "RUDDERSTACK_JS_WRITE_KEY": "js-write-key",
                 "RUDDERSTACK_CONFIG_URL": "https://api.example.com",
-            },
+            }
+            | (env or {}),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -245,8 +248,10 @@ class ChatApp:
         return events_for(self.server, self.write_key, expected)
 
 
-def exercise_chat_app(server: MockServer, live: bool) -> list[dict[str, Any]]:
-    app = ChatApp(server, live)
+def exercise_chat_app(
+    server: MockServer, live: bool, env: dict[str, str] | None = None, spans: int = 0
+) -> list[dict[str, Any]]:
+    app = ChatApp(server, live, env=env)
     with app as http:
         # The page gets the JavaScript source's key and the optional control plane URL.
         assert http.get("/config").json() == {
@@ -267,8 +272,8 @@ def exercise_chat_app(server: MockServer, live: bool) -> list[dict[str, Any]]:
             json={"interaction_id": interaction_id, "conversation_id": conversation_id, "helpful": True},
         )
         assert feedback.status_code == 204
-        events = app.events(5)
-    assert len(events) == 5, app.output
+        events = app.events(5 + spans)
+    assert len(events) == 5 + spans, app.output
     return events
 
 
@@ -313,3 +318,40 @@ def test_chat_app_provider_error(data_plane):
 def test_chat_app_live(data_plane):
     events = exercise_chat_app(data_plane, live=True)
     assert_valid(events, "anthropic")
+
+
+TRACING = {"RUDDERSTACK_TRACING": "1"}
+
+
+def check_chat_app_join(events: list[dict[str, Any]]) -> None:
+    """Spans and AI events of each answer share the trace and the interaction."""
+    from tracing_support import validate_event  # imports OpenTelemetry
+
+    spans = [e for e in events if e["event"] == "ai_otel_span"]
+    product = [e for e in events if e["event"] != "ai_otel_span"]
+    assert_valid(product, "anthropic")
+    answers = [e["properties"] for e in product if e["event"] == "ai_response_received"]
+    assert len(spans) == len(answers) == 2
+    for span in spans:
+        validate_event(span)
+        assert span["context"]["wrapperLibrary"]["integration"] == "tracing"
+        assert span["userId"] == "demo_user_1"
+        assert span["anonymousId"] == CHAT_IDENTITY["x-anonymous-id"]
+    by_interaction = {s["properties"]["interaction_id"]: s["properties"] for s in spans}
+    for answer in answers:
+        span = by_interaction[answer["interaction_id"]]
+        assert answer["trace_id"] == span["trace_id"]
+        assert span["conversation_id"] == answer["conversation_id"]
+
+
+@pytest.mark.e2e
+def test_chat_app_with_tracing(data_plane):
+    pytest.importorskip("opentelemetry.instrumentation.anthropic", reason="run `uv sync --all-packages`")
+    events = exercise_chat_app(data_plane, live=False, env=TRACING, spans=2)
+    check_chat_app_join(events)
+
+
+@pytest.mark.live
+def test_chat_app_with_tracing_live(data_plane):
+    events = exercise_chat_app(data_plane, live=True, env=TRACING, spans=2)
+    check_chat_app_join(events)
