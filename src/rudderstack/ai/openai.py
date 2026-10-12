@@ -28,7 +28,9 @@ INTEGRATION = "openai"
 
 
 def _record_chat_completion(provider: str) -> Any:
-    def on_response(interaction: Interaction, response: Any, requested_model: str | None) -> None:
+    def on_response(
+        interaction: Interaction, response: Any, requested_model: str | None, started_ns: int | None = None
+    ) -> None:
         usage = get(response, "usage")
         choices = get(response, "choices") or []
         # With n > 1 every choice can call tools; usage and finish reason stay request / first-choice level.
@@ -42,6 +44,7 @@ def _record_chat_completion(provider: str) -> Any:
             response_id=get(response, "id"),
             finish_reason=get(choices[0], "finish_reason") if choices else None,
             usage_known=usage is not None,
+            started_ns=started_ns,
         )
         if tool_calls:
             interaction.record_tool_call(tool_call_ids=[get(call, "id") for call in tool_calls])
@@ -104,7 +107,9 @@ def _chat_observer(provider: str) -> Any:
 
 
 def _record_response(provider: str) -> Any:
-    def on_response(interaction: Interaction, response: Any, requested_model: str | None) -> None:
+    def on_response(
+        interaction: Interaction, response: Any, requested_model: str | None, started_ns: int | None = None
+    ) -> None:
         usage = get(response, "usage")
         output = get(response, "output") or []
         # Every tool the model invoked, hosted ones too (web_search_call, mcp_call, ...): output
@@ -131,6 +136,7 @@ def _record_response(provider: str) -> Any:
             error_type=error_type,
             # A cancelled response keeps its tokens but stays unpriced, like any cancelled call.
             usage_known=usage is not None and status != "cancelled",
+            started_ns=started_ns,
         )
         if tool_calls:
             ids = [get(item, "call_id") or get(item, "id") for item in tool_calls]
@@ -160,13 +166,15 @@ class _ResponsesStreamObserver(BaseStreamObserver):
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
         if self.final_response is not None and status != "error":
-            self.record(self.interaction, self.final_response, self.model)
+            self.record(self.interaction, self.final_response, self.model, self.started_ns)
             if self.ephemeral:
                 self.interaction.end()  # status derived from the recorded call
             return
         if status is None:
             # The stream ended cleanly but without a terminal event: a truncated response.
-            self.interaction.record_call(provider=self.provider, model=self.model, error_type="api_error")
+            self.interaction.record_call(
+                provider=self.provider, model=self.model, error_type="api_error", started_ns=self.started_ns
+            )
             if self.tool_call_ids:
                 self.interaction.record_tool_call(tool_call_ids=self.tool_call_ids)
             if self.ephemeral:

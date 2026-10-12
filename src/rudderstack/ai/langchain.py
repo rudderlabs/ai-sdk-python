@@ -27,6 +27,7 @@ set from their ``name``) or an ``agent:<name>`` tag.
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -79,7 +80,7 @@ def _identity(metadata: dict[str, Any] | None) -> dict[str, str]:
 
 
 class _RunInfo:
-    __slots__ = ("agent_name", "interaction", "model", "owned", "provider")
+    __slots__ = ("agent_name", "interaction", "model", "owned", "provider", "started_ns")
 
     def __init__(self, interaction: Interaction, owned: bool) -> None:
         self.interaction = interaction
@@ -87,6 +88,7 @@ class _RunInfo:
         self.provider: str | None = None
         self.model: str | None = None
         self.agent_name: str | None = None
+        self.started_ns: int | None = None  # when the model call started
 
 
 class RudderStackCallbackHandler(BaseCallbackHandler):
@@ -246,6 +248,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         info = self._attach(run_id, parent_run_id, metadata, tags)
         info.provider = (metadata or {}).get("ls_provider")
         info.model = (metadata or {}).get("ls_model_name")
+        info.started_ns = time.time_ns()
         info.interaction.flush_prompt()  # a model call is starting
 
     def on_llm_new_token(
@@ -289,6 +292,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                 model=info.model,
                 agent_name=info.agent_name,
                 error_type=kind,
+                started_ns=info.started_ns,
             )
         if info.owned:
             safe_call(info.interaction.end, status=status_for_exception(error), error_type=kind)
@@ -318,6 +322,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             response_id=metadata.get("id"),  # provider ID: dedupes with the provider wrappers
             finish_reason=metadata.get("finish_reason") or metadata.get("stop_reason"),
             usage_known=usage is not None,
+            started_ns=info.started_ns,
         )
 
     # ------------------------------------------------------------ tools

@@ -17,6 +17,7 @@ import math
 import threading
 import time
 import uuid
+import weakref
 from collections.abc import AsyncIterable, AsyncIterator, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -260,6 +261,11 @@ class _Call:
     finish_reason: str | None
     error_type: str | None
     response_id: str | None = None
+    # Wall-clock window, to match one call reported by both a wrapper and a span (tracing product_events).
+    from_span: bool = False
+    started_ns: int = 0
+    ended_ns: int = 0
+    matched: bool = False
 
 
 # SDK-owned property names: custom properties never override them, so they can't bypass the
@@ -310,6 +316,17 @@ def _count(value: Any) -> int:
 
 def _new_id() -> str:
     return str(uuid.uuid4())
+
+
+# Interactions not yet ended, by id, so a span's rudderstack.interaction_id finds its interaction.
+# Weak values: an interaction that is never ended must not leak.
+_open_interactions: weakref.WeakValueDictionary[str, Interaction] = weakref.WeakValueDictionary()
+
+
+def open_interaction(interaction_id: str) -> Interaction | None:
+    """The interaction with this id if it is still open in this process (internal)."""
+    interaction = _open_interactions.get(interaction_id)
+    return None if interaction is None or interaction.ended else interaction
 
 
 class Interaction:
@@ -369,7 +386,9 @@ class Interaction:
         self._track_context = context if context is not None else ctx.context
 
         self._started = time.monotonic()
+        self._started_ns = time.time_ns()  # spans carry wall-clock times
         self._first_token: float | None = None
+        self._span_response_text: str | None = None
         self._calls: list[_Call] = []
         self._seen_response_ids: set[tuple[str, str]] = set()
         self._tool_calls = 0
@@ -384,6 +403,7 @@ class Interaction:
         self._ending = False
         self._ended = False
         self._lock = threading.RLock()
+        _open_interactions[self.id] = self
 
     def __repr__(self) -> str:
         return f"<Interaction {self.id} conversation={self.conversation_id} ended={self._ended}>"
@@ -511,6 +531,7 @@ class Interaction:
         finish_reason: str | None = None,
         error_type: str | None = None,
         usage_known: bool = True,
+        started_ns: int | None = None,
     ) -> bool:
         """Report one model call, or ``call_count`` calls aggregated.
 
@@ -529,15 +550,84 @@ class Interaction:
             error_type: Set when the call failed (``rate_limit``, ``timeout``...).
             usage_known: ``False`` when token counts are unavailable (e.g. a stream cut off before
                 its usage arrived), so the call is left unpriced instead of priced at $0.
+            started_ns: When the call started (``time.time_ns()``). With tracing ``product_events``, a
+                span of the same provider overlapping the call is taken as the same call when either
+                lacks a response ID, so it is counted once.
 
         Returns:
             ``False`` when the call was already reported or the interaction has ended.
         """
+        return self._record(
+            provider=provider,
+            model=model,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_input_tokens=cached_input_tokens,
+            cache_write_tokens=cache_write_tokens,
+            cost_usd=cost_usd,
+            call_count=call_count,
+            agent_name=agent_name,
+            response_id=response_id,
+            finish_reason=finish_reason,
+            error_type=error_type,
+            usage_known=usage_known,
+            started_ns=started_ns,
+        )
+
+    def record_span_call(
+        self,
+        *,
+        started_ns: int,
+        ended_ns: int,
+        output_text: str | None = None,
+        first_token_ns: int | None = None,
+        **call: Any,
+    ) -> bool:
+        """Report a call built from an OpenTelemetry LLM span (internal, tracing ``product_events``).
+
+        ``call`` takes :meth:`record_call`'s arguments; see ``started_ns`` there for how it is matched
+        against the same call reported by a wrapper.
+        """
+        with self._lock:
+            if self._ended:
+                return False
+            if call.get("error_type") is None and self.capture_content:
+                self._span_response_text = output_text  # the last successful call's text
+            if first_token_ns is not None:
+                mark = self._started + (first_token_ns - self._started_ns) / 1e9
+                # The earliest mark wins; one before the interaction started is not its first token.
+                if mark >= self._started and (self._first_token is None or mark < self._first_token):
+                    self._first_token = mark
+        return self._record(started_ns=started_ns, ended_ns=ended_ns, from_span=True, **call)
+
+    def _record(
+        self,
+        *,
+        provider: str | None,
+        model: str | None,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cached_input_tokens: int = 0,
+        cache_write_tokens: int = 0,
+        cost_usd: float | None = None,
+        call_count: int = 1,
+        agent_name: str | None = None,
+        response_id: str | None = None,
+        finish_reason: str | None = None,
+        error_type: str | None = None,
+        usage_known: bool = True,
+        started_ns: int | None = None,
+        ended_ns: int | None = None,
+        from_span: bool = False,
+    ) -> bool:
         self.flush_prompt()  # a call recorded by hand counts as the first call too
         with self._lock:
             if self._ended:
                 logger.debug("rudderstack.ai: call reported after interaction %s ended", self.id)
                 return False
+            ended = ended_ns if ended_ns is not None else time.time_ns()
+            started = min(started_ns if started_ns is not None else ended, ended)
+            key = None
             if response_id:
                 key = (provider or "", response_id)  # response IDs are unique per provider only
                 if key in self._seen_response_ids:
@@ -547,6 +637,22 @@ class Interaction:
                             if (seen.provider or "", seen.response_id) == key and seen.agent_name is None:
                                 seen.agent_name = agent_name
                     return False
+            # The same call reported by a wrapper and by a span without a shared response ID: the other
+            # source's overlapping call of the same provider (each matched once).
+            for seen in self._calls:
+                if (
+                    seen.from_span != from_span
+                    and not seen.matched
+                    and (seen.provider or "") == (provider or "")
+                    and not (seen.response_id and response_id)
+                    and seen.started_ns < ended
+                    and started < seen.ended_ns
+                ):
+                    seen.matched = True
+                    if agent_name and seen.agent_name is None:
+                        seen.agent_name = agent_name
+                    return False
+            if key is not None:
                 self._seen_response_ids.add(key)
             # An invalid framework cost is ignored, so registered prices can apply instead.
             if cost_usd is not None and not (
@@ -586,6 +692,9 @@ class Interaction:
                 finish_reason,
                 error_type,
                 response_id,
+                from_span=from_span,
+                started_ns=started,
+                ended_ns=ended,
             )
             self._calls.append(call)
         if _config.emit_llm_calls:
@@ -787,8 +896,12 @@ class Interaction:
                 logger.debug("rudderstack.ai: failed to close stream", exc_info=True)
         with self._lock:
             self._ended = True
+        if _open_interactions.get(self.id) is self:
+            _open_interactions.pop(self.id, None)
         if trace_id:
             self.trace_id = trace_id
+        if response_text is None:
+            response_text = self._span_response_text  # only ever set with tracing product_events
         self.flush_prompt()
         try:
             computed = self._build_response_properties(status, error_type, response_text)
@@ -1138,8 +1251,13 @@ def resolve_interaction_for_call(
 
 def error_type_for_exception(exc: BaseException) -> str:
     """Map an exception to a spec ``error_type`` (same rules as the Node.js package)."""
-    name = type(exc).__name__.lower()
     status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
+    return error_type_for(type(exc).__name__, status, exc)
+
+
+def error_type_for(name: str, status: Any = None, exc: BaseException | None = None) -> str:
+    """Map an error (class) name and HTTP status, plus the exception if any, to an ``error_type``."""
+    name = name.lower()
     if status == 429 or "ratelimit" in name:
         return "rate_limit"
     if status in (408, 504) or isinstance(exc, TimeoutError) or "timeout" in name:

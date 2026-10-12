@@ -18,6 +18,7 @@ from ._event import (
     is_ai_span,
 )
 from ._exporter import RudderStackSpanExporter
+from ._product_events import record_span
 
 if TYPE_CHECKING:
     from opentelemetry.context import Context
@@ -48,6 +49,9 @@ class RudderStackSpanProcessor(SpanProcessor):
     (``gen_ai.conversation.id``) and the interaction (``rudderstack.interaction_id``), and the
     interaction adopts the span's trace id as its ``trace_id`` unless one was set. These are identity,
     never stripped as content.
+
+    With ``product_events``, a finished LLM-call span of a still-open interaction is recorded as a call
+    on it (and a tool span as a tool call), so its ``ai_response_received`` is built from spans.
     """
 
     def __init__(
@@ -56,8 +60,10 @@ class RudderStackSpanProcessor(SpanProcessor):
         *,
         processor: ProcessorKind = "batch",
         propagate_identity: bool = True,
+        product_events: bool = False,
     ) -> None:
         self.exporter = exporter
+        self._product_events = product_events
         self._identity_keys = IDENTITY_ATTRIBUTES if propagate_identity else ()
         self._inner: SpanProcessor = (
             SimpleSpanProcessor(exporter) if processor == "simple" else BatchSpanProcessor(exporter)
@@ -85,6 +91,11 @@ class RudderStackSpanProcessor(SpanProcessor):
             on_ending(span)
 
     def on_end(self, span: ReadableSpan) -> None:
+        if self._product_events:
+            try:
+                record_span(span, self.exporter.analytics)
+            except Exception:
+                logger.debug("failed to record span %r as a product event", span.name, exc_info=True)
         self._inner.on_end(span)
 
     def shutdown(self) -> None:
@@ -126,6 +137,7 @@ def create_span_processor(
     *,
     processor: ProcessorKind = "batch",
     propagate_identity: bool = True,
+    product_events: bool = False,
     **options: Unpack[ExporterOptions],
 ) -> RudderStackSpanProcessor:
     """Create a span processor that exports to RudderStack.
@@ -136,12 +148,15 @@ def create_span_processor(
             ends, for serverless functions that may freeze before a batch is sent.
         propagate_identity: Copy ``user.id`` / ``session.id`` from parent to child spans that lack
             them, so a trace's spans share one profile.
+        product_events: Build the open :func:`~rudderstack.ai.ai_interaction`'s product events from its
+            LLM-call and tool spans. Spans outside an interaction produce none. Off by default.
         **options: Exporter options, see :class:`RudderStackSpanExporter`.
     """
     return RudderStackSpanProcessor(
         RudderStackSpanExporter(analytics, **options),
         processor=processor,
         propagate_identity=propagate_identity,
+        product_events=product_events,
     )
 
 
@@ -178,6 +193,7 @@ def register_tracing(
     set_global: bool = True,
     processor: ProcessorKind = "batch",
     propagate_identity: bool = True,
+    product_events: bool = False,
     **options: Unpack[ExporterOptions],
 ) -> TracingHandle:
     """Send AI spans to RudderStack in one call.
@@ -193,6 +209,7 @@ def register_tracing(
         set_global: Use the global SDK provider if set, else make the new provider global.
         processor: ``"batch"`` or ``"simple"``, see :func:`create_span_processor`.
         propagate_identity: See :func:`create_span_processor`.
+        product_events: See :func:`create_span_processor`.
         **options: Exporter options, see :class:`RudderStackSpanExporter`.
 
     Returns:
@@ -211,7 +228,11 @@ def register_tracing(
             "RudderStack tracing is already registered on this tracer provider; reuse the first handle"
         )
     span_processor = create_span_processor(
-        analytics, processor=processor, propagate_identity=propagate_identity, **options
+        analytics,
+        processor=processor,
+        propagate_identity=propagate_identity,
+        product_events=product_events,
+        **options,
     )
     provider = tracer_provider if tracer_provider is not None else TracerProvider(resource=resource)
     provider.add_span_processor(span_processor)

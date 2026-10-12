@@ -547,9 +547,35 @@ A span that starts inside `ai_context` or `ai_interaction` gets, unless it alrea
 
 The interaction also adopts the span's trace id as its `trace_id` when none was set, so `ai_response_received.trace_id` equals the spans' `trace_id` and every span carries `interaction_id`. A `trace_id` you set yourself is never overwritten. No extra API: it works with the `ai_context` / `ai_interaction` you already have.
 
+### Product events from spans
+
+With `product_events=True` (default off), the spans build the interaction's product events, so you can instrument the model calls with OpenTelemetry only, without a provider wrapper:
+
+```python
+tracing = register_tracing(product_events=True)
+AnthropicInstrumentor().instrument(tracer_provider=tracing.tracer_provider)
+
+with ai_interaction(prompt_text=question) as turn:  # explicit mode: the interaction is still required
+    reply = anthropic_client.messages.create(...)  # a plain client: its span is the call
+```
+
+Each LLM-call span that ends while its interaction (named by `rudderstack.interaction_id`) is still open is recorded as one call on it, exactly as a wrapper would report it: `ai_response_received` gets its model, provider, tokens (cache reads and writes included), cost from your registered prices, finish reason, status and `error_type`, and `time_to_first_token_ms` when the span has `gen_ai.response.time_to_first_chunk`; `emit_llm_calls` adds one `ai_llm_response_received` per span. With content capture on and no `response_text` given to `end()`, `response_text` is the output text of the last successful LLM-call span. Prompt text never comes from spans, and `ai_user_prompt_created` / `ai_user_action` are unchanged. Calls from spans carry `context.wrapperLibrary.integration: "tracing"` (the first reporter of an interaction tags it, as with mixed wrappers).
+
+| Span | Counts as |
+| --- | --- |
+| `gen_ai.operation.name` `chat`, `text_completion` or `generate_content` (GenAI semantic conventions, current OpenLLMetry) | one model call |
+| `openinference.span.kind` `LLM` (OpenInference) | one model call |
+| `llm.request.type` `chat` or `completion`, without `gen_ai.operation.name` (older OpenLLMetry) | one model call |
+| `gen_ai.operation.name` `execute_tool`, `openinference.span.kind` `TOOL` | one tool call, counted once per `gen_ai.tool.call.id` / `tool_call.id` / `tool.id` |
+| anything else (agent, chain, workflow, embedding, HTTP spans) | nothing |
+
+The first convention a span carries decides. A failed span (status `ERROR`) is a failed call; its `error_type` comes from `http.response.status_code`, `error.type` or the exception event (429 is `rate_limit`, 408 / 504 or a timeout error `timeout`, an abort or cancellation `cancelled`). Spans outside an interaction, spans that end after it ended and spans naming an interaction not open in this process produce no product events (implicit mode is not supported).
+
+**Double reporting.** When a wrapper (or the LangChain handler) and an instrumentation both report the same call, it counts once: by the provider's response id when both have it, otherwise when the two reports come from the same provider and their time windows overlap (each report matches at most one other). Two calls that both have different response ids, or that don't overlap, are two calls. OpenInference spans carry no response id, so they rely on the time window.
+
 ### Configuration
 
-`RudderStackSpanExporter(analytics=None, **options)`, `create_span_processor(analytics=None, processor="batch", propagate_identity=True, **options)` and `register_tracing(analytics=None, tracer_provider=None, resource=None, set_global=True, processor="batch", propagate_identity=True, **options)` take the same options:
+`RudderStackSpanExporter(analytics=None, **options)`, `create_span_processor(analytics=None, processor="batch", propagate_identity=True, product_events=False, **options)` and `register_tracing(analytics=None, tracer_provider=None, resource=None, set_global=True, processor="batch", propagate_identity=True, product_events=False, **options)` take the same options:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -562,7 +588,7 @@ The interaction also adopts the span's trace id as its `trace_id` when none was 
 | `event_name` | `"ai_otel_span"` | Track event name. |
 | `extra_properties` | `None` | Extra event properties: a mapping, or `(span) -> mapping`. Never overrides the event's own properties. |
 
-`processor`: `"batch"` (background `BatchSpanProcessor`) or `"simple"` (`SimpleSpanProcessor`). `propagate_identity` (processor and `register_tracing` only, default `True`): a starting span inherits `user.id` / `session.id` from its parent when it lacks them. `register_tracing` returns a `TracingHandle` with `tracer_provider`, `span_processor`, `exporter`, `force_flush()` and `shutdown()`; `shutdown()` shuts the provider down only if `register_tracing` created it. The processor's `force_flush()` also flushes the RudderStack client. Neither `shutdown()` closes your RudderStack client; call `analytics.shutdown()` yourself at exit.
+`processor`: `"batch"` (background `BatchSpanProcessor`) or `"simple"` (`SimpleSpanProcessor`). `propagate_identity` (processor and `register_tracing` only, default `True`): a starting span inherits `user.id` / `session.id` from its parent when it lacks them. `product_events` (processor and `register_tracing` only, default `False`): see [Product events from spans](#product-events-from-spans). `register_tracing` returns a `TracingHandle` with `tracer_provider`, `span_processor`, `exporter`, `force_flush()` and `shutdown()`; `shutdown()` shuts the provider down only if `register_tracing` created it. The processor's `force_flush()` also flushes the RudderStack client. Neither `shutdown()` closes your RudderStack client; call `analytics.shutdown()` yourself at exit.
 
 **Which spans are exported.** By default (`is_ai_span`), spans with any `gen_ai.*` attribute (OpenTelemetry GenAI semantic conventions), an `openinference.span.kind` attribute (OpenInference), or an `ai.operationId` attribute (Vercel AI SDK). Parents such as HTTP server spans are not exported, but `parent_span_id` still points at them.
 

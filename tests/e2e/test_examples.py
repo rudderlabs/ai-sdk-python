@@ -323,13 +323,13 @@ def test_chat_app_live(data_plane):
 TRACING = {"RUDDERSTACK_TRACING": "1"}
 
 
-def check_chat_app_join(events: list[dict[str, Any]]) -> None:
+def check_chat_app_join(events: list[dict[str, Any]], integration: str = "anthropic") -> None:
     """Spans and AI events of each answer share the trace and the interaction."""
     from tracing_support import validate_event  # imports OpenTelemetry
 
     spans = [e for e in events if e["event"] == "ai_otel_span"]
     product = [e for e in events if e["event"] != "ai_otel_span"]
-    assert_valid(product, "anthropic")
+    assert_valid(product, integration)
     answers = [e["properties"] for e in product if e["event"] == "ai_response_received"]
     assert len(spans) == len(answers) == 2
     for span in spans:
@@ -349,6 +349,23 @@ def test_chat_app_with_tracing(data_plane):
     pytest.importorskip("opentelemetry.instrumentation.anthropic", reason="run `uv sync --all-packages`")
     events = exercise_chat_app(data_plane, live=False, env=TRACING, spans=2)
     check_chat_app_join(events)
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize(
+    ("wrap", "integration"), [("0", "tracing"), ("1", "anthropic")], ids=["spans-only", "wrapper-and-spans"]
+)
+def test_chat_app_with_product_events_from_spans(data_plane, wrap, integration):
+    pytest.importorskip("opentelemetry.instrumentation.anthropic", reason="run `uv sync --all-packages`")
+    env = TRACING | {"RUDDERSTACK_PRODUCT_EVENTS": "1", "RUDDERSTACK_WRAP_CLIENT": wrap}
+    events = exercise_chat_app(data_plane, live=False, env=env, spans=2)
+    check_chat_app_join(events, integration)
+    for answer in (e["properties"] for e in events if e["event"] == "ai_response_received"):
+        assert answer["llm_call_count"] == 1  # with the wrapper too: one call, not two
+        assert answer["primary_provider"] == "anthropic"
+        assert answer["total_input_tokens"] > 0 and answer["total_output_tokens"] > 0
+        assert answer["total_cost_usd"] > 0
+        assert answer["finish_reason"]
 
 
 @pytest.mark.live

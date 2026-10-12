@@ -1,0 +1,210 @@
+"""Product events from spans (``product_events=True``, explicit mode).
+
+A finished LLM-call span tagged with an open interaction's ``rudderstack.interaction_id`` is recorded
+as a call on that interaction, as if a provider wrapper had reported it; a tool span counts a tool
+call. Spans outside an interaction produce no product events. Mirrors the Node.js SDK
+(``src/tracing/product-events.ts``); ``spec/fixtures/tracing-product-events-v0.1.json`` pins both.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import re
+from typing import TYPE_CHECKING, Any, Literal
+
+from opentelemetry.trace import StatusCode
+
+from .._core import error_type_for, open_interaction
+from ._event import INTERACTION_ID_ATTRIBUTE, as_count, as_string, gen_ai_summary
+from ._exporter import INTEGRATION
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from opentelemetry.sdk.trace import ReadableSpan
+
+    from .._core import AnalyticsClient
+
+logger = logging.getLogger("rudderstack.ai.tracing")
+
+LLM_OPERATIONS = frozenset({"chat", "text_completion", "generate_content"})
+"""GenAI ``gen_ai.operation.name`` values of one model request (not agents, tools or embeddings)."""
+OPENLLMETRY_LLM_REQUEST_TYPES = frozenset({"chat", "completion"})
+"""Older OpenLLMetry ``llm.request.type`` values of one model request."""
+
+SpanRole = Literal["llm", "tool"]
+_CONTENT_TEXT = re.compile(r"^llm\.output_messages\.0\.message\.contents\.(\d+)\.message_content\.text$")
+
+
+def span_role(span: ReadableSpan) -> SpanRole | None:
+    """Whether a span is one model call, one tool call or neither.
+
+    The first convention the span carries decides: GenAI semconv, then OpenInference, then OpenLLMetry.
+    """
+    a = span.attributes or {}
+    operation = as_string(a.get("gen_ai.operation.name"))
+    if operation is not None:
+        if operation in LLM_OPERATIONS:
+            return "llm"
+        return "tool" if operation == "execute_tool" else None
+    kind = as_string(a.get("openinference.span.kind"))
+    if kind is not None:
+        kind = kind.upper()
+        return "llm" if kind == "LLM" else "tool" if kind == "TOOL" else None
+    request_type = as_string(a.get("llm.request.type"))
+    if request_type is not None:
+        return "llm" if request_type in OPENLLMETRY_LLM_REQUEST_TYPES else None
+    return None
+
+
+def record_span(span: ReadableSpan, analytics: AnalyticsClient | None) -> None:
+    """Record a finished LLM-call or tool span into the open interaction it names.
+
+    The interaction is the one in ``rudderstack.interaction_id``. Other spans, and spans of unknown or
+    ended interactions, are ignored.
+    """
+    role = span_role(span)
+    if role is None:
+        return
+    a = span.attributes or {}
+    interaction_id = as_string(a.get(INTERACTION_ID_ATTRIBUTE))
+    if interaction_id is None:
+        return
+    interaction = open_interaction(interaction_id)
+    if interaction is None:
+        logger.debug("span %r of an unknown or ended interaction (%s) ignored", span.name, interaction_id)
+        return
+    if role == "tool":
+        tool_call_id = _first_string(a, "gen_ai.tool.call.id", "tool_call.id", "tool.id")
+        interaction.record_tool_call(tool_call_ids=[tool_call_id])
+        return
+    interaction.note_integration(INTEGRATION)
+    interaction.adopt_analytics(analytics)
+    start = span.start_time or 0
+    ttft = _seconds(a.get("gen_ai.response.time_to_first_chunk"))
+    if ttft is None:
+        ttft = _seconds(a.get("gen_ai.client.operation.time_to_first_chunk"))
+    interaction.record_span_call(
+        started_ns=start,
+        ended_ns=span.end_time or start,
+        output_text=output_text(a),
+        first_token_ns=None if ttft is None else start + round(ttft * 1e9),
+        **call_fields(span),
+    )
+
+
+def call_fields(span: ReadableSpan) -> dict[str, Any]:
+    """:meth:`~rudderstack.ai.Interaction.record_call` arguments from a span.
+
+    From GenAI semconv (incl. OpenLLMetry) and OpenInference attributes.
+    """
+    a = span.attributes or {}
+    g = gen_ai_summary(span)
+    provider = g.get("provider_name") or _first_string(a, "llm.provider", "llm.system")
+    input_tokens = g.get("input_tokens", as_count(a.get("llm.token_count.prompt")))
+    output_tokens = g.get("output_tokens", as_count(a.get("llm.token_count.completion")))
+    return {
+        # Lower-cased: older OpenLLMetry says "Anthropic", wrappers "anthropic" (response-id de-duplication).
+        "provider": provider.lower() if provider else None,
+        "model": g.get("response_model")
+        or _first_string(a, "llm.response.model_name", "llm.model_name")
+        or g.get("request_model")
+        or _first_string(a, "llm.request.model_name"),
+        "input_tokens": input_tokens or 0,
+        "output_tokens": output_tokens or 0,
+        # Semconv names, then older OpenLLMetry's, then OpenInference's.
+        "cached_input_tokens": _first_count(
+            a,
+            "gen_ai.usage.cache_read.input_tokens",
+            "gen_ai.usage.cache_read_input_tokens",
+            "llm.token_count.prompt_details.cache_read",
+        ),
+        "cache_write_tokens": _first_count(
+            a,
+            "gen_ai.usage.cache_creation.input_tokens",
+            "gen_ai.usage.cache_creation_input_tokens",
+            "llm.token_count.prompt_details.cache_write",
+        ),
+        "response_id": as_string(a.get("gen_ai.response.id")),
+        "finish_reason": (g.get("finish_reasons") or [None])[0]
+        or _first_string(a, "llm.finish_reason", "gen_ai.completion.0.finish_reason"),
+        "error_type": span_error_type(span) if span.status.status_code == StatusCode.ERROR else None,
+        "usage_known": input_tokens is not None or output_tokens is not None,
+    }
+
+
+def span_error_type(span: ReadableSpan) -> str:
+    """Spec ``error_type`` of a failed span: HTTP status, ``error.type``, then the exception event's type."""
+    a = span.attributes or {}
+    error_type = as_string(a.get("error.type"))
+    exceptions = [e for e in span.events if e.name == "exception"]
+    exception_type = (
+        as_string((exceptions[-1].attributes or {}).get("exception.type")) if exceptions else None
+    )
+    code = as_string(a.get("http.response.status_code")) or error_type
+    status = int(code) if code is not None and code.isdigit() else None  # semconv allows a code as error.type
+    return error_type_for(" ".join(n for n in (error_type, exception_type) if n), status)
+
+
+def output_text(a: Mapping[str, Any]) -> str | None:
+    """An LLM span's answer text: ``gen_ai.output.messages``, older OpenLLMetry, then OpenInference."""
+    return _gen_ai_output_text(a.get("gen_ai.output.messages")) or (
+        as_string(a.get("gen_ai.completion.0.content")) or _open_inference_output_text(a)
+    )
+
+
+def _gen_ai_output_text(value: object) -> str | None:
+    """Text parts of GenAI ``gen_ai.output.messages`` (a JSON string)."""
+    if not isinstance(value, str):
+        return None
+    try:
+        messages = json.loads(value)
+    except ValueError:
+        return None
+    if not isinstance(messages, list):
+        return None
+    texts = [
+        part["content"]
+        for message in messages
+        if isinstance(message, dict) and isinstance(message.get("parts"), list)
+        for part in message["parts"]
+        if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("content"), str)
+    ]
+    return "".join(texts) if texts else None
+
+
+def _open_inference_output_text(a: Mapping[str, Any]) -> str | None:
+    """OpenInference output text: ``message.content``, else the ``message.contents.N`` text parts."""
+    content = as_string(a.get("llm.output_messages.0.message.content"))
+    if content is not None:
+        return content
+    parts = sorted((int(m[1]), key) for key in a if (m := _CONTENT_TEXT.match(key)))
+    texts = [text for _, key in parts if (text := as_string(a[key])) is not None]
+    if texts:
+        return "".join(texts)
+    return as_string(a.get("output.value")) if a.get("output.mime_type") == "text/plain" else None
+
+
+def _first_string(a: Mapping[str, Any], *keys: str) -> str | None:
+    for key in keys:
+        value = as_string(a.get(key))
+        if value is not None:
+            return value
+    return None
+
+
+def _first_count(a: Mapping[str, Any], *keys: str) -> int:
+    for key in keys:
+        count = as_count(a.get(key))
+        if count is not None:
+            return count
+    return 0
+
+
+def _seconds(value: object) -> float | None:
+    """A non-negative finite number of seconds."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value) if math.isfinite(value) and value >= 0 else None
