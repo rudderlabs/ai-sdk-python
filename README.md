@@ -457,7 +457,7 @@ Every event carries `context.wrapperLibrary` beside the core SDK's `context.libr
 
 ## Tracing
 
-`rudderstack.ai.tracing` (the `tracing` extra) is an OpenTelemetry span exporter. Keep your normal OpenTelemetry instrumentation (the official GenAI instrumentations, OpenInference, OpenLLMetry); each finished AI span becomes one `ai_otel_span` track event, sent through your RudderStack client. Events land in your warehouse, and because each one embeds a complete OTLP payload, a RudderStack destination can forward it verbatim to Langfuse, Braintrust or any OTLP `/v1/traces` endpoint.
+`rudderstack.ai.tracing` (the `tracing` extra) is an OpenTelemetry span processor and exporter. Keep your normal OpenTelemetry instrumentation (the official GenAI instrumentations, OpenInference, OpenLLMetry); each finished AI span becomes one `ai_otel_span` track event, sent through your RudderStack client. Events land in your warehouse, and because each one embeds a complete OTLP payload, a RudderStack destination can forward it verbatim to Langfuse, Braintrust or any OTLP `/v1/traces` endpoint.
 
 | | Product events | Tracing |
 | --- | --- | --- |
@@ -468,6 +468,41 @@ Every event carries `context.wrapperLibrary` beside the core SDK's `context.libr
 Importing `rudderstack.ai.tracing` without the extra raises an `ImportError` that names it.
 
 ### Set up
+
+**Your app already uses OpenTelemetry** (Langfuse, Braintrust, Arize, Traceloop, Honeycomb, the OpenTelemetry distro): add the RudderStack span processor to your `TracerProvider`, next to your vendor's. Both see every span; each exports what it wants. Use the processor, not just the exporter: the processor tags spans as they start (identity, `rudderstack.interaction_id`) and gives the interaction its `trace_id`, which is the join to the product events.
+
+```python
+from rudderstack.ai.tracing import create_span_processor
+
+tracer_provider.add_span_processor(create_span_processor())  # client and capture_content from configure()
+```
+
+With Langfuse, which adds its processor to the provider you pass:
+
+```python
+from langfuse import Langfuse
+from openinference.instrumentation.anthropic import AnthropicInstrumentor
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+
+tracer_provider = TracerProvider()
+langfuse = Langfuse(tracer_provider=tracer_provider)  # keys from LANGFUSE_* environment variables
+tracer_provider.add_span_processor(create_span_processor())
+trace.set_tracer_provider(tracer_provider)
+AnthropicInstrumentor().instrument(tracer_provider=tracer_provider)
+```
+
+Any instrumentation works the same way. OpenInference (Arize, Phoenix): `openinference.instrumentation.<library>.<Library>Instrumentor().instrument(tracer_provider=tracer_provider)`. OpenLLMetry: the bare packages likewise (`opentelemetry.instrumentation.anthropic.AnthropicInstrumentor`), or with the Traceloop SDK, pass ours with your other processors:
+
+```python
+from traceloop.sdk import Traceloop
+
+Traceloop.init(processor=[create_span_processor(), *your_processors])
+```
+
+If your vendor or the distro already set the global SDK `TracerProvider`, `register_tracing()` adds the processor to it and returns a handle whose `shutdown()` leaves that provider running. It raises `RuntimeError` when the global provider is not an SDK `TracerProvider` (add `create_span_processor()` to the provider your instrumentation uses instead) or already has a RudderStack processor.
+
+**No OpenTelemetry yet**: `register_tracing()` creates a `TracerProvider`, makes it global and adds the processor:
 
 ```python
 from opentelemetry.instrumentation.openai_v2 import OpenAIInstrumentor
@@ -486,16 +521,7 @@ OpenAIInstrumentor().instrument(tracer_provider=tracing.tracer_provider)
 tracing.shutdown()  # exports pending spans and flushes the RudderStack client
 ```
 
-Already have a `TracerProvider` (or use the OpenTelemetry distro)? Add the processor to it:
-
-```python
-from rudderstack.ai.tracing import create_span_processor
-
-tracer_provider.add_span_processor(create_span_processor())
-# or: register_tracing(tracer_provider=tracer_provider)
-```
-
-Or use the exporter with your own processor: `BatchSpanProcessor(RudderStackSpanExporter())`. Note that only `RudderStackSpanProcessor` (what `create_span_processor` and `register_tracing` add) joins spans to the AI context.
+**Exporter only** (`BatchSpanProcessor(RudderStackSpanExporter())`, for example in a vendor's exporter list): raw spans without the join. Spans get no `interaction_id`, no identity from `ai_context` and no parent-to-child identity, and `ai_response_received` gets no `trace_id`. Identity comes only from the span's own attributes, else the trace id.
 
 Serverless (AWS Lambda, Cloud Run jobs): use `processor="simple"` so spans are exported as they end, and call `tracing.force_flush()` before the handler returns.
 
@@ -540,7 +566,14 @@ The interaction also adopts the span's trace id as its `trace_id` when none was 
 
 **Which spans are exported.** By default (`is_ai_span`), spans with any `gen_ai.*` attribute (OpenTelemetry GenAI semantic conventions), an `openinference.span.kind` attribute (OpenInference), or an `ai.operationId` attribute (Vercel AI SDK). Parents such as HTTP server spans are not exported, but `parent_span_id` still points at them.
 
-**Identity.** Track events need `userId` or `anonymousId`. The default resolver reads `user.id` to `userId`, and `rudderstack.anonymous_id`, else `session.id`, to `anonymousId`, each from the span, then from its resource. `anonymousId` falls back to the trace id, so every span of a trace lands on one anonymous profile. Inside `ai_context` the span processor sets these for you (see above); it also copies `user.id` and `session.id` from parent to child spans (`propagate_identity`), so setting them on the request's root span is enough. The bare exporter does neither. Outside `ai_context`, use OpenInference's `using_attributes(user_id=..., session_id=...)`, or baggage plus `BaggageSpanProcessor` (see `tracing-fastapi-chat`).
+**Identity.** Track events need `userId` or `anonymousId`. The default resolver reads, each from the span, then from its resource, first match wins:
+
+| Event field | Attributes, in order |
+| --- | --- |
+| `userId` | `user.id`, `traceloop.association.properties.user_id` |
+| `anonymousId` | `rudderstack.anonymous_id`, `session.id`, `traceloop.association.properties.session_id`, else the trace id |
+
+The trace-id fallback puts every span of a trace on one anonymous profile. Inside `ai_context` the span processor sets `user.id` and `rudderstack.anonymous_id` for you unless the span has them (see above); it also copies `user.id` and `session.id` from parent to child spans (`propagate_identity`), so setting them on the request's root span is enough. The bare exporter does neither. Outside `ai_context`, the vendors' own APIs work: OpenInference's `using_attributes(user_id=..., session_id=...)` and Langfuse's `propagate_attributes(user_id=..., session_id=...)` set `user.id` / `session.id`; Traceloop's `set_association_properties({"user_id": ..., "session_id": ...})` sets the `traceloop.association.properties.*` keys. Or use baggage plus `BaggageSpanProcessor` (see `tracing-fastapi-chat`).
 
 **Errors.** Nothing raises into your app. Failures are logged on the `rudderstack.ai.tracing` logger; a failing `track` call yields a failed export result.
 
