@@ -350,6 +350,17 @@ def test_classifier_failures_warn_once(analytics, caplog):
     assert len(warnings) == 1 and "ZeroDivisionError" in warnings[0].getMessage()
 
 
+def test_an_interaction_without_text_is_skipped_with_one_warning(analytics, caplog):
+    rudderstack.ai.configure(classifier={"classify": labels()})
+    with caplog.at_level("WARNING", logger="rudderstack.ai"):
+        for _ in range(2):
+            with ai_interaction():
+                pass
+        assert classified(analytics) == []
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "needs prompt or answer text" in warnings[0].getMessage()
+
+
 def test_a_rejected_model_call_warns_once(analytics, server, caplog):
     error = {"type": "error", "error": {"type": "not_found_error", "message": "model: nope"}}
     server.script("messages", {"status": 404, "json": error}, {"status": 404, "json": error})

@@ -1569,7 +1569,9 @@ class Interaction:
                 classifier,
             )
             if not turn.prompt and not turn.answer:
-                logger.debug("rudderstack.ai: nothing to classify in interaction %s", self.id)
+                _classify.warn_once(
+                    "no_text", "classification needs prompt or answer text; interaction %s skipped", self.id
+                )
                 return
 
             def send(labels: _classify.Labels) -> None:
