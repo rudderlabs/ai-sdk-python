@@ -1788,7 +1788,8 @@ def start_interaction(
         trace_id: Tracing tool ID, sent on the response event.
         analytics: RudderStack client for this interaction.
         capture_content: Override the global content capture setting.
-        integration: Adapter tag (``openai``...). Set by adapters.
+        integration: Adapter tag (``openai``...). Set by adapters. Deprecated: internal, removed in 1.0
+            (custom adapters pass it to :meth:`Interaction.record_call`).
         context: ``context`` for this interaction's track calls, replacing the :func:`ai_context`
             one. A ``wrapperLibrary`` here is nested inside ours.
         account_id: Customer, workspace or tenant the work is for. Falls back to :func:`ai_context`.
