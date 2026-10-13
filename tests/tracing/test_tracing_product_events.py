@@ -553,3 +553,20 @@ def test_suppression_is_decided_when_the_span_starts(analytics: Recorder, tracer
     assert [e["properties"]["gen_ai"]["response_model"] for e in analytics.named("ai_otel_span")] == [
         "claude-haiku-4-5-20251001"
     ]
+
+
+def test_the_classifier_call_runs_with_instrumentation_suppressed(analytics: Recorder) -> None:
+    from opentelemetry.instrumentation.utils import is_instrumentation_enabled
+
+    seen: list[bool] = []
+
+    def classify(turn: Any) -> dict[str, str]:
+        seen.append(is_instrumentation_enabled())  # what OTel instrumentations check before tracing
+        return {"intent": "x", "outcome": "resolved"}
+
+    rudderstack.ai.configure(classifier={"classify": classify})
+    with ai_interaction(prompt_text="hi") as interaction:
+        interaction.end(response_text="hello")
+    rudderstack.ai.flush()
+    assert seen == [False]
+    assert is_instrumentation_enabled()

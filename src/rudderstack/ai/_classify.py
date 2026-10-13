@@ -23,6 +23,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+from ._otel import suppress_instrumentation
 from ._pricing import estimate_cost, round_half_up
 from ._redact import has_sensitive
 
@@ -629,6 +630,7 @@ def schedule(
             return None
         # An empty context: the classifier's call sees no interaction, ai_context or trace to join.
         context = contextvars.Context()
+        suppress_instrumentation(context)  # nor any OpenTelemetry instrumentation's span
         if use_loop:
             assert loop is not None
             task = loop.create_task(_run_task(loop, classifier, turn, timeout, finish), context=context)
