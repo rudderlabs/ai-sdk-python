@@ -861,3 +861,76 @@ def test_handler_owned_interactions_are_not_classified(analytics):
     )
     rudderstack.ai.flush()
     assert analytics.names() == ["ai_user_prompt_created", "ai_response_received"]
+
+
+def test_a_model_run_tagged_with_a_langgraph_node_warns_like_a_constructor_handler(
+    analytics, caplog, monkeypatch
+):
+    """A model run LangGraph tagged with its node, outside any interaction the handler knows (as Node.js)."""
+    import rudderstack.ai.langchain as integration
+
+    monkeypatch.setattr(integration, "_warned_detached", False)
+    model = GenericFakeChatModel(messages=iter([ai("a", "gpt-4o-mini", 10, 2)]))
+    with caplog.at_level("WARNING", logger="rudderstack.ai"):
+        model.invoke(
+            "q", config={"callbacks": [RudderStackCallbackHandler()], "metadata": {"langgraph_node": "n"}}
+        )
+    assert [r for r in caplog.records if "config" in r.getMessage() and r.levelname == "WARNING"]
+
+
+def test_a_failed_call_whose_cause_a_wrapper_recorded_is_not_counted_again(analytics):
+    from langchain_core.language_models.chat_models import BaseChatModel
+
+    from rudderstack.ai._core import mark_recorded
+
+    class Failing(BaseChatModel):
+        @property
+        def _llm_type(self) -> str:
+            return "failing"
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            inner = RuntimeError("provider down")
+            mark_recorded(inner)  # what a wrapped provider client does
+            raise ValueError("context overflow") from inner
+
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="m", error_type="api_error")
+        with pytest.raises(ValueError, match="context overflow"):
+            Failing().invoke("q", config={"callbacks": [RudderStackCallbackHandler()]})
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
+
+
+def test_tool_call_count_counts_tool_runs_only(analytics):
+    """Tool calls a model asks for are counted when a tool run executes them, not from the message."""
+    message = AIMessage(
+        content="",
+        tool_calls=[{"name": "lookup_order", "args": {"order_id": "7"}, "id": "call_1", "type": "tool_call"}],
+        usage_metadata=USAGE,
+        response_metadata={"model_name": "gpt-4o-mini"},
+    )
+    GenericFakeChatModel(messages=iter([message])).invoke(
+        "q", config={"callbacks": [RudderStackCallbackHandler()], "metadata": {"user_id": "u"}}
+    )
+    assert analytics.one("ai_response_received")["properties"]["tool_call_count"] == 0
+
+
+def test_an_owned_interaction_untouched_for_ten_minutes_is_swept_as_cancelled(analytics, monkeypatch):
+    """LangChain fires no callback when a consumer abandons a stream: a stale owned run is ended later."""
+    import uuid
+
+    import rudderstack.ai.langchain as integration
+
+    now = [1000.0]
+    monkeypatch.setattr(integration, "_clock", lambda: now[0])
+    handler = RudderStackCallbackHandler()
+    handler.on_chain_start({}, {}, run_id=uuid.uuid4(), metadata={"user_id": "u"})  # never ends
+    now[0] += 9 * 60
+    handler.on_chain_start({}, {}, run_id=uuid.uuid4(), metadata={"user_id": "u"})
+    assert analytics.named("ai_response_received") == []  # not stale yet
+    now[0] += 61
+    handler.on_chain_start({}, {}, run_id=uuid.uuid4(), metadata={"user_id": "u"})
+    [swept] = analytics.named("ai_response_received")
+    assert swept["properties"]["response_status"] == "cancelled"
+    now[0] += 30  # swept at most once a minute
+    handler.on_chain_start({}, {}, run_id=uuid.uuid4(), metadata={"user_id": "u"})
+    assert len(analytics.named("ai_response_received")) == 1

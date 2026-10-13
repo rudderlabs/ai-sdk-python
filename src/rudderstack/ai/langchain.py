@@ -27,6 +27,9 @@ Lifecycle:
     * A model call still running when its interaction ends is a cancelled call with the tokens
       streamed so far.
 
+A streamed LangChain OpenAI call may carry no ``response_id``: langchain-openai replaces the provider's id
+of streamed chunks with a run id.
+
 Pass the handler in the run's ``config``, not to a model's constructor: a handler that only sees
 model runs never sees the run that ends the answer, so each model call becomes its own interaction
 (a warning is logged once).
@@ -54,6 +57,7 @@ from ._core import (
     Trigger,
     current_interaction,
     error_type_for_exception,
+    mark_recorded,
     safe_call,
     start_interaction,
     status_for_exception,
@@ -84,6 +88,9 @@ def _warn_detached() -> None:
 
 
 INTEGRATION = "langchain"
+STALE_S = 10 * 60  # a handler-owned interaction no callback touched this long is ended as cancelled
+SWEEP_EVERY_S = 60
+_clock = time.time
 _IDENTITY_KEYS = (
     "user_id",
     "anonymous_id",
@@ -151,6 +158,7 @@ class _RunInfo:
         "open_call",
         "owned",
         "provider",
+        "seen",
         "started_ns",
         "tool_call_id",
         "tool_started",
@@ -168,6 +176,7 @@ class _RunInfo:
         self.tool_started: int | None = None  # time.monotonic_ns() at the tool run's start
         self.usage: dict[str, int] = {}  # a model run's usage streamed so far
         self.open_call: _OpenModelCall | None = None
+        self.seen = _clock()  # the last callback for this run
 
 
 class _OpenModelCall:
@@ -240,6 +249,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         self.agent_name = agent_name
         self._runs: dict[UUID, _RunInfo] = {}
         self._lock = threading.Lock()
+        self._swept = 0.0
 
     # ------------------------------------------------------------ run tracking
 
@@ -253,6 +263,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         *,
         model_run: bool = False,
     ) -> _RunInfo:
+        self._sweep()
         with self._lock:
             parent = self._runs.get(parent_run_id) if parent_run_id else None
             if parent is not None:
@@ -277,7 +288,8 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                         classify=False,  # opened by the integration, not the app: not classified by default
                     )
                     info = _RunInfo(interaction, owned=True)
-                    if model_run and parent_run_id is not None:
+                    # A model run inside a run the handler never saw (LangGraph still tags its node).
+                    if model_run and (parent_run_id is not None or "langgraph_node" in (metadata or {})):
                         _warn_detached()
                 info.interaction.note_integration(INTEGRATION)
                 info.interaction.adopt_analytics(self.analytics)
@@ -289,6 +301,30 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             )
             self._runs[run_id] = info
             return info
+
+    def _sweep(self) -> None:
+        """End owned interactions no callback touched for :data:`STALE_S` (streams their consumer abandoned).
+
+        LangChain reports an abandoned stream to no callback, so nothing else would ever end them.
+        """
+        now = _clock()
+        with self._lock:
+            if now - self._swept < SWEEP_EVERY_S:
+                return
+            self._swept = now
+            owned = {id(i.interaction) for i in self._runs.values() if i.owned}
+            last_seen: dict[int, tuple[Interaction, float]] = {}
+            for info in self._runs.values():
+                key = id(info.interaction)
+                if key in owned:
+                    seen = max(last_seen.get(key, (info.interaction, 0.0))[1], info.seen)
+                    last_seen[key] = (info.interaction, seen)
+            stale = [interaction for interaction, seen in last_seen.values() if now - seen > STALE_S]
+            for run_id in [r for r, i in self._runs.items() if any(i.interaction is s for s in stale)]:
+                if self._runs[run_id].open_call is None:
+                    del self._runs[run_id]  # open model calls leave as cancelled calls when it ends
+        for interaction in stale:
+            safe_call(interaction.end, status="cancelled")
 
     def _detach(self, run_id: UUID) -> _RunInfo | None:
         with self._lock:
@@ -414,6 +450,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         info = self._runs.get(run_id)
         if info is None:
             return
+        info.seen = _clock()
         message = getattr(chunk, "message", None)
         if token or getattr(message, "tool_call_chunks", None):
             safe_call(info.interaction.mark_first_token)
@@ -453,7 +490,12 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         if info is None:
             return
         kind = error_type_for_exception(error)
-        if not was_recorded(error):  # a wrapped provider client already counted this failure
+        # A wrapped provider client may have counted this failure already; LangChain can rethrow it wrapped.
+        if not any(
+            isinstance(e, BaseException) and was_recorded(e)
+            for e in (error, error.__cause__, getattr(error, "error", None))
+        ):
+            mark_recorded(error)
             fields = _call_fields(info)
             if kind != "cancelled":
                 fields.update(
