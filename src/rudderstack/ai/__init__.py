@@ -5,7 +5,7 @@ model calls, agents or tool steps it took, joined to the prompt and to later fee
 ``interaction_id``. Events follow the AI events spec v0.2.
 
 Core API (this module): :func:`configure`, :func:`register_price`, :func:`ai_context`,
-:func:`ai_interaction`, :func:`start_interaction`, :func:`track_action`.
+:func:`ai_interaction`, :func:`ai_task`, :func:`start_interaction`, :func:`track_action`.
 
 Integrations (import explicitly; each needs its extra installed):
 
@@ -19,12 +19,14 @@ from ._core import (
     SPEC_VERSION,
     ActionType,
     AIContext,
+    AITask,
     AnalyticsClient,
     Interaction,
     ResponseStatus,
     Trigger,
     ai_context,
     ai_interaction,
+    ai_task,
     configure,
     current_context,
     current_interaction,
@@ -38,6 +40,7 @@ from ._version import __version__
 __all__ = [
     "SPEC_VERSION",
     "AIContext",
+    "AITask",
     "ActionType",
     "AnalyticsClient",
     "Interaction",
@@ -47,6 +50,7 @@ __all__ = [
     "__version__",
     "ai_context",
     "ai_interaction",
+    "ai_task",
     "clear_prices",
     "configure",
     "current_context",
