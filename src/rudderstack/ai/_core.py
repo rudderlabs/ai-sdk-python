@@ -885,6 +885,7 @@ class Interaction:
         output_tokens: int = 0,
         cached_input_tokens: int = 0,
         cache_write_tokens: int = 0,
+        cache_write_1h_tokens: int = 0,
         cost_usd: float | None = None,
         call_count: int = 1,
         agent_name: str | None = None,
@@ -903,6 +904,8 @@ class Interaction:
             output_tokens: Output tokens.
             cached_input_tokens: Cache-read tokens (part of ``input_tokens``).
             cache_write_tokens: Cache-write tokens (part of ``input_tokens``).
+            cache_write_1h_tokens: One-hour cache-write tokens (part of ``cache_write_tokens``), priced
+                at ``cache_write_1h_per_mtok``.
             cost_usd: Cost reported by the framework. Wins over registered prices. A failed call
                 without one stays unpriced.
             call_count: Number of calls this record stands for.
@@ -926,6 +929,7 @@ class Interaction:
             output_tokens=output_tokens,
             cached_input_tokens=cached_input_tokens,
             cache_write_tokens=cache_write_tokens,
+            cache_write_1h_tokens=cache_write_1h_tokens,
             cost_usd=cost_usd,
             call_count=call_count,
             agent_name=agent_name,
@@ -971,6 +975,7 @@ class Interaction:
         output_tokens: int = 0,
         cached_input_tokens: int = 0,
         cache_write_tokens: int = 0,
+        cache_write_1h_tokens: int = 0,
         cost_usd: float | None = None,
         call_count: int = 1,
         agent_name: str | None = None,
@@ -1042,6 +1047,7 @@ class Interaction:
                     output_tokens,
                     cached_input_tokens,
                     cache_write_tokens,
+                    _count(cache_write_1h_tokens),
                 )
             call = _Call(
                 provider,

@@ -688,7 +688,7 @@ AI events carry IDs and metrics only: conversation and interaction IDs, models, 
 No price table ships with the package: list prices change and many teams pay negotiated rates. Cost is resolved in this order:
 
 1. **Framework-reported.** The Claude Agent SDK's `total_cost_usd` / per-model `costUSD` (minus the `usage_baseline` on a multi-turn session).
-2. **Your prices.** `register_price()` or `configure(prices=...)` (merged; `clear_prices()` empties the registry), in USD per 1M tokens. A name matches exactly or by longest prefix, so `gpt-4.1-mini` also prices `gpt-4.1-mini-2025-04-14`. A price registered with `provider=` wins over one for any provider.
+2. **Your prices.** `register_price()` or `configure(prices=...)` (merged; `clear_prices()` empties the registry), in USD per 1M tokens. A name matches exactly or followed by a version suffix (`-2025-04-14`, `-20251001`, `-0613`, `-v2`, `:0`, `@20241022`, `-latest`), so `gpt-4.1-mini` also prices `gpt-4.1-mini-2025-04-14` but `gpt-4o` never prices `gpt-4o-mini`. The longest matching name wins, and a price registered with `provider=` wins over one for any provider. `cache_write_1h_per_mtok` prices Anthropic one-hour cache writes (default: `cache_write_per_mtok`).
 3. **None.** Events carry tokens only.
 
 `register_price` raises `ValueError` for an empty model name or a negative, infinite or NaN rate.

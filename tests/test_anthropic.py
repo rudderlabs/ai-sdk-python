@@ -358,3 +358,26 @@ def test_stream_ending_without_message_stop_is_an_error(analytics, client, messa
         list(client.messages.create(model="claude-test", max_tokens=10, messages=[], stream=True))
     p = analytics.one("ai_response_received")["properties"]
     assert p["response_status"] == "error" and p["error_type"] == "api_error"
+
+
+def test_one_hour_cache_writes_are_priced_at_their_rate(analytics, client, messages):
+    from rudderstack.ai import register_price
+
+    register_price(
+        "claude-sonnet-4-5",
+        input_per_mtok=1,
+        output_per_mtok=0,
+        cache_write_per_mtok=2,
+        cache_write_1h_per_mtok=4,
+    )
+    usage = {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_creation_input_tokens": 1000,
+        "cache_creation": {"ephemeral_5m_input_tokens": 600, "ephemeral_1h_input_tokens": 400},
+    }
+    messages({"json": {**MESSAGE, "usage": usage}})
+    with ai_interaction(user_id="u"):
+        client.messages.create(model="claude-test", max_tokens=100, messages=[])
+    cost = analytics.one("ai_response_received")["properties"]["total_cost_usd"]
+    assert cost == pytest.approx((600 * 2 + 400 * 4) / 1e6)

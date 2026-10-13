@@ -8,6 +8,7 @@ is omitted. Prices are USD per 1M tokens.
 from __future__ import annotations
 
 import math
+import re
 import threading
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
@@ -23,12 +24,14 @@ class Price:
         output_per_mtok: Output tokens.
         cached_input_per_mtok: Cache reads. Defaults to the input rate.
         cache_write_per_mtok: Cache writes (Anthropic). Defaults to the input rate.
+        cache_write_1h_per_mtok: One-hour cache writes (Anthropic). Defaults to the cache write rate.
     """
 
     input_per_mtok: float
     output_per_mtok: float
     cached_input_per_mtok: float | None = None
     cache_write_per_mtok: float | None = None
+    cache_write_1h_per_mtok: float | None = None
 
 
 def round_half_up(value: float) -> int:
@@ -41,7 +44,14 @@ def round_cost(value: float) -> float:
     return round_half_up(value * 1e8) / 1e8
 
 
-# (provider or None for any provider, model or model prefix) -> Price
+# What may follow a registered name in a model it prices: dates, version numbers, tags, never a new name
+# (``gpt-4o`` prices ``gpt-4o-2024-08-06``, not ``gpt-4o-mini``). Same pattern as the Node.js SDK.
+_VERSION_SUFFIX = re.compile(
+    r"^(?:-[0-9]{4}-[0-9]{2}-[0-9]{2}|-[0-9]{8}|-[0-9]{3,4}|-v[0-9]+(?:\.[0-9]+)*|:[0-9a-z._-]+"
+    r"|@[0-9a-z._-]+|-latest)+$"
+)
+
+# (provider or None for any provider, model) -> Price
 _PRICES: dict[tuple[str | None, str], Price] = {}
 _lock = threading.Lock()
 
@@ -53,12 +63,15 @@ def register_price(
     output_per_mtok: float,
     cached_input_per_mtok: float | None = None,
     cache_write_per_mtok: float | None = None,
+    cache_write_1h_per_mtok: float | None = None,
     provider: str | None = None,
 ) -> None:
     """Add or replace the price of a model.
 
-    ``model`` matches exactly or as the longest prefix, so ``gpt-4o`` also prices
-    ``gpt-4o-2024-08-06``. A provider-specific price beats one registered for any provider.
+    ``model`` prices a call's model with exactly that name, or that name followed by a version
+    suffix (``-2024-08-06``, ``-20251001``, ``-0613``, ``-v2``, ``:0``, ``@20241022``, ``-latest``),
+    so ``gpt-4o`` prices ``gpt-4o-2024-08-06`` but never ``gpt-4o-mini``. The longest matching name
+    wins, and a provider-specific price beats one registered for any provider.
 
     Args:
         model: Model name or prefix, matched case-insensitively.
@@ -66,6 +79,8 @@ def register_price(
         output_per_mtok: USD per 1M output tokens.
         cached_input_per_mtok: USD per 1M cache-read tokens. Defaults to ``input_per_mtok``.
         cache_write_per_mtok: USD per 1M cache-write tokens. Defaults to ``input_per_mtok``.
+        cache_write_1h_per_mtok: USD per 1M one-hour cache-write tokens (Anthropic). Defaults to
+            ``cache_write_per_mtok``.
         provider: Restrict the price to one provider (e.g. ``azure.ai.openai``). ``None`` matches any.
 
     Raises:
@@ -78,13 +93,16 @@ def register_price(
         "output_per_mtok": output_per_mtok,
         "cached_input_per_mtok": cached_input_per_mtok,
         "cache_write_per_mtok": cache_write_per_mtok,
+        "cache_write_1h_per_mtok": cache_write_1h_per_mtok,
     }
     for name, rate in rates.items():
         # A negative or non-finite rate would produce a cost the event schema rejects.
         if rate is not None and not (math.isfinite(rate) and rate >= 0):
             raise ValueError(f"register_price: {name} must be a finite number >= 0, got {rate!r}")
     key = ((provider or "").lower() or None, model.lower())
-    price = Price(input_per_mtok, output_per_mtok, cached_input_per_mtok, cache_write_per_mtok)
+    price = Price(
+        input_per_mtok, output_per_mtok, cached_input_per_mtok, cache_write_per_mtok, cache_write_1h_per_mtok
+    )
     with _lock:
         _PRICES[key] = price
 
@@ -106,16 +124,20 @@ def clear_prices() -> None:
 
 
 def lookup_price(provider: str | None, model: str | None) -> Price | None:
-    """Find the price for a call: exact match, then longest prefix; provider-specific wins ties."""
+    """Find the price for a call: the longest name matching it; provider-specific wins ties."""
     if not model:
         return None
     model = model.lower()
     provider = (provider or "").lower()
     with _lock:
         candidates = [
-            ((key_model == model, len(key_model), key_provider is not None), price)
+            ((len(key_model), key_provider is not None), price)
             for (key_provider, key_model), price in _PRICES.items()
-            if (key_provider is None or key_provider == provider) and model.startswith(key_model)
+            if (key_provider is None or key_provider == provider)
+            and (
+                model == key_model
+                or (model.startswith(key_model) and _VERSION_SUFFIX.match(model[len(key_model) :]))
+            )
         ]
     if not candidates:
         return None
@@ -129,10 +151,12 @@ def estimate_cost(
     output_tokens: int,
     cached_input_tokens: int = 0,
     cache_write_tokens: int = 0,
+    cache_write_1h_tokens: int = 0,
 ) -> float | None:
     """Cost in USD, or ``None`` when the model has no registered price.
 
-    ``input_tokens`` includes cached and cache-write tokens (spec v0.2 normalisation).
+    ``input_tokens`` includes cached and cache-write tokens (spec v0.2 normalisation);
+    ``cache_write_1h_tokens`` are the one-hour part of ``cache_write_tokens``.
     """
     price = lookup_price(provider, model)
     if price is None:
@@ -140,10 +164,13 @@ def estimate_cost(
     uncached = max(input_tokens - cached_input_tokens - cache_write_tokens, 0)
     cached_rate = price.input_per_mtok if price.cached_input_per_mtok is None else price.cached_input_per_mtok
     write_rate = price.input_per_mtok if price.cache_write_per_mtok is None else price.cache_write_per_mtok
+    write_1h_rate = write_rate if price.cache_write_1h_per_mtok is None else price.cache_write_1h_per_mtok
+    write_1h = min(cache_write_1h_tokens, cache_write_tokens)
     cost = (
         uncached * price.input_per_mtok
         + cached_input_tokens * cached_rate
-        + cache_write_tokens * write_rate
+        + (cache_write_tokens - write_1h) * write_rate
+        + write_1h * write_1h_rate
         + output_tokens * price.output_per_mtok
     ) / 1_000_000
     return round_cost(cost)

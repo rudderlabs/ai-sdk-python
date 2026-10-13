@@ -419,6 +419,7 @@ def _model_labels(classifier: Classifier, provider: str, reply: Any, started: fl
         )
         read = _count(_field(usage, "cache_read_input_tokens"))
         write = _count(_field(usage, "cache_creation_input_tokens"))
+        write_1h = _count(_field(_field(usage, "cache_creation"), "ephemeral_1h_input_tokens"))
         tokens = (
             _count(_field(usage, "input_tokens")) + read + write,
             _count(_field(usage, "output_tokens")),
@@ -426,7 +427,7 @@ def _model_labels(classifier: Classifier, provider: str, reply: Any, started: fl
     else:
         choices = _field(reply, "choices") or []
         text = (_field(_field(choices[0], "message"), "content") or "") if choices else ""
-        read, write = _count(_field(_field(usage, "prompt_tokens_details"), "cached_tokens")), 0
+        read, write, write_1h = _count(_field(_field(usage, "prompt_tokens_details"), "cached_tokens")), 0, 0
         tokens = (_count(_field(usage, "prompt_tokens")), _count(_field(usage, "completion_tokens")))
     parsed = parse_reply(text)
     if parsed is None:
@@ -435,7 +436,7 @@ def _model_labels(classifier: Classifier, provider: str, reply: Any, started: fl
     model = _field(reply, "model") or classifier.model
     cost = None
     if usage is not None:
-        cost = estimate_cost(provider, model, tokens[0], tokens[1], read, write)
+        cost = estimate_cost(provider, model, tokens[0], tokens[1], read, write, write_1h)
     return Labels(
         parsed["intent"],
         parsed["outcome"],

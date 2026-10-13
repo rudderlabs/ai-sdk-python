@@ -221,13 +221,13 @@ def test_configure_prices_merges_and_clear_prices_resets(analytics):
     rudderstack.ai.configure(prices={"gpt-4o-mini": {"input_per_mtok": 2, "output_per_mtok": 2}})
     with ai_interaction(user_id="u") as interaction:
         interaction.record_call(
-            provider="openai", model="gpt-4o-2024", input_tokens=1_000_000, output_tokens=0
+            provider="openai", model="gpt-4o-2024-08-06", input_tokens=1_000_000, output_tokens=0
         )
         interaction.record_call(
-            provider="openai", model="gpt-4o-mini-x", input_tokens=1_000_000, output_tokens=0
+            provider="openai", model="gpt-4o-mini-2024-07-18", input_tokens=1_000_000, output_tokens=0
         )
     costs = [e["cost_usd"] for e in analytics.one("ai_response_received")["properties"]["usage_breakdown"]]
-    assert costs == [1.0, 2.0]  # both registrations kept; longest prefix wins
+    assert costs == [1.0, 2.0]  # both registrations kept; each prices its own versions
     rudderstack.ai.clear_prices()
     with ai_interaction(user_id="u") as interaction:
         interaction.record_call(provider="openai", model="gpt-4o", input_tokens=1, output_tokens=1)

@@ -341,6 +341,7 @@ class BaseStreamObserver(StreamObserver):
             output_tokens=self.output_tokens or 0,
             cached_input_tokens=self.cached_input_tokens,
             cache_write_tokens=self.cache_write_tokens,
+            cache_write_1h_tokens=getattr(self, "cache_write_1h", 0),
             response_id=self.response_id,
             finish_reason=self.finish_reason,
             usage_known=usage_known,

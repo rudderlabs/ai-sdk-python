@@ -43,6 +43,11 @@ def _normalise_usage(usage: Any) -> tuple[int, int, int]:
     return uncached + cache_read + cache_write, cache_read, cache_write
 
 
+def _write_1h(usage: Any) -> int:
+    """One-hour cache writes, priced at their own rate (``cache_write_1h_per_mtok``)."""
+    return get(get(usage, "cache_creation"), "ephemeral_1h_input_tokens", 0) or 0
+
+
 def _record_message(provider: str) -> Any:
     def on_response(
         interaction: Interaction, message: Any, requested_model: str | None, started_ns: int | None = None
@@ -59,6 +64,7 @@ def _record_message(provider: str) -> Any:
             output_tokens=get(usage, "output_tokens", 0) or 0,
             cached_input_tokens=cache_read,
             cache_write_tokens=cache_write,
+            cache_write_1h_tokens=_write_1h(usage),
             response_id=get(message, "id"),
             finish_reason=get(message, "stop_reason"),
             usage_known=usage is not None,
@@ -94,6 +100,7 @@ class _MessagesStreamObserver(BaseStreamObserver):
     def __init__(self, interaction: Interaction, ephemeral: bool, model: str | None, provider: str) -> None:
         super().__init__(interaction, ephemeral, model, provider)
         self.uncached_input = 0
+        self.cache_write_1h = 0
         self.stopped = False
         self.input_json: dict[Any, list[str]] = {}  # content block index -> streamed tool input
         self.tool_positions: dict[Any, int] = {}  # content block index -> position in tool_call_ids
@@ -113,6 +120,8 @@ class _MessagesStreamObserver(BaseStreamObserver):
         value = get(usage, "output_tokens")
         if value is not None:
             self.output_tokens = value
+        if get(usage, "cache_creation") is not None:
+            self.cache_write_1h = _write_1h(usage)
         self.input_tokens = self.uncached_input + self.cached_input_tokens + self.cache_write_tokens
 
     def on_chunk(self, chunk: Any) -> bool:
