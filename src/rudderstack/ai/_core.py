@@ -951,11 +951,6 @@ class Interaction:
         # A held prompt is sent late but must keep the time the user asked.
         self._send("ai_user_prompt_created", props, timestamp=self._prompt_time)
 
-    def _drop_prompt(self) -> None:
-        """Never send the held prompt event (a turn no person asked for)."""
-        with self._lock:
-            self._pending_prompt = None
-
     def record_call(
         self,
         *,

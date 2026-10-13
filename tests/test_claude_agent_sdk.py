@@ -923,11 +923,10 @@ async def test_tracked_query_takes_every_interaction_option(analytics):
 
 
 async def test_resumed_flag_on_tracked_messages_counts_the_turn_from_its_messages(analytics):
-    async def stream():
-        async for m in tracked_query(prompt="q", transport=ScriptedCLITransport(turn_script(TURN2))):
-            yield m
+    from claude_agent_sdk import query
 
-    async for _ in tracked_messages(stream(), user_id="u", resumed=True):
+    stream = query(prompt="q", transport=ScriptedCLITransport(turn_script(TURN2)))
+    async for _ in tracked_messages(stream, user_id="u", resumed=True):
         pass
     p = analytics.named("ai_response_received")[-1]["properties"]
     assert p["total_input_tokens"] == TURN2_ALONE["input"] and "total_cost_usd" not in p
@@ -997,3 +996,22 @@ async def test_a_zeroed_result_records_no_call(analytics):
     _ = [m async for m in tracked_query(prompt="hi", transport=ScriptedCLITransport([zero]))]
     props = analytics.one("ai_response_received")["properties"]
     assert props["llm_call_count"] == 0 and "usage_breakdown" not in props
+
+
+async def test_resumed_tracked_messages_of_a_known_session_use_its_last_result(analytics):
+    from claude_agent_sdk import query
+
+    first = cumulative_turn(
+        "ka", {"input_tokens": 100, "output_tokens": 10}, row(100, 10, 0.01), 0.01, "sess_k"
+    )
+    second = cumulative_turn(
+        "kb", {"input_tokens": 150, "output_tokens": 20}, row(250, 30, 0.03), 0.03, "sess_k"
+    )
+    async for _ in tracked_messages(query(prompt="one", transport=ScriptedCLITransport(first))):
+        pass
+    async for _ in tracked_messages(
+        query(prompt="two", transport=ScriptedCLITransport(second)), resumed=True
+    ):
+        pass
+    _, turn2 = (e["properties"] for e in analytics.named("ai_response_received"))
+    assert turn2["total_cost_usd"] == pytest.approx(0.02)

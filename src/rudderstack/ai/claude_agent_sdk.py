@@ -606,7 +606,7 @@ def tracked_messages(
         prompt_text=prompt_text,
         usage_baseline=usage_baseline,
         resumed=resumed,
-        remembered=not resumed,  # resumed=True says no baseline is known
+        remembered=True,  # a session already seen in this process has a known last result
         interaction_kwargs=interaction_kwargs,
     )
 
@@ -632,12 +632,14 @@ async def _track(
     def start() -> Interaction:
         nonlocal turns
         turns += 1
+        # A turn no user message started (a background task's notification) is a system answer.
+        asked = user_messages is None or turns == 1 or user_messages() >= turns
         # Only the first turn's prompt is known; later turns of a streaming-input session send no text.
         started = start_interaction(
             prompt_text=prompt_text if turns == 1 else None,
             analytics=analytics,
             integration=INTEGRATION,
-            **options,
+            **{**options, "trigger": options.get("trigger", "user") if asked else "system"},
         )
         options["conversation_id"] = started.conversation_id
         return started
@@ -660,8 +662,6 @@ async def _track(
                 safe_call(recorder.observe, interaction, message)
                 if isinstance(message, ResultMessage):
                     saw_result = True
-                    if owned and not _asked(message, turns, user_messages):
-                        safe_call(_as_system, interaction)
                     safe_call(recorder.record, interaction, message)
                     if owned:
                         safe_call(_conclude, interaction, message, True)
@@ -680,23 +680,6 @@ async def _track(
         _finish(interaction, owned, saw_result, status_for_exception(exc), error_type_for_exception(exc))
         raise
     _finish(interaction, owned, saw_result, "error", "no_result")  # the stream ended without a result
-
-
-def _asked(result: Any, turn: int, user_messages: Callable[[], int] | None) -> bool:
-    """Whether a person asked for this turn: a user message started it, or its result says so.
-
-    A background task's notification produces a turn no user message started.
-    """
-    if user_messages is None or user_messages() >= turn:
-        return True
-    kind = get(get(result, "origin"), "kind")
-    return kind is None or kind == "human"
-
-
-def _as_system(interaction: Interaction) -> None:
-    """A turn nobody asked for: a system answer without a prompt event, in the same conversation."""
-    interaction.trigger = "system"
-    interaction._drop_prompt()
 
 
 def _finish(
