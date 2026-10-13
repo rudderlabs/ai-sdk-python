@@ -570,6 +570,51 @@ class _Call:
     started_ns: int = 0
     ended_ns: int = 0
     matched: bool = False
+    usage_known: bool = True
+
+    def merge_twin(self, later: _Call) -> None:
+        """Absorb the same call reported by the other source (a wrapper and a span)."""
+        self.matched = True
+        adapter = self if later.from_span else later
+        if adapter is later and later.usage_known and later.error_type is None:
+            self._take_usage(later, self.cost_usd if later.cost_usd is None else later.cost_usd)
+        elif not self.usage_known and later.usage_known:
+            self._take_usage(later, later.cost_usd)
+        if self.cost_usd is None and self.error_type is None:
+            self.cost_usd = later.cost_usd
+        self.model = self.model or later.model
+        self.agent_name = self.agent_name or later.agent_name
+        self.response_id = self.response_id or later.response_id
+        self.finish_reason = self.finish_reason or later.finish_reason
+
+    def _take_usage(self, other: _Call, cost_usd: float | None) -> None:
+        self.input_tokens, self.output_tokens = other.input_tokens, other.output_tokens
+        self.cached_input_tokens, self.cost_usd, self.usage_known = other.cached_input_tokens, cost_usd, True
+
+    def twin_distance(self, later: _Call) -> int | None:
+        """How far apart two reports of possibly one call are; ``None`` when they can't be one call."""
+        if (
+            self.from_span == later.from_span
+            or self.matched
+            or (self.provider or "") != (later.provider or "")
+            or (self.response_id and later.response_id)
+            or not _same_model(self.model, later.model)
+            or self.started_ns > later.ended_ns + _TWIN_SLACK_NS
+            or later.started_ns > self.ended_ns + _TWIN_SLACK_NS
+        ):
+            return None
+        return abs(self.started_ns - later.started_ns) + abs(self.ended_ns - later.ended_ns)
+
+
+_TWIN_SLACK_NS = 1_000_000  # 1 ms on both ends, as the Node.js SDK (its clock has millisecond precision)
+
+
+def _same_model(a: str | None, b: str | None) -> bool:
+    """Model names of one call: equal, or one extends the other (``gpt-4o-2024-08-06``)."""
+    if not a or not b:
+        return True
+    x, y = a.lower(), b.lower()
+    return x.startswith(y) or y.startswith(x)
 
 
 @dataclass
@@ -1037,23 +1082,6 @@ class Interaction:
                             if (seen.provider or "", seen.response_id) == key and seen.agent_name is None:
                                 seen.agent_name = agent_name
                     return False
-            # The same call reported by a wrapper and by a span without a shared response ID: the other
-            # source's overlapping call of the same provider (each matched once).
-            for seen in self._calls:
-                if (
-                    seen.from_span != from_span
-                    and not seen.matched
-                    and (seen.provider or "") == (provider or "")
-                    and not (seen.response_id and response_id)
-                    and seen.started_ns <= ended
-                    and started <= seen.ended_ns
-                ):
-                    seen.matched = True
-                    if agent_name and seen.agent_name is None:
-                        seen.agent_name = agent_name
-                    return False
-            if key is not None:
-                self._seen_response_ids.add(key)
             # An invalid framework cost is ignored, so registered prices can apply instead.
             if cost_usd is not None and not (
                 isinstance(cost_usd, int | float)
@@ -1097,7 +1125,17 @@ class Interaction:
                 from_span=from_span,
                 started_ns=started,
                 ended_ns=ended,
+                usage_known=usage_known,
             )
+            # The same call reported by a wrapper and by a span without a shared response ID: the other
+            # source's unmatched call of the same provider and a compatible model whose window overlaps
+            # (closest window first).
+            twins = [(d, c) for c in self._calls if (d := c.twin_distance(call)) is not None]
+            if twins:
+                min(twins, key=lambda t: t[0])[1].merge_twin(call)
+                return False
+            if key is not None:
+                self._seen_response_ids.add(key)
             self._calls.append(call)
         if _config.emit_llm_calls:
             self._emit_llm_call(call, response_id)

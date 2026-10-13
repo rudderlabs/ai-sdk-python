@@ -1075,3 +1075,63 @@ def test_public_helpers():
     register_prices({"m": {"input_per_mtok": 1, "output_per_mtok": 1}})
     assert estimate_cost("openai", "m", 1_000_000, 0) == 1.0
     rudderstack.ai.clear_prices()
+
+
+# ------------------------------------------------------------------ one call from a wrapper and a span
+
+MS = 1_000_000
+
+
+def span_call(interaction, start_ms, end_ms, **fields):
+    base = {"provider": "openai", "model": "gpt-4o-2024-08-06", "input_tokens": 10, "output_tokens": 5}
+    return interaction.record_span_call(started_ns=start_ms * MS, ended_ns=end_ms * MS, **{**base, **fields})
+
+
+def adapter_call(interaction, start_ms, end_ms, **fields):
+    base = {"provider": "openai", "model": "gpt-4o", "input_tokens": 100, "output_tokens": 50}
+    return interaction._record(started_ns=start_ms * MS, ended_ns=end_ms * MS, **{**base, **fields})
+
+
+def test_twins_need_compatible_models(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        adapter_call(interaction, 1000, 2000)
+        assert not span_call(interaction, 1000, 2000)  # gpt-4o-2024-08-06 extends gpt-4o: the same call
+        adapter_call(interaction, 3000, 4000, model="gpt-4o")
+        assert span_call(interaction, 3000, 4000, model="o3")  # another model: another call
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 3
+
+
+def test_twins_match_with_one_millisecond_slack(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        adapter_call(interaction, 1000, 2000)
+        assert not span_call(interaction, 2001, 2500)  # starts 1 ms after the adapter's call ended
+        adapter_call(interaction, 5000, 6000)
+        assert span_call(interaction, 6002, 6500)
+
+
+def test_the_closest_window_wins(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        adapter_call(interaction, 1000, 5000, input_tokens=1)
+        adapter_call(interaction, 2000, 4000, input_tokens=2)
+        span_call(interaction, 2000, 4000)  # overlaps both; the second is the same window
+        span_call(interaction, 1000, 5000)
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["llm_call_count"] == 2 and p["total_input_tokens"] == 3
+
+
+def test_the_kept_record_takes_the_adapters_usage_and_fills_gaps(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        span_call(interaction, 1000, 2000, response_id=None, finish_reason=None)
+        adapter_call(interaction, 1000, 2000, response_id="chatcmpl-1", finish_reason="stop", agent_name="a")
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["total_input_tokens"], p["total_output_tokens"]) == (1, 100, 50)
+    assert p["finish_reason"] == "stop"
+    assert p["usage_breakdown"][0]["agent_name"] == "a"
+
+
+def test_an_unknown_usage_takes_the_twins(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        adapter_call(interaction, 1000, 2000, input_tokens=0, output_tokens=0, usage_known=False)
+        span_call(interaction, 1000, 2000)
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["total_input_tokens"]) == (1, 10)

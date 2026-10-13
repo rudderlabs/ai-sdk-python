@@ -372,9 +372,11 @@ def test_each_call_is_matched_once_and_only_without_a_shared_response_id(
             tracer, "chat", {**CHAT, "gen_ai.response.id": "msg_span"}, start=started + 1, end=time.time_ns()
         )
         interaction.record_call(
-            provider="anthropic", model="m", response_id="msg_wrapper", started_ns=started
+            provider="anthropic", model="claude-haiku-4-5", response_id="msg_wrapper", started_ns=started
         )
-        interaction.record_call(provider="anthropic", model="m", response_id="msg_other", started_ns=started)
+        interaction.record_call(
+            provider="anthropic", model="claude-haiku-4-5", response_id="msg_other", started_ns=started
+        )
     # The first wrapper call matches the first span; the second matches the other id-less span;
     # the span with its own response id never matches a wrapper call that has one too.
     assert answer(analytics)["llm_call_count"] == 3
