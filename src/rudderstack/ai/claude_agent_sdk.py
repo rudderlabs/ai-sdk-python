@@ -43,7 +43,7 @@ import re
 import threading
 import time
 from collections import Counter, OrderedDict
-from collections.abc import AsyncGenerator, AsyncIterable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Callable, Mapping
 from typing import Any
 
 from claude_agent_sdk import AssistantMessage, ResultMessage, query
@@ -620,6 +620,7 @@ async def _track(
     resumed: bool,
     remembered: bool,
     interaction_kwargs: dict[str, Any],
+    user_messages: Callable[[], int] | None = None,
 ) -> AsyncGenerator[Message]:
     outer = current_interaction()
     owned = outer is None or outer.ended
@@ -659,6 +660,8 @@ async def _track(
                 safe_call(recorder.observe, interaction, message)
                 if isinstance(message, ResultMessage):
                     saw_result = True
+                    if owned and not _asked(message, turns, user_messages):
+                        safe_call(_as_system, interaction)
                     safe_call(recorder.record, interaction, message)
                     if owned:
                         safe_call(_conclude, interaction, message, True)
@@ -679,6 +682,23 @@ async def _track(
     _finish(interaction, owned, saw_result, "error", "no_result")  # the stream ended without a result
 
 
+def _asked(result: Any, turn: int, user_messages: Callable[[], int] | None) -> bool:
+    """Whether a person asked for this turn: a user message started it, or its result says so.
+
+    A background task's notification produces a turn no user message started.
+    """
+    if user_messages is None or user_messages() >= turn:
+        return True
+    kind = get(get(result, "origin"), "kind")
+    return kind is None or kind == "human"
+
+
+def _as_system(interaction: Interaction) -> None:
+    """A turn nobody asked for: a system answer without a prompt event, in the same conversation."""
+    interaction.trigger = "system"
+    interaction._drop_prompt()
+
+
 def _finish(
     interaction: Interaction | None, owned: bool, saw_result: bool, status: ResponseStatus, error_type: str
 ) -> None:
@@ -689,6 +709,14 @@ def _finish(
         safe_call(interaction.end, status=status, error_type=error_type)
     elif not saw_result:
         safe_call(interaction.note_outcome, status, error_type)
+
+
+async def _counted(prompt: AsyncIterable[dict[str, Any]], sent: list[int]) -> AsyncIterator[dict[str, Any]]:
+    """The app's streaming-input prompt, counting the user messages it yields."""
+    async for message in prompt:
+        if get(message, "type") == "user":
+            sent[0] += 1
+        yield message
 
 
 async def tracked_query(
@@ -720,6 +748,10 @@ async def tracked_query(
     Yields:
         Every message from ``query()``, unchanged.
     """
+    sent = [1]  # user messages written so far: a string prompt is one
+    if not isinstance(prompt, str):
+        sent[0] = 0
+        prompt = _counted(prompt, sent)
     stream = query(prompt=prompt, options=options, transport=transport)
     resume = options.resume if options is not None else None
     resumed = bool(resume or (options is not None and options.continue_conversation))
@@ -734,6 +766,7 @@ async def tracked_query(
         resumed=resumed,
         remembered=resumed,  # a resumed session seen in this process has a known last result
         interaction_kwargs=interaction_kwargs,
+        user_messages=lambda: sent[0],
     )
     # aclosing: an early `break` by the caller closes the tracker (cancelled) and the CLI stream.
     async with contextlib.aclosing(tracked) as messages:
