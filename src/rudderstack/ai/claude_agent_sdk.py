@@ -15,12 +15,20 @@ Example:
 With ``ClaudeSDKClient``, wrap the response stream: ``tracked_messages(client.receive_response())``,
 or map the final message yourself with :func:`record_claude_result`.
 
-A resumed session (``options.resume``) and every later turn of a ``ClaudeSDKClient`` report
-``model_usage`` and ``total_cost_usd`` for the whole session so far. Keep
-:func:`usage_snapshot` of each turn's ``ResultMessage`` with the session and pass it as the next
-turn's ``usage_baseline``, so each event carries that turn alone. Without a baseline, a resumed
-``tracked_query`` takes the turn's tokens from the turn itself and prices them with the registered
-prices (no cost when none is registered).
+``model_usage`` and ``total_cost_usd`` cover the whole session so far: on a resumed session
+(``options.resume`` / ``continue_conversation``), on every later turn of a ``ClaudeSDKClient`` and on
+every later result of a streaming-input ``query()``. Each event still carries its turn alone:
+
+* Within one stream, each result is recorded as the difference from the previous one.
+* ``tracked_messages`` and :func:`record_claude_result` remember the last result of each session in
+  this process (the most recent 1000 sessions) and subtract it from the session's next result.
+* Across processes, keep :func:`usage_snapshot` of each turn's ``ResultMessage`` with the session and
+  pass it as the next turn's ``usage_baseline``.
+* Without any of these, a resumed turn (or one whose usage is visibly the session's) takes its tokens
+  from the turn itself and prices them with the registered prices (no cost when none is registered).
+
+A run aborted by the caller is reported as ``cancelled`` only with claude-agent-sdk versions whose
+``ResultMessage`` has ``terminal_reason``; older versions report it as a success.
 
 Anthropic documents ``total_cost_usd`` / ``model_usage`` as accurate for tracking, but
 points to its Usage and Cost API for invoice reconciliation.
@@ -32,15 +40,17 @@ import contextlib
 import copy
 import math
 import re
+import threading
 import time
-from collections import Counter
-from collections.abc import AsyncGenerator, AsyncIterable, Iterable, Mapping
+from collections import Counter, OrderedDict
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Callable, Mapping
 from typing import Any
 
 from claude_agent_sdk import AssistantMessage, ResultMessage, query
 from claude_agent_sdk.types import (
     ClaudeAgentOptions,
     Message,
+    StreamEvent,
     TextBlock,
     ToolResultBlock,
     ToolUseBlock,
@@ -51,13 +61,15 @@ from ._core import (
     AnalyticsClient,
     Interaction,
     ResponseStatus,
+    current_context,
     current_interaction,
     error_type_for_exception,
     safe_call,
     start_interaction,
     status_for_exception,
 )
-from ._intercept import get
+from ._intercept import get, tool_result_value
+from ._pricing import round_cost, round_half_up
 
 __all__ = ["record_claude_result", "tracked_messages", "tracked_query", "usage_snapshot"]
 
@@ -92,7 +104,11 @@ def _number(value: Any) -> float:
 
 def _int(value: Any) -> int:
     """A token or turn count from SDK data (invalid values count as 0)."""
-    return round(_number(value))
+    return round_half_up(_number(value))
+
+
+def _provider(label: Any) -> str:
+    return _PROVIDERS.get(label, label or "anthropic")
 
 
 def _api_model_id(alias: str, seen: set[str]) -> str:
@@ -103,7 +119,6 @@ def _api_model_id(alias: str, seen: set[str]) -> str:
     return dated[-1] if dated else alias
 
 
-_TOKEN_FIELDS = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
 # ResultMessage.usage / AssistantMessage.usage keys -> model_usage keys
 _USAGE_KEYS = {
     "input_tokens": "inputTokens",
@@ -111,6 +126,7 @@ _USAGE_KEYS = {
     "cache_read_input_tokens": "cacheReadInputTokens",
     "cache_creation_input_tokens": "cacheCreationInputTokens",
 }
+_TOKEN_FIELDS = tuple(_USAGE_KEYS.values())
 
 
 def usage_snapshot(result: ResultMessage | Any) -> dict[str, Any]:
@@ -130,27 +146,53 @@ def usage_snapshot(result: ResultMessage | Any) -> dict[str, Any]:
     }
 
 
-def _since(usage: Any, base: Any) -> dict[str, Any] | None:
-    """This turn's part of a cumulative ``model_usage`` row, or ``None`` when the model made no call."""
-    if base is None or any(_number(get(usage, f)) < _number(get(base, f)) for f in _TOKEN_FIELDS):
-        return dict(usage)  # no baseline row, or one from another session
-    delta: dict[str, Any] = {
-        **usage,
-        **{f: _number(get(usage, f)) - _number(get(base, f)) for f in _TOKEN_FIELDS},
+# The last result of each session seen in this process, so a session's next result counts its turn alone.
+_MAX_SESSIONS = 1000
+_sessions: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_sessions_lock = threading.Lock()
+
+
+def _remember(result: Any) -> None:
+    session_id = get(result, "session_id")
+    if not isinstance(session_id, str) or not session_id:
+        return
+    snapshot = usage_snapshot(result)
+    with _sessions_lock:
+        _sessions[session_id] = snapshot
+        _sessions.move_to_end(session_id)
+        while len(_sessions) > _MAX_SESSIONS:
+            _sessions.popitem(last=False)
+
+
+def _previous_result(session_id: Any) -> dict[str, Any] | None:
+    if not isinstance(session_id, str):
+        return None
+    with _sessions_lock:
+        return _sessions.get(session_id)
+
+
+def _totals(usage: Any) -> dict[str, Any]:
+    """A ``model_usage`` row's counters; ``cost`` is ``None`` when the SDK reported none."""
+    cost = get(usage, "costUSD")
+    return {
+        "input": _number(get(usage, "inputTokens")),
+        "output": _number(get(usage, "outputTokens")),
+        "cache_read": _number(get(usage, "cacheReadInputTokens")),
+        "cache_write": _number(get(usage, "cacheCreationInputTokens")),
+        "cost": None if cost is None else _number(cost),
     }
-    if not any(delta[f] for f in _TOKEN_FIELDS):
-        return None  # restored from the transcript: no call this turn
-    cost, base_cost = get(usage, "costUSD"), get(base, "costUSD")
-    delta.pop("costUSD", None)
-    if cost is not None and base_cost is not None:
-        delta["costUSD"] = max(_number(cost) - _number(base_cost), 0.0)
-    return delta
 
 
-def _add_usage(row: dict[str, Any], usage: Any) -> None:
-    """Add an API ``usage`` (snake_case) to a ``model_usage`` row."""
-    for key, field in _USAGE_KEYS.items():
-        row[field] = row.get(field, 0) + _int(get(usage, key))
+def _tokens(totals: Mapping[str, Any]) -> float:
+    return float(totals["input"] + totals["output"] + totals["cache_read"] + totals["cache_write"])
+
+
+def _usage_tokens(usage: Any) -> float:
+    return sum(_number(get(usage, key)) for key in _USAGE_KEYS)
+
+
+def _input_side(usage: Any) -> float:
+    return sum(_number(get(usage, key)) for key in _USAGE_KEYS if key != "output_tokens")
 
 
 def _status(result: Any) -> tuple[ResponseStatus, str | None]:
@@ -164,6 +206,317 @@ def _status(result: Any) -> tuple[ResponseStatus, str | None]:
     else:  # e.g. subtype "success" with a failed final API call
         kind = _HTTP_ERRORS.get(get(result, "api_error_status") or 0, "api_error")
     return ("timeout" if "timeout" in kind else "error"), kind
+
+
+_FRESH: Any = object()  # no earlier cost known to subtract: the result's total is this run's
+
+
+def _zeroed(result: Any, model_usage: Mapping[str, Any]) -> bool:
+    """A result reporting no usage, no cost and no models: no model call happened."""
+    usage = get(result, "usage") or {}
+    return (
+        not model_usage
+        and not _number(get(result, "total_cost_usd"))
+        and not any(_number(get(usage, key)) for key in _USAGE_KEYS)
+    )
+
+
+class _Recorder:
+    """Turns a stream's results into calls on an interaction.
+
+    ``model_usage`` and ``total_cost_usd`` are cumulative over a session, so each result is recorded as
+    the difference from the previous one (the caller's baseline, the session's last result in this
+    process, or the previous result of the same stream). Also counts API calls per model and tool calls
+    from the message stream; a tool call's duration runs from its ``tool_use`` block to its
+    ``tool_result``, and its outcome is the result's ``is_error``.
+    """
+
+    def __init__(
+        self,
+        *,
+        baseline: Any = None,
+        resumed: bool = False,
+        remembered: bool = False,
+        calls_by_model: Mapping[str, int] | None = None,
+    ) -> None:
+        self.previous: dict[str, dict[str, Any]] = {}  # model_usage alias -> counters
+        self.previous_cost: Any = _FRESH
+        # Resumed without a baseline: the next result's cumulative figures include restored turns.
+        self.unknown_baseline = resumed and baseline is None
+        self.baseline_pending = False  # a baseline not yet checked against a result
+        # Look up the session's last result in this process (and detect cumulative usage) on the first result.
+        self.remembered = remembered and baseline is None
+        self.standalone = calls_by_model is None  # a result without its message stream
+        self.calls: Counter[str] = Counter(calls_by_model or {})
+        self.seen: set[str] = set()
+        self.main_model: str | None = None
+        self.turn_calls: dict[str, tuple[str, bool, dict[str, Any]]] = {}  # ID -> (model, main loop, usage)
+        self.tool_started: dict[str, int] = {}  # tool_use ID -> time.monotonic_ns() it arrived
+        if baseline is not None:
+            self._load(baseline)
+
+    def _load(self, baseline: Any) -> None:
+        self.previous = {alias: _totals(u) for alias, u in (get(baseline, "model_usage") or {}).items()}
+        cost = get(baseline, "total_cost_usd")
+        self.previous_cost = None if cost is None else _number(cost)
+        self.baseline_pending = True
+
+    # ------------------------------------------------------------ the message stream
+
+    def observe(self, interaction: Interaction, message: Any) -> None:
+        if isinstance(message, UserMessage):
+            # A detached call is still running; its result arrives in a later turn.
+            if isinstance(message.content, list) and not (message.tool_use_result or {}).get(
+                "detachedToolCall"
+            ):
+                for block in message.content:
+                    if isinstance(block, ToolResultBlock):
+                        self._tool_result(interaction, block)
+            return
+        if isinstance(message, StreamEvent):  # include_partial_messages
+            if (message.event or {}).get("type") == "content_block_delta":
+                interaction.mark_first_token()
+            return
+        if not isinstance(message, AssistantMessage):
+            return
+        if message.parent_tool_use_id is None:
+            self.main_model = message.model or self.main_model
+        message_id = getattr(message, "message_id", None)
+        # One API response can arrive as several AssistantMessages (one per content block).
+        if message_id and message_id not in self.seen:
+            self.seen.add(message_id)
+            self.calls[message.model] += 1
+            usage = {field: _int(get(message.usage, key)) for key, field in _USAGE_KEYS.items()}
+            self.turn_calls[message_id] = (message.model, message.parent_tool_use_id is None, usage)
+        elif message_id in self.turn_calls:
+            # Streamed messages carry the stream-start usage: keep the highest output count seen.
+            seen = self.turn_calls[message_id][2]
+            seen["outputTokens"] = max(seen["outputTokens"], _int(get(message.usage, "output_tokens")))
+        for block in message.content:
+            # Client tools and server tools (web search, web fetch...) are both tool calls.
+            if isinstance(block, ToolUseBlock) or type(block).__name__ == "ServerToolUseBlock":
+                tool_call_id = getattr(block, "id", None)
+                interaction.record_tool_call(
+                    tool_call_ids=[tool_call_id],
+                    tool_names=[getattr(block, "name", None)],
+                    tool_args=[getattr(block, "input", None)],
+                )
+                if tool_call_id:
+                    self.tool_started.setdefault(tool_call_id, time.monotonic_ns())
+            elif isinstance(block, TextBlock) and block.text:
+                interaction.mark_first_token()
+
+    def _tool_result(self, interaction: Interaction, block: ToolResultBlock) -> None:
+        started = self.tool_started.pop(block.tool_use_id, None)
+        if started is None:  # not a call of this run
+            return
+        interaction.record_tool_result(
+            block.tool_use_id,
+            error=block.is_error is True,
+            duration_ms=(time.monotonic_ns() - started) / 1e6,
+            result=tool_result_value(block.content),
+        )
+
+    # ------------------------------------------------------------ results
+
+    def _api_model(self, alias: str, primary_model: str | None = None) -> str:
+        """The CLI keys model_usage by alias (``claude-haiku-4-5``): report the API's model ID instead."""
+        seen = set(self.calls) | {m for m in (self.main_model, primary_model) if m}
+        return _api_model_id(alias, seen)
+
+    def record(self, interaction: Interaction, result: Any, primary_model: str | None = None) -> None:
+        """Record one result's calls (this turn's part of it) into ``interaction``."""
+        model_usage: dict[str, Any] = dict(get(result, "model_usage") or {})
+        if self.remembered:
+            self.remembered = False
+            previous = _previous_result(get(result, "session_id"))
+            if previous is not None:  # a session already seen here: its last result is the baseline
+                self._load(previous)
+                self.unknown_baseline = False
+            elif not self.unknown_baseline and self._looks_cumulative(result, model_usage):
+                self.unknown_baseline = True
+        if _zeroed(result, model_usage):
+            self.unknown_baseline = False  # nothing ran (e.g. an interrupted or empty turn): no call
+        elif self.unknown_baseline:
+            self.unknown_baseline = False
+            self._record_from_messages(interaction, result, model_usage)
+        else:
+            self._record_differences(interaction, result, model_usage, primary_model)
+        self.previous = {alias: _totals(u) for alias, u in model_usage.items()}
+        cost = get(result, "total_cost_usd")
+        self.previous_cost = None if cost is None else _number(cost)
+        self.calls.clear()
+        self.turn_calls.clear()
+        self.main_model = None
+        _remember(result)
+
+    def _looks_cumulative(self, result: Any, model_usage: Mapping[str, Any]) -> bool:
+        """The main model's row holds more input than this turn's main loop and subagents sent.
+
+        ``result.usage`` covers the turn's main loop; input counts in assistant messages are final.
+        """
+        usage = get(result, "usage")
+        if not usage or not self.turn_calls or self.main_model is None:
+            return False
+        row = next((u for a, u in model_usage.items() if self._api_model(a) == self.main_model), None)
+        if row is None:
+            return False
+        others = sum(
+            sum(v for k, v in observed.items() if k != "outputTokens")
+            for model, main, observed in self.turn_calls.values()
+            if model == self.main_model and not main
+        )
+        totals = _totals(row)
+        restored: float = totals["input"] + totals["cache_read"] + totals["cache_write"]
+        return restored > _input_side(usage) + others
+
+    def _includes_baseline(self, result: Any, alias: str, model_usage: Mapping[str, Any]) -> bool:
+        """Whether the result carries the baseline: its counter is at least the baseline plus this run.
+
+        SDK versions that do not restore usage on resume report the run alone. Unknown counts as yes.
+        """
+        before, now = self.previous.get(alias), model_usage.get(alias)
+        if before is None or now is None:
+            return True
+        return _tokens(_totals(now)) >= _tokens(before) + _usage_tokens(get(result, "usage"))
+
+    def _record_differences(
+        self, interaction: Interaction, result: Any, model_usage: Mapping[str, Any], primary_model: str | None
+    ) -> None:
+        main = primary_model or self.main_model
+        top = max(model_usage, key=lambda a: _number(get(model_usage[a], "costUSD")), default=None)
+        primary_alias = (
+            next((a for a in model_usage if self._api_model(a, main) == main), top) if main else top
+        )
+        if self.baseline_pending:
+            self.baseline_pending = False
+            if primary_alias and not self._includes_baseline(result, primary_alias, model_usage):
+                self.previous, self.previous_cost = {}, _FRESH
+        turns = max(_int(get(result, "num_turns")), 1)
+        if self.standalone and primary_alias:
+            # A standalone result has no per-call detail: num_turns for the main model, 1 for the others.
+            self.calls = Counter({self._api_model(primary_alias, main): turns})
+        stop_reason = get(result, "stop_reason")
+        # The main model's call is recorded last and carries the result's stop reason.
+        for alias, usage in sorted(model_usage.items(), key=lambda kv: kv[0] == primary_alias):
+            now, before = _totals(usage), self.previous.get(alias)
+            # A counter that went down means the session was reset (e.g. /clear): start over.
+            reset = (
+                before is None
+                or now["input"] < before["input"]
+                or now["output"] < before["output"]
+                or (now["cost"] is not None and before["cost"] is not None and now["cost"] < before["cost"])
+            )
+            delta = dict(now)
+            if not reset:
+                assert before is not None
+                delta["input"] = now["input"] - before["input"]
+                delta["output"] = now["output"] - before["output"]
+                delta["cache_read"] = max(now["cache_read"] - before["cache_read"], 0)
+                delta["cache_write"] = max(now["cache_write"] - before["cache_write"], 0)
+                delta["cost"] = (
+                    None if now["cost"] is None or before["cost"] is None else now["cost"] - before["cost"]
+                )
+            if not (_tokens(delta) or delta["cost"]):
+                continue  # restored from the transcript: no call this turn
+            model = self._api_model(alias, main)
+            cache_read, cache_write = round_half_up(delta["cache_read"]), round_half_up(delta["cache_write"])
+            interaction.record_call(
+                provider=_provider(get(usage, "provider")),
+                model=model,
+                # the SDK's inputTokens excludes cache reads and writes: normalise to the total
+                input_tokens=round_half_up(delta["input"]) + cache_read + cache_write,
+                output_tokens=round_half_up(delta["output"]),
+                cached_input_tokens=cache_read,
+                cache_write_tokens=cache_write,
+                # SDK-reported cost wins over registered prices
+                cost_usd=None if delta["cost"] is None else round_cost(delta["cost"]),
+                call_count=self.calls.get(model, 1),
+                finish_reason=stop_reason if alias == primary_alias else None,
+            )
+        if not model_usage:
+            # No per-model data (older or crashed runs): fall back to the main-loop usage.
+            usage = get(result, "usage") or {}
+            total = get(result, "total_cost_usd")
+            if total is None or self.previous_cost is None:
+                cost = None
+            elif self.previous_cost is _FRESH:
+                cost = round_cost(_number(total))
+            else:
+                cost = round_cost(max(_number(total) - self.previous_cost, 0.0))
+            cache_read = _int(get(usage, "cache_read_input_tokens"))
+            cache_write = _int(get(usage, "cache_creation_input_tokens"))
+            interaction.record_call(
+                provider="anthropic",
+                model=main,
+                input_tokens=_int(get(usage, "input_tokens")) + cache_read + cache_write,
+                output_tokens=_int(get(usage, "output_tokens")),
+                cached_input_tokens=cache_read,
+                cache_write_tokens=cache_write,
+                cost_usd=cost,
+                call_count=turns,
+                finish_reason=stop_reason,
+                usage_known=bool(usage),
+            )
+        primary = main or (self._api_model(top) if top else None)
+        if primary:
+            row = next((u for a, u in model_usage.items() if self._api_model(a, main) == primary), None)
+            interaction.set_primary_model(primary, _provider(get(row, "provider")))
+
+    def _record_from_messages(
+        self, interaction: Interaction, result: Any, model_usage: Mapping[str, Any]
+    ) -> None:
+        """A turn whose ``model_usage`` and cost include restored turns, with no baseline to subtract.
+
+        Tokens come from this turn: the main agent's model takes ``result.usage`` (this turn's main loop,
+        with final output counts), other models their assistant messages. No cost: registered prices
+        apply. Models seen only in ``model_usage`` (no message this turn) were restored and are left out.
+        """
+        primary = self.main_model
+        rows: dict[str, dict[str, Any]] = {}
+        from_result = bool(get(result, "usage")) and any(
+            main and model == primary for model, main, _ in self.turn_calls.values()
+        )
+        if from_result:
+            rows[str(primary)] = {
+                field: _int(get(get(result, "usage"), key)) for key, field in _USAGE_KEYS.items()
+            }
+        for model, main, usage in self.turn_calls.values():
+            if from_result and main and model == primary:
+                continue
+            row = rows.setdefault(model, {})
+            for field in _TOKEN_FIELDS:
+                row[field] = row.get(field, 0) + usage[field]
+        providers = {self._api_model(a): get(u, "provider") for a, u in model_usage.items()}
+        stop_reason = get(result, "stop_reason")
+        for model, row in sorted(rows.items(), key=lambda kv: kv[0] == primary):
+            cache_read, cache_write = row["cacheReadInputTokens"], row["cacheCreationInputTokens"]
+            interaction.record_call(
+                provider=_provider(providers.get(model)),
+                model=model,
+                input_tokens=row["inputTokens"] + cache_read + cache_write,
+                output_tokens=row["outputTokens"],
+                cached_input_tokens=cache_read,
+                cache_write_tokens=cache_write,
+                call_count=self.calls.get(model, 1),
+                finish_reason=stop_reason if model == primary else None,
+            )
+        if primary:
+            interaction.set_primary_model(primary, _provider(providers.get(primary)))
+
+
+def _conclude(interaction: Interaction, result: Any, end: bool) -> dict[str, Any] | None:
+    """End the interaction with the result's status, or leave a failure for the caller's ``end()``."""
+    status, error_type = _status(result)
+    if not end:
+        if status != "success":
+            interaction.note_outcome(status, error_type)
+        return None
+    return interaction.end(
+        status=status,
+        error_type=error_type,
+        response_text=get(result, "result") if status == "success" else None,  # on errors it holds the error
+    )
 
 
 def record_claude_result(
@@ -181,6 +534,10 @@ def record_claude_result(
     Uses ``interaction``, else the active one, else creates one from ``interaction_kwargs``
     (``user_id=``, ``feature=``... as for :func:`~rudderstack.ai.start_interaction`).
 
+    A later result of a session already recorded in this process counts only what happened since.
+    For a session resumed in another process, pass the previous turn's :func:`usage_snapshot` as
+    ``usage_baseline``; without one the result's session-wide usage and cost are reported as this turn's.
+
     Args:
         result: The final ``ResultMessage`` of a run.
         interaction: Interaction to report into.
@@ -194,304 +551,155 @@ def record_claude_result(
     Returns:
         The emitted properties, or ``None`` when nothing was emitted.
     """
-    return _record_result(
-        result,
-        interaction,
-        calls_by_model=calls_by_model,
-        primary_model=primary_model,
-        usage_baseline=usage_baseline,
-        resumed=False,
-        end=end,
-        **interaction_kwargs,
-    )
-
-
-def _record_result(
-    result: Any,
-    interaction: Interaction | None,
-    *,
-    calls_by_model: dict[str, int] | None,
-    primary_model: str | None,
-    usage_baseline: Any,
-    resumed: bool,
-    end: bool,
-    turn_calls: Iterable[tuple[str, bool, dict[str, Any]]] = (),
-    **interaction_kwargs: Any,
-) -> dict[str, Any] | None:
     owned = False
     if interaction is None:
         interaction = current_interaction()
         if interaction is None or interaction.ended:
-            interaction = start_interaction(emit_prompt=False, integration=INTEGRATION, **interaction_kwargs)
+            interaction = start_interaction(
+                emit_prompt=False, integration=INTEGRATION, **{"classify": False, **interaction_kwargs}
+            )
             owned = True
     interaction.note_integration(INTEGRATION)
-
-    standalone = calls_by_model is None
-    calls_by_model = calls_by_model or {}
-    seen = set(calls_by_model) | ({primary_model} if primary_model else set())
-    # The CLI keys model_usage by alias (claude-haiku-4-5); report the API's model ID seen in
-    # assistant messages (claude-haiku-4-5-20251001) instead, so every event names one model.
-    model_usage: dict[str, Any] = {
-        _api_model_id(alias, seen): usage for alias, usage in (get(result, "model_usage") or {}).items()
-    }
-    turns = max(_int(get(result, "num_turns")), 1)
-    stop_reason = get(result, "stop_reason")
-    if not primary_model and model_usage:
-        # The model that cost the most is usually the main agent's model.
-        primary_model = max(model_usage.items(), key=lambda kv: _number(get(kv[1], "costUSD")))[0]
-    total_cost = get(result, "total_cost_usd")
-    if usage_baseline is not None:
-        base_usage = {
-            _api_model_id(a, seen): u for a, u in (get(usage_baseline, "model_usage") or {}).items()
-        }
-        model_usage = {
-            model: delta
-            for model, usage in model_usage.items()
-            if (delta := _since(usage, base_usage.get(model)))
-        }
-        base_cost = get(usage_baseline, "total_cost_usd")
-        total_cost = (
-            None
-            if total_cost is None or base_cost is None
-            else max(_number(total_cost) - _number(base_cost), 0.0)
-        )
-    elif resumed:
-        # model_usage covers the whole session (models it only restored included): count this turn
-        # from its messages. Their output count is the stream-start one, so the main agent's model
-        # takes result.usage (this turn's main loop) instead. No cost: registered prices apply.
-        rows: dict[str, dict[str, Any]] = {}
-        from_result = bool(get(result, "usage")) and any(
-            main and model == primary_model for model, main, _ in turn_calls
-        )
-        if from_result:
-            _add_usage(rows.setdefault(str(primary_model), {}), get(result, "usage"))
-        for model, main, usage in turn_calls:
-            if from_result and main and model == primary_model:
-                continue
-            row = rows.setdefault(model, {})
-            for field in _TOKEN_FIELDS:
-                row[field] = row.get(field, 0) + usage[field]
-        for model, row in rows.items():
-            row["provider"] = get(model_usage.get(model), "provider")
-        model_usage = rows
-        total_cost = None
-    if standalone and primary_model:
-        # A standalone result has no per-call detail: num_turns for the main model, 1 for the others.
-        calls_by_model = {primary_model: turns}
-    if model_usage:
-        # The main model's call is recorded last and carries the result's stop reason.
-        for model, usage in sorted(model_usage.items(), key=lambda kv: kv[0] == primary_model):
-            cache_read = _int(get(usage, "cacheReadInputTokens"))
-            cache_write = _int(get(usage, "cacheCreationInputTokens"))
-            label = get(usage, "provider")
-            interaction.record_call(
-                provider=_PROVIDERS.get(label, label or "anthropic"),
-                model=model,
-                # the SDK's inputTokens excludes cache reads and writes: normalise to the total
-                input_tokens=_int(get(usage, "inputTokens")) + cache_read + cache_write,
-                output_tokens=_int(get(usage, "outputTokens")),
-                cached_input_tokens=cache_read,
-                cache_write_tokens=cache_write,
-                cost_usd=get(usage, "costUSD"),  # SDK-reported cost wins over registered prices
-                call_count=calls_by_model.get(model, 1),
-                finish_reason=stop_reason if model == primary_model else None,
-            )
-    else:
-        usage = get(result, "usage") or {}
-        cache_read = _int(get(usage, "cache_read_input_tokens"))
-        cache_write = _int(get(usage, "cache_creation_input_tokens"))
-        interaction.record_call(
-            provider="anthropic",
-            model=primary_model,
-            input_tokens=_int(get(usage, "input_tokens")) + cache_read + cache_write,
-            output_tokens=_int(get(usage, "output_tokens")),
-            cached_input_tokens=cache_read,
-            cache_write_tokens=cache_write,
-            cost_usd=total_cost,
-            call_count=turns,
-            finish_reason=stop_reason,
-            usage_known=bool(usage),
-        )
-
-    if primary_model:
-        label = get(model_usage.get(primary_model), "provider")  # the provider that served it
-        interaction.set_primary_model(primary_model, _PROVIDERS.get(label, label or "anthropic"))
-
-    status, error_type = _status(result)
-    if not (end or owned):
-        if status != "success":
-            interaction.note_outcome(status, error_type)  # the caller's end() reports it
-        return None
-    return interaction.end(
-        status=status,
-        error_type=error_type,
-        response_text=get(result, "result") if status == "success" else None,  # on errors it holds the error
-    )
+    recorder = _Recorder(baseline=usage_baseline, remembered=True, calls_by_model=calls_by_model)
+    recorder.record(interaction, result, primary_model)
+    return _conclude(interaction, result, end or owned)
 
 
-class _Observer:
-    """Counts API calls per model and tool calls from the message stream.
-
-    A tool call's duration runs from its ``tool_use`` block to its ``tool_result``: the CLI runs the tool
-    in between. Its outcome is the result's ``is_error``.
-    """
-
-    def __init__(self, interaction: Interaction) -> None:
-        self.interaction = interaction
-        self.calls: Counter[str] = Counter()
-        self.seen: set[str] = set()
-        self.main_model: str | None = None
-        self.turn_calls: dict[str, tuple[str, bool, dict[str, Any]]] = {}  # ID -> (model, main loop, usage)
-        self.tool_started: dict[str, int] = {}  # tool_use ID -> time.monotonic_ns() it arrived
-
-    def observe(self, message: Any) -> None:
-        if isinstance(message, UserMessage):
-            # A detached call is still running; its result arrives in a later turn.
-            if isinstance(message.content, list) and not (message.tool_use_result or {}).get(
-                "detachedToolCall"
-            ):
-                for block in message.content:
-                    if isinstance(block, ToolResultBlock):
-                        self._tool_result(block)
-            return
-        if not isinstance(message, AssistantMessage):
-            return
-        if message.parent_tool_use_id is None:
-            self.main_model = message.model or self.main_model
-        message_id = getattr(message, "message_id", None)
-        # One API response can arrive as several AssistantMessages (one per content block).
-        if message_id and message_id not in self.seen:
-            self.seen.add(message_id)
-            self.calls[message.model] += 1
-            usage: dict[str, Any] = {}
-            _add_usage(usage, message.usage)
-            self.turn_calls[message_id] = (message.model, message.parent_tool_use_id is None, usage)
-        elif message_id in self.turn_calls:
-            # Streamed messages carry the stream-start usage: keep the highest output count seen.
-            seen = self.turn_calls[message_id][2]
-            seen["outputTokens"] = max(seen["outputTokens"], _int(get(message.usage, "output_tokens")))
-        for block in message.content:
-            # Client tools and server tools (web search, web fetch...) are both tool calls.
-            if isinstance(block, ToolUseBlock) or type(block).__name__ == "ServerToolUseBlock":
-                tool_call_id = getattr(block, "id", None)
-                self.interaction.record_tool_call(
-                    tool_call_ids=[tool_call_id], tool_names=[getattr(block, "name", None)]
-                )
-                if tool_call_id:
-                    self.tool_started.setdefault(tool_call_id, time.monotonic_ns())
-            elif isinstance(block, TextBlock) and block.text:
-                self.interaction.mark_first_token()
-
-    def _tool_result(self, block: ToolResultBlock) -> None:
-        started = self.tool_started.pop(block.tool_use_id, None)
-        if started is None:  # not a call of this run
-            return
-        self.interaction.record_tool_result(
-            block.tool_use_id, error=block.is_error is True, duration_ms=(time.monotonic_ns() - started) / 1e6
-        )
-
-
-async def tracked_messages(
+def tracked_messages(
     messages: AsyncIterable[Message],
     *,
     analytics: AnalyticsClient | None = None,
     prompt_text: str | None = None,
-    input_method: str | None = None,
-    user_id: str | None = None,
-    anonymous_id: str | None = None,
-    conversation_id: str | None = None,
-    feature: str | None = None,
-    intent: str | None = None,
-    trace_id: str | None = None,
     usage_baseline: Mapping[str, Any] | ResultMessage | None = None,
     resumed: bool = False,
+    **interaction_kwargs: Any,
 ) -> AsyncGenerator[Message]:
     """Pass a Claude Agent SDK message stream through unchanged, emitting the spec events.
 
     Use it with ``ClaudeSDKClient``: ``async for m in tracked_messages(client.receive_response()): ...``.
     Inside an active :func:`~rudderstack.ai.ai_interaction` it reports into it. Otherwise it
-    opens its own: ``ai_user_prompt_created`` first, ``ai_response_received`` from the final
-    ``ResultMessage``. Keyword arguments other than ``analytics`` apply to an interaction it opens.
+    opens its own, one per turn: ``ai_user_prompt_created`` first, ``ai_response_received`` from the
+    turn's ``ResultMessage``. Later turns of the stream keep the first turn's conversation.
+
+    Each result counts only its turn: the difference from the session's previous result (in this stream
+    or, for a ``ClaudeSDKClient``, the previous ``tracked_messages`` of the same session in this process).
 
     Args:
         messages: The SDK's message stream.
         analytics: RudderStack client.
-        prompt_text: The prompt. Sent only with content capture on.
-        input_method: How the prompt was entered.
-        user_id: RudderStack ``userId``.
-        anonymous_id: RudderStack ``anonymousId``.
-        conversation_id: Conversation ID.
-        feature: AI feature name.
-        intent: App-set intent.
-        trace_id: Tracing tool ID.
-        usage_baseline: :func:`usage_snapshot` of the session's previous turn. Needed from the second
-            turn of a ``ClaudeSDKClient`` on, whose usage covers the whole session.
+        prompt_text: The (first) prompt. Sent only with content capture on.
+        usage_baseline: :func:`usage_snapshot` of the session's previous turn, for a session continued
+            from another process.
         resumed: The stream continues an earlier session and no baseline is known: the main agent's
             tokens come from ``result.usage`` (this turn only), subagents' from their messages, and
             they are priced with registered prices.
+        **interaction_kwargs: Options of an interaction it opens, as for
+            :func:`~rudderstack.ai.start_interaction` (``user_id``, ``conversation_id``, ``feature``,
+            ``account_id``, ``classify``...).
 
     Yields:
         Every message, unchanged.
     """
-    interaction = current_interaction()
-    owned = interaction is None or interaction.ended
-    if interaction is None or owned:
-        interaction = start_interaction(
-            prompt_text=prompt_text,
-            input_method=input_method,
-            feature=feature,
-            intent=intent,
-            trace_id=trace_id,
-            user_id=user_id,
-            anonymous_id=anonymous_id,
-            conversation_id=conversation_id,
+    return _track(
+        messages,
+        analytics=analytics,
+        prompt_text=prompt_text,
+        usage_baseline=usage_baseline,
+        resumed=resumed,
+        remembered=True,  # a session already seen in this process has a known last result
+        interaction_kwargs=interaction_kwargs,
+    )
+
+
+async def _track(
+    messages: AsyncIterable[Message],
+    *,
+    analytics: AnalyticsClient | None,
+    prompt_text: str | None,
+    usage_baseline: Any,
+    resumed: bool,
+    remembered: bool,
+    interaction_kwargs: dict[str, Any],
+    user_messages: Callable[[], int] | None = None,
+) -> AsyncGenerator[Message]:
+    outer = current_interaction()
+    owned = outer is None or outer.ended
+    recorder = _Recorder(baseline=usage_baseline, resumed=resumed, remembered=remembered, calls_by_model={})
+    options = {k: v for k, v in interaction_kwargs.items() if k not in ("emit_prompt", "integration")}
+    options.setdefault("classify", False)  # an integration-opened turn is classified only on request
+    turns = 0
+
+    def start() -> Interaction:
+        nonlocal turns
+        turns += 1
+        # A turn no user message started (a background task's notification) is a system answer.
+        asked = user_messages is None or turns == 1 or user_messages() >= turns
+        # Only the first turn's prompt is known; later turns of a streaming-input session send no text.
+        started = start_interaction(
+            prompt_text=prompt_text if turns == 1 else None,
             analytics=analytics,
             integration=INTEGRATION,
+            **{**options, "trigger": options.get("trigger", "user") if asked else "system"},
         )
-    else:
-        interaction.note_integration(INTEGRATION)
-        interaction.adopt_analytics(analytics)
+        options["conversation_id"] = started.conversation_id
+        return started
 
-    observer = _Observer(interaction)
+    interaction: Interaction | None
+    if owned:
+        interaction = start()
+    else:
+        assert outer is not None
+        interaction = outer
+        outer.note_integration(INTEGRATION)
+        outer.adopt_analytics(analytics)
     saw_result = False
     try:
         async for message in messages:
-            safe_call(observer.observe, message)
-            if isinstance(message, ResultMessage):
-                saw_result = True
-                safe_call(
-                    _record_result,
-                    message,
-                    interaction,
-                    calls_by_model=dict(observer.calls),
-                    primary_model=observer.main_model,
-                    usage_baseline=usage_baseline,
-                    resumed=resumed,
-                    end=owned,
-                    turn_calls=list(observer.turn_calls.values()),
-                )
+            # A new turn of a streaming-input session starts with its first reply.
+            if owned and interaction is None and isinstance(message, AssistantMessage | StreamEvent):
+                interaction = safe_call(start)
+            if interaction is not None:
+                safe_call(recorder.observe, interaction, message)
+                if isinstance(message, ResultMessage):
+                    saw_result = True
+                    safe_call(recorder.record, interaction, message)
+                    if owned:
+                        safe_call(_conclude, interaction, message, True)
+                        interaction = None
+                    else:
+                        safe_call(interaction._note_answer, get(message, "result"))
+                        safe_call(_conclude, interaction, message, False)
             yield message
     except GeneratorExit:
-        if not saw_result:
-            _finish(interaction, owned, "cancelled", "cancelled")
+        _finish(interaction, owned, saw_result, "cancelled", "cancelled")
         closer = getattr(messages, "aclose", None)
         if closer is not None:
             await closer()
         raise
     except BaseException as exc:
-        if not saw_result:
-            _finish(interaction, owned, status_for_exception(exc), error_type_for_exception(exc))
+        _finish(interaction, owned, saw_result, status_for_exception(exc), error_type_for_exception(exc))
         raise
-    if not saw_result:  # the stream ended without a result (CLI exited early)
-        _finish(interaction, owned, "error", "no_result")
+    _finish(interaction, owned, saw_result, "error", "no_result")  # the stream ended without a result
 
 
-def _finish(interaction: Interaction, owned: bool, status: ResponseStatus, error_type: str) -> None:
-    """End an interaction we opened, or leave the outcome for the caller who owns it."""
+def _finish(
+    interaction: Interaction | None, owned: bool, saw_result: bool, status: ResponseStatus, error_type: str
+) -> None:
+    """End a turn we opened that got no result, or leave the outcome for the caller who owns it."""
+    if interaction is None:
+        return
     if owned:
-        interaction.end(status=status, error_type=error_type)
-    else:
-        interaction.note_outcome(status, error_type)
+        safe_call(interaction.end, status=status, error_type=error_type)
+    elif not saw_result:
+        safe_call(interaction.note_outcome, status, error_type)
+
+
+async def _counted(prompt: AsyncIterable[dict[str, Any]], sent: list[int]) -> AsyncIterator[dict[str, Any]]:
+    """The app's streaming-input prompt, counting the user messages it yields."""
+    async for message in prompt:
+        if get(message, "type") == "user":
+            sent[0] += 1
+        yield message
 
 
 async def tracked_query(
@@ -500,52 +708,48 @@ async def tracked_query(
     options: ClaudeAgentOptions | None = None,
     transport: Any = None,
     analytics: AnalyticsClient | None = None,
-    input_method: str | None = None,
-    user_id: str | None = None,
-    anonymous_id: str | None = None,
-    conversation_id: str | None = None,
-    feature: str | None = None,
-    intent: str | None = None,
-    trace_id: str | None = None,
     usage_baseline: Mapping[str, Any] | ResultMessage | None = None,
+    **interaction_kwargs: Any,
 ) -> AsyncGenerator[Message]:
     """Drop-in for ``claude_agent_sdk.query()`` that also emits the spec events.
 
     Yields the same messages as ``query()``. See :func:`tracked_messages` for how the
-    interaction is chosen; a string ``prompt`` is used as ``prompt_text``.
+    interaction is chosen; a string ``prompt`` is used as ``prompt_text``. With an async iterable
+    ``prompt`` (streaming input), each turn gets its own ``ai_response_received``.
 
     Args:
         prompt: As for ``query()``.
         options: As for ``query()``.
         transport: As for ``query()``.
         analytics: RudderStack client.
-        input_method: How the prompt was entered.
-        user_id: RudderStack ``userId``.
-        anonymous_id: RudderStack ``anonymousId``.
-        conversation_id: Conversation ID.
-        feature: AI feature name.
-        intent: App-set intent.
-        trace_id: Tracing tool ID.
         usage_baseline: :func:`usage_snapshot` of the session's previous turn, when ``options.resume``
             continues a session. Without it, the turn's tokens are counted from the turn itself.
+        **interaction_kwargs: Options of an interaction it opens, as for
+            :func:`~rudderstack.ai.start_interaction` (``user_id``, ``conversation_id``, ``feature``,
+            ``input_method``, ``account_id``, ``on_behalf_of``, ``classify``...).
 
     Yields:
         Every message from ``query()``, unchanged.
     """
+    sent = [1]  # user messages written so far: a string prompt is one
+    if not isinstance(prompt, str):
+        sent[0] = 0
+        prompt = _counted(prompt, sent)
     stream = query(prompt=prompt, options=options, transport=transport)
-    tracked = tracked_messages(
+    resume = options.resume if options is not None else None
+    resumed = bool(resume or (options is not None and options.continue_conversation))
+    current = current_context()
+    if resume and not interaction_kwargs.get("conversation_id") and not (current and current.conversation_id):
+        interaction_kwargs["conversation_id"] = resume  # the resumed session is the conversation
+    tracked = _track(
         stream,
         analytics=analytics,
         prompt_text=prompt if isinstance(prompt, str) else None,
-        input_method=input_method,
-        user_id=user_id,
-        anonymous_id=anonymous_id,
-        conversation_id=conversation_id,
-        feature=feature,
-        intent=intent,
-        trace_id=trace_id,
         usage_baseline=usage_baseline,
-        resumed=bool(options and (options.resume or options.continue_conversation)),
+        resumed=resumed,
+        remembered=resumed,  # a resumed session seen in this process has a known last result
+        interaction_kwargs=interaction_kwargs,
+        user_messages=lambda: sent[0],
     )
     # aclosing: an early `break` by the caller closes the tracker (cancelled) and the CLI stream.
     async with contextlib.aclosing(tracked) as messages:

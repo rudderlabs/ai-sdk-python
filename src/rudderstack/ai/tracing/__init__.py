@@ -15,6 +15,10 @@ Quick start::
     tracing = register_tracing()
     # ... instrument your LLM client with any OpenTelemetry GenAI instrumentation ...
     tracing.shutdown()
+
+Deprecated: ``AnalyticsClient`` and ``__version__`` (use ``rudderstack.ai``), ``CONTENT_ATTRIBUTE_KEYS``,
+``CONTENT_ATTRIBUTE_PREFIXES``, ``CONTENT_EVENT_NAMES``, ``CONTENT_EVENT_NAME_PATTERN``,
+``is_content_attribute`` and ``is_content_event`` are internal; they keep working and are removed in 1.0.
 """
 
 try:
@@ -50,6 +54,7 @@ from ._setup import (
     register_tracing,
 )
 from ._types import (
+    BatchConfig,
     ExporterOptions,
     ExtraProperties,
     Identity,
@@ -67,6 +72,7 @@ __all__ = [
     "IDENTITY_ATTRIBUTES",
     "SCHEMA_VERSION",
     "AnalyticsClient",
+    "BatchConfig",
     "ExporterOptions",
     "ExtraProperties",
     "Identity",

@@ -262,7 +262,7 @@ CHAT_IDENTITY = {
         [
             js_sdk_cookie("rl_anonymous_id", CHAT_ANONYMOUS_ID),
             js_sdk_cookie(
-                "rl_session", {"id": CHAT_SESSION_ID, "expiresAt": 1760344200123, "autoTrack": True}
+                "rl_session", {"id": CHAT_SESSION_ID, "expiresAt": 4102444800000, "autoTrack": True}
             ),
         ]
     ),

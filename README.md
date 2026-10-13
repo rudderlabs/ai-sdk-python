@@ -284,6 +284,8 @@ MIDDLEWARE = [..., "rudderstack.ai.middleware.DjangoAIContextMiddleware"]  # Dja
 init_flask(app)  # Flask: before_request / teardown_request hooks
 ```
 
+A WebSocket connection keeps the cookies of its handshake for its whole life: a session that expires meanwhile stays on its events until the client reconnects.
+
 **`request`**: pass the incoming request (Starlette, Django, Flask or Werkzeug, an ASGI scope, a WSGI environ, or a mapping of headers) to `ai_interaction`, `start_interaction` or `ai_context`:
 
 ```python
@@ -301,8 +303,10 @@ with ai_interaction(cookies={"rl_anonymous_id": anonymous_id, "rl_session": sess
 | Cookie | Becomes | Rule |
 | --- | --- | --- |
 | `rl_anonymous_id` | `anonymousId` | Unless set explicitly |
-| `rl_session` | `context.sessionId` | The session ID only (a number, as the JavaScript SDK sends it); never `sessionStart` |
-| `rl_user_id` | `userId` | Fallback only: your explicit `user_id` always wins |
+| `rl_session` | `context.sessionId` | The session ID only (a number, as the JavaScript SDK sends it); never `sessionStart`; none once its `expiresAt` has passed |
+| `rl_user_id` | `userId` | Fallback only: not used when you (or `ai_context`) set a `user_id` or an `anonymous_id` |
+
+Only these three cookies are read and kept; other cookies of the request never are. `rl_user_id` stays in the browser after logout unless your page calls the JavaScript SDK's `reset()`, so on a shared browser it can name the previous user: pass the server's own `user_id` (or an `anonymous_id` for a logged-out visitor) when you know it, or set `identity_from_cookies=False`.
 
 - **Precedence:** explicit interaction arguments, then explicit `ai_context` values, then cookies. A `context["sessionId"]` you set yourself wins too.
 - **Unreadable cookies** are skipped silently (debug log on the `rudderstack.ai` logger); tracking never raises.
@@ -345,6 +349,9 @@ rudderstack.ai.configure(
     emit_llm_calls=False,  # also send one ai_llm_response_received per model call
     tool_breakdown=False,  # add calls, failures and duration per tool name to ai_response_received
     identity_from_cookies=True,  # anonymousId, context.sessionId and a fallback userId from browser cookies
+    redact=None,  # extra masking hook for opt-in text, after the built-in patterns; False turns masking off
+    event_rules=None,  # {"tools": {...}}: declared tool events
+    classifier=None,  # intent classification with your own model client or classify function
 )
 ```
 
@@ -358,34 +365,44 @@ rudderstack.ai.configure(
 | `emit_llm_calls` | `False` | Also send `ai_llm_response_received` for each model call. Totals belong on `ai_response_received`; don't sum both. |
 | `tool_breakdown` | `False` | Add [`tool_breakdown`](#tool-breakdown) to `ai_response_received`. `ai_interaction(tool_breakdown=...)` and `ai_task(tool_breakdown=...)` override it per run. |
 | `identity_from_cookies` | `True` | Read the RudderStack JavaScript SDK's cookies on a request (see [Identity from the browser](#identity-from-the-browser)). |
+| `classifier` | `None` | [Intent classification](#intent-classification). An invalid value logs a warning and leaves it off. |
+| `event_rules` | `None` | `{"tools": {tool_name: rule}}`: [declared tool events](#declared-tool-events). |
+| `redact` | built-in patterns | A `(text) -> str` hook run after the built-in [masking](#masking), or `False` to send opt-in text unmasked. `None` restores the default. |
 
 **Which client is used.** `ai_interaction(analytics=...)` > `ai_context(analytics=...)` > the adapter's `analytics=` (`wrap_openai(client, analytics=...)`, `RudderStackCallbackHandler(analytics=...)`, `tracked_query(analytics=...)`) > `configure(analytics=...)`. With no client anywhere, events are dropped with a debug log.
 
 **Logging.** The package logs to the `rudderstack.ai` logger: warnings for dropped `ai_user_action` events, debug messages for swallowed tracking errors.
 
-**Serverless.** The RudderStack client sends events from a background queue. In AWS Lambda and similar runtimes, call `rudder_analytics.flush()` before the handler returns (`ai_task` does this for you).
+**Serverless.** The RudderStack client sends events from a background queue. In AWS Lambda and similar runtimes, call `rudderstack.ai.flush()` before the handler returns (`ai_task` does this for you): it waits for pending classifications, then flushes every client the SDK used (the configured one and any passed to a wrapper, context or interaction).
 
 ### API reference
 
 | Name | Signature |
 | --- | --- |
-| `configure` | `configure(*, analytics=..., prices=None, capture_content=..., emit_llm_calls=..., tool_breakdown=..., identity_from_cookies=...)` |
+| `configure` | `configure(*, analytics=..., prices=None, capture_content=..., emit_llm_calls=..., tool_breakdown=..., identity_from_cookies=..., redact=..., event_rules=..., classifier=...)` |
+| `ToolRule` | `ToolRule(event, properties=None, when=None)`: one [declared tool event](#declared-tool-events) rule |
 | `register_price` | `register_price(model, *, input_per_mtok, output_per_mtok, cached_input_per_mtok=None, cache_write_per_mtok=None, provider=None)` |
 | `clear_prices` | `clear_prices()` |
 | `ai_context` | `ai_context(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, analytics=None, context=None, account_id=None, on_behalf_of=None, request=None, cookies=None)` |
-| `ai_interaction` | `ai_interaction(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, intent=None, trace_id=None, input_method=None, prompt_text=None, interaction_id=None, analytics=None, capture_content=None, context=None, trigger="user", account_id=None, on_behalf_of=None, trigger_source=None, task_name=None, parent_interaction_id=None, tool_breakdown=None, request=None, cookies=None, identity_from_cookies=None)` |
-| `ai_task` | `ai_task(task_name, *, flush=True, parent_interaction_id=<current>, account_id=None, on_behalf_of=None, trigger_source=None, user_id=None, anonymous_id=None, conversation_id=None, interaction_id=None, feature=None, intent=None, trace_id=None, analytics=None, capture_content=None, context=None, tool_breakdown=None)`: an `AITask` (`with`, `async with`, decorator) |
+| `ai_interaction` | `with` / `async with ai_interaction(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, intent=None, trace_id=None, input_method=None, prompt_text=None, interaction_id=None, analytics=None, capture_content=None, context=None, trigger="user", account_id=None, on_behalf_of=None, trigger_source=None, task_name=None, parent_interaction_id=None, tool_breakdown=None, request=None, cookies=None, identity_from_cookies=None, classify=None)` |
+| `ai_task` | `ai_task(task_name, *, flush=True, parent_interaction_id=<current>, account_id=None, on_behalf_of=None, trigger_source=None, user_id=None, anonymous_id=None, conversation_id=None, interaction_id=None, feature=None, intent=None, trace_id=None, analytics=None, capture_content=None, context=None, tool_breakdown=None, classify=False)`: an `AITask` (`with`, `async with`, decorator) |
 | `start_interaction` | `start_interaction(*, input_method=None, prompt_text=None, emit_prompt=True, trigger="user", **interaction_fields)` |
 | `Interaction` | `.id`, `.set_intent()`, `.set_outcome()`, `.set_trace_id()`, `.set_primary_model()`, `.record_call()`, `.record_tool_call()`, `.record_tool_result()`, `.bind()`, `.activate()`, `.end()` |
 | `track_action` | `track_action(action_type, *, interaction_id, conversation_id=None, action_details=None, user_id=None, anonymous_id=None, analytics=None, context=None, account_id=None, on_behalf_of=None)` |
 | `current_context`, `current_interaction` | the active `AIContext` / `Interaction`, or `None` |
 | `rudderstack.ai.middleware` | `AIContextMiddleware(app)` (ASGI), `DjangoAIContextMiddleware(get_response)`, `init_flask(app)` |
 | `unwrap` | `unwrap(client)`: the original client of a wrapped one |
-| `rudderstack.ai.openai.wrap_openai` | `wrap_openai(client, *, analytics=None, provider="openai")` |
+| `propagate` | `propagate(fn)`: `fn` run with the current interaction and `ai_context`, for `ThreadPoolExecutor` / `run_in_executor`, which don't copy context (`asyncio.to_thread` does) |
+| `estimate_cost`, `register_prices` | `estimate_cost(provider, model, input_tokens, output_tokens, cached_input_tokens=0, cache_write_tokens=0, cache_write_1h_tokens=0)`; `register_prices({model: price})` |
+| `error_type_for_exception`, `status_for_exception` | the spec `error_type` / `response_status` of an exception, for custom adapters (`record_call(error_type=...)`) |
+| `LIBRARY_NAME`, `SYSTEM_ANONYMOUS_ID` | `"rudderstack-ai"`, `"ai_system"` (the `anonymousId` of events without identity) |
+| `flush`, `aflush` | `flush(timeout=None) -> bool`, `await aflush(timeout=None) -> bool`: wait for pending [classifications](#intent-classification), then flush every RudderStack client the SDK used |
+| `Classifier`, `Turn` | `Classifier(client=None, model=None, intents=None, outcomes=(...), intent_summary=False, timeout_ms=5000, classify=None)`; `Turn`: what `classify` receives |
+| `rudderstack.ai.openai.wrap_openai` | `wrap_openai(client, *, analytics=None, provider="openai", stream_usage=None)`: streamed chat calls ask for usage (`stream_options.include_usage`) when `stream_usage=True`, or when it is unset and the client talks to api.openai.com; set it to `True` for a compatible endpoint that supports it (otherwise streamed calls there stay unpriced), `False` never to ask |
 | `rudderstack.ai.anthropic.wrap_anthropic` | `wrap_anthropic(client, *, analytics=None, provider="anthropic")` |
 | `rudderstack.ai.langchain.RudderStackCallbackHandler` | `RudderStackCallbackHandler(*, analytics=None, emit_prompt=True, trigger="user", agent_name=None)` |
-| `rudderstack.ai.claude_agent_sdk.tracked_query` | `tracked_query(*, prompt, options=None, transport=None, analytics=None, input_method=None, user_id=None, anonymous_id=None, conversation_id=None, feature=None, intent=None, trace_id=None, usage_baseline=None)` |
-| `rudderstack.ai.claude_agent_sdk.tracked_messages` | `tracked_messages(messages, *, analytics=None, prompt_text=None, ..., usage_baseline=None, resumed=False)`: same, for any message stream |
+| `rudderstack.ai.claude_agent_sdk.tracked_query` | `tracked_query(*, prompt, options=None, transport=None, analytics=None, usage_baseline=None, **interaction_fields)` |
+| `rudderstack.ai.claude_agent_sdk.tracked_messages` | `tracked_messages(messages, *, analytics=None, prompt_text=None, usage_baseline=None, resumed=False, **interaction_fields)`: same, for any message stream |
 | `rudderstack.ai.claude_agent_sdk.record_claude_result` | `record_claude_result(result, interaction=None, *, calls_by_model=None, primary_model=None, usage_baseline=None, end=True, **interaction_fields)` |
 | `rudderstack.ai.claude_agent_sdk.usage_snapshot` | `usage_snapshot(result)`: the session's cumulative usage, for the next turn's `usage_baseline` |
 
@@ -393,7 +410,7 @@ Every public function and class has a docstring with the details; the package sh
 
 ## Events
 
-All four events are `track` calls. Every event has `conversation_id` and `interaction_id`, plus `feature` when set; the spec version travels in `context.wrapperLibrary.specVersion`. IDs the SDK mints (`interaction_id`, and `conversation_id` when you don't give one) are UUID v4 strings; IDs you pass are used as given. The JSON Schema is in [`spec/ai-events-v0.2.schema.json`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/ai-events-v0.2.schema.json); use it in a tracking plan.
+All events are `track` calls. Every event has `conversation_id` and `interaction_id`, plus `feature` when set; the spec version travels in `context.wrapperLibrary.specVersion`. IDs the SDK mints (`interaction_id`, and `conversation_id` when you don't give one) are UUID v4 strings; IDs you pass are used as given. The JSON Schema is in [`spec/ai-events-v0.2.schema.json`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/ai-events-v0.2.schema.json); use it in a tracking plan.
 
 **Run fields** (optional, sent only when set, never `null`). The prompt, per-call and response events of an interaction carry all five; `ai_user_action` carries `account_id` and `on_behalf_of`.
 
@@ -508,6 +525,105 @@ The same tool call seen by two sources (a provider wrapper and the LangChain han
 
 Tool names only: inputs, arguments and outputs are never sent, with or without content capture.
 
+### Declared tool events
+
+Rules in code turn tool calls into your own product events: `save_memory` becomes `memory_captured`, `open_pr` becomes `pr_opened`. Nothing else in the app changes, and the standard events are sent as before.
+
+```python
+rudderstack.ai.configure(
+    analytics=rudder_analytics,
+    event_rules={
+        "tools": {
+            "save_memory": "memory_captured",
+            "create_ticket": {
+                "event": "ticket_created",
+                "properties": lambda args, result: {"priority": args["priority"]},
+                "when": lambda args, result: not (isinstance(result, dict) and result.get("is_error")),
+            },
+        }
+    },
+)
+```
+
+A rule is an event name, or a mapping (or `rudderstack.ai.ToolRule`) with `event` and optional `properties(args, result)` and `when(args, result)` callables. `args` is what the model passed to the tool (decoded JSON), `result` what your app sent back to the model (or the tool returned, for LangChain, the Claude Agent SDK and tool spans), `None` when unseen.
+
+Every call of a named tool sends its event once (per tool call ID, from the same de-duplicated calls as `tool_call_count`): as soon as its result or outcome is known, else when the interaction ends, with `tool_status: "unknown"`.
+
+| Property | Value |
+| --- | --- |
+| `tool_name` | The tool's name. |
+| `tool_call_id` | The provider's tool call ID; absent when the call has none. |
+| `tool_status` | `success`, `error` or `unknown`; what each integration observes is in the table under [Tool breakdown](#tool-breakdown). |
+| `tool_duration_ms` | Measured execution time, rounded; only when measured, never `0` for unknown. |
+| `agent_name` | The agent that made the call, when the integration knows it (the LangChain handler's agent name, or `record_tool_call(agent_name=...)`). |
+| envelope | `conversation_id`, `interaction_id`, `feature`, `trigger` and the run fields, plus the interaction's identity and `context`, like the standard events. |
+| custom | Only what `properties()` returns, minus SDK-owned names (every name above and every `ai_response_received` property). Tool arguments and results are never copied otherwise. |
+
+`when()` filters calls at the source. A `properties()` that raises still sends the event, without custom properties; a `when()` that raises sends nothing (debug log). A tool's result arrives with the next model request, so a call made outside any interaction (or one model call per HTTP request) ends before its result is seen: its event goes out with `tool_status: unknown` and `result=None`. Wrap the whole tool loop in `ai_interaction` to get results. Event names starting with `ai_` are reserved for the spec, and `configure()` raises `ValueError` for them and for malformed rules. `event_rules=None` clears the rules. Works with every integration that reports tool calls: the provider wrappers, LangChain, the Claude Agent SDK and tracing `product_events`; hand-instrumented tools pass `tool_args=[...]` to `record_tool_call` and `result=` to `record_tool_result`.
+
+### Intent classification
+
+Opt-in. After each answer, the SDK labels the interaction with your own model client and intent and outcome lists from your code, and sends the labels as one `ai_interaction_classified`. Nothing waits for it: `ai_response_received` is sent first, and the classification runs in the background.
+
+```python
+import anthropic
+
+rudderstack.ai.configure(
+    analytics=rudder_analytics,
+    classifier={
+        "client": anthropic.Anthropic(),  # or AsyncAnthropic, OpenAI, AsyncOpenAI; your key and provider
+        "model": "claude-haiku-4-5",
+        "intents": ["refund_request", "order_status", "bug_report"],  # required
+        "outcomes": ["resolved", "partial", "unresolved", "unclear"],  # optional, the default
+        "intent_summary": False,  # optional opt-in
+        "timeout_ms": 5000,  # optional
+    },
+)
+
+# Escape hatch: your own classifier, sync or async. It receives a rudderstack.ai.Turn.
+rudderstack.ai.configure(
+    classifier={"classify": lambda turn: {"intent": my_intent(turn.prompt), "outcome": "resolved"}}
+)
+```
+
+`classifier` also takes a `rudderstack.ai.Classifier`. With `classify`, `intents`, `outcomes` and `timeout_ms` are optional; `client` and `model` are not allowed. `classifier=None` turns it off.
+
+**Getting labels.** Only explicit interactions are classified: `ai_interaction(...)` / `start_interaction(...)` (and the interactions the LangChain handler and `tracked_query` open), plus `ai_task(..., classify=True)`. A wrapped-client call made outside any interaction is never classified (an agent loop would otherwise cost one classification per model call): wrap the request in `ai_interaction` to get its labels.
+
+```json
+{
+  "conversation_id": "7d1f3c2a-9b4e-4c8d-a6f1-2e5b8c9d0a3f",
+  "interaction_id": "0b6e2f4a-3c1d-4e7f-9a8b-5c6d7e8f9a0b",
+  "feature": "support_chat",
+  "trigger": "user",
+  "intent": "refund_request",
+  "outcome": "resolved",
+  "classifier": "model",
+  "classifier_model": "claude-haiku-4-5",
+  "classifier_duration_ms": 640,
+  "classifier_cost_usd": 0.00042
+}
+```
+
+| Property | Value |
+| --- | --- |
+| `intent` | One of `intents`, else `other`. The same name as the app-set `intent` on the prompt and answer events, so queries can coalesce them (the app-set value wins). |
+| `outcome` | One of `outcomes`, else `unclear`. The same name as the app-set `outcome` on `ai_response_received`. |
+| `intent_summary` | Opt-in (`intent_summary: True`, or returned by `classify`): one sentence of at most 25 words and 280 characters on what the user tried to do, [masked](#masking); withheld when it still matches a sensitive pattern. Treat it as personal data, like `prompt_text`. |
+| `classifier` | `model` or `custom`. |
+| `classifier_model`, `classifier_duration_ms` | For cost and latency tracking. |
+| `classifier_cost_usd` | Only when the model is priced ([Cost](#cost)). Never added to the interaction's `total_cost_usd`. |
+| envelope | The interaction's IDs, `trigger` and run fields, identity and `context` (`context.sessionId` included). |
+
+- **When.** One classification per interaction, after `ai_response_received`. Only answers with `response_status: success` are classified (not `error`, `timeout` or `cancelled`), and only when the SDK saw a prompt or an answer. Inside `ai_task` it is off by default (no person typed a prompt): `ai_task(..., classify=True)` turns it on, and `async with ai_task(...)` waits for its label before flushing (a plain `with` inside an event loop does not block the loop: it warns instead). Other system-triggered interactions are off by default too; `ai_interaction(classify=...)` overrides per interaction.
+- **Input.** The prompt, the final answer, the tool names (never arguments or results) and the most recent earlier messages of the request, within one fixed 12,000-character cap (start and end kept). Not configurable. Prompt and answer come from `ai_interaction(prompt_text=...)` / `end(response_text=...)` when given, otherwise from what the wrappers and the LangChain handler saw, with or without content capture; they never leave your process except to your own provider.
+- **Prompt.** The turn is fenced as untrusted data; the model must reply with JSON only, from closed lists, and is told never to copy names, IDs or values. No sampling: every eligible interaction is classified; gate with `classify` to classify fewer.
+- **Isolation.** The classifier's own model call is never tracked: a wrapped client is unwrapped, and the call runs outside any interaction with tracking suppressed, so it adds no AI event, no count to the interaction, and its spans are neither exported nor turned into product events.
+- **Failure.** A timeout, an unparseable reply, a rejected model call or a `classify` that raises sends no event; the first of each kind logs a warning. At most 16 classifications run at once and 1,000 more wait; beyond that, work is dropped with a warning (at most one a minute). A sync `classify` can't be interrupted: enforce your own timeout in it.
+- **Async clients.** An async client (or `async def classify`) runs on the event loop that ends the interaction. Where no loop runs (a sync route in a thread pool, a worker), it is skipped with a warning rather than run on a throwaway loop that would share your client's connection pool: pass a sync client there.
+- **Shutdown.** `rudderstack.ai.flush()` (`await rudderstack.ai.aflush()` inside an event loop) waits for pending classifications, by default up to the classifier's timeout plus a second, then flushes every RudderStack client the SDK used.
+- **Cost.** One extra small model call per answer, on your key.
+
 ### `ai_user_action`
 
 ```json
@@ -546,9 +662,34 @@ The Claude Agent SDK reports usage per model, not per call, so there it sends on
 
 ## Privacy and content capture
 
-By default no free text leaves your server: `prompt_text`, `response_text` and `action_details.feedback_text` are stripped. `configure(capture_content=True)` turns all three on; `ai_interaction(capture_content=True)` turns on prompt and response text for that interaction only (`track_action` follows the active interaction's setting when it runs inside one, else the global one). Treat captured text as personal data. (The examples turn it on so you can see the fields.) The opt-in `tool_breakdown` carries tool names and counts only, never tool inputs or outputs.
+By default no free text leaves your server: `prompt_text`, `response_text` and `action_details.feedback_text` are stripped. `configure(capture_content=True)` turns all three on; `ai_interaction(capture_content=True)` turns on prompt and response text for that interaction only (`track_action` follows the active interaction's setting when it runs inside one, else the global one). Treat captured text as personal data. (The examples turn it on so you can see the fields.) The opt-in `tool_breakdown` carries tool names and counts only, never tool inputs or outputs; a declared tool event carries only what its `properties()` returns.
 
 Where the text comes from: `prompt_text` from `ai_interaction(prompt_text=...)` or the `tracked_query` prompt; `response_text` from `interaction.end(response_text=...)` or the Claude Agent SDK result (successful runs only); `feedback_text` from `track_action(action_details=...)`.
+
+### Masking
+
+Opt-in text (`prompt_text`, `response_text`, `action_details.feedback_text`, the classifier's `intent_summary` and captured span content in `ai_otel_span`) is masked before it is sent, on by default:
+
+| Pattern | Replaced by |
+| --- | --- |
+| Email addresses (incl. non-ASCII letters) | `[email]` |
+| Phone numbers: `+` and 9 to 15 digits, `(555) 123-4567` / `555-123-4567` shapes with 10 to 12 digits, or `98765 43210` | `[phone]` |
+| Payment cards: 13 to 19 digits, spaces or dashes allowed, Luhn-valid only | `[card]` |
+| IPv4 and IPv6 addresses | `[ip]` |
+| US Social Security numbers (`123-45-6789`, valid areas only) | `[ssn]` |
+| IBANs (with or without spaces, checksum-valid only) | `[iban]` |
+| API keys and tokens: `sk-...` (OpenAI, Anthropic `sk-ant-`), Stripe `sk_live_`/`rk_live_`, Google `AIza...`, Slack `xox?-`, GitHub `gh?_`, AWS `AKIA`/`ASIA` key IDs, JWTs, `Bearer <token>`, passwords in URLs (`scheme://user:<password>@`), and `api_key=` / `token:` / `password=`-style values | `[secret]` |
+
+Text longer than 32,000 characters is not scanned: with masking on, that field is withheld.
+
+```python
+rudderstack.ai.configure(redact=lambda text: my_ner.mask_names(text))  # runs after the built-ins
+rudderstack.ai.configure(redact=False)  # opt out: send opt-in text as captured
+```
+
+A `redact` hook that raises or returns a non-string drops that field from the event, so unmasked text is never sent. The patterns are shared with the Node.js SDK through `spec/fixtures/redaction-v0.1.json`, so both SDKs mask the same text the same way.
+
+Limits: patterns catch fixed shapes only. Names, postal addresses and free-form IDs are not caught (use a `redact` hook for those); phone numbers in other shapes are missed; a card number directly followed by a space and another digit is left alone; and an order number shaped like a phone number is masked as `[phone]`.
 
 ### AI analytics without personal data in events
 
@@ -559,7 +700,7 @@ AI events carry IDs and metrics only: conversation and interaction IDs, models, 
 No price table ships with the package: list prices change and many teams pay negotiated rates. Cost is resolved in this order:
 
 1. **Framework-reported.** The Claude Agent SDK's `total_cost_usd` / per-model `costUSD` (minus the `usage_baseline` on a multi-turn session).
-2. **Your prices.** `register_price()` or `configure(prices=...)` (merged; `clear_prices()` empties the registry), in USD per 1M tokens. A name matches exactly or by longest prefix, so `gpt-4.1-mini` also prices `gpt-4.1-mini-2025-04-14`. A price registered with `provider=` wins over one for any provider.
+2. **Your prices.** `register_price()` or `configure(prices=...)` (merged; `clear_prices()` empties the registry), in USD per 1M tokens. A name matches exactly or followed by a version suffix (`-2025-04-14`, `-20251001`, `-0613`, `-v2`, `:0`, `@20241022`, `-latest`), so `gpt-4.1-mini` also prices `gpt-4.1-mini-2025-04-14` but `gpt-4o` never prices `gpt-4o-mini`. The longest matching name wins, and a price registered with `provider=` wins over one for any provider. `cache_write_1h_per_mtok` prices Anthropic one-hour cache writes (default: `cache_write_per_mtok`).
 3. **None.** Events carry tokens only.
 
 `register_price` raises `ValueError` for an empty model name or a negative, infinite or NaN rate.
@@ -689,14 +830,17 @@ Anything that emits OpenTelemetry spans works. Tested in [`examples/`](https://g
 
 ### Joined to the product events
 
-A span that starts inside `ai_context` or `ai_interaction` gets, unless it already has them:
+An AI span (see "Which spans are exported" under [Configuration](#configuration-1)) that starts inside `ai_context` or `ai_interaction` gets, unless it already has them:
 
 | Attribute | From |
 | --- | --- |
-| `user.id` | the interaction's or context's `user_id` |
-| `rudderstack.anonymous_id` | the interaction's or context's `anonymous_id` |
-| `gen_ai.conversation.id` | the interaction's or context's `conversation_id`; only on spans that are already AI spans when they start, so HTTP or database spans don't become exportable |
+| `user.id` | the interaction's `user_id`; outside an interaction, the context's, else the `rl_user_id` cookie when the context sets no identity |
+| `rudderstack.anonymous_id` | the interaction's `anonymous_id`; outside an interaction, the context's, else the `rl_anonymous_id` cookie |
+| `session.id` | the `rl_session` cookie's id |
+| `gen_ai.conversation.id` | the interaction's or context's `conversation_id` |
 | `rudderstack.interaction_id` | the active interaction's `id` |
+
+Other spans (HTTP, database) get none of them, so they stay as their instrumentation made them and never become exportable; a span that becomes an AI span after it started (OpenInference sets its kind later) gets them when it ends. Spans inside an `ai_task` never carry the requesting person's identity, not even from a parent span.
 
 The interaction also adopts the span's trace id as its `trace_id` when none was set, so `ai_response_received.trace_id` equals the spans' `trace_id` and every span carries `interaction_id`. A `trace_id` you set yourself is never overwritten. No extra API: it works with the `ai_context` / `ai_interaction` you already have.
 
@@ -728,7 +872,7 @@ The first convention a span carries decides. A failed span (status `ERROR`) is a
 
 ### Configuration
 
-`RudderStackSpanExporter(analytics=None, **options)`, `create_span_processor(analytics=None, processor="batch", propagate_identity=True, product_events=False, **options)` and `register_tracing(analytics=None, tracer_provider=None, resource=None, set_global=True, processor="batch", propagate_identity=True, product_events=False, **options)` take the same options:
+`RudderStackSpanExporter(analytics=None, **options)`, `create_span_processor(analytics=None, processor="batch", propagate_identity=True, product_events=False, batch_config=None, **options)` and `register_tracing(analytics=None, tracer_provider=None, resource=None, set_global=True, processor="batch", propagate_identity=True, product_events=False, batch_config=None, **options)` take the same options:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -741,7 +885,7 @@ The first convention a span carries decides. A failed span (status `ERROR`) is a
 | `event_name` | `"ai_otel_span"` | Track event name. |
 | `extra_properties` | `None` | Extra event properties: a mapping, or `(span) -> mapping`. Never overrides the event's own properties. |
 
-`processor`: `"batch"` (background `BatchSpanProcessor`) or `"simple"` (`SimpleSpanProcessor`). `propagate_identity` (processor and `register_tracing` only, default `True`): a starting span inherits `user.id` / `session.id` from its parent when it lacks them. `product_events` (processor and `register_tracing` only, default `False`): see [Product events from spans](#product-events-from-spans). `register_tracing` returns a `TracingHandle` with `tracer_provider`, `span_processor`, `exporter`, `force_flush()` and `shutdown()`; `shutdown()` shuts the provider down only if `register_tracing` created it. The processor's `force_flush()` also flushes the RudderStack client. Neither `shutdown()` closes your RudderStack client; call `analytics.shutdown()` yourself at exit.
+`processor`: `"batch"` (background `BatchSpanProcessor`) or `"simple"` (`SimpleSpanProcessor`). `propagate_identity` (processor and `register_tracing` only, default `True`): a starting AI span inherits `user.id` / `session.id` from its nearest parent that has them (an HTTP root span included) when it lacks them; inside an `ai_task` nothing is inherited. `batch_config` (processor and `register_tracing` only): `BatchSpanProcessor` tuning (`max_queue_size`, `schedule_delay_millis`, `max_export_batch_size`, `export_timeout_millis`). `product_events` (processor and `register_tracing` only, default `False`): see [Product events from spans](#product-events-from-spans). `register_tracing` returns a `TracingHandle` with `tracer_provider`, `span_processor`, `exporter`, `force_flush()` and `shutdown()`; `shutdown()` shuts the provider down only if `register_tracing` created it. The processor's `force_flush()` and `shutdown()` first wait for pending intent classifications, then flush the RudderStack client. Neither `shutdown()` closes your RudderStack client; call `analytics.shutdown()` yourself at exit.
 
 **Which spans are exported.** By default (`is_ai_span`), spans with any `gen_ai.*` attribute (OpenTelemetry GenAI semantic conventions), an `openinference.span.kind` attribute (OpenInference), or an `ai.operationId` attribute (Vercel AI SDK). Parents such as HTTP server spans are not exported, but `parent_span_id` still points at them.
 
@@ -752,7 +896,7 @@ The first convention a span carries decides. A failed span (status `ERROR`) is a
 | `userId` | `user.id`, `traceloop.association.properties.user_id` |
 | `anonymousId` | `rudderstack.anonymous_id`, `session.id`, `traceloop.association.properties.session_id`, else the trace id |
 
-The trace-id fallback puts every span of a trace on one anonymous profile. Inside `ai_context` the span processor sets `user.id` and `rudderstack.anonymous_id` for you unless the span has them (see above); it also copies `user.id` and `session.id` from parent to child spans (`propagate_identity`), so setting them on the request's root span is enough. The bare exporter does neither. Outside `ai_context`, the vendors' own APIs work: OpenInference's `using_attributes(user_id=..., session_id=...)` and Langfuse's `propagate_attributes(user_id=..., session_id=...)` set `user.id` / `session.id`; Traceloop's `set_association_properties({"user_id": ..., "session_id": ...})` sets the `traceloop.association.properties.*` keys. Or use baggage plus `BaggageSpanProcessor` (see `tracing-fastapi-chat`).
+The trace-id fallback puts every span of a trace on one anonymous profile. Inside `ai_context` the span processor sets `user.id` and `rudderstack.anonymous_id` for you unless the span has them (see above); it also copies `user.id` and `session.id` from parent to child AI spans (`propagate_identity`), so setting them on the request's root span is enough. The bare exporter does neither. Outside `ai_context`, the vendors' own APIs work: OpenInference's `using_attributes(user_id=..., session_id=...)` and Langfuse's `propagate_attributes(user_id=..., session_id=...)` set `user.id` / `session.id`; Traceloop's `set_association_properties({"user_id": ..., "session_id": ...})` sets the `traceloop.association.properties.*` keys. Or use baggage plus `BaggageSpanProcessor` (see `tracing-fastapi-chat`).
 
 **Errors.** Nothing raises into your app. Failures are logged on the `rudderstack.ai.tracing` logger; a failing `track` call yields a failed export result.
 
@@ -837,19 +981,21 @@ Example (a GenAI chat span inside an interaction; `otlp` shortened):
 
 ### Tracing privacy
 
-Content capture follows `configure(capture_content=...)` (off by default) unless you pass `capture_content=` to the tracing setup. With it off, the exporter removes these attributes from the span and its events, and drops these events entirely, before export. The lists are identical in the Node.js SDK and exported as constants.
+Content capture follows `configure(capture_content=...)` (off by default) unless you pass `capture_content=` to the tracing setup. With it off, the exporter removes these attributes from the span and its events, and drops these events entirely, before export. The lists are identical in the Node.js SDK.
 
 | | Removed |
 | --- | --- |
-| Attribute keys (`CONTENT_ATTRIBUTE_KEYS`) | GenAI: `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`, `gen_ai.retrieval.documents`, `gen_ai.retrieval.query.text`. OpenInference: `input.value`, `output.value`, `llm.prompt_template.template`, `llm.prompt_template.variables`, `reranker.query`. Vercel AI SDK: `ai.response.text`, `ai.response.object`, `ai.response.reasoning`, `ai.response.toolCalls`, `ai.response.files`, `ai.toolCall.args`, `ai.toolCall.result`, `ai.request.text`, `ai.value`, `ai.values`, `ai.embedding`, `ai.embeddings`, `ai.documents`, `ai.ranking`, `ai.decision.state`, `ai.decision.questions`, `ai.decision.answers` |
-| Attribute prefixes (`CONTENT_ATTRIBUTE_PREFIXES`) | `gen_ai.prompt`, `gen_ai.completion` (legacy), `llm.input_messages`, `llm.output_messages`, `llm.prompts`, `retrieval.documents`, `embedding.embeddings`, `reranker.input_documents`, `reranker.output_documents`, `ai.prompt` |
-| Events (`CONTENT_EVENT_NAMES`, `CONTENT_EVENT_NAME_PATTERN`) | `gen_ai.choice`, `gen_ai.client.inference.operation.details`, `gen_ai.<role>.message` |
+| Attribute keys | GenAI: `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`, `gen_ai.retrieval.documents`, `gen_ai.retrieval.query.text`. OpenInference: `input.value`, `output.value`, `llm.prompt_template.template`, `llm.prompt_template.variables`, `reranker.query`. Vercel AI SDK: `ai.response.text`, `ai.response.object`, `ai.response.reasoning`, `ai.response.toolCalls`, `ai.response.files`, `ai.toolCall.args`, `ai.toolCall.result`, `ai.request.text`, `ai.value`, `ai.values`, `ai.embedding`, `ai.embeddings`, `ai.documents`, `ai.ranking`, `ai.decision.state`, `ai.decision.questions`, `ai.decision.answers`, `ai.response.providerMetadata` |
+| Attribute prefixes | `gen_ai.prompt`, `gen_ai.completion` (legacy), `llm.input_messages`, `llm.output_messages`, `llm.prompts`, `retrieval.documents`, `embedding.embeddings`, `reranker.input_documents`, `reranker.output_documents`, `ai.prompt` |
+| Events | `gen_ai.choice`, `gen_ai.client.inference.operation.details`, `gen_ai.<role>.message` |
+
+With content capture on, every string these attributes and events carry is [masked](#masking) like `prompt_text`, by the same patterns and `redact` hook; a value the hook withholds removes its attribute. Request headers (`ai.request.headers.*`) are never exported.
 
 The identity attributes `user.id`, `rudderstack.anonymous_id`, `rudderstack.interaction_id` and `gen_ai.conversation.id` are never removed. Everything else your instrumentation records (model names, token counts, URLs, custom attributes) is exported. Most instrumentations also only record content when you opt in (for example `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` for the official ones; OpenLLMetry records it unless `TRACELOOP_TRACE_CONTENT=false`). Use `filter` or a span processor to drop anything else sensitive.
 
 ### Size limits
 
-RudderStack rejects events over 32 KiB. The exporter measures each event as compact JSON in UTF-8 bytes (like the Node.js SDK) and, while it is over `max_event_bytes` (default 32,000, leaving room for the fields the RudderStack client adds), shortens the longest attribute string value in `otlp` (resource, span, events, links) to fit, appending `...[truncated]`, never below 256 bytes. The event then has `truncated: true`. A span that still does not fit is dropped with a warning. The Python RudderStack client serialises with spaces and `\u` escapes, so if your spans carry many attributes or much non-ASCII text, lower `max_event_bytes`.
+RudderStack rejects events over 32 KiB. The exporter measures each event as the RudderStack Python client serialises it (with spaces and `\u` escapes) and, while it is over `max_event_bytes` (default 32,000, leaving room for the fields the RudderStack client adds), shortens the longest attribute string value in `otlp` (resource, span, events, links) to fit, appending `...[truncated]`, never below 256 bytes. The event then has `truncated: true`. A span that still does not fit is dropped with a warning.
 
 ### Forwarding the OTLP payload
 
@@ -871,7 +1017,8 @@ CI runs the test suite with the lowest and the highest versions each range allow
 
 ## Limitations
 
-- Not tracked: OpenAI `responses.create(background=True)` (only queued at that point; no outcome or usage yet), OpenAI and Anthropic `with_raw_response` / `with_streaming_response`, and Anthropic's `beta.messages.tool_runner()` (it calls the API through the unwrapped client). Use `ai_interaction` + `record_call` for those.
+- Not tracked: a non-streamed OpenAI `responses.create(background=True)` (only queued at that point; no outcome or usage yet), `with_streaming_response`, and a streamed `with_raw_response` call. Use `ai_interaction` + `record_call` for those. Tracked: non-streamed `with_raw_response` calls, `beta.chat.completions`, `beta.responses.create` and Anthropic's `beta.messages.tool_runner()`.
+- A streamed LangChain `ChatOpenAI` call has no `response_id` on `ai_llm_response_received`: langchain-openai replaces the provider's id of streamed chunks with its own run id (the Node.js SDK keeps it).
 - The `.stream()` helpers are observed by swapping the helper's private raw stream. If a future SDK renames it, the call still works but goes untracked; CI's latest-versions job catches this.
 - An async stream abandoned with `break` outside any interaction is reported when it is closed or garbage-collected. Inside an interaction it is closed out as a cancelled call when the interaction ends. Close async streams (`await stream.close()` or `async with`) to release the connection.
 - A stream passed to `interaction.bind()` must be consumed, or the response event is never sent.

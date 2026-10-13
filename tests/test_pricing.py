@@ -13,13 +13,13 @@ def teardown_function():
     clear_prices()
 
 
-def test_longest_prefix_and_exact_match_win():
+def test_exact_and_versioned_names_match_case_insensitively():
     register_price("gpt-4", input_per_mtok=1, output_per_mtok=1)
     register_price("gpt-4o", input_per_mtok=2, output_per_mtok=2)
     register_price("gpt-4o-mini", input_per_mtok=3, output_per_mtok=3)
     assert lookup_price("openai", "gpt-4o-2024-08-06").input_per_mtok == 2
     assert lookup_price("openai", "GPT-4o-mini").input_per_mtok == 3
-    assert lookup_price("openai", "gpt-4-turbo").input_per_mtok == 1
+    assert lookup_price("openai", "gpt-4-turbo") is None
 
 
 def test_provider_specific_beats_any_provider_and_other_providers_do_not_match():
@@ -56,3 +56,56 @@ def test_invalid_rates_are_rejected(field, bad):
 def test_empty_model_is_rejected():
     with pytest.raises(ValueError, match="model"):
         register_price("", input_per_mtok=1, output_per_mtok=1)
+
+
+@pytest.mark.parametrize(("tokens", "cost"), [(1, 8e-8), (21, 1.58e-6), (3, 2.3e-7)])
+def test_costs_round_half_up_like_node(tokens, cost):
+    """Math.round(n * 1e8) / 1e8, not banker's rounding: both SDKs send the same number."""
+    register_price("m", input_per_mtok=0.075, output_per_mtok=0)
+    assert estimate_cost(None, "m", tokens, 0) == cost
+
+
+def test_round_half_up_vectors():
+    from rudderstack.ai._pricing import round_half_up
+
+    assert [round_half_up(x) for x in (0.5, 1.5, 2.5, 2.4999, 0.0)] == [1, 2, 3, 2, 0]
+
+
+@pytest.mark.parametrize(
+    ("registered", "model", "matches"),
+    [
+        ("gpt-4o", "gpt-4o", True),
+        ("gpt-4o", "gpt-4o-2024-08-06", True),
+        ("gpt-4o", "gpt-4o-mini", False),
+        ("gpt-4.1", "gpt-4.1-nano", False),
+        ("o1", "o1-mini", False),
+        ("claude-sonnet-4", "claude-sonnet-4-5", False),
+        ("claude-3-5-sonnet", "claude-3-5-sonnet-v2@20241022", True),
+        ("anthropic.claude-3-5-sonnet-20240620", "anthropic.claude-3-5-sonnet-20240620-v1:0", True),
+        ("gpt-4", "gpt-4-0613", True),
+        ("gemini-1.5-pro", "gemini-1.5-pro-002", True),
+        ("claude-haiku-4-5", "claude-haiku-4-5-20251001", True),
+        ("gpt-4o", "gpt-4o-latest", True),
+        ("gpt-4o", "gpt-4o:ft-acme", True),
+        ("gpt-4", "gpt-4-turbo", False),
+    ],
+)
+def test_a_price_covers_versions_of_its_model_never_other_models(registered, model, matches):
+    register_price(registered, input_per_mtok=1, output_per_mtok=1)
+    assert (lookup_price("openai", model) is not None) is matches
+
+
+def test_the_longest_matching_name_wins():
+    register_price("gpt-4o", input_per_mtok=1, output_per_mtok=1)
+    register_price("gpt-4o-2024-08-06", input_per_mtok=2, output_per_mtok=2)
+    assert lookup_price(None, "gpt-4o-2024-08-06-v1").input_per_mtok == 2
+
+
+def test_one_hour_cache_writes_have_their_own_rate():
+    register_price(
+        "m", input_per_mtok=1, output_per_mtok=0, cache_write_per_mtok=2, cache_write_1h_per_mtok=4
+    )
+    # 1M cache writes, 0.25M of them for one hour; no uncached input
+    assert estimate_cost(None, "m", 1_000_000, 0, 0, 1_000_000, 250_000) == 0.75 * 2 + 0.25 * 4
+    register_price("n", input_per_mtok=1, output_per_mtok=0, cache_write_per_mtok=2)
+    assert estimate_cost(None, "n", 1_000_000, 0, 0, 1_000_000, 250_000) == 2.0  # defaults to the write rate

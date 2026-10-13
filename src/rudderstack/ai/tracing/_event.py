@@ -179,8 +179,8 @@ def summary_properties(span: ReadableSpan) -> JsonDict:
 
 
 def message_size(message: JsonDict) -> int:
-    """UTF-8 bytes of the compact JSON encoding, the way RudderStack (and the Node SDK) measure it."""
-    return len(json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode())
+    """Bytes of the JSON the RudderStack Python client sends (``json.dumps`` defaults: non-ASCII escaped)."""
+    return len(json.dumps(message).encode())
 
 
 def _utf8_len(value: str) -> int:

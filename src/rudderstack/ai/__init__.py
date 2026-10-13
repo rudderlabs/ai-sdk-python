@@ -5,7 +5,7 @@ model calls, agents or tool steps it took, joined to the prompt and to later fee
 ``interaction_id``. Events follow the AI events spec v0.2.
 
 Core API (this module): :func:`configure`, :func:`register_price`, :func:`ai_context`,
-:func:`ai_interaction`, :func:`ai_task`, :func:`start_interaction`, :func:`track_action`.
+:func:`ai_interaction`, :func:`ai_task`, :func:`start_interaction`, :func:`track_action`, :func:`flush`.
 
 Integrations (import explicitly; each needs its extra installed):
 
@@ -18,39 +18,58 @@ Request middleware (no extra; imports no framework): ``rudderstack.ai.middleware
 Django and Flask, taking the browser's identity from the RudderStack JavaScript SDK's cookies.
 """
 
+from ._classify import Classifier, Turn
 from ._core import (
     SPEC_VERSION,
+    SYSTEM_ANONYMOUS_ID,
     ActionType,
     AIContext,
     AITask,
     AnalyticsClient,
     Interaction,
+    InteractionScope,
     ResponseStatus,
+    ToolRule,
     Trigger,
+    aflush,
     ai_context,
     ai_interaction,
     ai_task,
     configure,
     current_context,
     current_interaction,
+    error_type_for_exception,
+    flush,
+    propagate,
     start_interaction,
+    status_for_exception,
     track_action,
 )
-from ._pricing import Price, clear_prices, register_price
+from ._core import (
+    WRAPPER_NAME as LIBRARY_NAME,
+)
+from ._pricing import Price, clear_prices, estimate_cost, register_price, register_prices
 from ._proxy import unwrap
 from ._version import __version__
 
 __all__ = [
+    "LIBRARY_NAME",
     "SPEC_VERSION",
+    "SYSTEM_ANONYMOUS_ID",
     "AIContext",
     "AITask",
     "ActionType",
     "AnalyticsClient",
+    "Classifier",
     "Interaction",
+    "InteractionScope",
     "Price",
     "ResponseStatus",
+    "ToolRule",
     "Trigger",
+    "Turn",
     "__version__",
+    "aflush",
     "ai_context",
     "ai_interaction",
     "ai_task",
@@ -58,8 +77,14 @@ __all__ = [
     "configure",
     "current_context",
     "current_interaction",
+    "error_type_for_exception",
+    "estimate_cost",
+    "flush",
+    "propagate",
     "register_price",
+    "register_prices",
     "start_interaction",
+    "status_for_exception",
     "track_action",
     "unwrap",
 ]

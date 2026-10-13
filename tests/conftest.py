@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import pathlib
+import sys
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -24,7 +25,13 @@ from rudderstack.ai import _pricing
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCHEMA = json.loads((ROOT / "spec" / "ai-events-v0.2.schema.json").read_text())
-SPEC_EVENTS = {"ai_user_prompt_created", "ai_response_received", "ai_user_action", "ai_llm_response_received"}
+SPEC_EVENTS = {
+    "ai_user_prompt_created",
+    "ai_response_received",
+    "ai_user_action",
+    "ai_llm_response_received",
+    "ai_interaction_classified",
+}
 
 
 def has_tracing_extra() -> bool:
@@ -45,7 +52,13 @@ def schema_errors(event_name: str, properties: dict[str, Any]) -> list[str]:
 
 def conformance_errors(event: dict[str, Any]) -> list[str]:
     """Schema errors plus the identity rule, for one RudderStack message."""
-    errors = schema_errors(event["event"], event["properties"]) if event.get("event") in SPEC_EVENTS else []
+    name = event.get("event") or ""
+    if name in SPEC_EVENTS:
+        errors = schema_errors(name, event["properties"])
+    elif not name.startswith("ai_") and "tool_status" in event["properties"]:
+        errors = schema_errors("declared_tool_event", event["properties"])
+    else:
+        errors = []
     if not (event.get("userId") or event.get("anonymousId")):
         errors.append("no identity")
     return errors
@@ -98,8 +111,14 @@ def reset() -> None:
         emit_llm_calls=False,
         tool_breakdown=False,
         identity_from_cookies=True,
+        redact=None,
+        event_rules=None,
+        classifier=None,
     )
     _pricing.clear_prices()
+    claude = sys.modules.get("rudderstack.ai.claude_agent_sdk")  # sessions remembered across results
+    if claude is not None:
+        claude._sessions.clear()
 
 
 @pytest.fixture(scope="session")
