@@ -176,6 +176,13 @@ Sent by the [intent classifier](../README.md#intent-classification), after `ai_r
 
 The envelope (IDs, `trigger`, run fields, identity, `context`) is the interaction's.
 
+- **Labels.** `intent` is one of `intents`, else `other`; `outcome` one of `outcomes`, else `unclear`. They share names with the app-set `intent` / `outcome`, so queries can coalesce them.
+- **Input.** The prompt, the final answer, the tool names (never arguments or results) and the most recent earlier messages, within a fixed 12,000-character budget. The text goes only to your own provider.
+- **Isolation and cost.** One extra small model call per answer, on your key, never tracked as an AI event or counted in the interaction. `classifier_cost_usd` is sent when the classifier model is priced.
+- **Async clients** run on the event loop that ends the interaction. Where no loop runs (a sync route in a thread pool, a worker), the classification is skipped with a warning: use a sync client there.
+- **No text.** An interaction with neither prompt nor answer text is skipped; the first one logs a warning (classification needs prompt or answer text).
+- **Failures and load.** A timeout, unparseable reply or a `classify` that raises sends nothing; the first of each kind logs a warning. 16 classifications run at once and 1,000 wait; beyond that, work is dropped with a warning (at most once a minute). An invalid `classifier` logs a warning and leaves classification off.
+
 ## `ai_llm_response_received`
 
 Off by default (`configure(emit_llm_calls=True)`). One per model call, for debugging; totals belong on `ai_response_received`, so do not sum both.
