@@ -108,12 +108,17 @@ def chat(server):
 
 @pytest.fixture
 def client(server):
-    return wrap_openai(openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0))
+    # The mock accepts stream_options, as the OpenAI API does.
+    return wrap_openai(
+        openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0), stream_usage=True
+    )
 
 
 @pytest.fixture
 async def async_client(server):
-    client = wrap_openai(openai.AsyncOpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0))
+    client = wrap_openai(
+        openai.AsyncOpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0), stream_usage=True
+    )
     yield client
     await client.close()
 
@@ -651,3 +656,256 @@ def test_streamed_finish_reason_comes_from_the_first_choice(analytics, client, c
     with ai_interaction(user_id="u"):
         list(client.chat.completions.create(model="gpt-4o-mini", messages=[], n=2, stream=True))
     assert analytics.one("ai_response_received")["properties"]["finish_reason"] == "stop"
+
+
+# ------------------------------------------------------------------ stream usage
+
+
+def test_stream_usage_is_requested_by_default_only_from_the_openai_api(analytics, server, chat):
+    """Some OpenAI-compatible endpoints reject stream_options: never add it to theirs unasked."""
+    from rudderstack.ai.openai import _official_host
+
+    assert _official_host(openai.OpenAI(api_key="test"))
+    assert not _official_host(openai.OpenAI(api_key="test", base_url="https://example.openai.azure.com/v1"))
+    client = wrap_openai(openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0))
+    chat({"sse": sse(stream_chunks(usage=False))})
+    with ai_interaction(user_id="u"):
+        list(client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
+    assert "stream_options" not in server.requests[0]
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["llm_call_count"] == 1 and p["total_input_tokens"] == 0 and "total_cost_usd" not in p
+
+
+@pytest.mark.parametrize(("stream_usage", "sent"), [(True, {"include_usage": True}), (False, None)])
+def test_stream_usage_option_wins(analytics, server, chat, stream_usage, sent):
+    client = wrap_openai(
+        openai.OpenAI(api_key="test", base_url="https://api.openai.com/v1", max_retries=0).with_options(
+            base_url=f"{server.url}/v1"
+        ),
+        stream_usage=stream_usage,
+    )
+    chat({"sse": sse(stream_chunks(usage=stream_usage))})
+    with ai_interaction(user_id="u"):
+        chunks = list(client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
+    assert server.requests[0].get("stream_options") == sent
+    assert all(c.choices for c in chunks)  # an injected usage chunk is hidden
+
+
+def test_a_callers_own_usage_chunk_is_kept(analytics, client, chat):
+    chat({"sse": sse(stream_chunks())})
+    chunks = list(
+        client.chat.completions.create(
+            model="gpt-4o-mini", messages=[], stream=True, stream_options={"include_usage": True}
+        )
+    )
+    assert chunks[-1].usage is not None and not chunks[-1].choices
+
+
+@pytest.mark.parametrize("where", ["code", "body"])
+def test_quota_and_rate_limit_codes_are_rate_limits(where):
+    import httpx
+
+    from rudderstack.ai._core import error_type_for_exception
+
+    request = httpx.Request("POST", "https://api.openai.com/v1/responses")
+    body = (
+        {"code": "insufficient_quota", "message": "quota"}
+        if where == "code"
+        else {"error": {"code": "rate_limit_exceeded"}}
+    )
+    assert error_type_for_exception(openai.APIError("stream failed", request, body=body)) == "rate_limit"
+
+
+# ------------------------------------------------------------------ stream details
+
+
+def test_long_streamed_tool_arguments_stay_linear(analytics, client, chat):
+    base = {"id": "chatcmpl-long", "object": "chat.completion.chunk", "created": 1, "model": "gpt-4o-mini"}
+    start = {
+        "index": 0,
+        "id": "call_long",
+        "type": "function",
+        "function": {"name": "write", "arguments": '{"x":"'},
+    }
+    pieces = [{"index": 0, "function": {"arguments": "a"}} for _ in range(20_000)]
+    chunks = [
+        {**base, "choices": [{"index": 0, "delta": {"tool_calls": [start]}, "finish_reason": None}]},
+        *(
+            {**base, "choices": [{"index": 0, "delta": {"tool_calls": [p]}, "finish_reason": None}]}
+            for p in pieces
+        ),
+        {
+            **base,
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"tool_calls": [{"index": 0, "function": {"arguments": '"}'}}]},
+                    "finish_reason": None,
+                }
+            ],
+        },
+        {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+    ]
+    chat({"sse": sse(chunks)})
+    seen = []
+    rudderstack.ai.configure(
+        event_rules={"tools": {"write": {"event": "wrote", "when": lambda a, r: seen.append(a) or True}}}
+    )
+    import time
+
+    started = time.monotonic()
+    with ai_interaction(user_id="u"):
+        list(client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
+    assert time.monotonic() - started < 5
+    assert seen == [{"x": "a" * 20_000}]
+
+
+def test_a_refusal_marks_the_first_token(analytics, client, chat):
+    base = {"id": "chatcmpl-r", "object": "chat.completion.chunk", "created": 1, "model": "gpt-4o-mini"}
+    chat(
+        {
+            "sse": sse(
+                [
+                    {
+                        **base,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {"role": "assistant", "refusal": "I can't"},
+                                "finish_reason": None,
+                            }
+                        ],
+                    },
+                    {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+                ]
+            )
+        }
+    )
+    with ai_interaction(user_id="u"):
+        list(client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
+    assert "time_to_first_token_ms" in analytics.one("ai_response_received")["properties"]
+
+
+def custom_tool_rule(seen):
+    return {"tools": {"grep": {"event": "grepped", "when": lambda a, r: seen.append(a) or True}}}
+
+
+def test_streamed_custom_tool_input_reaches_tool_rules_parsed(analytics, client, chat):
+    base = {"id": "chatcmpl-c", "object": "chat.completion.chunk", "created": 1, "model": "gpt-4o-mini"}
+    first = {"index": 0, "id": "call_c", "type": "custom", "custom": {"name": "grep", "input": '{"q":'}}
+    rest = {"index": 0, "custom": {"input": '"x"}'}}
+    chat(
+        {
+            "sse": sse(
+                [
+                    {
+                        **base,
+                        "choices": [{"index": 0, "delta": {"tool_calls": [first]}, "finish_reason": None}],
+                    },
+                    {
+                        **base,
+                        "choices": [{"index": 0, "delta": {"tool_calls": [rest]}, "finish_reason": None}],
+                    },
+                    {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+                ]
+            )
+        }
+    )
+    seen = []
+    rudderstack.ai.configure(event_rules=custom_tool_rule(seen))
+    with ai_interaction(user_id="u"):
+        list(client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
+    assert seen == [{"q": "x"}]
+
+
+def test_json_custom_tool_input_reaches_tool_rules_parsed(analytics, client, chat):
+    message = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [{"id": "call_c", "type": "custom", "custom": {"name": "grep", "input": '{"q": "x"}'}}],
+    }
+    chat(
+        {
+            "json": {
+                **CHAT_RESPONSE,
+                "choices": [{"index": 0, "finish_reason": "tool_calls", "message": message}],
+            }
+        }
+    )
+    seen = []
+    rudderstack.ai.configure(event_rules=custom_tool_rule(seen))
+    with ai_interaction(user_id="u"):
+        client.chat.completions.create(model="gpt-4o-mini", messages=[])
+    assert seen == [{"q": "x"}]
+
+
+def test_a_failed_stream_keeps_its_response_id(analytics, client, chat):
+    rudderstack.ai.configure(emit_llm_calls=True)
+    chunks = stream_chunks(usage=False)[:2]
+    text = (
+        sse(chunks).removesuffix("data: [DONE]\n\n")
+        + 'data: {"error": {"message": "boom", "type": "server_error"}}\n\n'
+    )
+    chat({"sse": text})
+    with pytest.raises(openai.APIError), ai_interaction(user_id="u"):
+        list(client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
+    call = analytics.one("ai_llm_response_received")["properties"]
+    assert call["response_id"] == "chatcmpl-s1" and call["error_type"] == "api_error"
+
+
+def test_a_streamed_background_response_is_tracked(analytics, client, server):
+    server.script("responses", {"sse": responses_sse(RESPONSES_RESPONSE)})
+    with ai_interaction(user_id="u"):
+        list(client.responses.create(model="gpt-4.1", input="hi", background=True, stream=True))
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["llm_call_count"] == 1 and p["total_input_tokens"] == 300
+
+
+# ------------------------------------------------------------------ other entry points
+
+
+def test_with_raw_response_is_tracked(analytics, client, chat):
+    chat({"json": CHAT_RESPONSE})
+    with ai_interaction(user_id="u"):
+        raw = client.chat.completions.with_raw_response.create(model="gpt-4o-mini", messages=[])
+    assert raw.parse().id == "chatcmpl-abc" and raw.http_response.status_code == 200
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["llm_call_count"] == 1 and p["total_input_tokens"] == 1200
+
+
+async def test_async_with_raw_response_is_tracked(analytics, async_client, chat):
+    chat({"json": CHAT_RESPONSE})
+    with ai_interaction(user_id="u"):
+        raw = await async_client.chat.completions.with_raw_response.create(model="gpt-4o-mini", messages=[])
+    assert raw.parse().id == "chatcmpl-abc"
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
+
+
+def test_beta_chat_completions_are_tracked(analytics, client, chat):
+    chat({"json": CHAT_RESPONSE}, {"sse": sse(stream_chunks())})
+    with ai_interaction(user_id="u"):
+        client.beta.chat.completions.create(model="gpt-4o-mini", messages=[])
+        with client.beta.chat.completions.stream(model="gpt-4o-mini", messages=[]) as stream:
+            for _ in stream:
+                pass
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 2
+
+
+def test_beta_responses_create_is_tracked(analytics, client, server):
+    server.script(
+        "responses",
+        {"json": RESPONSES_RESPONSE},
+        {"sse": responses_sse({**RESPONSES_RESPONSE, "id": "resp_2"})},
+    )
+    with ai_interaction(user_id="u"):
+        client.beta.responses.create(model="gpt-4.1", input="hi")
+        list(client.beta.responses.create(model="gpt-4.1", input="hi", stream=True))
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["llm_call_count"] == 2 and p["total_input_tokens"] == 600
+
+
+def test_a_streamed_raw_response_passes_through_untracked(analytics, client, chat):
+    chat({"sse": sse(stream_chunks())})
+    raw = client.chat.completions.with_raw_response.create(model="gpt-4o-mini", messages=[], stream=True)
+    list(raw.parse())
+    assert analytics.events == []

@@ -5,14 +5,18 @@ Example:
     >>> from rudderstack.ai.openai import wrap_openai
     >>> client = wrap_openai(OpenAI(), analytics=rudder_client)  # doctest: +SKIP
 
-Tracked: ``chat.completions.create`` / ``parse`` / ``stream`` and ``responses.create`` /
-``parse`` / ``stream``, on sync and async clients, streaming or not. Everything else
-passes straight through to the real client. Works with ``AzureOpenAI`` and any
-OpenAI-compatible endpoint (OpenRouter, vLLM, LiteLLM proxy...): pass ``provider=`` to label it.
+Tracked: ``chat.completions.create`` / ``parse`` / ``stream`` (also under ``beta.chat``),
+``responses.create`` / ``parse`` / ``stream`` and ``beta.responses.create``, on sync and async
+clients, streaming or not, and their non-streamed ``with_raw_response`` forms. Everything else
+passes straight through to the real client untracked (``with_streaming_response``, a streamed
+``with_raw_response`` call). Works with ``AzureOpenAI`` and any OpenAI-compatible endpoint
+(OpenRouter, vLLM, LiteLLM proxy...): pass ``provider=`` to label it.
 """
 
 from __future__ import annotations
 
+import inspect
+from collections.abc import Callable
 from typing import Any, cast
 
 from ._core import AnalyticsClient, Interaction
@@ -23,7 +27,7 @@ from ._intercept import (
     get,
     parse_arguments,
 )
-from ._proxy import ClientProxy, Interceptor, Path
+from ._proxy import ClientProxy, Interceptor, Path, unwrap
 
 __all__ = ["wrap_openai"]
 
@@ -40,11 +44,11 @@ def _chat_tool_name(tool_call: Any) -> str | None:
 
 
 def _chat_tool_arguments(tool_call: Any) -> Any:
-    """A function tool's decoded arguments, or a custom tool's input."""
+    """A function tool's decoded arguments, or a custom tool's input (decoded when it is JSON)."""
     function = get(tool_call, "function")
     if function is not None:
         return parse_arguments(get(function, "arguments"))
-    return get(get(tool_call, "custom"), "input")
+    return parse_arguments(get(get(tool_call, "custom"), "input"))
 
 
 def _record_chat_tool_results(interaction: Interaction, kwargs: dict[str, Any]) -> None:
@@ -90,14 +94,22 @@ def _record_chat_completion(provider: str) -> Any:
     return on_response
 
 
-def _inject_usage(kwargs: dict[str, Any]) -> bool:
-    """Ask for usage in the final chunk. True when WE added it, so that chunk can be hidden."""
-    options = dict(kwargs.get("stream_options") or {})
-    if options.get("include_usage"):
-        return False
-    options["include_usage"] = True
-    kwargs["stream_options"] = options
-    return True
+def _official_host(client: Any) -> bool:
+    """Whether the client talks to the OpenAI API itself, which always accepts ``stream_options``."""
+    return getattr(getattr(client, "base_url", None), "host", None) == "api.openai.com"
+
+
+def _usage_injector(enabled: bool) -> Any:
+    def inject(kwargs: dict[str, Any]) -> bool:
+        """Ask for usage in the final chunk. True when WE added it, so that chunk can be hidden."""
+        options = dict(kwargs.get("stream_options") or {})
+        if not enabled or options.get("include_usage"):
+            return False
+        options["include_usage"] = True
+        kwargs["stream_options"] = options
+        return True
+
+    return inject
 
 
 class _ChatStreamObserver(BaseStreamObserver):
@@ -106,7 +118,8 @@ class _ChatStreamObserver(BaseStreamObserver):
     ) -> None:
         super().__init__(interaction, ephemeral, model, provider)
         self.injected = injected
-        # (choice index, tool call index) -> ID, sent with the tool call's first delta
+        # (choice index, tool call index) -> ID, sent with the tool call's first delta. The lists the
+        # base class reports are built once at the end: per chunk they would cost O(chunks^2).
         self.tool_ids: dict[tuple[Any, Any], str | None] = {}
         self.tool_names_by_key: dict[tuple[Any, Any], str | None] = {}
         self.arguments_by_key: dict[tuple[Any, Any], list[str]] = {}
@@ -122,7 +135,7 @@ class _ChatStreamObserver(BaseStreamObserver):
         choices = get(chunk, "choices") or []
         for choice in choices:
             delta = get(choice, "delta")
-            if get(delta, "content") or get(delta, "tool_calls"):
+            if get(delta, "content") or get(delta, "refusal") or get(delta, "tool_calls"):
                 self.interaction.mark_first_token()
             if get(delta, "content") and get(choice, "index", 0) == 0:  # the primary choice
                 self.text_parts.append(get(delta, "content"))
@@ -130,19 +143,23 @@ class _ChatStreamObserver(BaseStreamObserver):
                 key = (get(choice, "index"), get(tool_call, "index"))
                 self.tool_ids[key] = self.tool_ids.get(key) or get(tool_call, "id")
                 self.tool_names_by_key[key] = self.tool_names_by_key.get(key) or _chat_tool_name(tool_call)
-                arguments = get(get(tool_call, "function"), "arguments")
-                if arguments:
-                    self.arguments_by_key.setdefault(key, []).append(arguments)
+                # a function tool's JSON arguments, or a custom tool's input
+                piece = get(get(tool_call, "function"), "arguments") or get(get(tool_call, "custom"), "input")
+                if piece:
+                    self.arguments_by_key.setdefault(key, []).append(piece)
             if get(choice, "finish_reason") and get(choice, "index", 0) == 0:  # the primary choice
                 self.finish_reason = get(choice, "finish_reason")
+        # Hide the usage-only chunk we asked for, so the caller sees no difference.
+        return not (self.injected and not choices and usage is not None)
+
+    def finish(self, status: str | None, exc: BaseException | None) -> None:
         self.tool_call_ids = list(self.tool_ids.values())
         self.tool_names = [self.tool_names_by_key.get(key) for key in self.tool_ids]
         self.tool_args = [
             parse_arguments("".join(self.arguments_by_key[key])) if key in self.arguments_by_key else None
             for key in self.tool_ids
         ]
-        # Hide the usage-only chunk we asked for, so the caller sees no difference.
-        return not (self.injected and not choices and usage is not None)
+        super().finish(status, exc)
 
 
 def _chat_observer(provider: str) -> Any:
@@ -240,6 +257,10 @@ class _ResponsesStreamObserver(BaseStreamObserver):
         kind = get(chunk, "type") or ""
         if kind.endswith(".delta"):
             self.interaction.mark_first_token()
+        response = get(chunk, "response")
+        if response is not None:
+            self.model = get(response, "model") or self.model
+            self.response_id = get(response, "id") or self.response_id
         if kind in ("response.completed", "response.incomplete", "response.failed", "response.cancelled"):
             self.final_response = get(chunk, "response")
         elif kind == "response.output_item.added":
@@ -265,7 +286,11 @@ class _ResponsesStreamObserver(BaseStreamObserver):
         if status is None:
             # The stream ended cleanly but without a terminal event: a truncated response.
             self.interaction.record_call(
-                provider=self.provider, model=self.model, error_type="api_error", started_ns=self.started_ns
+                provider=self.provider,
+                model=self.model,
+                response_id=self.response_id,
+                error_type="api_error",
+                started_ns=self.started_ns,
             )
             if self.tool_call_ids:
                 self.interaction.record_tool_call(
@@ -287,14 +312,37 @@ def _responses_observer(provider: str) -> Any:
 
 
 def _is_background(kwargs: dict[str, Any]) -> bool:
-    return kwargs.get("background") is True
+    """A non-streamed background response is only queued; a streamed one carries its outcome."""
+    return kwargs.get("background") is True and kwargs.get("stream") is not True
+
+
+def _is_stream(kwargs: dict[str, Any]) -> bool:
+    return kwargs.get("stream") is True
+
+
+def _parsed(on_response: Callable[..., None]) -> Callable[..., None]:
+    """``on_response`` for ``with_raw_response``: ``parse()`` is cached, so the app's own call is free."""
+
+    def record(interaction: Interaction, raw: Any, requested_model: str | None, started_ns: int) -> None:
+        parsed = raw.parse()
+        if inspect.isawaitable(parsed):  # a future SDK's async parse: not read here
+            if inspect.iscoroutine(parsed):
+                parsed.close()
+            return
+        on_response(interaction, parsed, requested_model, started_ns)
+
+    return record
 
 
 # ------------------------------------------------------------------ public API
 
 
 def wrap_openai[ClientT](
-    client: ClientT, *, analytics: AnalyticsClient | None = None, provider: str = "openai"
+    client: ClientT,
+    *,
+    analytics: AnalyticsClient | None = None,
+    provider: str = "openai",
+    stream_usage: bool | None = None,
 ) -> ClientT:
     """Return a proxy of ``client`` that reports every model call to RudderStack.
 
@@ -308,60 +356,56 @@ def wrap_openai[ClientT](
             nor :func:`~rudderstack.ai.ai_context` sets one; falls back to
             :func:`~rudderstack.ai.configure`.
         provider: ``primary_provider`` label, e.g. ``azure.ai.openai`` or ``openrouter``.
+        stream_usage: Ask streamed chat completions for their usage (``stream_options.include_usage``; the
+            extra chunk is hidden from you), so tokens and cost are known. Default: only for
+            ``api.openai.com``, since some OpenAI-compatible endpoints reject the parameter; ``True`` for
+            endpoints that support it, ``False`` never. Without it, streamed calls have no usage (unpriced).
 
     Returns:
         The instrumented client.
     """
-    interceptors: dict[Path, Interceptor] = {
-        ("chat", "completions", "create"): build_interceptor(
-            provider=provider,
-            integration=INTEGRATION,
-            analytics=analytics,
-            on_response=_record_chat_completion(provider),
-            make_observer=_chat_observer(provider),
-            prepare_stream=_inject_usage,
-            on_request=_record_chat_tool_results,
-        ),
-        ("chat", "completions", "parse"): build_interceptor(
-            provider=provider,
-            integration=INTEGRATION,
-            analytics=analytics,
-            on_response=_record_chat_completion(provider),
-            make_observer=_chat_observer(provider),
-            on_request=_record_chat_tool_results,
-        ),
-        ("chat", "completions", "stream"): build_stream_helper_interceptor(
-            provider=provider,
-            integration=INTEGRATION,
-            analytics=analytics,
-            make_observer=_chat_observer(provider),
-            prepare_stream=_inject_usage,
-            on_request=_record_chat_tool_results,
-        ),
-        ("responses", "create"): build_interceptor(
-            provider=provider,
-            integration=INTEGRATION,
-            analytics=analytics,
-            # A background response is only queued here; its outcome and usage come later.
-            untracked=_is_background,
-            on_response=_record_response(provider),
-            make_observer=_responses_observer(provider),
-            on_request=_record_response_tool_results,
-        ),
-        ("responses", "parse"): build_interceptor(
-            provider=provider,
-            integration=INTEGRATION,
-            analytics=analytics,
-            on_response=_record_response(provider),
-            make_observer=_responses_observer(provider),
-            on_request=_record_response_tool_results,
-        ),
-        ("responses", "stream"): build_stream_helper_interceptor(
-            provider=provider,
-            integration=INTEGRATION,
-            analytics=analytics,
-            make_observer=_responses_observer(provider),
-            on_request=_record_response_tool_results,
-        ),
+    inject = _usage_injector(_official_host(unwrap(client)) if stream_usage is None else stream_usage)
+    on_chat = _record_chat_completion(provider)
+    on_response = _record_response(provider)
+    common: dict[str, Any] = {"provider": provider, "integration": INTEGRATION, "analytics": analytics}
+    interceptors: dict[Path, Interceptor] = {}
+    for chat in (("chat", "completions"), ("beta", "chat", "completions")):
+        chat_options = {
+            **common,
+            "make_observer": _chat_observer(provider),
+            "on_request": _record_chat_tool_results,
+        }
+        interceptors[(*chat, "create")] = build_interceptor(
+            **chat_options, on_response=on_chat, prepare_stream=inject
+        )
+        interceptors[(*chat, "parse")] = build_interceptor(**chat_options, on_response=on_chat)
+        interceptors[(*chat, "stream")] = build_stream_helper_interceptor(
+            **chat_options, prepare_stream=inject
+        )
+        for method in ("create", "parse"):
+            interceptors[(*chat, "with_raw_response", method)] = build_interceptor(
+                **chat_options, on_response=_parsed(on_chat), untracked=_is_stream
+            )
+    responses_options = {
+        **common,
+        "make_observer": _responses_observer(provider),
+        "on_request": _record_response_tool_results,
     }
+    for responses in (("responses",), ("beta", "responses")):
+        interceptors[(*responses, "create")] = build_interceptor(
+            **responses_options,
+            # A non-streamed background response is only queued here; its outcome and usage come later.
+            untracked=_is_background,
+            on_response=on_response,
+        )
+    interceptors[("responses", "parse")] = build_interceptor(**responses_options, on_response=on_response)
+    interceptors[("responses", "stream")] = build_stream_helper_interceptor(**responses_options)
+    interceptors[("responses", "with_raw_response", "create")] = build_interceptor(
+        **responses_options,
+        untracked=lambda kwargs: _is_stream(kwargs) or _is_background(kwargs),
+        on_response=_parsed(on_response),
+    )
+    interceptors[("responses", "with_raw_response", "parse")] = build_interceptor(
+        **responses_options, untracked=_is_stream, on_response=_parsed(on_response)
+    )
     return cast(ClientT, ClientProxy(client, interceptors))
