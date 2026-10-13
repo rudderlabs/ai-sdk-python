@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.1.1...v0.2.0) (2026-10-13)
+
+
+### Features
+
+* merge the OpenTelemetry tracing SDK into rudderstack-ai ([#6](https://github.com/rudderlabs/ai-sdk-python/issues/6)) ([5010957](https://github.com/rudderlabs/ai-sdk-python/commit/50109573c4583beec737b4e6a0ba6777382e90c0))
+
+
+### Bug Fixes
+
+* report resumed Claude sessions per turn and never send unknown costs ([#9](https://github.com/rudderlabs/ai-sdk-python/issues/9)) ([532f4d3](https://github.com/rudderlabs/ai-sdk-python/commit/532f4d313471e8f795ff6de57ac47ac6b5e6bd10))
+
 ## [0.1.1](https://github.com/rudderlabs/ai-sdk-python/compare/v0.1.0...v0.1.1) (2026-10-09)
 
 
