@@ -2,6 +2,7 @@ import asyncio
 import time
 import uuid
 from datetime import datetime
+from typing import Any
 
 import pytest
 
@@ -874,40 +875,46 @@ def test_prompt_held_with_context_client_and_manual_record_call(local_analytics)
 # ---------------------------------------------------------------- error mapping (same rules as Node.js)
 
 
-class _StatusError(Exception):
-    def __init__(self, status_code):
-        super().__init__(status_code)
-        self.status_code = status_code
+def _real_errors() -> list[Any]:
+    """The provider SDKs' own exception classes, built as they build them from an HTTP exchange."""
+    import anthropic
+    import httpx
+    import openai
 
+    cases: list[Any] = []
+    for sdk in (openai, anthropic):
+        request = httpx.Request("POST", "https://api.example.com/v1/x")
 
-class APITimeoutError(Exception):
-    pass
+        def status(cls: Any, code: int, sdk: Any = sdk, request: Any = request) -> Any:
+            return cls("failed", response=httpx.Response(code, request=request), body=None)
 
-
-class APIConnectionError(Exception):
-    pass
-
-
-class AuthenticationError(Exception):
-    pass
+        name = sdk.__name__
+        cases += [
+            pytest.param(status(sdk.RateLimitError, 429), "rate_limit", "error", id=f"{name}-429"),
+            pytest.param(status(sdk.AuthenticationError, 401), "auth_error", "error", id=f"{name}-401"),
+            pytest.param(status(sdk.PermissionDeniedError, 403), "auth_error", "error", id=f"{name}-403"),
+            pytest.param(status(sdk.BadRequestError, 400), "invalid_request", "error", id=f"{name}-400"),
+            pytest.param(
+                status(sdk.UnprocessableEntityError, 422), "invalid_request", "error", id=f"{name}-422"
+            ),
+            pytest.param(status(sdk.InternalServerError, 500), "api_error", "error", id=f"{name}-500"),
+            pytest.param(status(sdk.APIStatusError, 504), "timeout", "timeout", id=f"{name}-504"),
+            pytest.param(sdk.APITimeoutError(request=request), "timeout", "timeout", id=f"{name}-timeout"),
+            pytest.param(
+                sdk.APIConnectionError(request=request), "connection_error", "error", id=f"{name}-connection"
+            ),
+        ]
+    return cases
 
 
 @pytest.mark.parametrize(
     ("exc", "kind", "status"),
     [
-        (_StatusError(429), "rate_limit", "error"),
-        (_StatusError(401), "auth_error", "error"),
-        (_StatusError(403), "auth_error", "error"),
-        (_StatusError(400), "invalid_request", "error"),
-        (_StatusError(422), "invalid_request", "error"),
-        (_StatusError(500), "api_error", "error"),
-        (TimeoutError(), "timeout", "timeout"),
-        (APITimeoutError(), "timeout", "timeout"),
-        (asyncio.CancelledError(), "cancelled", "cancelled"),
-        (KeyboardInterrupt(), "cancelled", "cancelled"),
-        (APIConnectionError(), "connection_error", "error"),
-        (AuthenticationError(), "auth_error", "error"),
-        (ValueError(), "api_error", "error"),
+        *_real_errors(),
+        pytest.param(TimeoutError(), "timeout", "timeout", id="TimeoutError"),
+        pytest.param(asyncio.CancelledError(), "cancelled", "cancelled", id="CancelledError"),
+        pytest.param(KeyboardInterrupt(), "cancelled", "cancelled", id="KeyboardInterrupt"),
+        pytest.param(ValueError(), "api_error", "error", id="ValueError"),
     ],
 )
 def test_error_mapping(exc, kind, status):
@@ -937,8 +944,13 @@ def test_extra_properties_never_override_sdk_owned_names(analytics):
 
 @pytest.mark.parametrize("status_code", [408, 504])
 def test_gateway_timeouts_map_to_timeout(status_code):
-    assert error_type_for_exception(_StatusError(status_code)) == "timeout"
-    assert status_for_exception(_StatusError(status_code)) == "timeout"
+    import httpx
+    import openai
+
+    request = httpx.Request("POST", "https://api.openai.com/v1/x")
+    exc = openai.APIStatusError("gateway", response=httpx.Response(status_code, request=request), body=None)
+    assert error_type_for_exception(exc) == "timeout"
+    assert status_for_exception(exc) == "timeout"
 
 
 def test_response_ids_are_deduplicated_per_provider(analytics):

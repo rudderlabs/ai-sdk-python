@@ -338,7 +338,9 @@ class _Handler(BaseHTTPRequestHandler):
             "prompt_tokens": 20 + 5 * len(messages),
             "completion_tokens": 12,
             "total_tokens": 32 + 5 * len(messages),
-            "prompt_tokens_details": {"cached_tokens": 0},
+            # Non-zero cache and reasoning counts, so every test exercises the cache arithmetic.
+            "prompt_tokens_details": {"cached_tokens": 8},
+            "completion_tokens_details": {"reasoning_tokens": 4},
         }
         tools = body.get("tools") or []
         wants_tool = bool(tools) and not any(m.get("role") == "tool" for m in messages)
@@ -472,8 +474,8 @@ class _Handler(BaseHTTPRequestHandler):
                 "input_tokens": 20 + 5 * len(items),
                 "output_tokens": 12,
                 "total_tokens": 32 + 5 * len(items),
-                "input_tokens_details": {"cached_tokens": 0},
-                "output_tokens_details": {"reasoning_tokens": 0},
+                "input_tokens_details": {"cached_tokens": 8},
+                "output_tokens_details": {"reasoning_tokens": 4},
             },
         }
         if not body.get("stream"):
@@ -516,8 +518,8 @@ class _Handler(BaseHTTPRequestHandler):
         usage = {
             "input_tokens": 20 + 5 * len(messages),
             "output_tokens": 12,
-            "cache_read_input_tokens": 0,
-            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 16,
+            "cache_creation_input_tokens": 8,
         }
         message = {
             "id": mid,

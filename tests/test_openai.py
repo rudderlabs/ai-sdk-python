@@ -909,3 +909,14 @@ def test_a_streamed_raw_response_passes_through_untracked(analytics, client, cha
     raw = client.chat.completions.with_raw_response.create(model="gpt-4o-mini", messages=[], stream=True)
     list(raw.parse())
     assert analytics.events == []
+
+
+def test_streamed_usage_counts_cached_tokens(analytics, client, chat, prices):
+    chunks = stream_chunks()
+    chunks[-1]["usage"]["prompt_tokens_details"] = {"cached_tokens": 16}
+    chat({"sse": sse(chunks)})
+    with ai_interaction(user_id="u"):
+        list(client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["total_input_tokens"], p["total_cached_input_tokens"]) == (25, 16)
+    assert p["total_cost_usd"] == pytest.approx((9 * 0.15 + 16 * 0.075 + 2 * 0.60) / 1e6)
