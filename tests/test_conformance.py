@@ -233,9 +233,17 @@ class Driver:
                 break
 
     async def op_claude_messages(self, step: dict[str, Any]) -> None:
-        from claude_agent_sdk import ClaudeAgentOptions
+        import dataclasses
+
+        from claude_agent_sdk import ClaudeAgentOptions, ResultMessage
 
         from rudderstack.ai.claude_agent_sdk import tracked_query
+
+        fields = {f.name for f in dataclasses.fields(ResultMessage)}
+        if "terminal_reason" not in fields and any("terminal_reason" in f for f in step["frames"]):
+            pytest.skip(
+                "this claude-agent-sdk drops terminal_reason, so an abort can't be told apart (documented)"
+            )
 
         options = step.get("options", {})
         transport = FrameTransport(step["frames"], streaming=step["prompt"] is None)

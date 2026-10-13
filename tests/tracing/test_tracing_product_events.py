@@ -564,7 +564,10 @@ def test_suppression_is_decided_when_the_span_starts(analytics: Recorder, tracer
 
 
 def test_the_classifier_call_runs_with_instrumentation_suppressed(analytics: Recorder) -> None:
-    from opentelemetry.instrumentation.utils import is_instrumentation_enabled
+    utils = pytest.importorskip(
+        "opentelemetry.instrumentation.utils", reason="example dependency: `uv sync --all-packages`"
+    )
+    is_instrumentation_enabled = utils.is_instrumentation_enabled
 
     seen: list[bool] = []
 

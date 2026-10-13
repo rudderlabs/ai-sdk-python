@@ -780,17 +780,20 @@ def test_long_streamed_tool_arguments_stay_linear(analytics, client, chat):
         },
         {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
     ]
-    chat({"sse": sse(chunks)})
+    chat({"sse": sse(chunks)}, {"sse": sse(chunks)})
     seen = []
     rudderstack.ai.configure(
         event_rules={"tools": {"write": {"event": "wrote", "when": lambda a, r: seen.append(a) or True}}}
     )
     import time
 
+    started = time.monotonic()  # the SDK's own parsing, as the baseline (slow machines, coverage)
+    list(unwrap(client).chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
+    plain = time.monotonic() - started
     started = time.monotonic()
     with ai_interaction(user_id="u"):
         list(client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < plain * 3 + 1  # quadratic work would take many times longer
     assert seen == [{"x": "a" * 20_000}]
 
 
@@ -926,6 +929,8 @@ def test_beta_chat_completions_are_tracked(analytics, client, chat):
 
 
 def test_beta_responses_create_is_tracked(analytics, client, server):
+    if not hasattr(unwrap(client).beta, "responses"):
+        pytest.skip("this openai version has no beta.responses")
     server.script(
         "responses",
         {"json": RESPONSES_RESPONSE},
