@@ -1,6 +1,6 @@
 {
   "fixture_version": 1,
-  "description": "RudderStack JavaScript SDK (v3) cookies: each `raw` value (as in a Cookie header) URL-decodes, then decrypts (\"RS_ENC_v3_\" + base64 of UTF-8 JSON, or plain JSON without the prefix) to `decoded`; null means unreadable. Each `cookies` input (a Cookie header or a name-to-value map) yields `expected`: anonymous_id from rl_anonymous_id, user_id from rl_user_id, session_id from rl_session.id. Legacy v1.1 \"RudderEncrypt:\" (AES) values are not supported.",
+  "description": "RudderStack JavaScript SDK (v3) cookies: each `raw` value (as in a Cookie header) URL-decodes, then decrypts (\"RS_ENC_v3_\" + base64 of UTF-8 JSON, or plain JSON without the prefix) to `decoded`; null means unreadable. Each `cookies` input (a Cookie header or a name-to-value map) yields `expected`: anonymous_id from rl_anonymous_id, user_id from rl_user_id, session_id from rl_session.id unless the session has ended (a numeric expiresAt in the past, or an enabled cutOff whose numeric expiresAt is in the past). Legacy v1.1 \"RudderEncrypt:\" (AES) values are not supported.",
   "generated_with": "@rudderstack/analytics-js-cookies@0.5.16 getEncryptedValue / getDecryptedValue (scripts/generate-cookies-fixture.mjs)",
   "values": [
     {
@@ -24,10 +24,10 @@
     {
       "name": "session_auto",
       "description": "An auto-tracked session object.",
-      "raw": "RS_ENC_v3_eyJpZCI6MTc2MDM0MjQwMDEyMywiZXhwaXJlc0F0IjoxNzYwMzQ0MjAwMTIzLCJ0aW1lb3V0IjoxODAwMDAwLCJhdXRvVHJhY2siOnRydWUsInNlc3Npb25TdGFydCI6dHJ1ZX0%3D",
+      "raw": "RS_ENC_v3_eyJpZCI6MTc2MDM0MjQwMDEyMywiZXhwaXJlc0F0Ijo0MTAyNDQ0ODAwMDAwLCJ0aW1lb3V0IjoxODAwMDAwLCJhdXRvVHJhY2siOnRydWUsInNlc3Npb25TdGFydCI6dHJ1ZX0%3D",
       "decoded": {
         "id": 1760342400123,
-        "expiresAt": 1760344200123,
+        "expiresAt": 4102444800000,
         "timeout": 1800000,
         "autoTrack": true,
         "sessionStart": true
@@ -45,16 +45,16 @@
     {
       "name": "session_cut_off",
       "description": "A session object with a cut-off.",
-      "raw": "RS_ENC_v3_eyJpZCI6MTc2MDM0MjQ1NTU1NSwiZXhwaXJlc0F0IjoxNzYwMzQ0MjU1NTU1LCJ0aW1lb3V0IjoxODAwMDAwLCJhdXRvVHJhY2siOnRydWUsImN1dE9mZiI6eyJlbmFibGVkIjp0cnVlLCJkdXJhdGlvbiI6NDMyMDAwMDAsImV4cGlyZXNBdCI6MTc2MDM4NTY1NTU1NX19",
+      "raw": "RS_ENC_v3_eyJpZCI6MTc2MDM0MjQ1NTU1NSwiZXhwaXJlc0F0Ijo0MTAyNDQ0ODU1NTU1LCJ0aW1lb3V0IjoxODAwMDAwLCJhdXRvVHJhY2siOnRydWUsImN1dE9mZiI6eyJlbmFibGVkIjp0cnVlLCJkdXJhdGlvbiI6NDMyMDAwMDAsImV4cGlyZXNBdCI6NDEwMjQ4ODA1NTU1NX19",
       "decoded": {
         "id": 1760342455555,
-        "expiresAt": 1760344255555,
+        "expiresAt": 4102444855555,
         "timeout": 1800000,
         "autoTrack": true,
         "cutOff": {
           "enabled": true,
           "duration": 43200000,
-          "expiresAt": 1760385655555
+          "expiresAt": 4102488055555
         }
       }
     },
@@ -141,7 +141,7 @@
     {
       "name": "all_three",
       "description": "All three cookies among unrelated ones.",
-      "cookies": "_ga=GA1.1.1; rl_anonymous_id=RS_ENC_v3_IjlmN2UxYzJhLTRiM2QtNGU1Zi04YTZiLTdjOGQ5ZTBmMWEyYiI%3D; rl_user_id=RS_ENC_v3_InVzw6lyXzQyIOKckyI%3D; rl_session=RS_ENC_v3_eyJpZCI6MTc2MDM0MjQwMDEyMywiZXhwaXJlc0F0IjoxNzYwMzQ0MjAwMTIzLCJ0aW1lb3V0IjoxODAwMDAwLCJhdXRvVHJhY2siOnRydWUsInNlc3Npb25TdGFydCI6dHJ1ZX0%3D; theme=dark",
+      "cookies": "_ga=GA1.1.1; rl_anonymous_id=RS_ENC_v3_IjlmN2UxYzJhLTRiM2QtNGU1Zi04YTZiLTdjOGQ5ZTBmMWEyYiI%3D; rl_user_id=RS_ENC_v3_InVzw6lyXzQyIOKckyI%3D; rl_session=RS_ENC_v3_eyJpZCI6MTc2MDM0MjQwMDEyMywiZXhwaXJlc0F0Ijo0MTAyNDQ0ODAwMDAwLCJ0aW1lb3V0IjoxODAwMDAwLCJhdXRvVHJhY2siOnRydWUsInNlc3Npb25TdGFydCI6dHJ1ZX0%3D; theme=dark",
       "expected": {
         "anonymous_id": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
         "user_id": "usér_42 ✓",
@@ -160,7 +160,7 @@
     {
       "name": "whitespace_around_names_and_values",
       "description": "Whitespace around names and values is trimmed; a segment without \"=\" is skipped.",
-      "cookies": " flag ;  rl_anonymous_id = RS_ENC_v3_IjlmN2UxYzJhLTRiM2QtNGU1Zi04YTZiLTdjOGQ5ZTBmMWEyYiI%3D ; rl_session=RS_ENC_v3_eyJpZCI6MTc2MDM0MjQ1NTU1NSwiZXhwaXJlc0F0IjoxNzYwMzQ0MjU1NTU1LCJ0aW1lb3V0IjoxODAwMDAwLCJhdXRvVHJhY2siOnRydWUsImN1dE9mZiI6eyJlbmFibGVkIjp0cnVlLCJkdXJhdGlvbiI6NDMyMDAwMDAsImV4cGlyZXNBdCI6MTc2MDM4NTY1NTU1NX19  ",
+      "cookies": " flag ;  rl_anonymous_id = RS_ENC_v3_IjlmN2UxYzJhLTRiM2QtNGU1Zi04YTZiLTdjOGQ5ZTBmMWEyYiI%3D ; rl_session=RS_ENC_v3_eyJpZCI6MTc2MDM0MjQ1NTU1NSwiZXhwaXJlc0F0Ijo0MTAyNDQ0ODU1NTU1LCJ0aW1lb3V0IjoxODAwMDAwLCJhdXRvVHJhY2siOnRydWUsImN1dE9mZiI6eyJlbmFibGVkIjp0cnVlLCJkdXJhdGlvbiI6NDMyMDAwMDAsImV4cGlyZXNBdCI6NDEwMjQ4ODA1NTU1NX19  ",
       "expected": {
         "anonymous_id": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
         "session_id": 1760342455555
@@ -180,7 +180,7 @@
       "cookies": {
         "rl_anonymous_id": "RS_ENC_v3_IjlmN2UxYzJhLTRiM2QtNGU1Zi04YTZiLTdjOGQ5ZTBmMWEyYiI=",
         "rl_user_id": "RS_ENC_v3_InVzw6lyXzQyIOKckyI=",
-        "rl_session": "RS_ENC_v3_eyJpZCI6MTc2MDM0MjQwMDEyMywiZXhwaXJlc0F0IjoxNzYwMzQ0MjAwMTIzLCJ0aW1lb3V0IjoxODAwMDAwLCJhdXRvVHJhY2siOnRydWUsInNlc3Npb25TdGFydCI6dHJ1ZX0=",
+        "rl_session": "RS_ENC_v3_eyJpZCI6MTc2MDM0MjQwMDEyMywiZXhwaXJlc0F0Ijo0MTAyNDQ0ODAwMDAwLCJ0aW1lb3V0IjoxODAwMDAwLCJhdXRvVHJhY2siOnRydWUsInNlc3Npb25TdGFydCI6dHJ1ZX0=",
         "other": "x"
       },
       "expected": {
@@ -204,9 +204,31 @@
     {
       "name": "malformed_anonymous_id_valid_session",
       "description": "An unreadable cookie is skipped; the others are still read.",
-      "cookies": "rl_anonymous_id=RS_ENC_v3_not*base64!; rl_session=RS_ENC_v3_eyJpZCI6MTc2MDM0MjQwMDEyMywiZXhwaXJlc0F0IjoxNzYwMzQ0MjAwMTIzLCJ0aW1lb3V0IjoxODAwMDAwLCJhdXRvVHJhY2siOnRydWUsInNlc3Npb25TdGFydCI6dHJ1ZX0%3D",
+      "cookies": "rl_anonymous_id=RS_ENC_v3_not*base64!; rl_session=RS_ENC_v3_eyJpZCI6MTc2MDM0MjQwMDEyMywiZXhwaXJlc0F0Ijo0MTAyNDQ0ODAwMDAwLCJ0aW1lb3V0IjoxODAwMDAwLCJhdXRvVHJhY2siOnRydWUsInNlc3Npb25TdGFydCI6dHJ1ZX0%3D",
       "expected": {
         "session_id": 1760342400123
+      }
+    },
+    {
+      "name": "session_expired",
+      "description": "A session whose expiresAt is in the past has ended: no sessionId.",
+      "cookies": "rl_anonymous_id=RS_ENC_v3_IjlmN2UxYzJhLTRiM2QtNGU1Zi04YTZiLTdjOGQ5ZTBmMWEyYiI%3D; rl_session=RS_ENC_v3_eyJpZCI6MTc2MDM0MjQxMTExMSwiZXhwaXJlc0F0IjoxNzYwMzQ0MjExMTExLCJ0aW1lb3V0IjoxODAwMDAwLCJhdXRvVHJhY2siOnRydWV9",
+      "expected": {
+        "anonymous_id": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b"
+      }
+    },
+    {
+      "name": "session_cut_off_passed",
+      "description": "A session past its enabled cut-off (cutOff.expiresAt) has ended: no sessionId.",
+      "cookies": "rl_session=RS_ENC_v3_eyJpZCI6MTc2MDM0MjQyMjIyMiwiZXhwaXJlc0F0Ijo0MTAyNDQ0ODIyMjIyLCJ0aW1lb3V0IjoxODAwMDAwLCJhdXRvVHJhY2siOnRydWUsImN1dE9mZiI6eyJlbmFibGVkIjp0cnVlLCJkdXJhdGlvbiI6NDMyMDAwMDAsImV4cGlyZXNBdCI6MTc2MDM4NTYyMjIyMn19",
+      "expected": {}
+    },
+    {
+      "name": "session_manual_no_expiry",
+      "description": "A manual session has no expiresAt and stays valid.",
+      "cookies": "rl_session=RS_ENC_v3_eyJpZCI6MTc2MDM0MjQ5OTk5OSwibWFudWFsVHJhY2siOnRydWV9",
+      "expected": {
+        "session_id": 1760342499999
       }
     },
     {

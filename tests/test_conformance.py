@@ -160,8 +160,13 @@ class Driver:
 
     async def op_end(self, step: dict[str, Any]) -> None:
         self.interactions[-1].end(
-            response_text=step.get("response_text"), extra_properties=step.get("extra_properties")
+            response_text=step.get("response_text"),
+            extra_properties=step.get("extra_properties"),
+            status=step.get("status"),
         )
+
+    async def op_record_call(self, step: dict[str, Any]) -> None:
+        self.interactions[-1].record_call(**{k: v for k, v in step.items() if k != "op"})
 
     async def op_track_action(self, step: dict[str, Any]) -> None:
         options = dict(step["options"])
