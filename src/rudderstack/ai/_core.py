@@ -533,6 +533,22 @@ def current_interaction() -> Interaction | None:
     return _interaction_var.get()
 
 
+def propagate[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
+    """Run ``fn`` with the current interaction and :func:`ai_context`, wherever it is called.
+
+    ``ThreadPoolExecutor.submit`` / ``map`` and ``loop.run_in_executor`` don't copy context variables, so
+    a wrapped model call made there would not see the interaction (``asyncio.to_thread`` does copy them).
+    Wrap the function: ``pool.map(propagate(fn), items)``.
+    """
+    context = contextvars.copy_context()
+
+    @functools.wraps(fn)
+    def run(*args: P.args, **kwargs: P.kwargs) -> R:
+        return context.copy().run(fn, *args, **kwargs)  # a copy per call: calls may run in parallel
+
+    return run
+
+
 # --------------------------------------------------------------------------- the accumulator
 
 
@@ -780,7 +796,10 @@ class Interaction:
         return self._ended
 
     def adopt_analytics(self, analytics: AnalyticsClient | None) -> None:
-        """Offer an adapter's client. Used only without an explicit or context client; first wins."""
+        """Offer an adapter's client. Used only without an explicit or context client; first wins.
+
+        Deprecated: internal (adapters only), removed in 1.0.
+        """
         if analytics is None or self._analytics is not None:
             return
         with self._lock:
@@ -788,7 +807,10 @@ class Interaction:
                 self._adapter_analytics = analytics
 
     def note_integration(self, integration: str | None) -> None:
-        """Record the reporting adapter for ``context.wrapperLibrary.integration``; first wins."""
+        """Record the reporting adapter for ``context.wrapperLibrary.integration``; first wins.
+
+        Deprecated: internal (adapters only), removed in 1.0.
+        """
         if integration and self.integration is None:
             self.integration = integration
 
@@ -869,7 +891,10 @@ class Interaction:
             self._prompt_time = datetime.now(UTC)
 
     def flush_prompt(self) -> None:
-        """Send the held prompt event now. Adapters call this when a model call starts."""
+        """Send the held prompt event now. Adapters call this when a model call starts.
+
+        Deprecated: internal (adapters only), removed in 1.0.
+        """
         with self._lock:
             props, self._pending_prompt = self._pending_prompt, None
             if props is None or self._prompt_sent:
@@ -957,6 +982,8 @@ class Interaction:
 
         ``call`` takes :meth:`record_call`'s arguments; see ``started_ns`` there for how it is matched
         against the same call reported by a wrapper.
+
+        Deprecated: internal (adapters only), removed in 1.0.
         """
         with self._lock:
             if self._ended:
@@ -992,6 +1019,7 @@ class Interaction:
         from_span: bool = False,
     ) -> bool:
         self.flush_prompt()  # a call recorded by hand counts as the first call too
+        agent_name, finish_reason = agent_name or None, finish_reason or None  # "" is absent
         with self._lock:
             if self._ended:
                 logger.debug("rudderstack.ai: call reported after interaction %s ended", self.id)
@@ -1102,6 +1130,8 @@ class Interaction:
         Used by adapters that run inside a caller's interaction (e.g. a failed Claude Agent SDK
         run). It sets the status of :meth:`end` unless a call is recorded afterwards, so the
         last step still decides.
+
+        Deprecated: internal (adapters only), removed in 1.0.
         """
         with self._lock:
             self._outcome_hint = (status, error_type, len(self._calls))
@@ -1274,18 +1304,27 @@ class Interaction:
             self._answer_text = text
 
     def mark_first_token(self) -> None:
-        """Record time to first token. Only the first call counts."""
+        """Record time to first token. Only the first call counts.
+
+        Deprecated: internal (adapters only), removed in 1.0.
+        """
         with self._lock:
             if self._first_token is None:
                 self._first_token = time.monotonic()
 
     def track_stream(self, stream: _OpenStream) -> None:
-        """Register an open provider stream, so ending first still counts it (as cancelled)."""
+        """Register an open provider stream, so ending first still counts it (as cancelled).
+
+        Deprecated: internal (adapters only), removed in 1.0.
+        """
         with self._lock:
             self._open_streams.append(stream)
 
     def untrack_stream(self, stream: _OpenStream) -> None:
-        """Forget a stream registered with :meth:`track_stream`."""
+        """Forget a stream registered with :meth:`track_stream`.
+
+        Deprecated: internal (adapters only), removed in 1.0.
+        """
         with self._lock:
             if stream in self._open_streams:
                 self._open_streams.remove(stream)
@@ -1741,6 +1780,40 @@ def _run_context(interaction: Interaction, base: AIContext | None = None) -> Ite
         _ctx_var.reset(token)
 
 
+class InteractionScope[S]:
+    """What :func:`ai_interaction` returns: use it with ``with`` or ``async with``."""
+
+    def __init__(self, scope: contextlib.AbstractContextManager[S]) -> None:
+        self._scope = scope
+
+    def __enter__(self) -> S:
+        return self._scope.__enter__()
+
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any
+    ) -> bool | None:
+        return self._scope.__exit__(exc_type, exc, tb)
+
+    async def __aenter__(self) -> S:
+        return self.__enter__()
+
+    async def __aexit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any
+    ) -> bool | None:
+        return self.__exit__(exc_type, exc, tb)
+
+
+def _sync_and_async[**P, S](
+    fn: Callable[P, contextlib.AbstractContextManager[S]],
+) -> Callable[P, InteractionScope[S]]:
+    @functools.wraps(fn)
+    def scope(*args: P.args, **kwargs: P.kwargs) -> InteractionScope[S]:
+        return InteractionScope(fn(*args, **kwargs))
+
+    return scope
+
+
+@_sync_and_async
 @contextlib.contextmanager
 def ai_interaction(
     *,
@@ -1770,8 +1843,8 @@ def ai_interaction(
 ) -> Iterator[Interaction]:
     """Track one prompt and its answer. Every instrumented model call inside is aggregated.
 
-    Identity falls back to :func:`ai_context`. The interaction ends (emitting
-    ``ai_response_received``) when the block exits, unless a stream was passed to
+    Use it with ``with`` or ``async with``. Identity falls back to :func:`ai_context`. The
+    interaction ends (emitting ``ai_response_received``) when the block exits, unless a stream was passed to
     :meth:`Interaction.bind`, in which case it ends when that stream finishes. An
     exception escaping the block sets the status (``error``, ``timeout``, ``cancelled``)
     and is re-raised unchanged.
@@ -1856,8 +1929,30 @@ def ai_interaction(
         interaction.end()
 
 
+@dataclass
+class _TaskRun:
+    interaction: Interaction
+    body: AIContext  # what code inside the run sees
+    chained: bool  # chained to the interaction it was started in
+
+
+@contextlib.contextmanager
+def _inside(run: _TaskRun) -> Iterator[None]:
+    """Make a run current for code inside the block."""
+    ctx_token = _ctx_var.set(run.body)
+    token = _interaction_var.set(run.interaction)
+    try:
+        yield
+    finally:
+        _interaction_var.reset(token)
+        _ctx_var.reset(ctx_token)
+
+
 class AITask:
-    """A background run, made by :func:`ai_task`: a sync or async context manager, or a decorator."""
+    """A background run, made by :func:`ai_task`: a sync or async context manager, or a decorator.
+
+    One object can be entered again or by concurrent tasks and threads: each entry is its own run.
+    """
 
     def __init__(
         self, task_name: str, flush: bool | None, parent_interaction_id: Any, options: dict[str, Any]
@@ -1866,20 +1961,19 @@ class AITask:
         self._flush = flush
         self._parent_interaction_id = parent_interaction_id
         self._options = options
-        self._interaction: Interaction | None = None
-        self._scope: contextlib.ExitStack | None = None
-        self._chained = False
+        # Runs entered with `with` / `async with`, per context (so concurrent entries don't mix).
+        self._entered: contextvars.ContextVar[tuple[tuple[_TaskRun, contextlib.ExitStack], ...]] = (
+            contextvars.ContextVar(f"rudderstack_ai_task_{id(self)}", default=())
+        )
 
-    def _copy(self) -> AITask:
-        return AITask(self._task_name, self._flush, self._parent_interaction_id, self._options)
-
-    def _start(self) -> Interaction:
+    def _open(self) -> _TaskRun:
         options = dict(self._options)
         parent_id = self._parent_interaction_id
         current = _interaction_var.get()
+        chained = False
         if parent_id is _UNSET:  # chain to the run we are called from
             parent_id = current.id if current is not None else None
-            self._chained = current is not None
+            chained = current is not None
             if current is not None and not options.get("conversation_id"):
                 options["conversation_id"] = current.conversation_id
         if parent_id and not options.get("trigger_source"):
@@ -1895,44 +1989,39 @@ class AITask:
             )
         finally:
             _ctx_var.reset(token)
-        scope = contextlib.ExitStack()
-        scope.enter_context(_run_context(interaction, base))
-        scope.enter_context(interaction.activate())
-        self._interaction, self._scope = interaction, scope
-        return interaction
+        # The body sees the run's own values (as with ai_interaction), never the scrubbed person's.
+        body = replace(
+            base,
+            user_id=options.get("user_id") or None,
+            anonymous_id=options.get("anonymous_id") or None,
+            conversation_id=interaction.conversation_id,
+            account_id=interaction.account_id,
+            on_behalf_of=interaction.on_behalf_of,
+        )
+        return _TaskRun(interaction, body, chained)
 
-    def _end(self, exc: BaseException | None) -> bool:
-        """End the interaction; ``True`` when the client should be flushed next."""
-        interaction = self._interaction
-        if interaction is None:
-            return False
-        if self._scope is not None:
-            self._scope.close()
-            self._scope = None
+    def _close(self, run: _TaskRun, exc: BaseException | None) -> bool:
+        """End the run; ``True`` when its client should be flushed next."""
+        interaction = run.interaction
         if exc is not None:
             interaction.end(status=status_for_exception(exc), error_type=error_type_for_exception(exc))
         elif not interaction._deferred:
             interaction.end()
         # A task chained inside a run leaves flushing to that run's owner, unless asked.
-        flush = not self._chained if self._flush is None else self._flush
+        flush = not run.chained if self._flush is None else self._flush
         return flush and callable(getattr(interaction.analytics, "flush", None))
 
-    def _flush_client(self) -> Any:
+    @staticmethod
+    def _client_flush(run: _TaskRun) -> Any:
         """Return the result of the client's ``flush()``."""
-        assert self._interaction is not None
         try:
-            return self._interaction.analytics.flush()  # type: ignore[union-attr]
+            return run.interaction.analytics.flush()  # type: ignore[union-attr]
         except Exception:
             logger.debug("rudderstack.ai: flush failed", exc_info=True)
             return None
 
-    def __enter__(self) -> Interaction:
-        return self._start()
-
-    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
-        if not self._end(exc):
-            return
-        handle = self._interaction._classification if self._interaction is not None else None
+    def _flush_sync(self, run: _TaskRun) -> None:
+        handle = run.interaction._classification
         if handle is not None and not handle.done():  # its own label goes out with this flush
             if _running_loop():
                 # Blocking here would stall every request on the loop.
@@ -1942,43 +2031,125 @@ class AITask:
                 )
             else:
                 _classify.wait_one(handle, _default_wait())
-        pending = self._flush_client()
+        pending = self._client_flush(run)
         if inspect.isawaitable(pending):  # an async flush() can't be awaited from `with`
             if inspect.iscoroutine(pending):
                 pending.close()
             logger.warning("rudderstack.ai: the client's flush() is async; use `async with ai_task(...)`")
 
-    async def __aenter__(self) -> Interaction:
-        return self._start()
-
-    async def __aexit__(
-        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any
-    ) -> None:
-        if not self._end(exc):
-            return
-        if self._interaction is not None:
-            await _classify.await_one(self._interaction._classification, _default_wait())
-        pending = self._flush_client()
+    async def _flush_async(self, run: _TaskRun) -> None:
+        await _classify.await_one(run.interaction._classification, _default_wait())
+        pending = self._client_flush(run)
         if inspect.isawaitable(pending):
             try:
                 await pending
             except Exception:
                 logger.debug("rudderstack.ai: flush failed", exc_info=True)
 
+    def _enter(self) -> Interaction:
+        run = self._open()
+        scope = contextlib.ExitStack()
+        scope.enter_context(_inside(run))
+        self._entered.set((*self._entered.get(), (run, scope)))
+        return run.interaction
+
+    def _exit(self, exc: BaseException | None) -> _TaskRun | None:
+        """Leave the latest run entered in this context; the run when it should be flushed next."""
+        entered = self._entered.get()
+        if not entered:
+            return None
+        (run, scope) = entered[-1]
+        self._entered.set(entered[:-1])
+        scope.close()
+        return run if self._close(run, exc) else None
+
+    def __enter__(self) -> Interaction:
+        return self._enter()
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
+        run = self._exit(exc)
+        if run is not None:
+            self._flush_sync(run)
+
+    async def __aenter__(self) -> Interaction:
+        return self._enter()
+
+    async def __aexit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any
+    ) -> None:
+        run = self._exit(exc)
+        if run is not None:
+            await self._flush_async(run)
+
     def __call__(self, fn: _F) -> _F:
-        """Run every call of ``fn`` (sync or async) as its own task."""
+        """Run every call of ``fn`` as its own task: sync, async, or a (sync or async) generator.
+
+        A generator's run lasts for the whole iteration, and it is current only while the generator runs.
+        """
+        if inspect.isasyncgenfunction(fn):
+
+            @functools.wraps(fn)
+            async def run_async_gen(*args: Any, **kwargs: Any) -> Any:
+                run = self._open()
+                source = fn(*args, **kwargs)
+                failure: BaseException | None = None
+                try:
+                    while True:
+                        with _inside(run):
+                            try:
+                                item = await anext(source)
+                            except StopAsyncIteration:
+                                break
+                        yield item
+                except BaseException as exc:
+                    failure = exc
+                    if isinstance(exc, GeneratorExit):
+                        await source.aclose()
+                    raise
+                finally:
+                    if self._close(run, failure):
+                        await self._flush_async(run)
+
+            return cast(_F, run_async_gen)
+
+        if inspect.isgeneratorfunction(fn):
+
+            @functools.wraps(fn)
+            def run_gen(*args: Any, **kwargs: Any) -> Any:
+                run = self._open()
+                source = fn(*args, **kwargs)
+                failure: BaseException | None = None
+                try:
+                    while True:
+                        with _inside(run):
+                            try:
+                                item = next(source)
+                            except StopIteration:
+                                break
+                        yield item
+                except BaseException as exc:
+                    failure = exc
+                    if isinstance(exc, GeneratorExit):
+                        source.close()
+                    raise
+                finally:
+                    if self._close(run, failure):
+                        self._flush_sync(run)
+
+            return cast(_F, run_gen)
+
         if inspect.iscoroutinefunction(fn):
 
             @functools.wraps(fn)
             async def run_async(*args: Any, **kwargs: Any) -> Any:
-                async with self._copy():
+                async with self:
                     return await fn(*args, **kwargs)
 
             return cast(_F, run_async)
 
         @functools.wraps(fn)
         def run(*args: Any, **kwargs: Any) -> Any:
-            with self._copy():
+            with self:
                 return fn(*args, **kwargs)
 
         return cast(_F, run)

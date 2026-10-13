@@ -304,3 +304,50 @@ def test_sync_task_cannot_await_an_async_flush(analytics, caplog):
     assert client.flushes == 0
     assert "async with" in caplog.text
     assert analytics.one("ai_response_received")
+
+
+def test_track_action_inside_a_task_uses_the_tasks_identity_and_conversation(analytics):
+    with ai_context(user_id="person", conversation_id="person-conv"):
+        with ai_task("job", user_id="svc", conversation_id="conv-task", parent_interaction_id=None) as task:
+            track_action("copied_response", interaction_id=task.id)
+    action = analytics.one("ai_user_action")
+    assert action["userId"] == "svc" and action["properties"]["conversation_id"] == "conv-task"
+
+
+async def test_one_task_object_shared_by_concurrent_runs(analytics):
+    task = ai_task("shared")
+
+    async def run(n: int) -> str:
+        async with task as interaction:
+            await asyncio.sleep(0.01 * n)
+            interaction.record_call(provider="openai", model="m", input_tokens=n, output_tokens=0)
+            return interaction.id
+
+    ids = await asyncio.gather(run(1), run(2))
+    events = analytics.named("ai_response_received")
+    assert len(events) == 2 and len(set(ids)) == 2
+    assert sorted(e["properties"]["total_input_tokens"] for e in events) == [1, 2]
+
+
+async def test_decorated_async_generator_is_one_run_for_the_whole_iteration(analytics):
+    @ai_task("streamer")
+    async def stream():
+        for n in (1, 2):
+            current_interaction().record_call(provider="openai", model="m", input_tokens=n, output_tokens=0)
+            yield n
+
+    assert [n async for n in stream()] == [1, 2]
+    [event] = analytics.named("ai_response_received")
+    assert event["properties"]["llm_call_count"] == 2
+
+
+def test_decorated_generator_is_one_run_for_the_whole_iteration(analytics):
+    @ai_task("gen")
+    def gen():
+        for n in (1, 2):
+            current_interaction().record_call(provider="openai", model="m", input_tokens=n, output_tokens=0)
+            yield n
+
+    assert list(gen()) == [1, 2]
+    [event] = analytics.named("ai_response_received")
+    assert event["properties"]["llm_call_count"] == 2

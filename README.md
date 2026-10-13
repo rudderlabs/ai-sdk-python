@@ -382,7 +382,7 @@ rudderstack.ai.configure(
 | `register_price` | `register_price(model, *, input_per_mtok, output_per_mtok, cached_input_per_mtok=None, cache_write_per_mtok=None, provider=None)` |
 | `clear_prices` | `clear_prices()` |
 | `ai_context` | `ai_context(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, analytics=None, context=None, account_id=None, on_behalf_of=None, request=None, cookies=None)` |
-| `ai_interaction` | `ai_interaction(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, intent=None, trace_id=None, input_method=None, prompt_text=None, interaction_id=None, analytics=None, capture_content=None, context=None, trigger="user", account_id=None, on_behalf_of=None, trigger_source=None, task_name=None, parent_interaction_id=None, tool_breakdown=None, request=None, cookies=None, identity_from_cookies=None, classify=None)` |
+| `ai_interaction` | `with` / `async with ai_interaction(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, intent=None, trace_id=None, input_method=None, prompt_text=None, interaction_id=None, analytics=None, capture_content=None, context=None, trigger="user", account_id=None, on_behalf_of=None, trigger_source=None, task_name=None, parent_interaction_id=None, tool_breakdown=None, request=None, cookies=None, identity_from_cookies=None, classify=None)` |
 | `ai_task` | `ai_task(task_name, *, flush=True, parent_interaction_id=<current>, account_id=None, on_behalf_of=None, trigger_source=None, user_id=None, anonymous_id=None, conversation_id=None, interaction_id=None, feature=None, intent=None, trace_id=None, analytics=None, capture_content=None, context=None, tool_breakdown=None, classify=False)`: an `AITask` (`with`, `async with`, decorator) |
 | `start_interaction` | `start_interaction(*, input_method=None, prompt_text=None, emit_prompt=True, trigger="user", **interaction_fields)` |
 | `Interaction` | `.id`, `.set_intent()`, `.set_outcome()`, `.set_trace_id()`, `.set_primary_model()`, `.record_call()`, `.record_tool_call()`, `.record_tool_result()`, `.bind()`, `.activate()`, `.end()` |
@@ -390,6 +390,10 @@ rudderstack.ai.configure(
 | `current_context`, `current_interaction` | the active `AIContext` / `Interaction`, or `None` |
 | `rudderstack.ai.middleware` | `AIContextMiddleware(app)` (ASGI), `DjangoAIContextMiddleware(get_response)`, `init_flask(app)` |
 | `unwrap` | `unwrap(client)`: the original client of a wrapped one |
+| `propagate` | `propagate(fn)`: `fn` run with the current interaction and `ai_context`, for `ThreadPoolExecutor` / `run_in_executor`, which don't copy context (`asyncio.to_thread` does) |
+| `estimate_cost`, `register_prices` | `estimate_cost(provider, model, input_tokens, output_tokens, cached_input_tokens=0, cache_write_tokens=0, cache_write_1h_tokens=0)`; `register_prices({model: price})` |
+| `error_type_for_exception`, `status_for_exception` | the spec `error_type` / `response_status` of an exception, for custom adapters (`record_call(error_type=...)`) |
+| `LIBRARY_NAME`, `SYSTEM_ANONYMOUS_ID` | `"rudderstack-ai"`, `"ai_system"` (the `anonymousId` of events without identity) |
 | `flush`, `aflush` | `flush(timeout=None) -> bool`, `await aflush(timeout=None) -> bool`: wait for pending [classifications](#intent-classification), then flush every RudderStack client the SDK used |
 | `Classifier`, `Turn` | `Classifier(client=None, model=None, intents=None, outcomes=(...), intent_summary=False, timeout_ms=5000, classify=None)`; `Turn`: what `classify` receives |
 | `rudderstack.ai.openai.wrap_openai` | `wrap_openai(client, *, analytics=None, provider="openai")` |

@@ -1027,3 +1027,51 @@ def test_interaction_context_replaces_the_ai_context_one(analytics):
             pass
     for event in analytics.events:
         assert "app" not in event["context"] and event["context"]["page"] == {"path": "/chat"}
+
+
+async def test_ai_interaction_works_with_async_with(analytics):
+    async with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="m", input_tokens=1, output_tokens=1)
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
+
+
+def test_propagate_carries_the_interaction_into_executor_threads(analytics):
+    from concurrent.futures import ThreadPoolExecutor
+
+    def call(n: int) -> None:
+        rudderstack.ai.current_interaction().record_call(  # type: ignore[union-attr]
+            provider="openai", model="m", input_tokens=n, output_tokens=0
+        )
+
+    with ai_interaction(user_id="u"), ThreadPoolExecutor(2) as pool:
+        list(pool.map(rudderstack.ai.propagate(call), [1, 2]))
+    assert analytics.one("ai_response_received")["properties"]["total_input_tokens"] == 3
+
+
+def test_empty_agent_name_and_finish_reason_are_absent(analytics):
+    rudderstack.ai.configure(emit_llm_calls=True)
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="m", agent_name="", finish_reason="")
+        interaction.record_call(provider="openai", model="m")
+    call = analytics.named("ai_llm_response_received")[0]["properties"]
+    assert "agent_name" not in call and "finish_reason" not in call
+    response = analytics.one("ai_response_received")["properties"]
+    assert len(response["usage_breakdown"]) == 1 and "finish_reason" not in response
+
+
+def test_public_helpers():
+    from rudderstack.ai import (
+        LIBRARY_NAME,
+        SYSTEM_ANONYMOUS_ID,
+        error_type_for_exception,
+        estimate_cost,
+        register_prices,
+        status_for_exception,
+    )
+
+    assert (LIBRARY_NAME, SYSTEM_ANONYMOUS_ID) == ("rudderstack-ai", "ai_system")
+    assert error_type_for_exception(TimeoutError()) == "timeout"
+    assert status_for_exception(TimeoutError()) == "timeout"
+    register_prices({"m": {"input_per_mtok": 1, "output_per_mtok": 1}})
+    assert estimate_cost("openai", "m", 1_000_000, 0) == 1.0
+    rudderstack.ai.clear_prices()
