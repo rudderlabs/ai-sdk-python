@@ -234,17 +234,24 @@ def wrap_anthropic[ClientT](
         The instrumented client.
     """
     on_response = _record_message(provider)
-    options = {
-        "provider": provider,
-        "integration": INTEGRATION,
-        "analytics": analytics,
-        "make_observer": _observer(provider),
-        "on_request": _record_tool_results,
-    }
+    make_observer = _observer(provider)
     interceptors: dict[Path, Interceptor] = {}
     for prefix in (("messages",), ("beta", "messages")):
-        interceptors[(*prefix, "create")] = build_interceptor(**options, on_response=on_response)
-        interceptors[(*prefix, "parse")] = build_interceptor(**options, on_response=on_response)
-        interceptors[(*prefix, "stream")] = build_stream_helper_interceptor(**options)
+        for method in ("create", "parse"):
+            interceptors[(*prefix, method)] = build_interceptor(
+                provider=provider,
+                integration=INTEGRATION,
+                analytics=analytics,
+                on_response=on_response,
+                make_observer=make_observer,
+                on_request=_record_tool_results,
+            )
+        interceptors[(*prefix, "stream")] = build_stream_helper_interceptor(
+            provider=provider,
+            integration=INTEGRATION,
+            analytics=analytics,
+            make_observer=make_observer,
+            on_request=_record_tool_results,
+        )
     interceptors[("beta", "messages", "tool_runner")] = _tool_runner(interceptors)
     return cast(ClientT, ClientProxy(client, interceptors))
