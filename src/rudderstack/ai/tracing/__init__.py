@@ -50,6 +50,7 @@ from ._setup import (
     register_tracing,
 )
 from ._types import (
+    BatchConfig,
     ExporterOptions,
     ExtraProperties,
     Identity,
@@ -67,6 +68,7 @@ __all__ = [
     "IDENTITY_ATTRIBUTES",
     "SCHEMA_VERSION",
     "AnalyticsClient",
+    "BatchConfig",
     "ExporterOptions",
     "ExtraProperties",
     "Identity",

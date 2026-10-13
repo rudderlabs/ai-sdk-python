@@ -205,3 +205,20 @@ def test_flush_waits_for_classifications(server: MockServer, rudder_client: Clie
     getattr(handle, finish)()
     assert "ai_interaction_classified" in [e["event"] for e in server.events]
     provider.shutdown()
+
+
+def test_batch_config_tunes_the_batch_processor(server: MockServer, rudder_client: Client) -> None:
+    with pytest.raises(ValueError, match="max_export_batch_size"):
+        create_span_processor(rudder_client, batch_config={"max_queue_size": 1, "max_export_batch_size": 2})
+    provider = TracerProvider()
+    handle = register_tracing(
+        rudder_client, tracer_provider=provider, batch_config={"schedule_delay_millis": 10}
+    )
+    with provider.get_tracer("t").start_as_current_span("chat", attributes=GEN_AI_ATTRS):
+        pass
+    deadline = time.monotonic() + 5
+    while not server.events and time.monotonic() < deadline:  # exported by the 10 ms schedule, no flush
+        time.sleep(0.02)
+    assert [e["event"] for e in server.events] == ["ai_otel_span"]
+    handle.shutdown()
+    provider.shutdown()

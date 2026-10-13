@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from opentelemetry.sdk.trace import ReadableSpan, Span
 
     from .._core import AnalyticsClient
-    from ._types import ExporterOptions
+    from ._types import BatchConfig, ExporterOptions
 
 logger = logging.getLogger("rudderstack.ai.tracing")
 
@@ -63,12 +63,15 @@ class RudderStackSpanProcessor(SpanProcessor):
         processor: ProcessorKind = "batch",
         propagate_identity: bool = True,
         product_events: bool = False,
+        batch_config: BatchConfig | None = None,
     ) -> None:
         self.exporter = exporter
         self._product_events = product_events
         self._identity_keys = IDENTITY_ATTRIBUTES if propagate_identity else ()
         self._inner: SpanProcessor = (
-            SimpleSpanProcessor(exporter) if processor == "simple" else BatchSpanProcessor(exporter)
+            SimpleSpanProcessor(exporter)
+            if processor == "simple"
+            else BatchSpanProcessor(exporter, **(batch_config or {}))
         )
         # Spans started inside suppress_tracking (the classifier's own call), skipped when they end
         # even if that is outside the suppressed block.
@@ -157,6 +160,7 @@ def create_span_processor(
     processor: ProcessorKind = "batch",
     propagate_identity: bool = True,
     product_events: bool = False,
+    batch_config: BatchConfig | None = None,
     **options: Unpack[ExporterOptions],
 ) -> RudderStackSpanProcessor:
     """Create a span processor that exports to RudderStack.
@@ -169,6 +173,8 @@ def create_span_processor(
             them, so a trace's spans share one profile.
         product_events: Build the open :func:`~rudderstack.ai.ai_interaction`'s product events from its
             LLM-call and tool spans. Spans outside an interaction produce none. Off by default.
+        batch_config: ``BatchSpanProcessor`` tuning for ``processor="batch"``: ``max_queue_size``,
+            ``schedule_delay_millis``, ``max_export_batch_size``, ``export_timeout_millis``.
         **options: Exporter options, see :class:`RudderStackSpanExporter`.
     """
     return RudderStackSpanProcessor(
@@ -176,6 +182,7 @@ def create_span_processor(
         processor=processor,
         propagate_identity=propagate_identity,
         product_events=product_events,
+        batch_config=batch_config,
     )
 
 
@@ -213,6 +220,7 @@ def register_tracing(
     processor: ProcessorKind = "batch",
     propagate_identity: bool = True,
     product_events: bool = False,
+    batch_config: BatchConfig | None = None,
     **options: Unpack[ExporterOptions],
 ) -> TracingHandle:
     """Send AI spans to RudderStack in one call.
@@ -229,6 +237,7 @@ def register_tracing(
         processor: ``"batch"`` or ``"simple"``, see :func:`create_span_processor`.
         propagate_identity: See :func:`create_span_processor`.
         product_events: See :func:`create_span_processor`.
+        batch_config: See :func:`create_span_processor`.
         **options: Exporter options, see :class:`RudderStackSpanExporter`.
 
     Returns:
@@ -251,6 +260,7 @@ def register_tracing(
         processor=processor,
         propagate_identity=propagate_identity,
         product_events=product_events,
+        batch_config=batch_config,
         **options,
     )
     provider = tracer_provider if tracer_provider is not None else TracerProvider(resource=resource)
