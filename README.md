@@ -284,6 +284,8 @@ MIDDLEWARE = [..., "rudderstack.ai.middleware.DjangoAIContextMiddleware"]  # Dja
 init_flask(app)  # Flask: before_request / teardown_request hooks
 ```
 
+A WebSocket connection keeps the cookies of its handshake for its whole life: a session that expires meanwhile stays on its events until the client reconnects.
+
 **`request`**: pass the incoming request (Starlette, Django, Flask or Werkzeug, an ASGI scope, a WSGI environ, or a mapping of headers) to `ai_interaction`, `start_interaction` or `ai_context`:
 
 ```python
