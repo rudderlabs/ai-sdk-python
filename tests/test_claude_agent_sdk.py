@@ -403,3 +403,211 @@ def test_standalone_result_counts_calls_from_num_turns(analytics):
         for e in analytics.one("ai_response_received")["properties"]["usage_breakdown"]
     }
     assert calls == {MAIN: 4, SUB: 1}  # the most expensive model gets num_turns
+
+
+# Two turns of one real session (claude-agent-sdk 0.2.165, CLI-reported shapes). Turn 2 ran with
+# options.resume: its modelUsage and total_cost_usd are rebuilt from the transcript, so they cover
+# both turns; its `usage` and its assistant messages cover turn 2 only (the assistant messages'
+# output_tokens are the stream-start count, not the final one).
+HAIKU, HAIKU_DATED, INTERNAL = "claude-haiku-4-5", "claude-haiku-4-5-20251001", "claude-haiku-5-5"
+INTERNAL_ROW = {
+    "inputTokens": 1183,
+    "outputTokens": 14,
+    "cacheReadInputTokens": 0,
+    "cacheCreationInputTokens": 0,
+    "webSearchRequests": 0,
+    "costUSD": 0.0001253,
+    "contextWindow": 1000000,
+    "maxOutputTokens": 128000,
+}
+TURN1 = {
+    "usage": {
+        "input_tokens": 10,
+        "cache_creation_input_tokens": 18664,
+        "cache_read_input_tokens": 0,
+        "output_tokens": 391,
+    },
+    "modelUsage": {
+        INTERNAL: {**INTERNAL_ROW, "provider": "firstParty"},
+        HAIKU: {
+            "inputTokens": 10,
+            "outputTokens": 391,
+            "cacheReadInputTokens": 0,
+            "cacheCreationInputTokens": 18664,
+            "webSearchRequests": 0,
+            "costUSD": 0.025295,
+            "contextWindow": 200000,
+            "maxOutputTokens": 32000,
+            "provider": "firstParty",
+        },
+    },
+    "total_cost_usd": 0.0254203,
+}
+TURN2 = {
+    "usage": {
+        "input_tokens": 10,
+        "cache_creation_input_tokens": 668,
+        "cache_read_input_tokens": 18664,
+        "output_tokens": 125,
+    },
+    "modelUsage": {
+        INTERNAL: INTERNAL_ROW,  # restored from the transcript: no new call this turn
+        HAIKU: {
+            "inputTokens": 20,
+            "outputTokens": 516,
+            "cacheReadInputTokens": 18664,
+            "cacheCreationInputTokens": 19332,
+            "webSearchRequests": 0,
+            "costUSD": 0.0286314,
+            "contextWindow": 200000,
+            "maxOutputTokens": 32000,
+            "provider": "firstParty",
+        },
+    },
+    "total_cost_usd": 0.0287567,
+}
+TURN2_ALONE = {"input": 10 + 18664 + 668, "output": 125, "cached": 18664, "cost": 0.0286314 - 0.025295}
+
+
+def turn_script(turn, message_id="msg_t2", subagent=()):
+    start_usage = {**turn["usage"], "output_tokens": 4}  # the assistant message's usage at stream start
+    frame = assistant(message_id, HAIKU_DATED, [{"type": "text", "text": "Orange, green, purple"}])
+    frame["message"]["usage"] = start_usage
+    script = [frame, {**frame}]  # one API response, two content blocks: the same message ID twice
+    script[1:1] = subagent
+    result = {**result_frame(), "num_turns": 1, **turn}
+    result["modelUsage"] = turn["modelUsage"]
+    return [*script, result]
+
+
+async def run_turn(script, **kwargs):
+    async for message in tracked_query(
+        prompt="q", transport=ScriptedCLITransport(script), user_id="u", **kwargs
+    ):
+        if isinstance(message, ResultMessage):
+            last = message
+    return last
+
+
+async def test_resumed_turn_without_baseline_reports_only_this_turns_tokens(analytics):
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    await run_turn(turn_script(TURN2), options=ClaudeAgentOptions(resume="sess_1"))
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["total_input_tokens"] == TURN2_ALONE["input"]
+    assert p["total_output_tokens"] == TURN2_ALONE["output"]  # the result's usage, not the stream-start count
+    assert p["total_cached_input_tokens"] == TURN2_ALONE["cached"]
+    assert p["llm_call_count"] == 1 and p["primary_model"] == HAIKU_DATED
+    assert [e["model"] for e in p["usage_breakdown"]] == [HAIKU_DATED]  # restored internal row dropped
+    assert "total_cost_usd" not in p  # the SDK's cost is the session's: never reported as the turn's
+
+
+async def test_resumed_turn_without_baseline_is_priced_from_registered_prices(analytics):
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    from rudderstack.ai import register_price
+
+    register_price(
+        HAIKU, input_per_mtok=1, output_per_mtok=5, cached_input_per_mtok=0.1, cache_write_per_mtok=1.25
+    )
+    await run_turn(turn_script(TURN2), options=ClaudeAgentOptions(resume="sess_1"))
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["total_cost_usd"] == pytest.approx((10 * 1 + 18664 * 0.1 + 668 * 1.25 + 125 * 5) / 1e6)
+
+
+async def test_resumed_turn_counts_subagent_tokens_from_its_messages(analytics):
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    poet = "claude-sonnet-5-5"
+    sub = assistant("msg_sub", poet, [{"type": "text", "text": "A line."}], parent="t1")
+    sub["message"]["usage"] = {"input_tokens": 2, "output_tokens": 6, "cache_creation_input_tokens": 3797}
+    later = assistant("msg_sub", poet, [{"type": "text", "text": "More."}], parent="t1")
+    later["message"]["usage"] = {**sub["message"]["usage"], "output_tokens": 9}  # same call, later block
+    turn = {**TURN2, "modelUsage": {**TURN2["modelUsage"], poet: {**MODEL_USAGE[SUB], "inputTokens": 99}}}
+    await run_turn(turn_script(turn, subagent=[sub, later]), options=ClaudeAgentOptions(resume="sess_1"))
+    rows = {e["model"]: e for e in analytics.one("ai_response_received")["properties"]["usage_breakdown"]}
+    assert rows[poet]["input_tokens"] == 2 + 3797 and rows[poet]["call_count"] == 1
+    assert rows[poet]["output_tokens"] == 9  # the highest count seen for the message
+    assert rows[poet]["provider"] == "aws.bedrock"  # from the session's usage row
+    assert rows[HAIKU_DATED]["input_tokens"] == TURN2_ALONE["input"]
+
+
+async def test_usage_baseline_subtracts_the_previous_turns_snapshot(analytics):
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    from rudderstack.ai.claude_agent_sdk import usage_snapshot
+
+    first = await run_turn(turn_script(TURN1, "msg_t1"))
+    baseline = usage_snapshot(first)
+    assert baseline == {"model_usage": TURN1["modelUsage"], "total_cost_usd": TURN1["total_cost_usd"]}
+    json.dumps(baseline)  # storable with the session between requests
+    await run_turn(turn_script(TURN2), options=ClaudeAgentOptions(resume="sess_1"), usage_baseline=baseline)
+    turn1, turn2 = (e["properties"] for e in analytics.named("ai_response_received"))
+    assert turn1["total_cost_usd"] == pytest.approx(TURN1["total_cost_usd"])  # a fresh session is unchanged
+    assert turn2["total_input_tokens"] == TURN2_ALONE["input"]
+    assert turn2["total_output_tokens"] == TURN2_ALONE["output"]
+    assert turn2["total_cost_usd"] == pytest.approx(TURN2_ALONE["cost"])
+    assert [e["model"] for e in turn2["usage_breakdown"]] == [HAIKU_DATED]
+
+
+def test_record_result_with_baseline_also_accepts_a_result_message(analytics):
+    def result_message(turn):
+        return ResultMessage(
+            subtype="success",
+            duration_ms=1,
+            duration_api_ms=1,
+            is_error=False,
+            num_turns=1,
+            session_id="s",
+            total_cost_usd=turn["total_cost_usd"],
+            usage=turn["usage"],
+            model_usage=turn["modelUsage"],
+        )
+
+    record_claude_result(result_message(TURN2), usage_baseline=result_message(TURN1), user_id="u")
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["total_output_tokens"] == TURN2_ALONE["output"]
+    assert p["total_cost_usd"] == pytest.approx(TURN2_ALONE["cost"])
+
+
+def test_baseline_without_model_usage_subtracts_the_total_cost(analytics):
+    message = ResultMessage(
+        subtype="success",
+        duration_ms=1,
+        duration_api_ms=1,
+        is_error=False,
+        num_turns=1,
+        session_id="s",
+        total_cost_usd=0.03,
+        usage={"input_tokens": 5, "output_tokens": 2},
+    )
+    record_claude_result(message, usage_baseline={"total_cost_usd": 0.01}, user_id="u")
+    assert analytics.one("ai_response_received")["properties"]["total_cost_usd"] == pytest.approx(0.02)
+
+
+def test_baseline_from_another_session_is_ignored_per_model(analytics):
+    bigger = {HAIKU: {**TURN2["modelUsage"][HAIKU], "outputTokens": 10_000, "costUSD": 9.0}}
+    message = ResultMessage(
+        subtype="success",
+        duration_ms=1,
+        duration_api_ms=1,
+        is_error=False,
+        num_turns=1,
+        session_id="s",
+        model_usage=TURN1["modelUsage"],
+    )
+    record_claude_result(message, usage_baseline={"model_usage": bigger}, user_id="u")
+    rows = {e["model"]: e for e in analytics.one("ai_response_received")["properties"]["usage_breakdown"]}
+    assert rows[HAIKU]["output_tokens"] == 391  # smaller than the baseline: not this session's history
+
+
+async def test_resumed_turn_counts_other_main_loop_models_from_their_messages(analytics):
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    fallback = assistant("msg_fb", "claude-sonnet-5-5", [{"type": "text", "text": "Retrying."}])
+    fallback["message"]["usage"] = {"input_tokens": 7, "output_tokens": 3}
+    await run_turn(turn_script(TURN2, subagent=[fallback]), options=ClaudeAgentOptions(resume="sess_1"))
+    p = analytics.one("ai_response_received")["properties"]
+    rows = {e["model"]: e for e in p["usage_breakdown"]}
+    assert rows["claude-sonnet-5-5"]["input_tokens"] == 7 and p["primary_model"] == HAIKU_DATED
+    assert rows[HAIKU_DATED]["output_tokens"] == TURN2_ALONE["output"]

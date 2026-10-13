@@ -168,6 +168,22 @@ with ai_context(user_id=user.id, conversation_id=chat.id):
 
 With `ClaudeSDKClient`, wrap its response stream: `async for message in tracked_messages(client.receive_response()): ...`, or map a result yourself with `record_claude_result(result_message)`.
 
+**Multi-turn sessions.** On a resumed session (`options.resume`) and on every later turn of a `ClaudeSDKClient`, the SDK reports `model_usage` and `total_cost_usd` for the whole session so far. Store `usage_snapshot(result_message)` with the session and pass it to the next turn, so each event covers that turn alone:
+
+```python
+from rudderstack.ai.claude_agent_sdk import tracked_query, usage_snapshot
+
+async for message in tracked_query(
+    prompt=question,
+    options=ClaudeAgentOptions(resume=session.id),
+    usage_baseline=session.usage,  # None on the first turn
+):
+    if isinstance(message, ResultMessage):
+        session.usage = usage_snapshot(message)  # JSON-serialisable
+```
+
+Without a baseline, a resumed `tracked_query` counts the turn's tokens from the turn itself and prices them with your registered prices; with no price registered it sends no cost rather than the session's. Subagents' output tokens can then be undercounted (the SDK streams their messages with the stream-start count), and models the SDK only restored from the transcript are left out.
+
 ### Feedback
 
 Return `interaction.id` with the answer, and send feedback from your server:
@@ -318,9 +334,10 @@ rudderstack.ai.configure(
 | `rudderstack.ai.openai.wrap_openai` | `wrap_openai(client, *, analytics=None, provider="openai")` |
 | `rudderstack.ai.anthropic.wrap_anthropic` | `wrap_anthropic(client, *, analytics=None, provider="anthropic")` |
 | `rudderstack.ai.langchain.RudderStackCallbackHandler` | `RudderStackCallbackHandler(*, analytics=None, emit_prompt=True, trigger="user", agent_name=None)` |
-| `rudderstack.ai.claude_agent_sdk.tracked_query` | `tracked_query(*, prompt, options=None, transport=None, analytics=None, input_method=None, user_id=None, anonymous_id=None, conversation_id=None, feature=None, intent=None, trace_id=None)` |
-| `rudderstack.ai.claude_agent_sdk.tracked_messages` | `tracked_messages(messages, *, analytics=None, prompt_text=None, ...)`: same, for any message stream |
-| `rudderstack.ai.claude_agent_sdk.record_claude_result` | `record_claude_result(result, interaction=None, *, calls_by_model=None, primary_model=None, end=True, **interaction_fields)` |
+| `rudderstack.ai.claude_agent_sdk.tracked_query` | `tracked_query(*, prompt, options=None, transport=None, analytics=None, input_method=None, user_id=None, anonymous_id=None, conversation_id=None, feature=None, intent=None, trace_id=None, usage_baseline=None)` |
+| `rudderstack.ai.claude_agent_sdk.tracked_messages` | `tracked_messages(messages, *, analytics=None, prompt_text=None, ..., usage_baseline=None, resumed=False)`: same, for any message stream |
+| `rudderstack.ai.claude_agent_sdk.record_claude_result` | `record_claude_result(result, interaction=None, *, calls_by_model=None, primary_model=None, usage_baseline=None, end=True, **interaction_fields)` |
+| `rudderstack.ai.claude_agent_sdk.usage_snapshot` | `usage_snapshot(result)`: the session's cumulative usage, for the next turn's `usage_baseline` |
 
 Every public function and class has a docstring with the details; the package ships type hints (`py.typed`).
 
@@ -454,7 +471,7 @@ Where the text comes from: `prompt_text` from `ai_interaction(prompt_text=...)` 
 
 No price table ships with the package: list prices change and many teams pay negotiated rates. Cost is resolved in this order:
 
-1. **Framework-reported.** The Claude Agent SDK's `total_cost_usd` / per-model `costUSD`.
+1. **Framework-reported.** The Claude Agent SDK's `total_cost_usd` / per-model `costUSD` (minus the `usage_baseline` on a multi-turn session).
 2. **Your prices.** `register_price()` or `configure(prices=...)` (merged; `clear_prices()` empties the registry), in USD per 1M tokens. A name matches exactly or by longest prefix, so `gpt-4.1-mini` also prices `gpt-4.1-mini-2025-04-14`. A price registered with `provider=` wins over one for any provider.
 3. **None.** Events carry tokens only.
 
