@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
 from .._core import WRAPPER_NAME, AnalyticsClient, _config
 from .._version import __version__
 from ._event import (
+    as_string,
     default_resolve_identity,
     is_ai_span,
     summary_properties,
@@ -118,9 +119,11 @@ class RudderStackSpanExporter(SpanExporter):
     def _identity(self, span: ReadableSpan) -> Identity:
         if self._resolve_identity is not None:
             try:
-                custom = self._resolve_identity(span)
-                if custom and (custom.get("user_id") or custom.get("anonymous_id")):
-                    return custom
+                custom = self._resolve_identity(span) or {}
+                # Numbers are sent as strings, as the Node.js SDK does; other non-strings are ignored.
+                ids = {k: v for k in ("user_id", "anonymous_id") if (v := as_string(custom.get(k)))}
+                if ids:
+                    return cast("Identity", ids)
             except Exception:
                 logger.warning("resolve_identity raised; using the default identity", exc_info=True)
         return default_resolve_identity(span)

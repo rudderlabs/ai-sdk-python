@@ -290,3 +290,20 @@ def test_truncation_reaches_nested_array_and_kvlist_strings() -> None:
     assert truncate_to_fit(message, 3000)
     assert message["properties"]["truncated"] is True
     assert nested["kvlistValue"]["values"][0]["value"]["stringValue"].endswith(TRUNCATION_SUFFIX)
+
+
+def test_custom_identity_values_are_sent_as_strings() -> None:
+    def resolve(span: Any) -> Any:
+        return {"user_id": 7, "anonymous_id": 42}
+
+    message = RudderStackSpanExporter(_Recorder(), resolve_identity=resolve).to_message(_readable())
+    assert message is not None
+    assert (message["userId"], message["anonymousId"]) == ("7", "42")
+
+
+def test_custom_identity_without_a_usable_value_falls_back() -> None:
+    message = RudderStackSpanExporter(
+        _Recorder(), resolve_identity=lambda span: {"user_id": True}
+    ).to_message(_readable(attributes={"user.id": "u-1"}))
+    assert message is not None
+    assert message["userId"] == "u-1"
