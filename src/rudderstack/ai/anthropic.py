@@ -6,7 +6,8 @@ Example:
     >>> client = wrap_anthropic(Anthropic(), analytics=rudder_client)  # doctest: +SKIP
 
 Tracked: ``messages.create`` (incl. ``stream=True``), ``messages.parse``, the
-``messages.stream()`` helper, and the same three under ``beta.messages``; sync and async.
+``messages.stream()`` helper, and the same three under ``beta.messages``, plus every model call
+of ``beta.messages.tool_runner()``; sync and async.
 
 Token normalisation (spec v0.2): Anthropic reports cache reads and writes separately
 from ``input_tokens``. Events report ``input_tokens`` as the total (uncached + cache
@@ -16,9 +17,11 @@ counted in ``cached_input_tokens``.
 
 from __future__ import annotations
 
+import copy
+from collections.abc import Callable
 from typing import Any, cast
 
-from ._core import AnalyticsClient, Interaction
+from ._core import AnalyticsClient, Interaction, safe_call
 from ._intercept import (
     BaseStreamObserver,
     build_interceptor,
@@ -184,6 +187,32 @@ def _observer(provider: str) -> Any:
     return make
 
 
+def _tool_runner(interceptors: dict[Path, Interceptor]) -> Interceptor:
+    """``beta.messages.tool_runner`` on the wrapped client, so each of the runner's model calls is tracked.
+
+    The runner calls ``parse`` / ``stream`` on the client its resource holds, not through the proxy.
+    """
+
+    def interceptor(original: Callable[..., Any]) -> Callable[..., Any]:
+        def tracked_resource() -> Any:
+            resource = original.__self__  # type: ignore[attr-defined]
+            shim = copy.copy(resource)
+            shim._client = ClientProxy(resource._client, interceptors)
+            return shim
+
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            shim = safe_call(tracked_resource)
+            if shim is None:
+                return original(*args, **kwargs)
+            return type(shim).tool_runner(shim, *args, **kwargs)
+
+        wrapper.__wrapped__ = original  # type: ignore[attr-defined]
+        wrapper.__doc__ = original.__doc__
+        return wrapper
+
+    return interceptor
+
+
 def wrap_anthropic[ClientT](
     client: ClientT, *, analytics: AnalyticsClient | None = None, provider: str = "anthropic"
 ) -> ClientT:
@@ -230,4 +259,5 @@ def wrap_anthropic[ClientT](
             make_observer=make_observer,
             on_request=_record_tool_results,
         )
+    interceptors[("beta", "messages", "tool_runner")] = _tool_runner(interceptors)
     return cast(ClientT, ClientProxy(client, interceptors))

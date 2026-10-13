@@ -381,3 +381,105 @@ def test_one_hour_cache_writes_are_priced_at_their_rate(analytics, client, messa
         client.messages.create(model="claude-test", max_tokens=100, messages=[])
     cost = analytics.one("ai_response_received")["properties"]["total_cost_usd"]
     assert cost == pytest.approx((600 * 2 + 400 * 4) / 1e6)
+
+
+async def test_a_stream_cancelled_mid_way_keeps_the_tokens_seen(analytics, async_client, messages, prices):
+    """Task cancellation is a cancelled call: tokens seen so far, response id, never priced."""
+    import asyncio
+
+    rudderstack.ai.configure(emit_llm_calls=True)
+    first_event = sse_events().split("\n\n")[0] + "\n\n"
+    messages({"sse": first_event, "hang_after": True})
+    started = asyncio.Event()
+
+    async def consume() -> None:
+        stream = await async_client.messages.create(
+            model="claude-haiku-4-5", max_tokens=10, messages=[], stream=True
+        )
+        async for _ in stream:
+            started.set()
+
+    with ai_interaction(user_id="u"):
+        task = asyncio.ensure_future(consume())
+        await asyncio.wait_for(started.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    call = analytics.one("ai_llm_response_received")["properties"]
+    assert call["error_type"] == "cancelled" and call["response_id"] == "msg_s1"
+    assert call["input_tokens"] == 620 and "cost_usd" not in call
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "cancelled" and p["total_input_tokens"] == 620
+
+
+def test_the_beta_tool_runner_is_tracked(analytics, client, server):
+    from anthropic import beta_tool
+
+    @beta_tool
+    def lookup_order(order_id: str) -> str:
+        """Look up an order."""
+        return "shipped"
+
+    server.script(
+        "messages",
+        {
+            "json": {
+                **MESSAGE,
+                "id": "msg_r1",
+                "content": [
+                    {"type": "tool_use", "id": "toolu_r", "name": "lookup_order", "input": {"order_id": "7"}}
+                ],
+            }
+        },
+        {
+            "json": {
+                **MESSAGE,
+                "id": "msg_r2",
+                "content": [{"type": "text", "text": "It shipped."}],
+                "stop_reason": "end_turn",
+            }
+        },
+    )
+    with ai_interaction(user_id="u"):
+        runner = client.beta.messages.tool_runner(
+            model="claude-haiku-4-5",
+            max_tokens=100,
+            tools=[lookup_order],
+            messages=[{"role": "user", "content": "7?"}],
+        )
+        final = runner.until_done()
+    assert final.content[0].text == "It shipped."
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["llm_call_count"] == 2 and p["tool_call_count"] == 1
+
+
+async def test_the_async_beta_tool_runner_is_tracked(analytics, async_client, server):
+    from anthropic import beta_async_tool
+
+    @beta_async_tool
+    async def lookup_order(order_id: str) -> str:
+        """Look up an order."""
+        return "shipped"
+
+    tool_use = {"type": "tool_use", "id": "toolu_a", "name": "lookup_order", "input": {"order_id": "7"}}
+    server.script(
+        "messages",
+        {"json": {**MESSAGE, "id": "msg_a1", "content": [tool_use]}},
+        {
+            "json": {
+                **MESSAGE,
+                "id": "msg_a2",
+                "content": [{"type": "text", "text": "ok"}],
+                "stop_reason": "end_turn",
+            }
+        },
+    )
+    with ai_interaction(user_id="u"):
+        runner = async_client.beta.messages.tool_runner(
+            model="claude-haiku-4-5",
+            max_tokens=100,
+            tools=[lookup_order],
+            messages=[{"role": "user", "content": "7?"}],
+        )
+        await runner.until_done()
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 2
