@@ -1213,15 +1213,14 @@ class Interaction:
 
     def _tool_event_properties(self, rule: ToolRule, call: _ToolCall) -> dict[str, Any] | None:
         custom: Mapping[str, Any] = {}
-        failed = False
         if rule.when is not None:
             try:
                 if not rule.when(call.args, call.result):
                     return None
-            except Exception:  # a broken filter still sends, without custom properties: the call happened
-                failed = True
+            except Exception:  # a broken filter can't say the call qualifies
                 logger.debug("rudderstack.ai: tool rule when() failed for %s", call.name, exc_info=True)
-        if rule.properties is not None and not failed:
+                return None
+        if rule.properties is not None:
             try:
                 returned: Any = rule.properties(call.args, call.result)
                 if isinstance(returned, Mapping):
@@ -1394,8 +1393,8 @@ class Interaction:
             The emitted properties, or ``None`` when already ended.
         """
         if status is not None and status not in _RESPONSE_STATUSES:
-            logger.warning("rudderstack.ai: invalid status %r; sent as error", status)
-            status = "error"
+            _warn_emit("invalid_status", "invalid status %r; derived from the calls instead", status)
+            status = None
         with self._lock:
             if self._ending:
                 return None
@@ -1850,13 +1849,16 @@ def ai_interaction(
 class AITask:
     """A background run, made by :func:`ai_task`: a sync or async context manager, or a decorator."""
 
-    def __init__(self, task_name: str, flush: bool, parent_interaction_id: Any, options: dict[str, Any]):
+    def __init__(
+        self, task_name: str, flush: bool | None, parent_interaction_id: Any, options: dict[str, Any]
+    ):
         self._task_name = task_name
         self._flush = flush
         self._parent_interaction_id = parent_interaction_id
         self._options = options
         self._interaction: Interaction | None = None
         self._scope: contextlib.ExitStack | None = None
+        self._chained = False
 
     def _copy(self) -> AITask:
         return AITask(self._task_name, self._flush, self._parent_interaction_id, self._options)
@@ -1867,6 +1869,7 @@ class AITask:
         current = _interaction_var.get()
         if parent_id is _UNSET:  # chain to the run we are called from
             parent_id = current.id if current is not None else None
+            self._chained = current is not None
             if current is not None and not options.get("conversation_id"):
                 options["conversation_id"] = current.conversation_id
         if parent_id and not options.get("trigger_source"):
@@ -1900,7 +1903,9 @@ class AITask:
             interaction.end(status=status_for_exception(exc), error_type=error_type_for_exception(exc))
         elif not interaction._deferred:
             interaction.end()
-        return self._flush and callable(getattr(interaction.analytics, "flush", None))
+        # A task chained inside a run leaves flushing to that run's owner, unless asked.
+        flush = not self._chained if self._flush is None else self._flush
+        return flush and callable(getattr(interaction.analytics, "flush", None))
 
     def _flush_client(self) -> Any:
         """Return the result of the client's ``flush()``."""
@@ -1972,7 +1977,7 @@ class AITask:
 def ai_task(
     task_name: str,
     *,
-    flush: bool = True,
+    flush: bool | None = None,
     parent_interaction_id: str | None = _UNSET,
     account_id: str | None = None,
     on_behalf_of: str | None = None,
@@ -2001,12 +2006,14 @@ def ai_task(
     background run is the system, so it never inflates a person's activity.
 
     On exit the interaction ends (an exception sets the status and is re-raised unchanged),
-    then the client's ``flush()`` is called, so short-lived workers and Lambdas deliver the
-    events before they stop. A failing flush is logged, never raised.
+    then, for a task not chained inside another run, the client's ``flush()`` is called, so
+    short-lived workers and Lambdas deliver the events before they stop. A failing flush is
+    logged, never raised.
 
     Args:
         task_name: The job or task being run, e.g. ``alert-triage``.
-        flush: Call the client's ``flush()`` on exit (awaited under ``async with``).
+        flush: Call the client's ``flush()`` on exit (awaited under ``async with``). Default: only when the
+            task is not chained to a current interaction (that run's owner flushes).
         parent_interaction_id: The interaction that started this run. Defaults to the current
             interaction; ``None`` opts out of chaining.
         account_id: Customer, workspace or tenant the work is for. Falls back to :func:`ai_context`.
@@ -2116,7 +2123,8 @@ def track_action(
                 if key in details and not isinstance(details[key], str):
                     logger.warning("rudderstack.ai: action_details.%s must be a string; dropped", key)
                     details.pop(key)
-            props["action_details"] = details
+            if details:  # absent, never empty
+                props["action_details"] = details
         cookie = _cookie_identity(ctx.cookies, ctx.identity_from_cookies)
         _emit(
             analytics or ctx.analytics or _config.analytics,

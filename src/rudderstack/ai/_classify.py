@@ -129,18 +129,28 @@ def classifier_from(value: Any) -> Classifier | None:
     if value.classify is not None:
         if not callable(value.classify):
             raise ValueError("classify must be callable")
-        if value.client is not None or value.model is not None:
-            raise ValueError("pass either classify or a client and model, not both")
+        if value.client is not None or value.model is not None or value.intent_summary:
+            raise ValueError("with classify, only intents, outcomes and timeout_ms apply")
     else:
         if value.client is None:
             raise ValueError("needs a client (an Anthropic or OpenAI client) or a classify function")
+        client = _unwrap(value.client)
+        if not _is_openai(client) and not callable(
+            getattr(getattr(client, "messages", None), "create", None)
+        ):
+            raise ValueError("client has neither chat.completions.create nor messages.create")
         if not isinstance(value.model, str) or not value.model:
             raise ValueError("needs a model")
         if intents is None:
             raise ValueError("needs intents")
     timeout = value.timeout_ms
-    if isinstance(timeout, bool) or not isinstance(timeout, int | float) or not timeout > 0:
-        raise ValueError("timeout_ms must be a positive number")
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, int | float)
+        or not math.isfinite(timeout)
+        or not timeout > 0
+    ):
+        raise ValueError("timeout_ms must be a finite positive number")
     return replace(value, intents=intents, outcomes=outcomes or list(DEFAULT_OUTCOMES))
 
 
@@ -333,6 +343,7 @@ def _create(classifier: Classifier, turn: Turn) -> tuple[Callable[..., Any], dic
                 "model": classifier.model,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 "response_format": {"type": "json_object"},
+                "max_completion_tokens": _MAX_TOKENS,
             },
             "openai",
         )
@@ -362,7 +373,10 @@ _last_drop_warning = -math.inf
 
 
 def warn_once(kind: str, message: str, *args: Any) -> None:
-    """Log a classification problem as a WARNING the first time it happens, then at DEBUG."""
+    """Log a classification problem as a WARNING the first time it happens, then at DEBUG.
+
+    Failures of any kind share one ``kind``: the first is the signal (a bad model, key or reply format).
+    """
     level = logging.DEBUG if kind in _warned else logging.WARNING
     _warned.add(kind)
     logger.log(level, "rudderstack.ai: " + message, *args)
@@ -391,9 +405,7 @@ def _warn_dropped(interaction_id: str) -> None:
 
 
 def _failed(exc: BaseException) -> None:
-    warn_once(
-        f"failed:{type(exc).__name__}", "classification failed (%s: %s); no event", type(exc).__name__, exc
-    )
+    warn_once("failed", "classification failed (%s: %s); no event", type(exc).__name__, exc)
 
 
 # --------------------------------------------------------------------------- labels
@@ -418,7 +430,7 @@ def _model_labels(classifier: Classifier, provider: str, reply: Any, started: fl
         tokens = (_count(_field(usage, "prompt_tokens")), _count(_field(usage, "completion_tokens")))
     parsed = parse_reply(text)
     if parsed is None:
-        warn_once("unparseable", "classifier reply is not a JSON object; no event")
+        warn_once("failed", "classifier reply is not a JSON object; no event")
         return None
     model = _field(reply, "model") or classifier.model
     cost = None
@@ -437,7 +449,7 @@ def _model_labels(classifier: Classifier, provider: str, reply: Any, started: fl
 
 def _custom_labels(raw: Any, started: float) -> Labels | None:
     if not isinstance(raw, Mapping):
-        warn_once("not_mapping", "classify() returned %s, not a mapping; no event", type(raw).__name__)
+        warn_once("failed", "classify() returned %s, not a mapping; no event", type(raw).__name__)
         return None
     summary = raw.get("intent_summary", raw.get("intentSummary"))
     return Labels(raw.get("intent"), raw.get("outcome"), summary, "custom", None, _ms(started))
@@ -490,7 +502,10 @@ def _ms(started: float) -> int:
     return round_half_up((time.monotonic() - started) * 1000)
 
 
-_SENTENCE = re.compile(r"^.*?[.!?](?=\s|$)")
+# JavaScript's \s, so both SDKs collapse and split the same characters.
+_JS_SPACE = "\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+_SPACES = re.compile(f"[{_JS_SPACE}]+")
+_SENTENCE = re.compile(f"^.*?[.!?](?=[{_JS_SPACE}]|$)")
 
 
 def summary_of(value: Any, mask: Callable[[str], str | None]) -> str | None:
@@ -499,15 +514,12 @@ def summary_of(value: Any, mask: Callable[[str], str | None]) -> str | None:
     Masked first, so a token longer than what it replaced can't push it over the limit. ``None`` (withheld)
     when it still matches a sensitive pattern, or masking fails.
     """
-    if not isinstance(value, str):
+    if not isinstance(value, str) or not _SPACES.sub("", value):
         return None
-    text = " ".join(value.split())
-    if not text:
-        return None
-    masked = mask(text)
+    masked = mask(value)
     if masked is None:
         return None
-    text = " ".join(masked.split())
+    text = _SPACES.sub(" ", masked).strip(" ")
     sentence = _SENTENCE.match(text)
     if sentence:
         text = sentence[0]
@@ -656,7 +668,7 @@ def _run_thread(classifier: Classifier, turn: Turn, timeout: float, finish: Call
     # A sync function can't be interrupted: a late result is a timeout. It held a worker meanwhile, so a
     # classify function must enforce its own timeout.
     if time.monotonic() - started > timeout:
-        warn_once("timeout", "classification took longer than timeout_ms; no event")
+        warn_once("failed", "classification took longer than timeout_ms; no event")
         return
     if labels is not None:
         finish(labels)
@@ -680,7 +692,7 @@ async def _run_task(
             with suppress_tracking():
                 labels = await asyncio.wait_for(run_async(classifier, turn), limit_s)
     except TimeoutError:
-        warn_once("timeout", "classification took longer than timeout_ms; no event")
+        warn_once("failed", "classification took longer than timeout_ms; no event")
         return
     except Exception as exc:
         _failed(exc)

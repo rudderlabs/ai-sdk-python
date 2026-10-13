@@ -946,3 +946,21 @@ async def test_detached_tool_call_result_is_not_taken_as_its_outcome(analytics):
         pass
     (entry,) = analytics.one("ai_response_received")["properties"]["tool_breakdown"]
     assert entry == {"tool_name": "Task", "call_count": 1}  # outcome and duration still unknown
+
+
+async def test_query_turns_are_classified_only_on_request(analytics):
+    """An integration-opened turn is not an explicit interaction: classify=True opts it in."""
+    import rudderstack.ai
+
+    rudderstack.ai.configure(classifier={"classify": lambda turn: {"intent": "x", "outcome": "resolved"}})
+    _ = [m async for m in tracked_query(prompt="hi", transport=ScriptedCLITransport(SCRIPT), user_id="u")]
+    assert await rudderstack.ai.aflush(5)
+    assert analytics.named("ai_interaction_classified") == []
+    _ = [
+        m
+        async for m in tracked_query(
+            prompt="hi", transport=ScriptedCLITransport(SCRIPT), user_id="u", classify=True
+        )
+    ]
+    assert await rudderstack.ai.aflush(5)
+    assert len(analytics.named("ai_interaction_classified")) == 1

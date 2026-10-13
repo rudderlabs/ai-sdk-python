@@ -182,6 +182,19 @@ def test_task_flushes_on_success_and_error(analytics):
     assert client.flushes == 2
 
 
+def test_a_task_chained_inside_an_interaction_does_not_flush_by_default(analytics):
+    """The enclosing request flushes once; a sub-agent's flush would block it on every nested task."""
+    client = FlushRecorder(analytics.client)
+    with ai_interaction(user_id="u"):
+        with ai_task("sub", analytics=client):
+            pass
+        with ai_task("sub", analytics=client, flush=True):
+            pass
+        with ai_task("detached", analytics=client, parent_interaction_id=None):
+            pass
+    assert client.flushes == 2
+
+
 def test_task_flush_failure_is_swallowed(analytics, caplog):
     client = FlushRecorder(analytics.client, fail=True)
     with ai_task("t", analytics=client):

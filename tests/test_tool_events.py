@@ -102,7 +102,7 @@ def test_properties_and_when_get_args_and_result(analytics):
     assert seen == [({"priority": "high"}, "T-1")]
 
 
-def test_throwing_callbacks_still_send_without_custom_properties(analytics):
+def test_a_throwing_properties_sends_without_custom_properties_and_a_throwing_when_sends_nothing(analytics):
     def boom(args: Any, result: Any) -> Any:
         raise RuntimeError("bug")
 
@@ -110,7 +110,7 @@ def test_throwing_callbacks_still_send_without_custom_properties(analytics):
     with ai_interaction() as interaction:
         interaction.record_tool_call(tool_call_ids=["1", "2"], tool_names=["a", "b"])
     assert set(analytics.one("a_done")["properties"]) >= {"tool_name", "tool_status"}
-    assert analytics.one("b_done")["properties"]["tool_name"] == "b"
+    assert analytics.named("b_done") == []  # a broken filter can't say the call qualifies
 
 
 def test_non_mapping_properties_are_ignored(analytics):

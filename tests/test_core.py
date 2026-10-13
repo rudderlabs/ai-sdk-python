@@ -475,15 +475,19 @@ def test_end_is_idempotent_and_late_calls_are_ignored(analytics):
     assert len(analytics.named("ai_response_received")) == 1
 
 
-def test_invalid_status_is_sent_as_error_with_a_warning(analytics, caplog):
-    """A typo in status must not lose the answer's tokens and cost."""
+def test_invalid_status_is_derived_from_the_calls_with_a_warning(analytics, caplog):
+    """A typo in status must not lose the answer, nor turn a success into an error."""
     interaction = start_interaction(user_id="u")
     interaction.record_call(provider="openai", model="m", input_tokens=3, output_tokens=2)
     with caplog.at_level("WARNING", logger="rudderstack.ai"):
-        props = interaction.end(status="failed")  # type: ignore[arg-type]
-    assert props is not None and props["response_status"] == "error"
+        props = interaction.end(status="failed", error_type="oops")  # type: ignore[arg-type]
+    assert props is not None and props["response_status"] == "success" and "error_type" not in props
     assert analytics.one("ai_response_received")["properties"]["total_tokens"] == 5
     assert any("failed" in r.getMessage() for r in caplog.records if r.levelname == "WARNING")
+    failing = start_interaction(user_id="u")
+    failing.record_call(provider="openai", model="m", error_type="rate_limit")
+    props = failing.end(status="bogus", error_type="oops")  # type: ignore[arg-type]
+    assert props is not None and (props["response_status"], props["error_type"]) == ("error", "oops")
 
 
 def test_system_trigger_skips_prompt(analytics):
@@ -643,6 +647,13 @@ def test_track_action_keeps_feedback_text_with_capture_on(analytics):
         action_details={"feedback_text": "great"},
     )
     assert analytics.one("ai_user_action")["properties"]["action_details"] == {"feedback_text": "great"}
+
+
+def test_track_action_omits_action_details_left_empty(analytics):
+    track_action(
+        "feedback_given", interaction_id="i", conversation_id="c", action_details={"feedback_text": "meh"}
+    )
+    assert "action_details" not in analytics.one("ai_user_action")["properties"]
 
 
 def test_track_action_without_conversation_id_is_dropped_not_raised(analytics, caplog):

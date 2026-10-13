@@ -541,7 +541,9 @@ def record_claude_result(
     if interaction is None:
         interaction = current_interaction()
         if interaction is None or interaction.ended:
-            interaction = start_interaction(emit_prompt=False, integration=INTEGRATION, **interaction_kwargs)
+            interaction = start_interaction(
+                emit_prompt=False, integration=INTEGRATION, **{"classify": False, **interaction_kwargs}
+            )
             owned = True
     interaction.note_integration(INTEGRATION)
     recorder = _Recorder(baseline=usage_baseline, remembered=True, calls_by_model=calls_by_model)
@@ -609,6 +611,7 @@ async def _track(
     owned = outer is None or outer.ended
     recorder = _Recorder(baseline=usage_baseline, resumed=resumed, remembered=remembered, calls_by_model={})
     options = {k: v for k, v in interaction_kwargs.items() if k not in ("emit_prompt", "integration")}
+    options.setdefault("classify", False)  # an integration-opened turn is classified only on request
     turns = 0
 
     def start() -> Interaction:

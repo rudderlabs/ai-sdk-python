@@ -338,7 +338,9 @@ def test_calls_outside_an_interaction_are_never_classified(analytics, server):
 
 
 def test_classifier_failures_warn_once(analytics, caplog):
-    rudderstack.ai.configure(classifier={"classify": lambda turn: 1 / 0})
+    """The first failure of any kind is a warning; later ones (of any kind) are debug."""
+    replies = iter([lambda: 1 / 0, lambda: "not a mapping", lambda: 1 / 0])
+    rudderstack.ai.configure(classifier={"classify": lambda turn: next(replies)()})
     with caplog.at_level("WARNING", logger="rudderstack.ai"):
         for _ in range(3):
             with ai_interaction(prompt_text="hi"):
@@ -501,6 +503,7 @@ def test_openai_classifier_with_summary(analytics, server):
     assert "classifier_cost_usd" not in props  # unpriced
     [request] = server.requests
     assert request["response_format"] == {"type": "json_object"}
+    assert request["max_completion_tokens"] == 300
     assert "intent_summary" in request["messages"][0]["content"]
 
 
@@ -641,6 +644,10 @@ def test_turn_content_cannot_break_the_fence():
         {"client": object(), "model": "m", "intents": INTENTS, "outcomes": []},
         {"classify": "yes"},
         {"classify": labels(), "intents": []},
+        {"classify": labels(), "intent_summary": True},
+        {"client": object(), "model": "m", "intents": INTENTS},
+        {"client": object(), "model": "m", "intents": INTENTS, "timeout_ms": float("inf")},
+        {},
         "yes",
     ],
 )
