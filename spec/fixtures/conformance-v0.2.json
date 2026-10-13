@@ -7752,6 +7752,1006 @@
           }
         }
       ]
+    },
+    {
+      "name": "task_basic",
+      "description": "aiTask: a system interaction with task_name, no prompt event, ai_system identity, no trigger_source or parent outside any interaction.",
+      "config": {},
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-1",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "gpt-4.1-mini",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer: Where is my refund?"
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 25,
+                "completion_tokens": 12,
+                "total_tokens": 37,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "task",
+          "task_name": "nightly-digest",
+          "options": {
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_response_received",
+          "anonymousId": "ai_system",
+          "properties": {
+            "conversation_id": "$conv1",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "task_name": "nightly-digest",
+            "response_status": "success",
+            "trigger": "system",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "cached_input_tokens": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "task_with_account_and_owner",
+      "description": "aiTask with account_id, on_behalf_of and trigger_source: on every event (per-call event too); the owner is not the actor (no userId).",
+      "config": {
+        "emit_llm_calls": true
+      },
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-1",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "gpt-4.1-mini",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer: Where is my refund?"
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 25,
+                "completion_tokens": 12,
+                "total_tokens": 37,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "task",
+          "task_name": "alert-triage",
+          "options": {
+            "conversation_id": "conv_task_owner",
+            "account_id": "acct_42",
+            "on_behalf_of": "user_owner",
+            "trigger_source": "webhook"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_llm_response_received",
+          "anonymousId": "ai_system",
+          "properties": {
+            "conversation_id": "conv_task_owner",
+            "interaction_id": "$int1",
+            "account_id": "acct_42",
+            "on_behalf_of": "user_owner",
+            "trigger_source": "webhook",
+            "task_name": "alert-triage",
+            "provider": "openai",
+            "model": "gpt-4.1-mini",
+            "input_tokens": 25,
+            "output_tokens": 12,
+            "total_tokens": 37,
+            "cached_input_tokens": 0,
+            "response_id": "chatcmpl-1",
+            "finish_reason": "stop"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "anonymousId": "ai_system",
+          "properties": {
+            "conversation_id": "conv_task_owner",
+            "interaction_id": "$int1",
+            "account_id": "acct_42",
+            "on_behalf_of": "user_owner",
+            "trigger_source": "webhook",
+            "task_name": "alert-triage",
+            "response_status": "success",
+            "trigger": "system",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "cached_input_tokens": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "task_nested_auto_parent",
+      "description": "A task inside a task: parent_interaction_id is the outer interaction, the minted conversation is inherited, trigger_source defaults to agent, account_id is inherited through the context.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "task",
+          "task_name": "parent-run",
+          "options": {
+            "account_id": "acct_42",
+            "trigger_source": "schedule"
+          },
+          "steps": [
+            {
+              "op": "task",
+              "task_name": "sub-agent",
+              "options": {},
+              "steps": []
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_response_received",
+          "anonymousId": "ai_system",
+          "properties": {
+            "conversation_id": "$conv1",
+            "interaction_id": "$int1",
+            "parent_interaction_id": "$int2",
+            "account_id": "acct_42",
+            "trigger_source": "agent",
+            "task_name": "sub-agent",
+            "response_status": "success",
+            "trigger": "system",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "anonymousId": "ai_system",
+          "properties": {
+            "conversation_id": "$conv1",
+            "interaction_id": "$int2",
+            "account_id": "acct_42",
+            "trigger_source": "schedule",
+            "task_name": "parent-run",
+            "response_status": "success",
+            "trigger": "system",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "task_inside_user_interaction",
+      "description": "A task inside a user's interaction chains to it and inherits its conversation, but never the user's identity: the task's actor is ai_system; the human goes in on_behalf_of.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_chat"
+          },
+          "steps": [
+            {
+              "op": "task",
+              "task_name": "summarise",
+              "options": {
+                "on_behalf_of": "user_1"
+              },
+              "steps": []
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_response_received",
+          "anonymousId": "ai_system",
+          "properties": {
+            "conversation_id": "conv_chat",
+            "interaction_id": "$int1",
+            "parent_interaction_id": "$int2",
+            "on_behalf_of": "user_1",
+            "trigger_source": "agent",
+            "task_name": "summarise",
+            "response_status": "success",
+            "trigger": "system",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_chat",
+            "interaction_id": "$int2"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_chat",
+            "interaction_id": "$int2",
+            "response_status": "success",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "task_explicit_parent_and_opt_out",
+      "description": "An explicit parent_interaction_id wins (no conversation inherited; trigger_source as given); parent_interaction_id null opts out of chaining (no parent, no trigger_source, own conversation).",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "task",
+          "task_name": "orchestrator",
+          "options": {
+            "conversation_id": "conv_orch"
+          },
+          "steps": [
+            {
+              "op": "task",
+              "task_name": "explicit-child",
+              "options": {
+                "parent_interaction_id": "upstream_run_7",
+                "trigger_source": "queue"
+              },
+              "steps": []
+            },
+            {
+              "op": "task",
+              "task_name": "detached",
+              "options": {
+                "parent_interaction_id": null
+              },
+              "steps": []
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_response_received",
+          "anonymousId": "ai_system",
+          "properties": {
+            "conversation_id": "$conv1",
+            "interaction_id": "$int1",
+            "parent_interaction_id": "upstream_run_7",
+            "trigger_source": "queue",
+            "task_name": "explicit-child",
+            "response_status": "success",
+            "trigger": "system",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "anonymousId": "ai_system",
+          "properties": {
+            "conversation_id": "$conv2",
+            "interaction_id": "$int2",
+            "task_name": "detached",
+            "response_status": "success",
+            "trigger": "system",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "anonymousId": "ai_system",
+          "properties": {
+            "conversation_id": "conv_orch",
+            "interaction_id": "$int3",
+            "task_name": "orchestrator",
+            "response_status": "success",
+            "trigger": "system",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "task_error_propagates",
+      "description": "An error raised inside a task propagates unchanged and fails the answer exactly as aiInteraction does.",
+      "config": {},
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-1",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "gpt-4.1-mini",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer: Where is my refund?"
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 25,
+                "completion_tokens": 12,
+                "total_tokens": 37,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "task",
+          "task_name": "flaky-job",
+          "options": {
+            "account_id": "acct_42"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            },
+            {
+              "op": "raise",
+              "message": "job failed"
+            }
+          ],
+          "expect_error": true
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_response_received",
+          "anonymousId": "ai_system",
+          "properties": {
+            "conversation_id": "$conv1",
+            "interaction_id": "$int1",
+            "account_id": "acct_42",
+            "task_name": "flaky-job",
+            "response_status": "error",
+            "trigger": "system",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "cached_input_tokens": 0
+              }
+            ],
+            "error_type": "api_error"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "context_account_applies_to_all_events",
+      "description": "account_id and on_behalf_of set once in aiContext land on the prompt, per-call, response and action events.",
+      "config": {
+        "emit_llm_calls": true
+      },
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-1",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "gpt-4.1-mini",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer: Where is my refund?"
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 25,
+                "completion_tokens": 12,
+                "total_tokens": 37,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "context",
+          "values": {
+            "account_id": "acct_ctx",
+            "on_behalf_of": "owner_ctx"
+          },
+          "steps": [
+            {
+              "op": "interaction",
+              "options": {
+                "user_id": "user_1",
+                "conversation_id": "conv_ctx_acct"
+              },
+              "steps": [
+                {
+                  "op": "call",
+                  "api": "openai.chat",
+                  "params": {
+                    "model": "gpt-4.1-mini",
+                    "messages": [
+                      {
+                        "role": "user",
+                        "content": "Where is my refund?"
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "op": "track_action",
+              "options": {
+                "action_type": "copied_response",
+                "interaction_id": "$last",
+                "conversation_id": "conv_ctx_acct",
+                "user_id": "user_1"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_ctx_acct",
+            "interaction_id": "$int1",
+            "account_id": "acct_ctx",
+            "on_behalf_of": "owner_ctx"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_ctx_acct",
+            "interaction_id": "$int1",
+            "account_id": "acct_ctx",
+            "on_behalf_of": "owner_ctx",
+            "provider": "openai",
+            "model": "gpt-4.1-mini",
+            "input_tokens": 25,
+            "output_tokens": 12,
+            "total_tokens": 37,
+            "cached_input_tokens": 0,
+            "response_id": "chatcmpl-1",
+            "finish_reason": "stop"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_ctx_acct",
+            "interaction_id": "$int1",
+            "account_id": "acct_ctx",
+            "on_behalf_of": "owner_ctx",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "cached_input_tokens": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_user_action",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_ctx_acct",
+            "interaction_id": "$int1",
+            "account_id": "acct_ctx",
+            "on_behalf_of": "owner_ctx",
+            "action_type": "copied_response"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "track_action_on_background_run",
+      "description": "Late human feedback on a background run: the human is the actor (userId) of ai_user_action, with account_id and on_behalf_of passed explicitly.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "task",
+          "task_name": "report-gen",
+          "options": {
+            "conversation_id": "conv_bg",
+            "account_id": "acct_42",
+            "on_behalf_of": "user_owner"
+          },
+          "steps": []
+        },
+        {
+          "op": "track_action",
+          "options": {
+            "action_type": "feedback_given",
+            "interaction_id": "$last",
+            "conversation_id": "conv_bg",
+            "user_id": "user_owner",
+            "account_id": "acct_42",
+            "on_behalf_of": "user_owner",
+            "action_details": {
+              "feedback_type": "thumbs",
+              "feedback_value": 1
+            }
+          }
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_response_received",
+          "anonymousId": "ai_system",
+          "properties": {
+            "conversation_id": "conv_bg",
+            "interaction_id": "$int1",
+            "account_id": "acct_42",
+            "on_behalf_of": "user_owner",
+            "task_name": "report-gen",
+            "response_status": "success",
+            "trigger": "system",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_user_action",
+          "userId": "user_owner",
+          "properties": {
+            "conversation_id": "conv_bg",
+            "interaction_id": "$int1",
+            "account_id": "acct_42",
+            "on_behalf_of": "user_owner",
+            "action_type": "feedback_given",
+            "action_details": {
+              "feedback_type": "thumbs",
+              "feedback_value": 1
+            }
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "interaction_with_background_fields",
+      "description": "aiInteraction accepts every background field as given; it neither chains a parent nor defaults trigger_source.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "trigger": "system",
+            "conversation_id": "conv_ibf",
+            "account_id": "acct_42",
+            "on_behalf_of": "user_owner",
+            "trigger_source": "api",
+            "task_name": "manual-run",
+            "parent_interaction_id": "upstream_run_1"
+          },
+          "steps": []
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_response_received",
+          "anonymousId": "ai_system",
+          "properties": {
+            "conversation_id": "conv_ibf",
+            "interaction_id": "$int1",
+            "account_id": "acct_42",
+            "on_behalf_of": "user_owner",
+            "trigger_source": "api",
+            "task_name": "manual-run",
+            "parent_interaction_id": "upstream_run_1",
+            "response_status": "success",
+            "trigger": "system",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "owned_fields_ignored_in_custom_properties",
+      "description": "The background fields are SDK-owned: extra properties with those names are ignored; other custom properties are kept.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_owned",
+            "account_id": "acct_real"
+          },
+          "steps": [
+            {
+              "op": "end",
+              "extra_properties": {
+                "account_id": "spoof",
+                "on_behalf_of": "spoof",
+                "trigger_source": "spoof",
+                "task_name": "spoof",
+                "parent_interaction_id": "spoof",
+                "team": "support"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_owned",
+            "interaction_id": "$int1",
+            "account_id": "acct_real"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "team": "support",
+            "conversation_id": "conv_owned",
+            "interaction_id": "$int1",
+            "account_id": "acct_real",
+            "response_status": "success",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
     }
   ]
 }

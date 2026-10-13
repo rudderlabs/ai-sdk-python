@@ -1,0 +1,20 @@
+[project]
+name = "example-tracing-langchain-openinference"
+version = "0.0.0"
+description = "rudderstack-ai example: LangChain traces (OpenInference) sent to RudderStack"
+requires-python = ">=3.12"
+dependencies = [
+    "rudderstack-ai[tracing]",
+    "rudder-sdk-python==2.1.9",
+    "langchain-core==1.6.9",
+    "langchain-openai==1.7.0",
+    "openinference-instrumentation==0.1.71",
+    "openinference-instrumentation-langchain==0.1.78",
+    "python-dotenv==1.2.4",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+rudderstack-ai = { workspace = true }

@@ -7,6 +7,7 @@ endpoints are fake. Every spec event received is validated against the v0.2 JSON
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import pathlib
 import uuid
@@ -24,6 +25,17 @@ from rudderstack.ai import _pricing
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCHEMA = json.loads((ROOT / "spec" / "ai-events-v0.2.schema.json").read_text())
 SPEC_EVENTS = {"ai_user_prompt_created", "ai_response_received", "ai_user_action", "ai_llm_response_received"}
+
+
+def has_tracing_extra() -> bool:
+    try:
+        return importlib.util.find_spec("opentelemetry.sdk") is not None
+    except ModuleNotFoundError:
+        return False
+
+
+# The tracing tests need the `tracing` extra; tests/test_no_extra_baggage.py covers the package without it.
+collect_ignore = [] if has_tracing_extra() else ["tracing"]
 
 
 def schema_errors(event_name: str, properties: dict[str, Any]) -> list[str]:
@@ -155,3 +167,33 @@ def prices() -> Iterator[None]:
     )
     yield
     _pricing.clear_prices()
+
+
+# --------------------------------------------------------------------------- tracing (tests/tracing)
+
+
+@pytest.fixture
+def rudder_client(server: MockServer) -> Iterator[Client]:
+    """A real RudderStack client with background uploads, as apps use it; nothing configured globally."""
+    reset()
+    client = Client("test-write-key", host=server.url, upload_interval=0.05, max_retries=0, gzip=True)
+    yield client
+    client.shutdown()
+    reset()
+
+
+@pytest.fixture
+def make_harness(server: MockServer, rudder_client: Client) -> Iterator[Any]:
+    """Factory for a real tracer provider exporting through ``rudder_client`` (see ``tracing_support``)."""
+    from tracing_support import Harness  # imports OpenTelemetry: only the tracing tests use it
+
+    harnesses: list[Harness] = []
+
+    def make(**options: Any) -> Harness:
+        harness = Harness(server, rudder_client, **options)
+        harnesses.append(harness)
+        return harness
+
+    yield make
+    for harness in harnesses:
+        harness.provider.shutdown()

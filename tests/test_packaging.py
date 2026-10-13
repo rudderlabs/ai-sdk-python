@@ -4,6 +4,7 @@ import importlib.metadata
 import pathlib
 import tomllib
 
+import pytest
 import rudderstack.analytics
 
 import rudderstack
@@ -38,3 +39,20 @@ def test_public_api():
         "start_interaction",
         "track_action",
     }
+
+
+def test_tracing_public_api():
+    pytest.importorskip("opentelemetry.sdk", reason="needs the tracing extra")
+    import rudderstack.ai.tracing as tracing
+
+    assert {
+        "register_tracing",
+        "create_span_processor",
+        "RudderStackSpanExporter",
+        "RudderStackSpanProcessor",
+        "TracingHandle",
+    } <= set(tracing.__all__)
+    for name in tracing.__all__:
+        assert hasattr(tracing, name), name
+    assert tracing.__version__ == rudderstack.ai.__version__
+    assert tracing.AnalyticsClient is rudderstack.ai.AnalyticsClient

@@ -12,15 +12,18 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import functools
+import inspect
 import logging
 import math
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterable, AsyncIterator, Iterable, Iterator, Mapping
+import weakref
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Any, Literal, Protocol, TypeVar, overload, runtime_checkable
+from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_checkable
 
 from ._pricing import Price, estimate_cost, register_prices
 from ._version import __version__
@@ -37,12 +40,13 @@ ACTION_TYPES = frozenset({"feedback_given", "copied_response", "shared", "report
 ResponseStatus = Literal["success", "error", "timeout", "cancelled"]
 Trigger = Literal["user", "system"]
 ActionType = Literal["feedback_given", "copied_response", "shared", "reported", "regenerated"]
-Integration = Literal["openai", "anthropic", "langchain", "claude-agent-sdk", "manual"]
+Integration = Literal["openai", "anthropic", "langchain", "claude-agent-sdk", "manual", "tracing"]
 
 _RESPONSE_STATUSES = frozenset({"success", "error", "timeout", "cancelled"})
 MANUAL: Integration = "manual"  # integration tag when no adapter recorded anything
 
 T = TypeVar("T")
+_F = TypeVar("_F", bound=Callable[..., Any])
 
 
 @runtime_checkable
@@ -176,6 +180,8 @@ class AIContext:
     feature: str | None = None
     analytics: AnalyticsClient | None = None
     context: Mapping[str, Any] | None = None
+    account_id: str | None = None
+    on_behalf_of: str | None = None
 
 
 _ctx_var: contextvars.ContextVar[AIContext | None] = contextvars.ContextVar(
@@ -195,6 +201,8 @@ def ai_context(
     feature: str | None = None,
     analytics: AnalyticsClient | None = None,
     context: Mapping[str, Any] | None = None,
+    account_id: str | None = None,
+    on_behalf_of: str | None = None,
 ) -> Iterator[AIContext]:
     """Set identity and conversation once, at the top of a request handler.
 
@@ -209,6 +217,8 @@ def ai_context(
         analytics: RudderStack client for events in this context.
         context: Merged into every track call's ``context``. An outer library's
             ``wrapperLibrary`` set here is nested inside ours.
+        account_id: Customer, workspace or tenant the work is for.
+        on_behalf_of: The human who requested or owns the work (not the actor: see :func:`ai_task`).
 
     Yields:
         The effective :class:`AIContext`.
@@ -223,6 +233,8 @@ def ai_context(
             "feature": feature,
             "analytics": analytics,
             "context": context,
+            "account_id": account_id,
+            "on_behalf_of": on_behalf_of,
         }.items()
         if v is not None
     }
@@ -260,6 +272,11 @@ class _Call:
     finish_reason: str | None
     error_type: str | None
     response_id: str | None = None
+    # Wall-clock window, to match one call reported by both a wrapper and a span (tracing product_events).
+    from_span: bool = False
+    started_ns: int = 0
+    ended_ns: int = 0
+    matched: bool = False
 
 
 # SDK-owned property names: custom properties never override them, so they can't bypass the
@@ -292,6 +309,11 @@ _RESERVED_PROPERTIES = frozenset(
         "prompt_text",
         "input_method",
         "trace_id",
+        "account_id",
+        "on_behalf_of",
+        "trigger_source",
+        "task_name",
+        "parent_interaction_id",
     }
 )
 
@@ -310,6 +332,17 @@ def _count(value: Any) -> int:
 
 def _new_id() -> str:
     return str(uuid.uuid4())
+
+
+# Interactions not yet ended, by id, so a span's rudderstack.interaction_id finds its interaction.
+# Weak values: an interaction that is never ended must not leak.
+_open_interactions: weakref.WeakValueDictionary[str, Interaction] = weakref.WeakValueDictionary()
+
+
+def open_interaction(interaction_id: str) -> Interaction | None:
+    """The interaction with this id if it is still open in this process (internal)."""
+    interaction = _open_interactions.get(interaction_id)
+    return None if interaction is None or interaction.ended else interaction
 
 
 class Interaction:
@@ -331,6 +364,11 @@ class Interaction:
         outcome: App-set outcome, e.g. ``resolved``.
         trace_id: ID of the same interaction in a tracing tool.
         trigger: ``user`` or ``system``.
+        account_id: Customer, workspace or tenant the work is for.
+        on_behalf_of: The human who requested or owns the work.
+        trigger_source: Why the run started (``schedule``, ``webhook``, ``agent``...).
+        task_name: The job or task being run.
+        parent_interaction_id: The interaction that started this one.
         capture_content: Whether prompt and response text are sent.
         integration: The first adapter that reported into this interaction.
     """
@@ -350,6 +388,11 @@ class Interaction:
         capture_content: bool | None = None,
         integration: str | None = None,
         context: Mapping[str, Any] | None = None,
+        account_id: str | None = None,
+        on_behalf_of: str | None = None,
+        trigger_source: str | None = None,
+        task_name: str | None = None,
+        parent_interaction_id: str | None = None,
     ) -> None:
         ctx = _ctx_var.get() or AIContext()
         self.user_id = user_id or ctx.user_id
@@ -361,6 +404,11 @@ class Interaction:
         self.outcome: str | None = None
         self.trace_id = trace_id
         self.trigger: Trigger = trigger
+        self.account_id = account_id or ctx.account_id
+        self.on_behalf_of = on_behalf_of or ctx.on_behalf_of
+        self.trigger_source = trigger_source
+        self.task_name = task_name
+        self.parent_interaction_id = parent_interaction_id
         self.capture_content = _config.capture_content if capture_content is None else capture_content
         self.integration = integration
         # Resolution order: explicit > context > adapter (adopt_analytics) > global.
@@ -369,7 +417,9 @@ class Interaction:
         self._track_context = context if context is not None else ctx.context
 
         self._started = time.monotonic()
+        self._started_ns = time.time_ns()  # spans carry wall-clock times
         self._first_token: float | None = None
+        self._span_response_text: str | None = None
         self._calls: list[_Call] = []
         self._seen_response_ids: set[tuple[str, str]] = set()
         self._tool_calls = 0
@@ -384,6 +434,7 @@ class Interaction:
         self._ending = False
         self._ended = False
         self._lock = threading.RLock()
+        _open_interactions[self.id] = self
 
     def __repr__(self) -> str:
         return f"<Interaction {self.id} conversation={self.conversation_id} ended={self._ended}>"
@@ -437,6 +488,14 @@ class Interaction:
         }
         if self.feature:
             props["feature"] = self.feature
+        run = {
+            "account_id": self.account_id,
+            "on_behalf_of": self.on_behalf_of,
+            "trigger_source": self.trigger_source,
+            "task_name": self.task_name,
+            "parent_interaction_id": self.parent_interaction_id,
+        }
+        props.update({k: v for k, v in run.items() if v})
         return props
 
     # ---------------------------------------------------------------- app-set fields
@@ -511,6 +570,7 @@ class Interaction:
         finish_reason: str | None = None,
         error_type: str | None = None,
         usage_known: bool = True,
+        started_ns: int | None = None,
     ) -> bool:
         """Report one model call, or ``call_count`` calls aggregated.
 
@@ -529,15 +589,84 @@ class Interaction:
             error_type: Set when the call failed (``rate_limit``, ``timeout``...).
             usage_known: ``False`` when token counts are unavailable (e.g. a stream cut off before
                 its usage arrived), so the call is left unpriced instead of priced at $0.
+            started_ns: When the call started (``time.time_ns()``). With tracing ``product_events``, a
+                span of the same provider overlapping the call is taken as the same call when either
+                lacks a response ID, so it is counted once.
 
         Returns:
             ``False`` when the call was already reported or the interaction has ended.
         """
+        return self._record(
+            provider=provider,
+            model=model,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_input_tokens=cached_input_tokens,
+            cache_write_tokens=cache_write_tokens,
+            cost_usd=cost_usd,
+            call_count=call_count,
+            agent_name=agent_name,
+            response_id=response_id,
+            finish_reason=finish_reason,
+            error_type=error_type,
+            usage_known=usage_known,
+            started_ns=started_ns,
+        )
+
+    def record_span_call(
+        self,
+        *,
+        started_ns: int,
+        ended_ns: int,
+        output_text: str | None = None,
+        first_token_ns: int | None = None,
+        **call: Any,
+    ) -> bool:
+        """Report a call built from an OpenTelemetry LLM span (internal, tracing ``product_events``).
+
+        ``call`` takes :meth:`record_call`'s arguments; see ``started_ns`` there for how it is matched
+        against the same call reported by a wrapper.
+        """
+        with self._lock:
+            if self._ended:
+                return False
+            if call.get("error_type") is None and self.capture_content:
+                self._span_response_text = output_text  # the last successful call's text
+            if first_token_ns is not None:
+                mark = self._started + (first_token_ns - self._started_ns) / 1e9
+                # The earliest mark wins; one before the interaction started is not its first token.
+                if mark >= self._started and (self._first_token is None or mark < self._first_token):
+                    self._first_token = mark
+        return self._record(started_ns=started_ns, ended_ns=ended_ns, from_span=True, **call)
+
+    def _record(
+        self,
+        *,
+        provider: str | None,
+        model: str | None,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cached_input_tokens: int = 0,
+        cache_write_tokens: int = 0,
+        cost_usd: float | None = None,
+        call_count: int = 1,
+        agent_name: str | None = None,
+        response_id: str | None = None,
+        finish_reason: str | None = None,
+        error_type: str | None = None,
+        usage_known: bool = True,
+        started_ns: int | None = None,
+        ended_ns: int | None = None,
+        from_span: bool = False,
+    ) -> bool:
         self.flush_prompt()  # a call recorded by hand counts as the first call too
         with self._lock:
             if self._ended:
                 logger.debug("rudderstack.ai: call reported after interaction %s ended", self.id)
                 return False
+            ended = ended_ns if ended_ns is not None else time.time_ns()
+            started = min(started_ns if started_ns is not None else ended, ended)
+            key = None
             if response_id:
                 key = (provider or "", response_id)  # response IDs are unique per provider only
                 if key in self._seen_response_ids:
@@ -547,6 +676,22 @@ class Interaction:
                             if (seen.provider or "", seen.response_id) == key and seen.agent_name is None:
                                 seen.agent_name = agent_name
                     return False
+            # The same call reported by a wrapper and by a span without a shared response ID: the other
+            # source's overlapping call of the same provider (each matched once).
+            for seen in self._calls:
+                if (
+                    seen.from_span != from_span
+                    and not seen.matched
+                    and (seen.provider or "") == (provider or "")
+                    and not (seen.response_id and response_id)
+                    and seen.started_ns <= ended
+                    and started <= seen.ended_ns
+                ):
+                    seen.matched = True
+                    if agent_name and seen.agent_name is None:
+                        seen.agent_name = agent_name
+                    return False
+            if key is not None:
                 self._seen_response_ids.add(key)
             # An invalid framework cost is ignored, so registered prices can apply instead.
             if cost_usd is not None and not (
@@ -586,6 +731,9 @@ class Interaction:
                 finish_reason,
                 error_type,
                 response_id,
+                from_span=from_span,
+                started_ns=started,
+                ended_ns=ended,
             )
             self._calls.append(call)
         if _config.emit_llm_calls:
@@ -787,8 +935,12 @@ class Interaction:
                 logger.debug("rudderstack.ai: failed to close stream", exc_info=True)
         with self._lock:
             self._ended = True
+        if _open_interactions.get(self.id) is self:
+            _open_interactions.pop(self.id, None)
         if trace_id:
             self.trace_id = trace_id
+        if response_text is None:
+            response_text = self._span_response_text  # only ever set with tracing product_events
         self.flush_prompt()
         try:
             computed = self._build_response_properties(status, error_type, response_text)
@@ -931,6 +1083,11 @@ def start_interaction(
     capture_content: bool | None = None,
     integration: str | None = None,
     context: Mapping[str, Any] | None = None,
+    account_id: str | None = None,
+    on_behalf_of: str | None = None,
+    trigger_source: str | None = None,
+    task_name: str | None = None,
+    parent_interaction_id: str | None = None,
 ) -> Interaction:
     """Create an interaction without activating it, for frameworks with their own lifecycle hooks.
 
@@ -955,6 +1112,12 @@ def start_interaction(
         integration: Adapter tag (``openai``...). Set by adapters.
         context: ``context`` for this interaction's track calls, replacing the :func:`ai_context`
             one. A ``wrapperLibrary`` here is nested inside ours.
+        account_id: Customer, workspace or tenant the work is for. Falls back to :func:`ai_context`.
+        on_behalf_of: The human who requested or owns the work. Falls back to :func:`ai_context`.
+        trigger_source: Why the run started: ``schedule``, ``webhook``, ``slack``, ``queue``,
+            ``agent``, ``api``, ``user`` or your own value.
+        task_name: The job or task being run, e.g. ``alert-triage``.
+        parent_interaction_id: The interaction that started this one (agent hand-offs, sub-tasks).
 
     Returns:
         The new :class:`Interaction`.
@@ -972,10 +1135,30 @@ def start_interaction(
         capture_content=capture_content,
         integration=integration,
         context=context,
+        account_id=account_id,
+        on_behalf_of=on_behalf_of,
+        trigger_source=trigger_source,
+        task_name=task_name,
+        parent_interaction_id=parent_interaction_id,
     )
     if emit_prompt and trigger == "user":
         interaction.emit_prompt(input_method=input_method, prompt_text=prompt_text)
     return interaction
+
+
+@contextlib.contextmanager
+def _run_context(interaction: Interaction, base: AIContext | None = None) -> Iterator[None]:
+    """Expose a run's account and owner to its body, so nested tasks and actions inherit them."""
+    ctx = replace(
+        base or _ctx_var.get() or AIContext(),
+        account_id=interaction.account_id,
+        on_behalf_of=interaction.on_behalf_of,
+    )
+    token = _ctx_var.set(ctx)
+    try:
+        yield
+    finally:
+        _ctx_var.reset(token)
 
 
 @contextlib.contextmanager
@@ -993,6 +1176,12 @@ def ai_interaction(
     analytics: AnalyticsClient | None = None,
     capture_content: bool | None = None,
     context: Mapping[str, Any] | None = None,
+    trigger: Trigger = "user",
+    account_id: str | None = None,
+    on_behalf_of: str | None = None,
+    trigger_source: str | None = None,
+    task_name: str | None = None,
+    parent_interaction_id: str | None = None,
 ) -> Iterator[Interaction]:
     """Track one prompt and its answer. Every instrumented model call inside is aggregated.
 
@@ -1016,6 +1205,14 @@ def ai_interaction(
         capture_content: Override the global content capture setting.
         context: ``context`` for this interaction's track calls, replacing the :func:`ai_context`
             one. A ``wrapperLibrary`` here is nested inside ours.
+        trigger: ``user`` for a user prompt, ``system`` for background work (no prompt event).
+        account_id: Customer, workspace or tenant the work is for. Falls back to :func:`ai_context`.
+            Applies to the body too, like ``on_behalf_of``: nested tasks and actions inherit it.
+        on_behalf_of: The human who requested or owns the work. Falls back to :func:`ai_context`.
+        trigger_source: Why the run started: ``schedule``, ``webhook``, ``slack``, ``queue``,
+            ``agent``, ``api``, ``user`` or your own value.
+        task_name: The job or task being run, e.g. ``alert-triage``.
+        parent_interaction_id: The interaction that started this one (agent hand-offs, sub-tasks).
 
     Yields:
         The active :class:`Interaction`.
@@ -1033,8 +1230,14 @@ def ai_interaction(
         analytics=analytics,
         capture_content=capture_content,
         context=context,
+        trigger=trigger,
+        account_id=account_id,
+        on_behalf_of=on_behalf_of,
+        trigger_source=trigger_source,
+        task_name=task_name,
+        parent_interaction_id=parent_interaction_id,
     )
-    with interaction.activate():
+    with _run_context(interaction), interaction.activate():
         try:
             yield interaction
         except BaseException as exc:
@@ -1042,6 +1245,182 @@ def ai_interaction(
             raise
     if not interaction._deferred:
         interaction.end()
+
+
+class AITask:
+    """A background run, made by :func:`ai_task`: a sync or async context manager, or a decorator."""
+
+    def __init__(self, task_name: str, flush: bool, parent_interaction_id: Any, options: dict[str, Any]):
+        self._task_name = task_name
+        self._flush = flush
+        self._parent_interaction_id = parent_interaction_id
+        self._options = options
+        self._interaction: Interaction | None = None
+        self._scope: contextlib.ExitStack | None = None
+
+    def _copy(self) -> AITask:
+        return AITask(self._task_name, self._flush, self._parent_interaction_id, self._options)
+
+    def _start(self) -> Interaction:
+        options = dict(self._options)
+        parent_id = self._parent_interaction_id
+        current = _interaction_var.get()
+        if parent_id is _UNSET:  # chain to the run we are called from
+            parent_id = current.id if current is not None else None
+            if current is not None and not options.get("conversation_id"):
+                options["conversation_id"] = current.conversation_id
+        if parent_id and not options.get("trigger_source"):
+            options["trigger_source"] = "agent"
+        # The actor of a background run is the system: never a person's identity from the context.
+        base = replace(_ctx_var.get() or AIContext(), user_id=None, anonymous_id=None, conversation_id=None)
+        token = _ctx_var.set(base)
+        try:
+            interaction = start_interaction(
+                trigger="system", task_name=self._task_name, parent_interaction_id=parent_id, **options
+            )
+        finally:
+            _ctx_var.reset(token)
+        scope = contextlib.ExitStack()
+        scope.enter_context(_run_context(interaction, base))
+        scope.enter_context(interaction.activate())
+        self._interaction, self._scope = interaction, scope
+        return interaction
+
+    def _finish(self, exc: BaseException | None) -> Any:
+        """End the interaction; return the result of the client's ``flush()`` when flushing."""
+        interaction = self._interaction
+        if interaction is None:
+            return None
+        if self._scope is not None:
+            self._scope.close()
+            self._scope = None
+        if exc is not None:
+            interaction.end(status=status_for_exception(exc), error_type=error_type_for_exception(exc))
+        elif not interaction._deferred:
+            interaction.end()
+        flush = getattr(interaction.analytics, "flush", None) if self._flush else None
+        if not callable(flush):
+            return None
+        try:
+            return flush()
+        except Exception:
+            logger.debug("rudderstack.ai: flush failed", exc_info=True)
+            return None
+
+    def __enter__(self) -> Interaction:
+        return self._start()
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
+        pending = self._finish(exc)
+        if inspect.isawaitable(pending):  # an async flush() can't be awaited from `with`
+            if inspect.iscoroutine(pending):
+                pending.close()
+            logger.warning("rudderstack.ai: the client's flush() is async; use `async with ai_task(...)`")
+
+    async def __aenter__(self) -> Interaction:
+        return self._start()
+
+    async def __aexit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any
+    ) -> None:
+        pending = self._finish(exc)
+        if inspect.isawaitable(pending):
+            try:
+                await pending
+            except Exception:
+                logger.debug("rudderstack.ai: flush failed", exc_info=True)
+
+    def __call__(self, fn: _F) -> _F:
+        """Run every call of ``fn`` (sync or async) as its own task."""
+        if inspect.iscoroutinefunction(fn):
+
+            @functools.wraps(fn)
+            async def run_async(*args: Any, **kwargs: Any) -> Any:
+                async with self._copy():
+                    return await fn(*args, **kwargs)
+
+            return cast(_F, run_async)
+
+        @functools.wraps(fn)
+        def run(*args: Any, **kwargs: Any) -> Any:
+            with self._copy():
+                return fn(*args, **kwargs)
+
+        return cast(_F, run)
+
+
+def ai_task(
+    task_name: str,
+    *,
+    flush: bool = True,
+    parent_interaction_id: str | None = _UNSET,
+    account_id: str | None = None,
+    on_behalf_of: str | None = None,
+    trigger_source: str | None = None,
+    user_id: str | None = None,
+    anonymous_id: str | None = None,
+    conversation_id: str | None = None,
+    interaction_id: str | None = None,
+    feature: str | None = None,
+    intent: str | None = None,
+    trace_id: str | None = None,
+    analytics: AnalyticsClient | None = None,
+    capture_content: bool | None = None,
+    context: Mapping[str, Any] | None = None,
+) -> AITask:
+    """Track one background run (a scheduled job, webhook handler, queue worker or sub-agent).
+
+    Sugar over a ``system``-triggered interaction: no ``ai_user_prompt_created``, one
+    ``ai_response_received``. Use it as ``with``, ``async with`` or a decorator. Inside another
+    interaction or task, the run is chained to it: ``parent_interaction_id`` and
+    ``conversation_id`` default to the current interaction's, and ``trigger_source`` to ``agent``.
+
+    Keep the human the work is for in ``on_behalf_of``, not ``user_id``: the actor of a
+    background run is the system, so it never inflates a person's activity.
+
+    On exit the interaction ends (an exception sets the status and is re-raised unchanged),
+    then the client's ``flush()`` is called, so short-lived workers and Lambdas deliver the
+    events before they stop. A failing flush is logged, never raised.
+
+    Args:
+        task_name: The job or task being run, e.g. ``alert-triage``.
+        flush: Call the client's ``flush()`` on exit (awaited under ``async with``).
+        parent_interaction_id: The interaction that started this run. Defaults to the current
+            interaction; ``None`` opts out of chaining.
+        account_id: Customer, workspace or tenant the work is for. Falls back to :func:`ai_context`.
+        on_behalf_of: The human who requested or owns the work. Falls back to :func:`ai_context`.
+        trigger_source: Why the run started: ``schedule``, ``webhook``, ``slack``, ``queue``,
+            ``agent``, ``api``, ``user`` or your own value.
+        user_id: RudderStack ``userId``. Never taken from :func:`ai_context`; usually left unset.
+        anonymous_id: RudderStack ``anonymousId``. Never taken from :func:`ai_context`.
+        conversation_id: Conversation ID. Defaults to the parent's when chained, else minted.
+        interaction_id: Use your own interaction ID.
+        feature: AI feature name.
+        intent: App-set intent.
+        trace_id: Tracing tool ID.
+        analytics: RudderStack client for this run.
+        capture_content: Override the global content capture setting.
+        context: ``context`` for this run's track calls, replacing the :func:`ai_context` one.
+
+    Returns:
+        An :class:`AITask`; entering it yields the active :class:`Interaction`.
+    """
+    options: dict[str, Any] = {
+        "account_id": account_id,
+        "on_behalf_of": on_behalf_of,
+        "trigger_source": trigger_source,
+        "user_id": user_id,
+        "anonymous_id": anonymous_id,
+        "conversation_id": conversation_id,
+        "interaction_id": interaction_id,
+        "feature": feature,
+        "intent": intent,
+        "trace_id": trace_id,
+        "analytics": analytics,
+        "capture_content": capture_content,
+        "context": context,
+    }
+    return AITask(task_name, flush, parent_interaction_id, options)
 
 
 def track_action(
@@ -1054,6 +1433,8 @@ def track_action(
     anonymous_id: str | None = None,
     analytics: AnalyticsClient | None = None,
     context: Mapping[str, Any] | None = None,
+    account_id: str | None = None,
+    on_behalf_of: str | None = None,
 ) -> None:
     """Emit ``ai_user_action`` server-side, e.g. from a feedback endpoint.
 
@@ -1071,6 +1452,8 @@ def track_action(
         analytics: RudderStack client. Falls back to :func:`ai_context`, then :func:`configure`.
         context: The event's ``context``, replacing the :func:`ai_context` one. A
             ``wrapperLibrary`` here is nested inside ours.
+        account_id: Customer, workspace or tenant of the run acted on. Falls back to :func:`ai_context`.
+        on_behalf_of: The human the run acted on was for. Falls back to :func:`ai_context`.
     """
     try:
         if action_type not in ACTION_TYPES:
@@ -1085,6 +1468,8 @@ def track_action(
             "interaction_id": interaction_id,
             "action_type": action_type,
         }
+        run = {"account_id": account_id or ctx.account_id, "on_behalf_of": on_behalf_of or ctx.on_behalf_of}
+        props.update({k: v for k, v in run.items() if v})
         if action_details:
             details = dict(action_details)
             # Free text is content: opt-in only. The active interaction's setting wins over the global one.
@@ -1138,8 +1523,13 @@ def resolve_interaction_for_call(
 
 def error_type_for_exception(exc: BaseException) -> str:
     """Map an exception to a spec ``error_type`` (same rules as the Node.js package)."""
-    name = type(exc).__name__.lower()
     status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
+    return error_type_for(type(exc).__name__, status, exc)
+
+
+def error_type_for(name: str, status: Any = None, exc: BaseException | None = None) -> str:
+    """Map an error (class) name and HTTP status, plus the exception if any, to an ``error_type``."""
+    name = name.lower()
     if status == 429 or "ratelimit" in name:
         return "rate_limit"
     if status in (408, 504) or isinstance(exc, TimeoutError) or "timeout" in name:

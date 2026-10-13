@@ -23,7 +23,7 @@ from rudderstack.analytics.client import Client
 
 import rudderstack.ai
 from conftest import conformance_errors, reset
-from rudderstack.ai import ai_context, ai_interaction, clear_prices, register_price, track_action
+from rudderstack.ai import ai_context, ai_interaction, ai_task, clear_prices, register_price, track_action
 from rudderstack.ai.anthropic import wrap_anthropic
 from rudderstack.ai.openai import wrap_openai
 
@@ -33,6 +33,12 @@ FIXTURE = json.loads(
 ROUTES = {"openai.chat": "chat", "openai.responses": "responses", "anthropic.messages": "messages"}
 _UUID4 = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 MINTED = {"interaction_id": _UUID4, "conversation_id": _UUID4}  # SDK-minted IDs are UUID v4
+# A parent ID shares the $intN names; within an event, interaction_id is named first.
+ALIASED = {
+    "interaction_id": "interaction_id",
+    "parent_interaction_id": "interaction_id",
+    "conversation_id": "conversation_id",
+}
 
 
 def to_reply(reply: dict[str, Any]) -> dict[str, Any]:
@@ -81,6 +87,21 @@ class Driver:
                 raise
         else:
             assert not step.get("expect_error"), "interaction was expected to raise"
+
+    async def op_task(self, step: dict[str, Any]) -> None:
+        try:
+            async with ai_task(step["task_name"], **step.get("options", {})) as interaction:
+                self.interactions.append(interaction)
+                self.last_interaction_id = interaction.id
+                try:
+                    await self.run(step["steps"])
+                finally:
+                    self.interactions.pop()
+        except BaseException:
+            if not step.get("expect_error"):
+                raise
+        else:
+            assert not step.get("expect_error"), "task was expected to raise"
 
     async def op_context(self, step: dict[str, Any]) -> None:
         with ai_context(**step["values"]):
@@ -136,7 +157,9 @@ class Driver:
         self.interactions[-1].set_outcome(step["value"])
 
     async def op_end(self, step: dict[str, Any]) -> None:
-        self.interactions[-1].end(response_text=step.get("response_text"))
+        self.interactions[-1].end(
+            response_text=step.get("response_text"), extra_properties=step.get("extra_properties")
+        )
 
     async def op_track_action(self, step: dict[str, Any]) -> None:
         options = dict(step["options"])
@@ -187,9 +210,9 @@ def normalise(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
     for event in events:
         props = dict(event["properties"])
-        for key in MINTED:
+        for key, kind in ALIASED.items():
             if key in props:
-                props[key] = alias(key, props[key])
+                props[key] = alias(kind, props[key])
         for key in ("latency_ms", "time_to_first_token_ms"):
             if isinstance(props.get(key), int | float) and props[key] >= 0:
                 props[key] = "<number>"

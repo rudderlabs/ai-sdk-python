@@ -18,6 +18,7 @@ concurrency:
 env:
   UV_VERSION: '0.12.24'
   FORCE_COLOR: '1'
+  OTEL_COLLECTOR_IMAGE: otel/opentelemetry-collector:0.162.0@sha256:310a800ad69ee430e7c541796852a242c9c7db97aaad4daa5ccf843c525fbdb2
 
 jobs:
   lint:
@@ -98,7 +99,8 @@ jobs:
   extras:
     # The extras are ranges: test both ends. Lowest leaves out the test-only frameworks
     # (LangGraph, Deep Agents), whose own floors would lift langchain-core above ours.
-    name: Extras at ${{ matrix.resolution }} versions (Python ${{ matrix.python-version }})
+    # The last entry installs every extra but tracing: the package must not need OpenTelemetry.
+    name: Extras [${{ matrix.extras }}] at ${{ matrix.resolution }} versions (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -107,9 +109,15 @@ jobs:
           - resolution: lowest-direct
             python-version: '3.12'
             groups: --group test
+            extras: all
           - resolution: highest
             python-version: '3.14'
             groups: --group test --group frameworks
+            extras: all
+          - resolution: highest
+            python-version: '3.12'
+            groups: --group test --group frameworks
+            extras: openai,anthropic,langchain,claude-agent-sdk
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
@@ -130,15 +138,16 @@ jobs:
       - name: Install the package with ${{ matrix.resolution }} provider versions
         env:
           DEP_GROUPS: ${{ matrix.groups }}
+          EXTRAS: ${{ matrix.extras }}
           RESOLUTION: ${{ matrix.resolution }}
         # Not the lockfile: resolve the extras' ranges fresh.
         run: |
           uv venv .venv-extras
           # shellcheck disable=SC2086
-          uv pip install --python .venv-extras --resolution "$RESOLUTION" -e '.[all]' $DEP_GROUPS
+          uv pip install --python .venv-extras --resolution "$RESOLUTION" -e ".[$EXTRAS]" $DEP_GROUPS
 
       - name: Show resolved provider versions
-        run: uv pip list --python .venv-extras | grep -Ei '^(openai|anthropic|langchain-core|claude-agent-sdk|langgraph|deepagents) '
+        run: uv pip list --python .venv-extras | grep -Ei '^(openai|anthropic|langchain-core|claude-agent-sdk|langgraph|deepagents|opentelemetry-(api|sdk|exporter-otlp-proto-common)|protobuf) '
 
       - name: Test
         run: .venv-extras/bin/python -m pytest
@@ -179,7 +188,7 @@ jobs:
           retention-days: 7
 
   examples:
-    name: Example apps end to end (mock LLM APIs and data plane)
+    name: Example apps end to end (mock LLM APIs and data plane, real OTLP collector)
     runs-on: ubuntu-latest
     steps:
       - name: Harden the runner (Audit all outbound calls)
@@ -192,6 +201,12 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Start an OpenTelemetry Collector (OTLP/HTTP receiver)
+        run: |
+          docker run -d --name otelcol -p 4318:4318 \
+            -v "$PWD/tests/otelcol.yaml:/etc/otelcol/config.yaml:ro" \
+            "$OTEL_COLLECTOR_IMAGE"
+
       - name: Set up uv
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v8.3.2 (newest release on the org allow-list)
         with:
@@ -202,8 +217,26 @@ jobs:
       - name: Install the package and every example
         run: uv sync --locked --all-packages --all-extras
 
+      - name: Wait for the collector
+        run: |
+          for _ in $(seq 1 30); do
+            if curl -s -o /dev/null -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:4318/v1/traces; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs otelcol
+          exit 1
+
+      # Tracing examples also post every span's otlp payload to the collector.
       - name: Run the examples and validate their events against the spec
-        run: uv run --no-sync pytest -m e2e -v
+        env:
+          OTLP_RECEIVER_URL: http://127.0.0.1:4318
+        run: uv run --no-sync pytest -m "e2e or otlp_receiver" -v -rs
+
+      - name: Collector logs
+        if: always()
+        run: docker logs otelcol
 
   conformance:
     name: Cross-SDK conformance fixture
@@ -229,6 +262,9 @@ jobs:
       - name: Install
         run: uv sync --locked --all-extras
 
-      # spec/fixtures/conformance-v0.2.json is shared byte for byte with @rudderstack/ai.
-      - name: Run every scenario of the shared fixture
-        run: uv run --no-sync pytest tests/test_conformance.py -v
+      # spec/fixtures/conformance-v0.2.json, tracing-conformance-v0.1.json and
+      # tracing-product-events-v0.1.json are shared byte for byte with @rudderstack/ai.
+      - name: Run every scenario of the shared fixtures
+        run: >-
+          uv run --no-sync pytest tests/test_conformance.py tests/tracing/test_tracing_conformance.py
+          tests/tracing/test_tracing_product_events_conformance.py -v

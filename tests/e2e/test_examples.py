@@ -192,6 +192,52 @@ def test_example_script_live(data_plane, example, needs, integration, names):
     check_script(data_plane, example, needs, integration, names, live=True)
 
 
+def check_background_agent(server: MockServer, live: bool, model: str | None = None) -> list[dict[str, Any]]:
+    write_key = f"wk_background_{uuid.uuid4().hex[:6]}"
+    result = run_script("background-agent", example_env(server, write_key, live, "ANTHROPIC", model=model))
+    assert result.returncode == (1 if model else 0), f"{result.stdout}\n{result.stderr}"
+    events = events_for(server, write_key, 2)
+    assert [e["event"] for e in events] == ["ai_response_received"] * 2
+    child, run = (e["properties"] for e in events)
+    for event in events:
+        assert not conformance_errors(event), (event["event"], conformance_errors(event))
+        assert event["context"]["wrapperLibrary"]["specVersion"] == "0.2.0"
+        # The actor of a background run is the system; the human it works for is on_behalf_of.
+        assert event.get("userId") is None and event["anonymousId"] == "ai_system"
+        p = event["properties"]
+        assert p["trigger"] == "system"
+        assert (p["account_id"], p["on_behalf_of"]) == ("acme-workspace", "user_42")
+    assert (run["task_name"], run["trigger_source"]) == ("alert-triage", "schedule")
+    assert "parent_interaction_id" not in run
+    assert child["task_name"] == "alert-summary" and child["trigger_source"] == "agent"
+    assert child["parent_interaction_id"] == run["interaction_id"]
+    assert child["conversation_id"] == run["conversation_id"]
+    return events
+
+
+@pytest.mark.e2e
+def test_background_agent(data_plane):
+    events = check_background_agent(data_plane, live=False)
+    assert [e["context"]["wrapperLibrary"]["integration"] for e in events] == ["anthropic"] * 2
+    child, run = (e["properties"] for e in events)
+    assert child["response_status"] == run["response_status"] == "success"
+    assert child["response_text"] and run["response_text"] and run["outcome"] == "resolved"
+    assert run["llm_call_count"] == 1 and "total_cost_usd" in run
+
+
+@pytest.mark.e2e
+def test_background_agent_provider_error(data_plane):
+    """A 429 in the sub-task fails both runs; both error events are flushed before the exit."""
+    events = check_background_agent(data_plane, live=False, model=RATE_LIMITED)
+    assert all(e["properties"]["response_status"] == "error" for e in events)
+    assert all(e["properties"]["error_type"] == "rate_limit" for e in events)
+
+
+@pytest.mark.live
+def test_background_agent_live(data_plane):
+    check_background_agent(data_plane, live=True)
+
+
 def free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -204,7 +250,9 @@ CHAT_IDENTITY = {"x-user-id": "demo_user_1", "x-anonymous-id": "b7a1f0e2-5c3d-4e
 class ChatApp:
     """The chat-app example under uvicorn, on a free port."""
 
-    def __init__(self, server: MockServer, live: bool, model: str | None = None) -> None:
+    def __init__(
+        self, server: MockServer, live: bool, model: str | None = None, env: dict[str, str] | None = None
+    ) -> None:
         self.write_key = f"wk_chat_{uuid.uuid4().hex[:6]}"
         self.server = server
         port = free_port()
@@ -217,7 +265,8 @@ class ChatApp:
                 "PORT": str(port),
                 "RUDDERSTACK_JS_WRITE_KEY": "js-write-key",
                 "RUDDERSTACK_CONFIG_URL": "https://api.example.com",
-            },
+            }
+            | (env or {}),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -245,8 +294,10 @@ class ChatApp:
         return events_for(self.server, self.write_key, expected)
 
 
-def exercise_chat_app(server: MockServer, live: bool) -> list[dict[str, Any]]:
-    app = ChatApp(server, live)
+def exercise_chat_app(
+    server: MockServer, live: bool, env: dict[str, str] | None = None, spans: int = 0
+) -> list[dict[str, Any]]:
+    app = ChatApp(server, live, env=env)
     with app as http:
         # The page gets the JavaScript source's key and the optional control plane URL.
         assert http.get("/config").json() == {
@@ -267,8 +318,8 @@ def exercise_chat_app(server: MockServer, live: bool) -> list[dict[str, Any]]:
             json={"interaction_id": interaction_id, "conversation_id": conversation_id, "helpful": True},
         )
         assert feedback.status_code == 204
-        events = app.events(5)
-    assert len(events) == 5, app.output
+        events = app.events(5 + spans)
+    assert len(events) == 5 + spans, app.output
     return events
 
 
@@ -313,3 +364,57 @@ def test_chat_app_provider_error(data_plane):
 def test_chat_app_live(data_plane):
     events = exercise_chat_app(data_plane, live=True)
     assert_valid(events, "anthropic")
+
+
+TRACING = {"RUDDERSTACK_TRACING": "1"}
+
+
+def check_chat_app_join(events: list[dict[str, Any]], integration: str = "anthropic") -> None:
+    """Spans and AI events of each answer share the trace and the interaction."""
+    from tracing_support import validate_event  # imports OpenTelemetry
+
+    spans = [e for e in events if e["event"] == "ai_otel_span"]
+    product = [e for e in events if e["event"] != "ai_otel_span"]
+    assert_valid(product, integration)
+    answers = [e["properties"] for e in product if e["event"] == "ai_response_received"]
+    assert len(spans) == len(answers) == 2
+    for span in spans:
+        validate_event(span)
+        assert span["context"]["wrapperLibrary"]["integration"] == "tracing"
+        assert span["userId"] == "demo_user_1"
+        assert span["anonymousId"] == CHAT_IDENTITY["x-anonymous-id"]
+    by_interaction = {s["properties"]["interaction_id"]: s["properties"] for s in spans}
+    for answer in answers:
+        span = by_interaction[answer["interaction_id"]]
+        assert answer["trace_id"] == span["trace_id"]
+        assert span["conversation_id"] == answer["conversation_id"]
+
+
+@pytest.mark.e2e
+def test_chat_app_with_tracing(data_plane):
+    pytest.importorskip("opentelemetry.instrumentation.anthropic", reason="run `uv sync --all-packages`")
+    events = exercise_chat_app(data_plane, live=False, env=TRACING, spans=2)
+    check_chat_app_join(events)
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize(
+    ("wrap", "integration"), [("0", "tracing"), ("1", "anthropic")], ids=["spans-only", "wrapper-and-spans"]
+)
+def test_chat_app_with_product_events_from_spans(data_plane, wrap, integration):
+    pytest.importorskip("opentelemetry.instrumentation.anthropic", reason="run `uv sync --all-packages`")
+    env = TRACING | {"RUDDERSTACK_PRODUCT_EVENTS": "1", "RUDDERSTACK_WRAP_CLIENT": wrap}
+    events = exercise_chat_app(data_plane, live=False, env=env, spans=2)
+    check_chat_app_join(events, integration)
+    for answer in (e["properties"] for e in events if e["event"] == "ai_response_received"):
+        assert answer["llm_call_count"] == 1  # with the wrapper too: one call, not two
+        assert answer["primary_provider"] == "anthropic"
+        assert answer["total_input_tokens"] > 0 and answer["total_output_tokens"] > 0
+        assert answer["total_cost_usd"] > 0
+        assert answer["finish_reason"]
+
+
+@pytest.mark.live
+def test_chat_app_with_tracing_live(data_plane):
+    events = exercise_chat_app(data_plane, live=True, env=TRACING, spans=2)
+    check_chat_app_join(events)

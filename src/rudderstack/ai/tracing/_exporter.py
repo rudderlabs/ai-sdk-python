@@ -1,0 +1,219 @@
+"""The OpenTelemetry span exporter that sends spans to RudderStack."""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
+from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
+
+from .._core import WRAPPER_NAME, AnalyticsClient, _config
+from .._version import __version__
+from ._event import (
+    default_resolve_identity,
+    is_ai_span,
+    summary_properties,
+    truncate_to_fit,
+)
+from ._otlp import encode_span
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
+    from opentelemetry.sdk.trace import ReadableSpan
+
+    from ._types import (
+        ExtraProperties,
+        Identity,
+        IdentityResolver,
+        SpanFilter,
+    )
+
+logger = logging.getLogger("rudderstack.ai.tracing")
+
+INTEGRATION = "tracing"
+DEFAULT_EVENT_NAME = "ai_otel_span"
+# RudderStack rejects events over 32 KiB; the headroom covers what the RudderStack client adds
+# after us (context.library, channel, integrations, sentAt, JSON whitespace).
+DEFAULT_MAX_EVENT_BYTES = 32_000
+
+
+class RudderStackSpanExporter(SpanExporter):
+    """OpenTelemetry ``SpanExporter`` that turns each finished span into one RudderStack track event.
+
+    Events go through the RudderStack client the app already has. Each event carries the span as
+    a complete OTLP/JSON ``ExportTraceServiceRequest`` in ``properties.otlp`` plus a denormalised
+    summary for warehouse queries. Errors never reach the app: they are logged on the
+    ``rudderstack.ai.tracing`` logger, and a failing RudderStack client yields a failed export.
+
+    Args:
+        analytics: A ``rudderstack.analytics.Client`` (or anything with ``track`` and ``flush``).
+            Defaults to the client set with :func:`rudderstack.ai.configure`.
+        capture_content: Keep prompt and completion content (see ``CONTENT_ATTRIBUTE_KEYS``,
+            ``CONTENT_ATTRIBUTE_PREFIXES`` and ``CONTENT_EVENT_NAMES``). Defaults to the
+            :func:`rudderstack.ai.configure` setting, which is off by default.
+        export_all_spans: Export every span, not only AI spans.
+        filter: Custom predicate deciding which spans are exported; takes precedence over
+            ``export_all_spans`` and the default :func:`is_ai_span`.
+        resolve_identity: Maps a span to ``{"user_id", "anonymous_id"}``. When it returns
+            neither (or raises), :func:`default_resolve_identity` is used; without any id the
+            trace id is the anonymousId.
+        max_event_bytes: Size limit per event (compact JSON, UTF-8). The longest attribute
+            strings are truncated to fit and the event gets ``truncated: true``; a span that still
+            does not fit is dropped with a warning.
+        event_name: Track event name.
+        extra_properties: Extra event properties, static or computed per span. They never
+            override the event's own properties.
+    """
+
+    def __init__(
+        self,
+        analytics: AnalyticsClient | None = None,
+        *,
+        capture_content: bool | None = None,
+        export_all_spans: bool = False,
+        filter: SpanFilter | None = None,
+        resolve_identity: IdentityResolver | None = None,
+        max_event_bytes: int = DEFAULT_MAX_EVENT_BYTES,
+        event_name: str = DEFAULT_EVENT_NAME,
+        extra_properties: ExtraProperties | None = None,
+    ) -> None:
+        if analytics is None:
+            analytics = _config.analytics
+        if analytics is None:
+            raise ValueError(
+                "rudderstack.ai.tracing needs a RudderStack client: pass analytics= or call "
+                "rudderstack.ai.configure(analytics=...) first"
+            )
+        if not callable(getattr(analytics, "track", None)):
+            raise TypeError("analytics must be a RudderStack client (an object with track and flush)")
+        self._analytics = analytics
+        self._capture_content = capture_content
+        self._export_all_spans = export_all_spans
+        self._filter = filter
+        self._resolve_identity = resolve_identity
+        self._max_event_bytes = max_event_bytes
+        self._event_name = event_name
+        self._extra_properties = extra_properties
+        self._shutdown = False
+
+    @property
+    def analytics(self) -> AnalyticsClient:
+        """The RudderStack client events are sent through."""
+        return self._analytics
+
+    @property
+    def capture_content(self) -> bool:
+        """Whether content is kept: the explicit option, else the :func:`rudderstack.ai.configure` one."""
+        return _config.capture_content if self._capture_content is None else self._capture_content
+
+    def should_export(self, span: ReadableSpan) -> bool:
+        """Whether ``span`` passes ``filter``, ``export_all_spans`` or the default AI-span filter."""
+        if self._filter is not None:
+            return self._filter(span)
+        return self._export_all_spans or is_ai_span(span)
+
+    def _identity(self, span: ReadableSpan) -> Identity:
+        if self._resolve_identity is not None:
+            try:
+                custom = self._resolve_identity(span)
+                if custom and (custom.get("user_id") or custom.get("anonymous_id")):
+                    return custom
+            except Exception:
+                logger.warning("resolve_identity raised; using the default identity", exc_info=True)
+        return default_resolve_identity(span)
+
+    def _extras(self, span: ReadableSpan) -> Mapping[str, Any]:
+        extra = self._extra_properties
+        if extra is None:
+            return {}
+        if callable(extra):
+            try:
+                return extra(span)
+            except Exception:
+                logger.warning("extra_properties raised; ignoring it", exc_info=True)
+                return {}
+        return extra
+
+    def to_message(self, span: ReadableSpan) -> dict[str, Any] | None:
+        """Build the track message for ``span`` without sending it.
+
+        Returns the message in RudderStack's wire shape minus what the client adds (``type``,
+        ``context.library``, ...), or ``None`` when it cannot fit ``max_event_bytes``.
+        """
+        props = summary_properties(span)
+        props["otlp"] = encode_span(span, capture_content=self.capture_content)
+        for key, value in self._extras(span).items():
+            props.setdefault(key, value)
+        trace_id: str = props["trace_id"]
+        identity = self._identity(span)
+        message: dict[str, Any] = {"event": self._event_name}
+        if identity.get("user_id"):
+            message["userId"] = identity["user_id"]
+        # Always set, so every span of a trace shares one anonymous profile.
+        message["anonymousId"] = identity.get("anonymous_id") or trace_id
+        message["messageId"] = f"{trace_id}-{props['span_id']}"
+        message["timestamp"] = props["end_time"]
+        message["properties"] = props
+        message["context"] = {
+            "wrapperLibrary": {"name": WRAPPER_NAME, "version": __version__, "integration": INTEGRATION}
+        }
+        if not truncate_to_fit(message, self._max_event_bytes):
+            logger.warning(
+                "span %s (%s) exceeds max_event_bytes=%d after truncation; dropped",
+                props["span_id"],
+                span.name,
+                self._max_event_bytes,
+            )
+            return None
+        return message
+
+    def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        """Send one track event per exportable span."""
+        if self._shutdown:
+            logger.warning("export called after shutdown; dropping %d spans", len(spans))
+            return SpanExportResult.FAILURE
+        result = SpanExportResult.SUCCESS
+        for span in spans:
+            try:
+                if not self.should_export(span):
+                    continue
+                message = self.to_message(span)
+            except Exception:
+                logger.exception("failed to map span %r; skipped", span.name)
+                continue
+            if message is None:
+                continue
+            try:
+                self._analytics.track(
+                    user_id=message.get("userId"),
+                    anonymous_id=message["anonymousId"],
+                    event=message["event"],
+                    properties=message["properties"],
+                    context=message["context"],
+                    timestamp=datetime.fromtimestamp((span.end_time or span.start_time or 0) / 1e9, UTC),
+                    message_id=message["messageId"],
+                )
+            except Exception:
+                logger.exception("RudderStack track call failed for span %r", span.name)
+                result = SpanExportResult.FAILURE
+        return result
+
+    def force_flush(self, timeout_millis: int = 30000) -> bool:
+        """Flush the RudderStack client's queue."""
+        try:
+            flush = getattr(self._analytics, "flush", None)
+            if flush is not None:
+                flush()
+        except Exception:
+            logger.exception("flushing the RudderStack client failed")
+            return False
+        return True
+
+    def shutdown(self) -> None:
+        """Flush the RudderStack client and stop exporting. The client itself stays open."""
+        if self._shutdown:
+            return
+        self._shutdown = True
+        self.force_flush()
