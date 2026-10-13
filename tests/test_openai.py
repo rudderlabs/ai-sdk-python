@@ -345,6 +345,24 @@ def test_failed_response_keeps_usage_and_failed_finish_reason(analytics, client)
     assert call["input_tokens"] == 25 and call["output_tokens"] == 12
 
 
+def test_a_failed_response_takes_its_error_type_from_its_error_code(analytics, client, server):
+    failed = {
+        "id": "resp_quota",
+        "object": "response",
+        "created_at": 1,
+        "status": "failed",
+        "model": "gpt-4.1",
+        "output": [],
+        "error": {"code": "insufficient_quota", "message": "quota"},
+        "usage": {"input_tokens": 5, "output_tokens": 0, "total_tokens": 5},
+    }
+    server.script("responses", {"json": failed})
+    with ai_interaction(user_id="u"):
+        client.responses.create(model="gpt-4.1", input="hi")
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["response_status"], p["error_type"]) == ("error", "rate_limit")
+
+
 def test_orphan_responses_stream(analytics, client):
     list(client.responses.create(model="gpt-4.1", input="hi", stream=True))
     assert analytics.one("ai_response_received")["properties"]["response_status"] == "success"

@@ -28,6 +28,7 @@ from ._intercept import (
     build_stream_helper_interceptor,
     get,
     parse_arguments,
+    tool_result_value,
 )
 from ._proxy import ClientProxy, Interceptor, Path
 
@@ -95,7 +96,7 @@ def _record_tool_results(interaction: Interaction, kwargs: dict[str, Any]) -> No
                 interaction.record_tool_result(
                     get(block, "tool_use_id"),
                     error=get(block, "is_error") is True,
-                    result=get(block, "content"),
+                    result=tool_result_value(get(block, "content")),
                 )
 
 

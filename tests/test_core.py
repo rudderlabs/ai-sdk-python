@@ -1185,3 +1185,12 @@ def test_record_call_takes_an_end_time_output_text_and_integration(analytics):
     event = analytics.one("ai_response_received")
     assert event["context"]["wrapperLibrary"]["integration"] == "acme-sdk"
     assert interaction._calls[0].ended_ns == 2_000
+
+
+def test_an_unspecific_error_follows_its_cause():
+    from rudderstack.ai import error_type_for_exception
+
+    outer = RuntimeError("tool loop failed")
+    outer.__cause__ = TimeoutError("read timed out")
+    assert error_type_for_exception(outer) == "timeout"
+    assert error_type_for_exception(RuntimeError("plain")) == "api_error"

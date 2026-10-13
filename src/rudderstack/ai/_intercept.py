@@ -59,6 +59,17 @@ def parse_arguments(raw: Any) -> Any:
         return raw
 
 
+def tool_result_value(content: Any) -> Any:
+    """An Anthropic ``tool_result`` content as tool rules see it.
+
+    A string, or a list of exactly one text block, is decoded like an OpenAI tool output (non-JSON stays
+    text); anything else is kept as sent.
+    """
+    if isinstance(content, list) and len(content) == 1 and get(content[0], "type") == "text":
+        content = get(content[0], "text")
+    return parse_arguments(content)
+
+
 def build_interceptor(
     *,
     provider: str,

@@ -403,3 +403,46 @@ def test_langchain_agent_name(analytics):
     with ai_interaction():
         save_memory.invoke({"note": "hi"}, config=config)
     assert analytics.one("memory_captured")["properties"]["agent_name"] == "memory_agent"
+
+
+@pytest.mark.parametrize(
+    ("content", "seen"),
+    [
+        ('{"ok": true}', {"ok": True}),
+        ([{"type": "text", "text": '{"ok": true}'}], {"ok": True}),
+        ([{"type": "text", "text": "plain"}], "plain"),
+        ([{"type": "text", "text": "a"}, {"type": "text", "text": "b"}], None),
+    ],
+    ids=["string", "one-text-block", "non-json", "two-blocks"],
+)
+def test_anthropic_tool_results_are_decoded_like_openai_outputs(analytics, server, content, seen):
+    import anthropic
+
+    from rudderstack.ai.anthropic import wrap_anthropic
+
+    results: list[Any] = []
+    rules({"lookup": {"event": "looked_up", "when": lambda args, result: results.append(result) or True}})
+    client = wrap_anthropic(anthropic.Anthropic(api_key="t", base_url=server.url, max_retries=0))
+    use = {"type": "tool_use", "id": "toolu_d", "name": "lookup", "input": {}}
+    reply = {
+        "id": "msg_d",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-haiku-4-5",
+        "content": [use],
+        "stop_reason": "tool_use",
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+    }
+    server.script(
+        "messages",
+        {"json": reply},
+        {"json": {**reply, "id": "msg_d2", "content": [], "stop_reason": "end_turn"}},
+    )
+    with ai_interaction():
+        client.messages.create(model="claude-haiku-4-5", max_tokens=10, messages=[])
+        back = [{"type": "tool_result", "tool_use_id": "toolu_d", "content": content}]
+        client.messages.create(
+            model="claude-haiku-4-5", max_tokens=10, messages=[{"role": "user", "content": back}]
+        )
+    expected = content if seen is None else seen
+    assert results == [expected]

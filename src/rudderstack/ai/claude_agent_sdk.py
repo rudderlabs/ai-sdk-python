@@ -68,7 +68,7 @@ from ._core import (
     start_interaction,
     status_for_exception,
 )
-from ._intercept import get
+from ._intercept import get, tool_result_value
 from ._pricing import round_cost, round_half_up
 
 __all__ = ["record_claude_result", "tracked_messages", "tracked_query", "usage_snapshot"]
@@ -314,7 +314,7 @@ class _Recorder:
             block.tool_use_id,
             error=block.is_error is True,
             duration_ms=(time.monotonic_ns() - started) / 1e6,
-            result=block.content,
+            result=tool_result_value(block.content),
         )
 
     # ------------------------------------------------------------ results

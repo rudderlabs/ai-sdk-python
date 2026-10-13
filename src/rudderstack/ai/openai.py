@@ -19,7 +19,7 @@ import inspect
 from collections.abc import Callable
 from typing import Any, cast
 
-from ._core import AnalyticsClient, Interaction
+from ._core import AnalyticsClient, Interaction, error_type_for_code
 from ._intercept import (
     BaseStreamObserver,
     build_interceptor,
@@ -216,7 +216,10 @@ def _record_response(provider: str) -> Any:
         status = get(response, "status")
         # A failed or cancelled response arrives as a normal object, not an exception. The
         # provider's failure code (e.g. server_error) is not a spec error_type: it maps to api_error.
-        error_type = {"failed": "api_error", "cancelled": "cancelled"}.get(status)
+        error_type = {
+            "failed": error_type_for_code(get(get(response, "error"), "code")),
+            "cancelled": "cancelled",
+        }.get(status)
         if status == "completed":
             finish_reason = "stop"
         elif status == "incomplete":

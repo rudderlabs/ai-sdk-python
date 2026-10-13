@@ -2441,11 +2441,28 @@ def _warn_late_call(interaction_id: str) -> None:
 
 
 def error_type_for_exception(exc: BaseException) -> str:
-    """Map an exception to a spec ``error_type`` (same rules as the Node.js package)."""
-    if _error_code(exc) in _RATE_LIMIT_CODES:  # e.g. a streamed Responses API error event
-        return "rate_limit"
-    status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
-    return error_type_for(type(exc).__name__, status, exc)
+    """Map an exception to a spec ``error_type`` (same rules as the Node.js package).
+
+    An error that maps to nothing more specific than ``api_error`` follows its ``__cause__`` (a retry or
+    framework wrapper around the provider's error).
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if _error_code(current) in _RATE_LIMIT_CODES:  # e.g. a streamed Responses API error event
+            return "rate_limit"
+        status = getattr(current, "status_code", None) or getattr(current, "status", None)
+        kind = error_type_for(type(current).__name__, status, current)
+        if kind != "api_error":
+            return kind
+        current = current.__cause__
+    return "api_error"
+
+
+def error_type_for_code(code: Any) -> str:
+    """A provider error code (e.g. a failed Responses API response's ``error.code``) as an ``error_type``."""
+    return "rate_limit" if code in _RATE_LIMIT_CODES else "api_error"
 
 
 _RATE_LIMIT_CODES = frozenset({"insufficient_quota", "rate_limit_exceeded"})
