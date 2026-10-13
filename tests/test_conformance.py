@@ -194,6 +194,26 @@ class Driver:
         # Sync invoke: langchain-openai caches its async HTTP client across event loops.
         model.invoke(step["input"], config=config)
 
+    async def op_langchain_tool(self, step: dict[str, Any]) -> None:
+        from langchain_core.tools import StructuredTool
+
+        from rudderstack.ai.langchain import RudderStackCallbackHandler
+
+        def run() -> str:
+            if step.get("fail"):
+                raise RuntimeError("tool failed")
+            return "ok"
+
+        tool = StructuredTool.from_function(run, name=step["name"], description=step["name"])
+        tool_input: dict[str, Any] = {}
+        if step.get("tool_call_id"):
+            tool_input = {"name": step["name"], "args": {}, "id": step["tool_call_id"], "type": "tool_call"}
+        try:
+            await tool.ainvoke(tool_input, config={"callbacks": [RudderStackCallbackHandler()]})
+        except RuntimeError:
+            if not step.get("fail"):
+                raise
+
 
 def normalise(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     aliases: dict[str, str] = {}
@@ -216,6 +236,13 @@ def normalise(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for key in ("latency_ms", "time_to_first_token_ms"):
             if isinstance(props.get(key), int | float) and props[key] >= 0:
                 props[key] = "<number>"
+        if isinstance(props.get("tool_breakdown"), list):  # measured durations vary run to run
+            props["tool_breakdown"] = [
+                {**e, "duration_ms": "<number>"}
+                if isinstance(e.get("duration_ms"), int | float) and e["duration_ms"] >= 0
+                else e
+                for e in props["tool_breakdown"]
+            ]
         context = {k: v for k, v in event["context"].items() if k != "library"}
         if "wrapperLibrary" in context:
             context["wrapperLibrary"] = {
@@ -266,6 +293,7 @@ async def test_conformance(server, scenario):
         analytics=client,
         capture_content=config.get("capture_content", False),
         emit_llm_calls=config.get("emit_llm_calls", False),
+        tool_breakdown=config.get("tool_breakdown", False),
     )
     for route, replies in scenario.get("replies", {}).items():
         server.script(ROUTES[route], *(to_reply(r) for r in replies))

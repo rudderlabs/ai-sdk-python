@@ -58,9 +58,26 @@ def _record_message(provider: str) -> Any:
             started_ns=started_ns,
         )
         if tool_uses:
-            interaction.record_tool_call(tool_call_ids=[get(block, "id") for block in tool_uses])
+            interaction.record_tool_call(
+                tool_call_ids=[get(block, "id") for block in tool_uses],
+                tool_names=[get(block, "name") for block in tool_uses],
+            )
 
     return on_response
+
+
+def _record_tool_results(interaction: Interaction, kwargs: dict[str, Any]) -> None:
+    """Outcomes of this interaction's tool calls, from the results the next request sends back."""
+    for message in kwargs.get("messages") or []:
+        content = get(message, "content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if get(block, "type") == "tool_result" and get(block, "tool_use_id"):
+                # Results of an earlier turn's calls are ignored: no call of this interaction has their ID.
+                interaction.record_tool_result(
+                    get(block, "tool_use_id"), error=get(block, "is_error") is True
+                )
 
 
 class _MessagesStreamObserver(BaseStreamObserver):
@@ -96,8 +113,10 @@ class _MessagesStreamObserver(BaseStreamObserver):
             if usage is not None:
                 self._update_usage(usage)
         elif kind == "content_block_start":
-            if get(get(chunk, "content_block"), "type") in _TOOL_BLOCKS:
-                self.tool_call_ids.append(get(get(chunk, "content_block"), "id"))
+            block = get(chunk, "content_block")
+            if get(block, "type") in _TOOL_BLOCKS:
+                self.tool_call_ids.append(get(block, "id"))
+                self.tool_names.append(get(block, "name"))
         elif kind == "content_block_delta":
             self.interaction.mark_first_token()
         elif kind == "message_delta":
@@ -116,7 +135,9 @@ class _MessagesStreamObserver(BaseStreamObserver):
                 provider=self.provider, model=self.model, error_type="api_error", started_ns=self.started_ns
             )
             if self.tool_call_ids:
-                self.interaction.record_tool_call(tool_call_ids=self.tool_call_ids)
+                self.interaction.record_tool_call(
+                    tool_call_ids=self.tool_call_ids, tool_names=self.tool_names
+                )
             if self.ephemeral:
                 self.interaction.end()
             return
@@ -161,6 +182,7 @@ def wrap_anthropic[ClientT](
             analytics=analytics,
             on_response=on_response,
             make_observer=make_observer,
+            on_request=_record_tool_results,
         )
         interceptors[(*prefix, "parse")] = build_interceptor(
             provider=provider,
@@ -168,11 +190,13 @@ def wrap_anthropic[ClientT](
             analytics=analytics,
             on_response=on_response,
             make_observer=make_observer,
+            on_request=_record_tool_results,
         )
         interceptors[(*prefix, "stream")] = build_stream_helper_interceptor(
             provider=provider,
             integration=INTEGRATION,
             analytics=analytics,
             make_observer=make_observer,
+            on_request=_record_tool_results,
         )
     return cast(ClientT, ClientProxy(client, interceptors))

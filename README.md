@@ -300,6 +300,7 @@ rudderstack.ai.configure(
     },
     capture_content=False,  # prompt_text, response_text, feedback_text
     emit_llm_calls=False,  # also send one ai_llm_response_received per model call
+    tool_breakdown=False,  # add calls, failures and duration per tool name to ai_response_received
 )
 ```
 
@@ -311,6 +312,7 @@ rudderstack.ai.configure(
 | `prices` | none | Per-model prices in USD per 1M tokens, merged into the registry (see [Cost](#cost)). |
 | `capture_content` | `False` | Send prompt, response and feedback text. |
 | `emit_llm_calls` | `False` | Also send `ai_llm_response_received` for each model call. Totals belong on `ai_response_received`; don't sum both. |
+| `tool_breakdown` | `False` | Add [`tool_breakdown`](#tool-breakdown) to `ai_response_received`. `ai_interaction(tool_breakdown=...)` and `ai_task(tool_breakdown=...)` override it per run. |
 
 **Which client is used.** `ai_interaction(analytics=...)` > `ai_context(analytics=...)` > the adapter's `analytics=` (`wrap_openai(client, analytics=...)`, `RudderStackCallbackHandler(analytics=...)`, `tracked_query(analytics=...)`) > `configure(analytics=...)`. With no client anywhere, events are dropped with a debug log.
 
@@ -322,14 +324,14 @@ rudderstack.ai.configure(
 
 | Name | Signature |
 | --- | --- |
-| `configure` | `configure(*, analytics=..., prices=None, capture_content=..., emit_llm_calls=...)` |
+| `configure` | `configure(*, analytics=..., prices=None, capture_content=..., emit_llm_calls=..., tool_breakdown=...)` |
 | `register_price` | `register_price(model, *, input_per_mtok, output_per_mtok, cached_input_per_mtok=None, cache_write_per_mtok=None, provider=None)` |
 | `clear_prices` | `clear_prices()` |
 | `ai_context` | `ai_context(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, analytics=None, context=None, account_id=None, on_behalf_of=None)` |
-| `ai_interaction` | `ai_interaction(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, intent=None, trace_id=None, input_method=None, prompt_text=None, interaction_id=None, analytics=None, capture_content=None, context=None, trigger="user", account_id=None, on_behalf_of=None, trigger_source=None, task_name=None, parent_interaction_id=None)` |
-| `ai_task` | `ai_task(task_name, *, flush=True, parent_interaction_id=<current>, account_id=None, on_behalf_of=None, trigger_source=None, user_id=None, anonymous_id=None, conversation_id=None, interaction_id=None, feature=None, intent=None, trace_id=None, analytics=None, capture_content=None, context=None)`: an `AITask` (`with`, `async with`, decorator) |
+| `ai_interaction` | `ai_interaction(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, intent=None, trace_id=None, input_method=None, prompt_text=None, interaction_id=None, analytics=None, capture_content=None, context=None, trigger="user", account_id=None, on_behalf_of=None, trigger_source=None, task_name=None, parent_interaction_id=None, tool_breakdown=None)` |
+| `ai_task` | `ai_task(task_name, *, flush=True, parent_interaction_id=<current>, account_id=None, on_behalf_of=None, trigger_source=None, user_id=None, anonymous_id=None, conversation_id=None, interaction_id=None, feature=None, intent=None, trace_id=None, analytics=None, capture_content=None, context=None, tool_breakdown=None)`: an `AITask` (`with`, `async with`, decorator) |
 | `start_interaction` | `start_interaction(*, input_method=None, prompt_text=None, emit_prompt=True, trigger="user", **interaction_fields)` |
-| `Interaction` | `.id`, `.set_intent()`, `.set_outcome()`, `.set_trace_id()`, `.set_primary_model()`, `.record_call()`, `.record_tool_call()`, `.bind()`, `.activate()`, `.end()` |
+| `Interaction` | `.id`, `.set_intent()`, `.set_outcome()`, `.set_trace_id()`, `.set_primary_model()`, `.record_call()`, `.record_tool_call()`, `.record_tool_result()`, `.bind()`, `.activate()`, `.end()` |
 | `track_action` | `track_action(action_type, *, interaction_id, conversation_id=None, action_details=None, user_id=None, anonymous_id=None, analytics=None, context=None, account_id=None, on_behalf_of=None)` |
 | `current_context`, `current_interaction` | the active `AIContext` / `Interaction`, or `None` |
 | `unwrap` | `unwrap(client)`: the original client of a wrapped one |
@@ -423,9 +425,42 @@ One per answer: an OpenAI tool loop with two model calls, priced with a register
 | `total_cached_input_tokens` | Cache reads. |
 | `total_cost_usd` | Sum of the priced calls; only when every successful call was priced. |
 | `usage_breakdown` | One entry per agent, provider and model, with `call_count` and `total_tokens`. Entries sum to the totals. `agent_name` appears for agent frameworks. |
+| `tool_breakdown` | Opt-in: one entry per tool name. See [Tool breakdown](#tool-breakdown). |
 | `intent`, `outcome`, `trace_id` | Set by your app. |
 | `response_text` | Content capture only. |
 | custom | `interaction.end(extra_properties=...)` adds your own properties; SDK-owned names (every property above, plus `prompt_text` / `input_method` and the run fields) are ignored. |
+
+### Tool breakdown
+
+With `configure(tool_breakdown=True)` (or `ai_interaction(tool_breakdown=True)` / `ai_task(..., tool_breakdown=True)` for one run), `ai_response_received` carries one entry per tool name, sorted by name, so you can see which tools fail, are slow or appear in thumbs-down answers per customer, plan or feature. Off by default: without it nothing changes on the wire.
+
+```json
+"tool_breakdown": [
+  { "tool_name": "lookup_order", "call_count": 3, "error_count": 1, "duration_ms": 412 },
+  { "tool_name": "web_search", "call_count": 2 }
+]
+```
+
+| Key | Meaning |
+| --- | --- |
+| `tool_name` | The tool's name. Built-in OpenAI Responses tools are named by type (`web_search_call` is `web_search`); a call whose name was never seen is `unknown`. |
+| `call_count` | Calls of that tool. Built from the same de-duplicated calls as `tool_call_count`, so the entries always sum to it. |
+| `error_count` | Calls known to have failed. Present only when the outcome of at least one call of that tool is known; calls with an unknown outcome are not counted, and it is never `0` for "unknown". |
+| `duration_ms` | Sum of the measured execution times. Present only when every call of that tool was measured: never partial, never estimated from the gaps between model calls. |
+
+What each integration observes:
+
+| Integration | Name | Failure | Duration |
+| --- | --- | --- | --- |
+| OpenAI (Chat Completions, Responses) | yes | no: tool messages and `function_call_output` carry no error flag | no: your app runs the tools |
+| Anthropic | yes | yes: `tool_result.is_error` in the next request of the same answer | no: your app runs the tools |
+| LangChain, LangGraph, Deep Agents | yes | yes: `on_tool_error`, or a returned `ToolMessage` with `status="error"` | yes: tool start to end |
+| Claude Agent SDK | yes | yes: `tool_result.is_error` (client tools; server tools such as web search: unknown) | yes: `tool_use` to its `tool_result` in the message stream (client tools) |
+| Tracing (`product_events=True`) | yes: `gen_ai.tool.name`, `tool.name` | yes: tool span status `ERROR` | yes: tool span start to end |
+
+The same tool call seen by two sources (a provider wrapper and the LangChain handler, or a wrapper and a tool span) counts once by its tool call ID, and each source adds what it observed: the name, the outcome (a failure from any source sticks) and the first measured duration. Hand-instrumented tools report with `interaction.record_tool_call(tool_call_ids=[...], tool_names=[...])` and `interaction.record_tool_result(tool_call_id, error=..., duration_ms=...)`.
+
+Tool names only: inputs, arguments and outputs are never sent, with or without content capture.
 
 ### `ai_user_action`
 
@@ -465,7 +500,7 @@ The Claude Agent SDK reports usage per model, not per call, so there it sends on
 
 ## Privacy and content capture
 
-By default no free text leaves your server: `prompt_text`, `response_text` and `action_details.feedback_text` are stripped. `configure(capture_content=True)` turns all three on; `ai_interaction(capture_content=True)` turns on prompt and response text for that interaction only (`track_action` follows the active interaction's setting when it runs inside one, else the global one). Treat captured text as personal data. (The examples turn it on so you can see the fields.)
+By default no free text leaves your server: `prompt_text`, `response_text` and `action_details.feedback_text` are stripped. `configure(capture_content=True)` turns all three on; `ai_interaction(capture_content=True)` turns on prompt and response text for that interaction only (`track_action` follows the active interaction's setting when it runs inside one, else the global one). Treat captured text as personal data. (The examples turn it on so you can see the fields.) The opt-in `tool_breakdown` carries tool names and counts only, never tool inputs or outputs.
 
 Where the text comes from: `prompt_text` from `ai_interaction(prompt_text=...)` or the `tracked_query` prompt; `response_text` from `interaction.end(response_text=...)` or the Claude Agent SDK result (successful runs only); `feedback_text` from `track_action(action_details=...)`.
 

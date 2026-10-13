@@ -77,8 +77,19 @@ def record_span(span: ReadableSpan, analytics: AnalyticsClient | None) -> None:
         logger.debug("span %r of an unknown or ended interaction (%s) ignored", span.name, interaction_id)
         return
     if role == "tool":
-        tool_call_id = _first_string(a, "gen_ai.tool.call.id", "tool_call.id", "tool.id")
-        interaction.record_tool_call(tool_call_ids=[tool_call_id])
+        # Without a call ID the span's own ID keys the call: unique, so it is still always counted.
+        tool_call_id = _first_string(a, "gen_ai.tool.call.id", "tool_call.id", "tool.id") or (
+            f"span:{span.context.span_id:016x}" if span.context is not None else None
+        )
+        name = _first_string(a, "gen_ai.tool.name", "tool.name")
+        interaction.record_tool_call(tool_call_ids=[tool_call_id], tool_names=[name])
+        if tool_call_id and span.start_time is not None and span.end_time is not None:
+            interaction.record_tool_result(
+                tool_call_id,
+                # A finished span's outcome is known: ERROR on failure, otherwise left unset.
+                error=span.status.status_code == StatusCode.ERROR,
+                duration_ms=(span.end_time - span.start_time) / 1e6,
+            )
         return
     interaction.note_integration(INTEGRATION)
     interaction.adopt_analytics(analytics)

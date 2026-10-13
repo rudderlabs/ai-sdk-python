@@ -80,7 +80,16 @@ def _identity(metadata: dict[str, Any] | None) -> dict[str, str]:
 
 
 class _RunInfo:
-    __slots__ = ("agent_name", "interaction", "model", "owned", "provider", "started_ns")
+    __slots__ = (
+        "agent_name",
+        "interaction",
+        "model",
+        "owned",
+        "provider",
+        "started_ns",
+        "tool_call_id",
+        "tool_started",
+    )
 
     def __init__(self, interaction: Interaction, owned: bool) -> None:
         self.interaction = interaction
@@ -89,6 +98,8 @@ class _RunInfo:
         self.model: str | None = None
         self.agent_name: str | None = None
         self.started_ns: int | None = None  # when the model call started
+        self.tool_call_id: str | None = None  # the ID a tool run was counted under
+        self.tool_started: int | None = None  # time.monotonic_ns() at the tool run's start
 
 
 class RudderStackCallbackHandler(BaseCallbackHandler):
@@ -343,21 +354,37 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         def start() -> None:
             info = self._attach(run_id, parent_run_id, metadata, tags)
             # The provider's tool call ID: a wrapped provider client may have counted it already.
-            info.interaction.record_tool_call(tool_call_ids=[kwargs.get("tool_call_id")])
+            # Without one, the run ID keys the call: unique, so it is still always counted.
+            info.tool_call_id = kwargs.get("tool_call_id") or f"langchain:{run_id}"
+            info.tool_started = time.monotonic_ns()
+            name = kwargs.get("name") or (serialized or {}).get("name")  # the run name, else the tool's
+            info.interaction.record_tool_call(tool_call_ids=[info.tool_call_id], tool_names=[name])
 
         safe_call(start)
 
     def on_tool_end(
         self, output: Any, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
-        """Forget the tool run."""
+        """Record the tool call's outcome and duration."""
+        # A tool that handles its own error returns a ToolMessage with status "error".
+        self._finish_tool(run_id, error=getattr(output, "status", None) == "error")
         self._end_owned(run_id)
 
     def on_tool_error(
         self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
-        """Forget the tool run."""
+        """Record the failed tool call."""
+        self._finish_tool(run_id, error=True)
         self._end_owned(run_id, error)
+
+    def _finish_tool(self, run_id: UUID, *, error: bool) -> None:
+        info = self._runs.get(run_id)
+        if info is None or info.tool_call_id is None or info.tool_started is None:
+            return
+        duration_ms = (time.monotonic_ns() - info.tool_started) / 1e6
+        safe_call(
+            info.interaction.record_tool_result, info.tool_call_id, error=error, duration_ms=duration_ms
+        )
 
     # ------------------------------------------------------------ retrievers (keep the run tree intact)
 

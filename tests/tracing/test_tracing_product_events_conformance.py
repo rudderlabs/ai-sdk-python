@@ -56,6 +56,7 @@ def test_matches_node_sdk(server: MockServer, case: dict[str, Any]) -> None:
         analytics=client,
         capture_content=config.get("captureContent", False),
         emit_llm_calls=config.get("emitLlmCalls", False),
+        tool_breakdown=config.get("toolBreakdown", False),
         prices={
             model: {snake(k): v for k, v in price.items()}
             for model, price in config.get("prices", {}).items()

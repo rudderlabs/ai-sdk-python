@@ -611,3 +611,37 @@ async def test_resumed_turn_counts_other_main_loop_models_from_their_messages(an
     rows = {e["model"]: e for e in p["usage_breakdown"]}
     assert rows["claude-sonnet-5-5"]["input_tokens"] == 7 and p["primary_model"] == HAIKU_DATED
     assert rows[HAIKU_DATED]["output_tokens"] == TURN2_ALONE["output"]
+
+
+def tool_results(*results, parent=None):
+    return {
+        "type": "user",
+        "parent_tool_use_id": parent,
+        "session_id": "sess_1",
+        "message": {"role": "user", "content": list(results)},
+    }
+
+
+async def test_tool_breakdown_times_each_call_from_tool_use_to_tool_result(analytics):
+    import rudderstack.ai
+
+    rudderstack.ai.configure(tool_breakdown=True)
+    content = [{"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {}}]
+    script = [
+        *SCRIPT[:3],  # Task (t1) runs a subagent that calls lookup_order (t2)
+        tool_results(
+            {"type": "tool_result", "tool_use_id": "t2", "content": "boom", "is_error": True}, parent="t1"
+        ),
+        tool_results({"type": "tool_result", "tool_use_id": "t1", "content": "done"}),
+        assistant("m4", MAIN, content),  # a server tool: no result block, so not measured
+        *SCRIPT[3:],
+    ]
+    async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
+        pass
+    p = analytics.one("ai_response_received")["properties"]
+    entries = {e["tool_name"]: e for e in p["tool_breakdown"]}
+    assert [e["tool_name"] for e in p["tool_breakdown"]] == ["Task", "lookup_order", "web_search"]
+    assert entries["web_search"] == {"tool_name": "web_search", "call_count": 1}
+    assert entries["lookup_order"]["error_count"] == 1 and entries["Task"]["error_count"] == 0
+    assert entries["lookup_order"]["duration_ms"] >= 0 and entries["Task"]["duration_ms"] >= 0
+    assert sum(e["call_count"] for e in p["tool_breakdown"]) == p["tool_call_count"] == 3

@@ -463,3 +463,39 @@ def test_real_openinference_spans_and_the_langchain_handler_count_once(
         True,
         False,
     ]
+
+
+# ------------------------------------------------------------------ tool_breakdown
+
+GENAI_TOOL = {"gen_ai.operation.name": "execute_tool"}
+
+
+def test_tool_spans_give_outcome_and_duration(analytics: Recorder, tracer: Tracer) -> None:
+    rudderstack.ai.configure(tool_breakdown=True)
+    with ai_interaction():
+        span(tracer, "chat", CHAT)
+        weather = {**GENAI_TOOL, "gen_ai.tool.name": "weather"}
+        span(tracer, "t", {**weather, "gen_ai.tool.call.id": "c1"}, end=T0 + 200 * MS)
+        span(tracer, "t", {**weather, "gen_ai.tool.call.id": "c1"}, end=T0 + 200 * MS)  # same call: once
+        span(tracer, "t", {**weather, "gen_ai.tool.call.id": "c2"}, end=T0 + 50 * MS, error=True)
+        span(tracer, "t", {**GENAI_TOOL, "gen_ai.tool.name": "clock"}, end=T0 + 7 * MS)  # no call ID
+        span(tracer, "t", {"openinference.span.kind": "TOOL", "tool.name": "search"}, end=T0 + 3 * MS)
+    props = answer(analytics)
+    assert props["tool_call_count"] == 4
+    assert props["tool_breakdown"] == [
+        {"tool_name": "clock", "call_count": 1, "error_count": 0, "duration_ms": 7},
+        {"tool_name": "search", "call_count": 1, "error_count": 0, "duration_ms": 3},
+        {"tool_name": "weather", "call_count": 2, "error_count": 1, "duration_ms": 250},
+    ]
+
+
+def test_wrapper_and_span_of_one_tool_call_count_once(analytics: Recorder, tracer: Tracer) -> None:
+    rudderstack.ai.configure(tool_breakdown=True)
+    with ai_interaction() as interaction:
+        interaction.record_tool_call(tool_call_ids=["toolu_1"], tool_names=["weather"])  # as a wrapper does
+        span(tracer, "t", {**GENAI_TOOL, "gen_ai.tool.call.id": "toolu_1"}, end=T0 + 20 * MS)
+    props = answer(analytics)
+    assert props["tool_call_count"] == 1
+    assert props["tool_breakdown"] == [
+        {"tool_name": "weather", "call_count": 1, "error_count": 0, "duration_ms": 20}
+    ]

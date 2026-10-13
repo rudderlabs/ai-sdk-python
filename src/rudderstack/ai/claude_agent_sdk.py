@@ -32,12 +32,20 @@ import contextlib
 import copy
 import math
 import re
+import time
 from collections import Counter
 from collections.abc import AsyncGenerator, AsyncIterable, Iterable, Mapping
 from typing import Any
 
 from claude_agent_sdk import AssistantMessage, ResultMessage, query
-from claude_agent_sdk.types import ClaudeAgentOptions, Message, TextBlock, ToolUseBlock
+from claude_agent_sdk.types import (
+    ClaudeAgentOptions,
+    Message,
+    TextBlock,
+    ToolResultBlock,
+    ToolUseBlock,
+    UserMessage,
+)
 
 from ._core import (
     AnalyticsClient,
@@ -322,7 +330,11 @@ def _record_result(
 
 
 class _Observer:
-    """Counts API calls per model and tool calls from the message stream."""
+    """Counts API calls per model and tool calls from the message stream.
+
+    A tool call's duration runs from its ``tool_use`` block to its ``tool_result``: the CLI runs the tool
+    in between. Its outcome is the result's ``is_error``.
+    """
 
     def __init__(self, interaction: Interaction) -> None:
         self.interaction = interaction
@@ -330,8 +342,18 @@ class _Observer:
         self.seen: set[str] = set()
         self.main_model: str | None = None
         self.turn_calls: dict[str, tuple[str, bool, dict[str, Any]]] = {}  # ID -> (model, main loop, usage)
+        self.tool_started: dict[str, int] = {}  # tool_use ID -> time.monotonic_ns() it arrived
 
     def observe(self, message: Any) -> None:
+        if isinstance(message, UserMessage):
+            # A detached call is still running; its result arrives in a later turn.
+            if isinstance(message.content, list) and not (message.tool_use_result or {}).get(
+                "detachedToolCall"
+            ):
+                for block in message.content:
+                    if isinstance(block, ToolResultBlock):
+                        self._tool_result(block)
+            return
         if not isinstance(message, AssistantMessage):
             return
         if message.parent_tool_use_id is None:
@@ -351,9 +373,22 @@ class _Observer:
         for block in message.content:
             # Client tools and server tools (web search, web fetch...) are both tool calls.
             if isinstance(block, ToolUseBlock) or type(block).__name__ == "ServerToolUseBlock":
-                self.interaction.record_tool_call(tool_call_ids=[getattr(block, "id", None)])
+                tool_call_id = getattr(block, "id", None)
+                self.interaction.record_tool_call(
+                    tool_call_ids=[tool_call_id], tool_names=[getattr(block, "name", None)]
+                )
+                if tool_call_id:
+                    self.tool_started.setdefault(tool_call_id, time.monotonic_ns())
             elif isinstance(block, TextBlock) and block.text:
                 self.interaction.mark_first_token()
+
+    def _tool_result(self, block: ToolResultBlock) -> None:
+        started = self.tool_started.pop(block.tool_use_id, None)
+        if started is None:  # not a call of this run
+            return
+        self.interaction.record_tool_result(
+            block.tool_use_id, error=block.is_error is True, duration_ms=(time.monotonic_ns() - started) / 1e6
+        )
 
 
 async def tracked_messages(

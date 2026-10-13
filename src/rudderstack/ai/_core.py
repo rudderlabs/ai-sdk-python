@@ -97,6 +97,7 @@ class _Config:
     analytics: AnalyticsClient | None = None
     capture_content: bool = False
     emit_llm_calls: bool = False
+    tool_breakdown: bool = False
 
 
 _config = _Config()
@@ -116,6 +117,7 @@ def configure(
     prices: Mapping[str, Mapping[str, Any] | Price] | None = None,
     capture_content: bool = _UNSET,
     emit_llm_calls: bool = _UNSET,
+    tool_breakdown: bool = _UNSET,
 ) -> None:
     """Set process-wide defaults. Only the arguments you pass change.
 
@@ -127,6 +129,8 @@ def configure(
             "cache_write_per_mtok": ..., "provider": ...}}``, added to the registered prices.
         capture_content: Send prompt, response and feedback text. Off by default.
         emit_llm_calls: Also send one ``ai_llm_response_received`` per model call. Off by default.
+        tool_breakdown: Add ``tool_breakdown`` (calls, errors and duration per tool name) to
+            ``ai_response_received``. Off by default.
     """
     if analytics is not _UNSET:
         _config.analytics = analytics
@@ -136,6 +140,8 @@ def configure(
         _config.capture_content = bool(capture_content)
     if emit_llm_calls is not _UNSET:
         _config.emit_llm_calls = bool(emit_llm_calls)
+    if tool_breakdown is not _UNSET:
+        _config.tool_breakdown = bool(tool_breakdown)
 
 
 def _emit(
@@ -283,6 +289,13 @@ class _Call:
     matched: bool = False
 
 
+@dataclass
+class _ToolCall:
+    name: str | None = None
+    error: bool | None = None  # None: outcome unknown
+    duration_ms: float | None = None  # None: not measured
+
+
 # SDK-owned property names: custom properties never override them, so they can't bypass the
 # computed values or the content-capture and cost rules (same list as the Node.js SDK).
 _RESERVED_PROPERTIES = frozenset(
@@ -309,6 +322,7 @@ _RESERVED_PROPERTIES = frozenset(
         "intent",
         "outcome",
         "usage_breakdown",
+        "tool_breakdown",
         "response_text",
         "prompt_text",
         "input_method",
@@ -374,6 +388,7 @@ class Interaction:
         task_name: The job or task being run.
         parent_interaction_id: The interaction that started this one.
         capture_content: Whether prompt and response text are sent.
+        tool_breakdown: Whether ``tool_breakdown`` is sent.
         integration: The first adapter that reported into this interaction.
     """
 
@@ -397,6 +412,7 @@ class Interaction:
         trigger_source: str | None = None,
         task_name: str | None = None,
         parent_interaction_id: str | None = None,
+        tool_breakdown: bool | None = None,
     ) -> None:
         ctx = _ctx_var.get() or AIContext()
         self.user_id = user_id or ctx.user_id
@@ -414,6 +430,7 @@ class Interaction:
         self.task_name = task_name
         self.parent_interaction_id = parent_interaction_id
         self.capture_content = _config.capture_content if capture_content is None else capture_content
+        self.tool_breakdown = _config.tool_breakdown if tool_breakdown is None else tool_breakdown
         self.integration = integration
         # Resolution order: explicit > context > adapter (adopt_analytics) > global.
         self._analytics = analytics or ctx.analytics
@@ -426,8 +443,8 @@ class Interaction:
         self._span_response_text: str | None = None
         self._calls: list[_Call] = []
         self._seen_response_ids: set[tuple[str, str]] = set()
-        self._tool_calls = 0
-        self._seen_tool_call_ids: set[str] = set()
+        self._tool_calls: list[_ToolCall] = []
+        self._tool_calls_by_id: dict[str, _ToolCall] = {}
         self._outcome_hint: tuple[ResponseStatus, str | None, int] | None = None
         self._primary: tuple[str | None, str | None, int] | None = None
         self._pending_prompt: dict[str, Any] | None = None
@@ -773,25 +790,68 @@ class Interaction:
         with self._lock:
             self._outcome_hint = (status, error_type, len(self._calls))
 
-    def record_tool_call(self, count: int = 1, *, tool_call_ids: Iterable[str | None] | None = None) -> None:
+    def record_tool_call(
+        self,
+        count: int = 1,
+        *,
+        tool_call_ids: Iterable[str | None] | None = None,
+        tool_names: Iterable[str | None] | None = None,
+    ) -> None:
         """Count tool calls made while producing the answer.
 
         Args:
-            count: Number of calls, used when ``tool_call_ids`` is not given.
+            count: Number of calls, used when neither ``tool_call_ids`` nor ``tool_names`` is given.
             tool_call_ids: Provider tool call IDs. A call already counted under the same ID (e.g.
                 by a provider wrapper and then by a framework callback) is not counted again;
                 ``None`` entries always count.
+            tool_names: Name of each tool called, in the order of ``tool_call_ids`` (or one per
+                call without IDs). Used by ``tool_breakdown``.
         """
         with self._lock:
+            names = list(tool_names) if tool_names is not None else []
             if tool_call_ids is None:
-                self._tool_calls += _count(count)
-                return
-            for tool_call_id in tool_call_ids:
-                if not tool_call_id:  # no (or an empty) ID: always counted
-                    self._tool_calls += 1
-                elif tool_call_id not in self._seen_tool_call_ids:
-                    self._seen_tool_call_ids.add(tool_call_id)
-                    self._tool_calls += 1
+                ids: list[str | None] = [None] * (len(names) if tool_names is not None else _count(count))
+            else:
+                ids = list(tool_call_ids)
+            for i, tool_call_id in enumerate(ids):
+                name = names[i] if i < len(names) and names[i] else None
+                seen = self._tool_calls_by_id.get(tool_call_id) if tool_call_id else None
+                if seen is not None:  # already counted: a later source may know the name
+                    seen.name = seen.name or name
+                    continue
+                call = _ToolCall(name)
+                self._tool_calls.append(call)
+                if tool_call_id:  # no (or an empty) ID: always counted
+                    self._tool_calls_by_id[tool_call_id] = call
+
+    def record_tool_result(
+        self, tool_call_id: str, *, error: bool | None = None, duration_ms: float | None = None
+    ) -> bool:
+        """Add the outcome or measured duration of a tool call counted under ``tool_call_id``.
+
+        Args:
+            tool_call_id: The ID the call was counted under (:meth:`record_tool_call`).
+            error: Whether the call failed; ``None`` when unknown.
+            duration_ms: Measured execution time; ``None`` when not measured.
+
+        Returns:
+            ``False`` when no call of this interaction has that ID (e.g. a result from an earlier turn).
+        """
+        with self._lock:
+            call = self._tool_calls_by_id.get(tool_call_id) if tool_call_id else None
+            if call is None:
+                return False
+            # A failure from any source sticks; the first measured duration wins (as in Node.js).
+            if error is not None:
+                call.error = call.error is True or error
+            if (
+                call.duration_ms is None
+                and duration_ms is not None
+                and math.isfinite(duration_ms)
+                and duration_ms >= 0
+            ):
+                call.duration_ms = duration_ms
+            return True
 
     def mark_first_token(self) -> None:
         """Record time to first token. Only the first call counts."""
@@ -958,7 +1018,7 @@ class Interaction:
     ) -> dict[str, Any]:
         with self._lock:
             calls = list(self._calls)
-            tool_calls = self._tool_calls
+            tool_calls = list(self._tool_calls)
         successful = [c for c in calls if c.error_type is None]
         hint = self._outcome_hint
         if status is None and hint is not None and hint[2] == len(calls):
@@ -999,7 +1059,7 @@ class Interaction:
             props["time_to_first_token_ms"] = int((self._first_token - self._started) * 1000)
 
         props["llm_call_count"] = sum(c.call_count for c in calls)
-        props["tool_call_count"] = tool_calls
+        props["tool_call_count"] = len(tool_calls)
         props["total_input_tokens"] = sum(c.input_tokens for c in calls)
         props["total_output_tokens"] = sum(c.output_tokens for c in calls)
         props["total_tokens"] = props["total_input_tokens"] + props["total_output_tokens"]
@@ -1018,6 +1078,8 @@ class Interaction:
         breakdown = _breakdown(calls)
         if breakdown:
             props["usage_breakdown"] = breakdown
+        if self.tool_breakdown and tool_calls:
+            props["tool_breakdown"] = _tool_breakdown(tool_calls)
         if response_text is not None and self.capture_content:
             props["response_text"] = response_text
         if self.trace_id:
@@ -1070,6 +1132,32 @@ def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:
     return out
 
 
+UNKNOWN_TOOL = "unknown"
+"""``tool_name`` of calls whose tool name was not observed."""
+
+
+def _tool_breakdown(tool_calls: list[_ToolCall]) -> list[dict[str, Any]]:
+    """One entry per tool name, sorted by name; counts sum to ``tool_call_count``.
+
+    ``error_count`` only when some call's outcome is known (it counts known failures);
+    ``duration_ms`` only when every call was measured (a partial sum would understate it).
+    """
+    groups: dict[str, list[_ToolCall]] = {}
+    for call in tool_calls:
+        groups.setdefault(call.name or UNKNOWN_TOOL, []).append(call)
+    out = []
+    for name in sorted(groups, key=lambda n: n.encode("utf-16-be")):  # JavaScript's string order
+        members = groups[name]
+        entry: dict[str, Any] = {"tool_name": name, "call_count": len(members)}
+        if any(c.error is not None for c in members):
+            entry["error_count"] = sum(1 for c in members if c.error)
+        durations = [c.duration_ms for c in members if c.duration_ms is not None]
+        if len(durations) == len(members):
+            entry["duration_ms"] = math.floor(sum(durations) + 0.5)  # Math.round, not banker's rounding
+        out.append(entry)
+    return out
+
+
 # --------------------------------------------------------------------------- public helpers
 
 
@@ -1095,6 +1183,7 @@ def start_interaction(
     trigger_source: str | None = None,
     task_name: str | None = None,
     parent_interaction_id: str | None = None,
+    tool_breakdown: bool | None = None,
 ) -> Interaction:
     """Create an interaction without activating it, for frameworks with their own lifecycle hooks.
 
@@ -1125,6 +1214,7 @@ def start_interaction(
             ``agent``, ``api``, ``user`` or your own value.
         task_name: The job or task being run, e.g. ``alert-triage``.
         parent_interaction_id: The interaction that started this one (agent hand-offs, sub-tasks).
+        tool_breakdown: Override the global ``tool_breakdown`` setting.
 
     Returns:
         The new :class:`Interaction`.
@@ -1147,6 +1237,7 @@ def start_interaction(
         trigger_source=trigger_source,
         task_name=task_name,
         parent_interaction_id=parent_interaction_id,
+        tool_breakdown=tool_breakdown,
     )
     if emit_prompt and trigger == "user":
         interaction.emit_prompt(input_method=input_method, prompt_text=prompt_text)
@@ -1189,6 +1280,7 @@ def ai_interaction(
     trigger_source: str | None = None,
     task_name: str | None = None,
     parent_interaction_id: str | None = None,
+    tool_breakdown: bool | None = None,
 ) -> Iterator[Interaction]:
     """Track one prompt and its answer. Every instrumented model call inside is aggregated.
 
@@ -1220,6 +1312,7 @@ def ai_interaction(
             ``agent``, ``api``, ``user`` or your own value.
         task_name: The job or task being run, e.g. ``alert-triage``.
         parent_interaction_id: The interaction that started this one (agent hand-offs, sub-tasks).
+        tool_breakdown: Override the global ``tool_breakdown`` setting.
 
     Yields:
         The active :class:`Interaction`.
@@ -1243,6 +1336,7 @@ def ai_interaction(
         trigger_source=trigger_source,
         task_name=task_name,
         parent_interaction_id=parent_interaction_id,
+        tool_breakdown=tool_breakdown,
     )
     with _run_context(interaction), interaction.activate():
         try:
@@ -1374,6 +1468,7 @@ def ai_task(
     analytics: AnalyticsClient | None = None,
     capture_content: bool | None = None,
     context: Mapping[str, Any] | None = None,
+    tool_breakdown: bool | None = None,
 ) -> AITask:
     """Track one background run (a scheduled job, webhook handler, queue worker or sub-agent).
 
@@ -1408,6 +1503,7 @@ def ai_task(
         analytics: RudderStack client for this run.
         capture_content: Override the global content capture setting.
         context: ``context`` for this run's track calls, replacing the :func:`ai_context` one.
+        tool_breakdown: Override the global ``tool_breakdown`` setting.
 
     Returns:
         An :class:`AITask`; entering it yields the active :class:`Interaction`.
@@ -1426,6 +1522,7 @@ def ai_task(
         "analytics": analytics,
         "capture_content": capture_content,
         "context": context,
+        "tool_breakdown": tool_breakdown,
     }
     return AITask(task_name, flush, parent_interaction_id, options)
 

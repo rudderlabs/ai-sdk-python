@@ -27,6 +27,12 @@ INTEGRATION = "openai"
 # ------------------------------------------------------------------ chat completions
 
 
+def _chat_tool_name(tool_call: Any) -> str | None:
+    """A function tool's name, or a custom tool's."""
+    name: str | None = get(get(tool_call, "function"), "name") or get(get(tool_call, "custom"), "name")
+    return name
+
+
 def _record_chat_completion(provider: str) -> Any:
     def on_response(
         interaction: Interaction, response: Any, requested_model: str | None, started_ns: int | None = None
@@ -47,7 +53,10 @@ def _record_chat_completion(provider: str) -> Any:
             started_ns=started_ns,
         )
         if tool_calls:
-            interaction.record_tool_call(tool_call_ids=[get(call, "id") for call in tool_calls])
+            interaction.record_tool_call(
+                tool_call_ids=[get(call, "id") for call in tool_calls],
+                tool_names=[_chat_tool_name(call) for call in tool_calls],
+            )
 
     return on_response
 
@@ -70,6 +79,7 @@ class _ChatStreamObserver(BaseStreamObserver):
         self.injected = injected
         # (choice index, tool call index) -> ID, sent with the tool call's first delta
         self.tool_ids: dict[tuple[Any, Any], str | None] = {}
+        self.tool_names_by_key: dict[tuple[Any, Any], str | None] = {}
 
     def on_chunk(self, chunk: Any) -> bool:
         self.model = get(chunk, "model") or self.model
@@ -87,9 +97,11 @@ class _ChatStreamObserver(BaseStreamObserver):
             for tool_call in get(delta, "tool_calls") or []:
                 key = (get(choice, "index"), get(tool_call, "index"))
                 self.tool_ids[key] = self.tool_ids.get(key) or get(tool_call, "id")
+                self.tool_names_by_key[key] = self.tool_names_by_key.get(key) or _chat_tool_name(tool_call)
             if get(choice, "finish_reason") and get(choice, "index", 0) == 0:  # the primary choice
                 self.finish_reason = get(choice, "finish_reason")
         self.tool_call_ids = list(self.tool_ids.values())
+        self.tool_names = [self.tool_names_by_key.get(key) for key in self.tool_ids]
         # Hide the usage-only chunk we asked for, so the caller sees no difference.
         return not (self.injected and not choices and usage is not None)
 
@@ -104,6 +116,12 @@ def _chat_observer(provider: str) -> Any:
 
 
 # ------------------------------------------------------------------ responses API
+
+
+def _response_tool_name(item: Any) -> str | None:
+    """A function, custom or MCP tool's name; a hosted tool's type without ``_call`` (``web_search``)."""
+    kind = str(get(item, "type") or "")
+    return get(item, "name") or (kind.removesuffix("_call") or None)
 
 
 def _record_response(provider: str) -> Any:
@@ -140,7 +158,9 @@ def _record_response(provider: str) -> Any:
         )
         if tool_calls:
             ids = [get(item, "call_id") or get(item, "id") for item in tool_calls]
-            interaction.record_tool_call(tool_call_ids=ids)
+            interaction.record_tool_call(
+                tool_call_ids=ids, tool_names=[_response_tool_name(item) for item in tool_calls]
+            )
 
     return on_response
 
@@ -162,6 +182,7 @@ class _ResponsesStreamObserver(BaseStreamObserver):
             item = get(chunk, "item")
             if str(get(item, "type") or "").endswith("_call"):
                 self.tool_call_ids.append(get(item, "call_id") or get(item, "id"))
+                self.tool_names.append(_response_tool_name(item))
         return True
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
@@ -176,7 +197,9 @@ class _ResponsesStreamObserver(BaseStreamObserver):
                 provider=self.provider, model=self.model, error_type="api_error", started_ns=self.started_ns
             )
             if self.tool_call_ids:
-                self.interaction.record_tool_call(tool_call_ids=self.tool_call_ids)
+                self.interaction.record_tool_call(
+                    tool_call_ids=self.tool_call_ids, tool_names=self.tool_names
+                )
             if self.ephemeral:
                 self.interaction.end()
             return

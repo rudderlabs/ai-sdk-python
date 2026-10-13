@@ -41,6 +41,17 @@
         "cost_usd": { "type": "number", "minimum": 0, "description": "Sum of the entry's priced calls. Present only when every successful call in the entry was priced; failed and cancelled calls add no cost." }
       }
     },
+    "tool_entry": {
+      "type": "object",
+      "required": ["tool_name", "call_count"],
+      "additionalProperties": false,
+      "properties": {
+        "tool_name": { "type": "string", "minLength": 1 },
+        "call_count": { "type": "integer", "minimum": 1 },
+        "error_count": { "type": "integer", "minimum": 0 },
+        "duration_ms": { "type": "number", "minimum": 0 }
+      }
+    },
     "ai_response_received": {
       "allOf": [{ "$ref": "#/$defs/ids" }],
       "required": ["response_status"],
@@ -63,6 +74,7 @@
         "intent": { "type": "string", "description": "Set by the app, e.g. refund_request." },
         "outcome": { "type": "string", "description": "Set by the app, e.g. resolved, unresolved, escalated." },
         "usage_breakdown": { "type": "array", "items": { "$ref": "#/$defs/usage_entry" } },
+        "tool_breakdown": { "type": "array", "items": { "$ref": "#/$defs/tool_entry" } },
         "response_text": { "type": "string", "description": "Opt-in. Treat as personal data." },
         "trace_id": { "type": "string", "description": "Link to the same interaction in a tracing tool (Langfuse, LangSmith, OTel)." }
       }

@@ -30,6 +30,8 @@ OnResponse = Callable[[Interaction, Any, str | None, int], None]
 MakeObserver = Callable[[Interaction, bool, str | None, Any], StreamObserver]
 # prepare(kwargs) -> state; may mutate kwargs before a streaming call
 Prepare = Callable[[dict[str, Any]], Any]
+# on_request(interaction, kwargs): reads the request, e.g. tool results the app sends back
+OnRequest = Callable[[Interaction, dict[str, Any]], None]
 
 
 def get(obj: Any, name: str, default: Any = None) -> Any:
@@ -50,6 +52,7 @@ def build_interceptor(
     make_observer: MakeObserver,
     prepare_stream: Prepare | None = None,
     untracked: Callable[[dict[str, Any]], bool] | None = None,
+    on_request: OnRequest | None = None,
 ) -> Interceptor:
     """Interceptor for a ``create``-style method (``stream=True`` returns a stream).
 
@@ -64,6 +67,8 @@ def build_interceptor(
             state = safe_call(prepare_stream, kwargs) if (is_stream and prepare_stream) else None
             resolved = safe_call(resolve_interaction_for_call, analytics, integration)
             interaction, ephemeral = resolved if resolved else (None, False)
+            if interaction is not None and on_request is not None:
+                safe_call(on_request, interaction, kwargs)
             model = kwargs.get("model")
             started = time.time_ns()
             try:
@@ -175,6 +180,7 @@ def build_stream_helper_interceptor(
     analytics: AnalyticsClient | None,
     make_observer: MakeObserver,
     prepare_stream: Prepare | None = None,
+    on_request: OnRequest | None = None,
 ) -> Interceptor:
     """Interceptor for a ``.stream()`` helper that returns a stream manager.
 
@@ -192,6 +198,8 @@ def build_stream_helper_interceptor(
             if resolved is None:
                 return manager
             interaction, ephemeral = resolved
+            if on_request is not None:
+                safe_call(on_request, interaction, kwargs)
             return _StreamManagerProxy(
                 manager, interaction, ephemeral, provider, kwargs.get("model"), make_observer, state
             )
@@ -282,6 +290,7 @@ class BaseStreamObserver(StreamObserver):
         self.cache_write_tokens = 0
         self.finish_reason: str | None = None
         self.tool_call_ids: list[str | None] = []
+        self.tool_names: list[str | None] = []  # aligned with tool_call_ids
         self.started_ns: int | None = None  # set by the interceptor
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
@@ -292,7 +301,9 @@ class BaseStreamObserver(StreamObserver):
             )
             mark_recorded(exc)
             if self.tool_call_ids:  # tools the model invoked before the stream failed
-                self.interaction.record_tool_call(tool_call_ids=self.tool_call_ids)
+                self.interaction.record_tool_call(
+                    tool_call_ids=self.tool_call_ids, tool_names=self.tool_names
+                )
             if self.ephemeral:
                 self.interaction.end(status=status_for_exception(exc), error_type=kind)
             return
@@ -315,6 +326,6 @@ class BaseStreamObserver(StreamObserver):
             started_ns=self.started_ns,
         )
         if self.tool_call_ids:
-            self.interaction.record_tool_call(tool_call_ids=self.tool_call_ids)
+            self.interaction.record_tool_call(tool_call_ids=self.tool_call_ids, tool_names=self.tool_names)
         if self.ephemeral:
             self.interaction.end()  # status derived from the recorded call
