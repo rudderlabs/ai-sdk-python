@@ -68,7 +68,7 @@ def _record_chat_completion(provider: str) -> Any:
         # With n > 1 every choice can call tools; usage and finish reason stay request / first-choice level.
         tool_calls = [call for choice in choices for call in get(get(choice, "message"), "tool_calls") or []]
         if choices:
-            interaction.note_answer(get(get(choices[0], "message"), "content"))
+            interaction._note_answer(get(get(choices[0], "message"), "content"))
         interaction.record_call(
             provider=provider,
             model=get(response, "model") or requested_model,
@@ -187,7 +187,7 @@ def _record_response(provider: str) -> Any:
         # Every tool the model invoked, hosted ones too (web_search_call, mcp_call, ...): output
         # items of type "*_call". Their results ("*_call_output") and mcp_list_tools don't count.
         tool_calls = [item for item in output if str(get(item, "type") or "").endswith("_call")]
-        interaction.note_answer(
+        interaction._note_answer(
             "".join(
                 get(part, "text") or ""
                 for item in output

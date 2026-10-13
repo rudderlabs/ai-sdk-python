@@ -1,9 +1,9 @@
 """Intent classification: one ``ai_interaction_classified`` per interaction, after its answer is out.
 
 The customer's own model client (OpenAI or Anthropic, sync or async) labels the turn with an intent and
-an outcome from closed lists in code; ``classify=`` replaces the model with any function. The work runs
-in the background, so ``ai_response_received`` never waits for it, and the classifier's own model call is
-never tracked: it runs on the unwrapped client in an empty context, with tracking suppressed.
+an outcome from closed lists in code; a ``classify`` function replaces the model. The work runs in the
+background, so ``ai_response_received`` never waits for it, and the classifier's own model call is never
+tracked: it runs on the unwrapped client in an empty context, with tracking suppressed.
 """
 
 from __future__ import annotations
@@ -39,25 +39,27 @@ DEFAULT_TIMEOUT_MS = 5000
 INPUT_CAP = 12_000  # characters of turn content sent to the classifier; fixed on purpose
 SUMMARY_WORDS = 25
 SUMMARY_CHARS = 280
-MAX_IN_FLIGHT = 4
-MAX_QUEUED = 16  # beyond in-flight + queued, work is dropped rather than queued without bound
+MAX_IN_FLIGHT = 16
+MAX_QUEUED = 1000  # beyond in-flight + queued, work is dropped rather than queued without bound
+DROP_WARNING_INTERVAL_S = 60.0
 _MAX_TOKENS = 300
 
 
 @dataclass(frozen=True)
 class Classifier:
-    """Model-based intent classification (see ``configure(classifier=...)``).
+    """Intent classification (see ``configure(classifier=...)``): your model client, or your own function.
 
     Attributes:
         client: Your OpenAI or Anthropic client (sync or async). A wrapped client is unwrapped first.
+            An async client is used only where an event loop runs (``aflush()`` waits for it).
         model: Model to classify with, e.g. ``claude-haiku-4-5`` or ``gpt-4.1-mini``.
-        intents: The intents to choose from; anything else becomes ``other``.
+        intents: The intents to choose from; anything else becomes ``other``. Required with ``client``.
         outcomes: The outcomes to choose from; anything else becomes ``unclear``.
-        intent_summary: Also ask for a one-sentence summary of what the user tried to do.
+        intent_summary: Also ask the model for a one-sentence summary of what the user tried to do.
         timeout_ms: Give up on a classification after this long (no event is sent).
-
-    With ``configure(classify=...)``, ``client``, ``model`` and ``intents`` are optional: the lists
-    still check what the function returns.
+        classify: Your own classifier instead of ``client`` and ``model``:
+            ``(turn) -> {"intent", "outcome", "intent_summary"?}``, sync or async. ``intents`` and
+            ``outcomes`` are optional and check what it returns.
     """
 
     client: Any = None
@@ -66,6 +68,7 @@ class Classifier:
     outcomes: Sequence[str] = DEFAULT_OUTCOMES
     intent_summary: bool = False
     timeout_ms: float = DEFAULT_TIMEOUT_MS
+    classify: ClassifyFn | None = None
 
 
 @dataclass(frozen=True)
@@ -100,35 +103,44 @@ def _strings(name: str, items: Any) -> list[str] | None:
     if items is None:
         return None
     if isinstance(items, str | bytes) or not isinstance(items, Sequence) or not items:
-        raise ValueError(f"classifier {name} must be a non-empty list of non-empty strings")
+        raise ValueError(f"{name} must be a non-empty list of non-empty strings")
     if not all(isinstance(i, str) and i for i in items):
-        raise ValueError(f"classifier {name} must be a non-empty list of non-empty strings")
+        raise ValueError(f"{name} must be a non-empty list of non-empty strings")
     return list(items)
 
 
-def classifier_from(value: Any, *, custom: bool) -> Classifier | None:
-    """Validate ``configure(classifier=...)``; ``custom`` when a ``classify`` function does the labelling."""
+def classifier_from(value: Any) -> Classifier | None:
+    """Validate ``configure(classifier=...)``.
+
+    Raises:
+        ValueError: The value is not a usable classifier (``configure`` logs it and turns classification off).
+    """
     if value is None:
         return None
     if isinstance(value, Mapping):
         unknown = set(value) - set(Classifier.__dataclass_fields__)
         if unknown:
-            raise ValueError(f"classifier: unknown keys {sorted(unknown)}")
+            raise ValueError(f"unknown keys {sorted(unknown)}")
         value = Classifier(**value)
     if not isinstance(value, Classifier):
-        raise TypeError("classifier must be a Classifier or a mapping")
+        raise ValueError("expected a Classifier or a mapping")
     intents = _strings("intents", value.intents)
     outcomes = _strings("outcomes", value.outcomes)
-    if not custom:
+    if value.classify is not None:
+        if not callable(value.classify):
+            raise ValueError("classify must be callable")
+        if value.client is not None or value.model is not None:
+            raise ValueError("pass either classify or a client and model, not both")
+    else:
         if value.client is None:
-            raise ValueError("classifier needs a client (an Anthropic or OpenAI client)")
+            raise ValueError("needs a client (an Anthropic or OpenAI client) or a classify function")
         if not isinstance(value.model, str) or not value.model:
-            raise ValueError("classifier needs a model")
+            raise ValueError("needs a model")
         if intents is None:
-            raise ValueError("classifier needs intents")
+            raise ValueError("needs intents")
     timeout = value.timeout_ms
     if isinstance(timeout, bool) or not isinstance(timeout, int | float) or not timeout > 0:
-        raise ValueError("classifier timeout_ms must be a positive number")
+        raise ValueError("timeout_ms must be a positive number")
     return replace(value, intents=intents, outcomes=outcomes or list(DEFAULT_OUTCOMES))
 
 
@@ -343,6 +355,50 @@ def _count(value: Any) -> int:
     return int(value) if ok and value > 0 else 0
 
 
+# --------------------------------------------------------------------------- warnings
+
+_warned: set[str] = set()
+_last_drop_warning = -math.inf
+
+
+def warn_once(kind: str, message: str, *args: Any) -> None:
+    """Log a classification problem as a WARNING the first time it happens, then at DEBUG."""
+    level = logging.DEBUG if kind in _warned else logging.WARNING
+    _warned.add(kind)
+    logger.log(level, "rudderstack.ai: " + message, *args)
+
+
+def reset_warnings() -> None:
+    """Warn again after the classifier is reconfigured."""
+    global _last_drop_warning
+    _warned.clear()
+    _last_drop_warning = -math.inf
+
+
+def _warn_dropped(interaction_id: str) -> None:
+    global _last_drop_warning
+    now = time.monotonic()
+    late = now - _last_drop_warning >= DROP_WARNING_INTERVAL_S
+    if late:
+        _last_drop_warning = now
+    logger.log(
+        logging.WARNING if late else logging.DEBUG,
+        "rudderstack.ai: classifier busy (%d running, %d queued); interaction %s not classified",
+        MAX_IN_FLIGHT,
+        MAX_QUEUED,
+        interaction_id,
+    )
+
+
+def _failed(exc: BaseException) -> None:
+    warn_once(
+        f"failed:{type(exc).__name__}", "classification failed (%s: %s); no event", type(exc).__name__, exc
+    )
+
+
+# --------------------------------------------------------------------------- labels
+
+
 def _model_labels(classifier: Classifier, provider: str, reply: Any, started: float) -> Labels | None:
     usage = _field(reply, "usage")
     if provider == "anthropic":
@@ -362,7 +418,7 @@ def _model_labels(classifier: Classifier, provider: str, reply: Any, started: fl
         tokens = (_count(_field(usage, "prompt_tokens")), _count(_field(usage, "completion_tokens")))
     parsed = parse_reply(text)
     if parsed is None:
-        logger.debug("rudderstack.ai: classifier reply unparseable; no event")
+        warn_once("unparseable", "classifier reply is not a JSON object; no event")
         return None
     model = _field(reply, "model") or classifier.model
     cost = None
@@ -375,38 +431,51 @@ def _model_labels(classifier: Classifier, provider: str, reply: Any, started: fl
         "model",
         model,
         _ms(started),
-        None if cost is None else round(cost, 8),
+        cost,
     )
 
 
 def _custom_labels(raw: Any, started: float) -> Labels | None:
     if not isinstance(raw, Mapping):
-        logger.debug("rudderstack.ai: classify() returned no mapping; no event")
+        warn_once("not_mapping", "classify() returned %s, not a mapping; no event", type(raw).__name__)
         return None
     summary = raw.get("intent_summary", raw.get("intentSummary"))
     return Labels(raw.get("intent"), raw.get("outcome"), summary, "custom", None, _ms(started))
 
 
-def run_sync(classifier: Classifier, classify: ClassifyFn | None, turn: Turn) -> Labels | None:
+def _no_loop(awaitable: Any) -> None:
+    """An awaitable reached a worker thread: never run on a throwaway loop (it may share the app's pool)."""
+    if inspect.iscoroutine(awaitable):
+        awaitable.close()
+    warn_once(
+        "no_loop",
+        "the classifier is async but no event loop runs here; pass a sync client or function, or end "
+        "interactions inside the app's event loop",
+    )
+
+
+def run_sync(classifier: Classifier, turn: Turn) -> Labels | None:
     """One classification on a worker thread (sync client or function)."""
     started = time.monotonic()
-    if classify is not None:
-        raw = classify(turn)
+    if classifier.classify is not None:
+        raw = classifier.classify(turn)
         if inspect.isawaitable(raw):
-            raw = asyncio.run(_await(raw))
+            _no_loop(raw)
+            return None
         return _custom_labels(raw, started)
     create, kwargs, provider = _create(classifier, turn)
     reply = create(**kwargs)
-    if inspect.isawaitable(reply):  # an async client used outside any event loop
-        reply = asyncio.run(_await(reply))
+    if inspect.isawaitable(reply):
+        _no_loop(reply)
+        return None
     return _model_labels(classifier, provider, reply, started)
 
 
-async def run_async(classifier: Classifier, classify: ClassifyFn | None, turn: Turn) -> Labels | None:
+async def run_async(classifier: Classifier, turn: Turn) -> Labels | None:
     """One classification as a task on the app's event loop (async client or function)."""
     started = time.monotonic()
-    if classify is not None:
-        raw = classify(turn)
+    if classifier.classify is not None:
+        raw = classifier.classify(turn)
         if inspect.isawaitable(raw):
             raw = await raw
         return _custom_labels(raw, started)
@@ -417,25 +486,28 @@ async def run_async(classifier: Classifier, classify: ClassifyFn | None, turn: T
     return _model_labels(classifier, provider, reply, started)
 
 
-async def _await(awaitable: Any) -> Any:
-    return await awaitable
-
-
 def _ms(started: float) -> int:
-    return round((time.monotonic() - started) * 1000)
+    return math.floor((time.monotonic() - started) * 1000 + 0.5)  # Math.round, as in Node.js
 
 
 _SENTENCE = re.compile(r"^.*?[.!?](?=\s|$)")
 
 
 def summary_of(value: Any, mask: Callable[[str], str | None]) -> str | None:
-    """A sendable ``intent_summary``: one sentence, at most 25 words and 280 characters, masked.
+    """A sendable ``intent_summary``: masked, then one sentence, at most 25 words and 280 characters.
 
-    ``None`` (withheld) when it still matches a sensitive pattern after masking, or masking fails.
+    Masked first, so a token longer than what it replaced can't push it over the limit. ``None`` (withheld)
+    when it still matches a sensitive pattern, or masking fails.
     """
     if not isinstance(value, str):
         return None
     text = " ".join(value.split())
+    if not text:
+        return None
+    masked = mask(text)
+    if masked is None:
+        return None
+    text = " ".join(masked.split())
     sentence = _SENTENCE.match(text)
     if sentence:
         text = sentence[0]
@@ -443,12 +515,9 @@ def summary_of(value: Any, mask: Callable[[str], str | None]) -> str | None:
     if len(words) > SUMMARY_WORDS:
         text = " ".join(words[:SUMMARY_WORDS])
     text = text[:SUMMARY_CHARS].strip()
-    if not text:
+    if not text or has_sensitive(text):
         return None
-    masked = mask(text)
-    if masked is None or has_sensitive(masked):
-        return None
-    return masked
+    return text
 
 
 def event_properties(
@@ -503,11 +572,9 @@ Handle = concurrent.futures.Future[Any] | asyncio.Task[Any]
 
 
 def wait_one(handle: Handle | None, seconds: float) -> None:
-    """Block until one classification is done, at most ``seconds`` (not for a task on this thread's loop)."""
+    """Block until one classification on a worker thread is done, at most ``seconds``."""
     if isinstance(handle, concurrent.futures.Future):
         concurrent.futures.wait([handle], timeout=seconds)
-    elif handle is not None and not handle.done():
-        logger.debug("rudderstack.ai: a classification on an event loop can't be awaited from `with`")
 
 
 async def await_one(handle: Handle | None, seconds: float) -> None:
@@ -518,8 +585,10 @@ async def await_one(handle: Handle | None, seconds: float) -> None:
     await asyncio.wait([waiting], timeout=seconds)
 
 
-def _wants_loop(classifier: Classifier, classify: ClassifyFn | None) -> bool:
-    if classify is not None:
+def is_async(classifier: Classifier) -> bool:
+    """Whether the classifier must run on an event loop (an async client or function)."""
+    if classifier.classify is not None:
+        classify = classifier.classify
         return inspect.iscoroutinefunction(classify) or inspect.iscoroutinefunction(
             getattr(classify, "__call__", None)  # noqa: B004 - an async callable object
         )
@@ -529,32 +598,27 @@ def _wants_loop(classifier: Classifier, classify: ClassifyFn | None) -> bool:
 
 
 def schedule(
-    interaction: Interaction,
-    classifier: Classifier,
-    classify: ClassifyFn | None,
-    turn: Turn,
-    finish: Callable[[Labels], None],
+    interaction: Interaction, classifier: Classifier, turn: Turn, finish: Callable[[Labels], None]
 ) -> Handle | None:
-    """Start one classification in the background; ``None`` when it was dropped (cap reached)."""
+    """Start one classification in the background; ``None`` when it was skipped or dropped."""
     timeout = classifier.timeout_ms / 1000
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         loop = None
-    use_loop = loop is not None and _wants_loop(classifier, classify)
+    use_loop = is_async(classifier)
+    if use_loop and loop is None:
+        _no_loop(None)
+        return None
     with pending.lock:
         if pending.count() >= MAX_IN_FLIGHT + MAX_QUEUED:
-            logger.debug(
-                "rudderstack.ai: classifier queue full; interaction %s not classified", interaction.id
-            )
+            _warn_dropped(interaction.id)
             return None
         # An empty context: the classifier's call sees no interaction, ai_context or trace to join.
         context = contextvars.Context()
         if use_loop:
             assert loop is not None
-            task = loop.create_task(
-                _run_task(loop, classifier, classify, turn, timeout, finish), context=context
-            )
+            task = loop.create_task(_run_task(loop, classifier, turn, timeout, finish), context=context)
             pending.tasks.add(task)
             task.add_done_callback(_forget_task)
             return task
@@ -562,9 +626,7 @@ def schedule(
             pending.executor = concurrent.futures.ThreadPoolExecutor(
                 MAX_IN_FLIGHT, thread_name_prefix="rudderstack-ai-classifier"
             )
-        future = pending.executor.submit(
-            context.run, _run_thread, classifier, classify, turn, timeout, finish
-        )
+        future = pending.executor.submit(context.run, _run_thread, classifier, turn, timeout, finish)
         pending.futures.add(future)
     # Outside the lock: a future that is already done runs the callback here, and it takes the lock.
     future.add_done_callback(_forget_future)
@@ -581,24 +643,20 @@ def _forget_future(future: concurrent.futures.Future[Any]) -> None:
         pending.futures.discard(future)
 
 
-def _run_thread(
-    classifier: Classifier,
-    classify: ClassifyFn | None,
-    turn: Turn,
-    timeout: float,
-    finish: Callable[[Labels], None],
-) -> None:
+def _run_thread(classifier: Classifier, turn: Turn, timeout: float, finish: Callable[[Labels], None]) -> None:
     from ._core import suppress_tracking
 
     started = time.monotonic()
     try:
         with suppress_tracking():
-            labels = run_sync(classifier, classify, turn)
-    except Exception:
-        logger.debug("rudderstack.ai: classification failed; no event", exc_info=True)
+            labels = run_sync(classifier, turn)
+    except Exception as exc:
+        _failed(exc)
         return
-    if time.monotonic() - started > timeout:  # a sync function can't be interrupted: late is a timeout
-        logger.debug("rudderstack.ai: classification timed out; no event")
+    # A sync function can't be interrupted: a late result is a timeout. It held a worker meanwhile, so a
+    # classify function must enforce its own timeout.
+    if time.monotonic() - started > timeout:
+        warn_once("timeout", "classification took longer than timeout_ms; no event")
         return
     if labels is not None:
         finish(labels)
@@ -607,7 +665,6 @@ def _run_thread(
 async def _run_task(
     loop: asyncio.AbstractEventLoop,
     classifier: Classifier,
-    classify: ClassifyFn | None,
     turn: Turn,
     limit_s: float,
     finish: Callable[[Labels], None],
@@ -621,9 +678,12 @@ async def _run_task(
     try:
         async with semaphore:
             with suppress_tracking():
-                labels = await asyncio.wait_for(run_async(classifier, classify, turn), limit_s)
-    except Exception:
-        logger.debug("rudderstack.ai: classification failed or timed out; no event", exc_info=True)
+                labels = await asyncio.wait_for(run_async(classifier, turn), limit_s)
+    except TimeoutError:
+        warn_once("timeout", "classification took longer than timeout_ms; no event")
+        return
+    except Exception as exc:
+        _failed(exc)
         return
     if labels is not None:
         finish(labels)

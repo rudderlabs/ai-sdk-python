@@ -26,7 +26,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_checkable
 
 from . import _classify
-from ._classify import Classifier, ClassifyFn
+from ._classify import Classifier
 from ._cookies import CookieIdentity, CookieSource, cookie_header, read_identity
 from ._pricing import Price, estimate_cost, register_prices
 from ._redact import mask_builtin
@@ -106,7 +106,6 @@ class _Config:
     redact: Callable[[str], str] | bool = True
     tool_rules: dict[str, ToolRule] | None = None
     classifier: Classifier | None = None
-    classify: ClassifyFn | None = None
 
 
 @dataclass(frozen=True)
@@ -173,7 +172,6 @@ def configure(
     redact: Callable[[str], str] | bool | None = _UNSET,
     event_rules: Mapping[str, Any] | None = _UNSET,
     classifier: Classifier | Mapping[str, Any] | None = _UNSET,
-    classify: ClassifyFn | None = _UNSET,
 ) -> None:
     """Set process-wide defaults. Only the arguments you pass change.
 
@@ -199,29 +197,24 @@ def configure(
             ``properties(args, result)`` returns the event's custom properties and ``when(args, result)``
             filters calls. Every call of the tool sends the event once, when its result is known or
             when the interaction ends. Names starting with ``ai_`` are reserved. ``None`` clears them.
-        classifier: Intent classification with your own model client: a :class:`Classifier` or a
-            mapping with ``client``, ``model``, ``intents`` and optional ``outcomes``,
-            ``intent_summary`` and ``timeout_ms``. Each finished interaction (not an ``ai_task``
-            unless it opts in) is labelled in the background and sends one
-            ``ai_interaction_classified``. ``None`` turns it off.
-        classify: Your own classifier instead: ``(turn) -> {"intent", "outcome", "intent_summary"?}``,
-            sync or async. Wins over ``classifier``, whose lists still apply when both are set.
+        classifier: Intent classification: a :class:`Classifier` or a mapping with ``client``, ``model``,
+            ``intents`` and optional ``outcomes``, ``intent_summary`` and ``timeout_ms``; or with your own
+            ``classify`` function (``(turn) -> {"intent", "outcome", "intent_summary"?}``, sync or async)
+            and optional ``intents``, ``outcomes`` and ``timeout_ms``. Each explicit interaction
+            (:func:`ai_interaction`, :func:`start_interaction`; an ``ai_task`` only when it opts in) that
+            succeeds is labelled in the background and sends one ``ai_interaction_classified``. An invalid
+            value logs a warning and leaves classification off. ``None`` turns it off.
 
     Raises:
         TypeError: ``redact`` or a tool rule has the wrong type.
         ValueError: A tool rule is invalid, e.g. its event name starts with ``ai_``.
     """
     rules = _tool_rules(event_rules) if event_rules is not _UNSET else None
-    if classify is not _UNSET and classify is not None and not callable(classify):
-        raise TypeError("classify must be callable")
-    custom = (_config.classify if classify is _UNSET else classify) is not None
-    model_classifier = (
-        _classify.classifier_from(classifier, custom=custom) if classifier is not _UNSET else None
-    )
     if redact is not _UNSET and not (redact is None or isinstance(redact, bool) or callable(redact)):
         raise TypeError("redact must be a callable, a bool or None")
     if analytics is not _UNSET:
         _config.analytics = analytics
+        note_client(analytics)
     if prices:
         register_prices(prices)
     if capture_content is not _UNSET:
@@ -237,15 +230,20 @@ def configure(
     if event_rules is not _UNSET:
         _config.tool_rules = rules
     if classifier is not _UNSET:
-        _config.classifier = model_classifier
-    if classify is not _UNSET:
-        _config.classify = classify
+        _classify.reset_warnings()
+        try:
+            _config.classifier = _classify.classifier_from(classifier)
+        except (ValueError, TypeError) as exc:
+            _config.classifier = None
+            logger.warning("rudderstack.ai: classifier %s; intent classification is off", exc)
 
 
 def flush(timeout: float | None = None) -> bool:
-    """Wait for pending intent classifications, then flush the configured RudderStack client.
+    """Wait for pending intent classifications, then flush every RudderStack client the SDK used.
 
-    Call it before a script, worker or serverless handler exits. Inside an event loop, use :func:`aflush`.
+    That is the :func:`configure` client and any client passed to :func:`ai_context`, an interaction, a
+    wrapper or tracing. Call it before a script, worker or serverless handler exits (or at shutdown).
+    Inside an event loop, use :func:`aflush`.
 
     Args:
         timeout: Seconds to wait for classifications still running (default: the classifier's timeout
@@ -255,15 +253,23 @@ def flush(timeout: float | None = None) -> bool:
         ``True`` when every classification finished in time.
     """
     done = _classify.wait(_default_wait() if timeout is None else timeout)
-    _flush_client(_config.analytics)
+    _flush_clients()
     return done
 
 
 async def aflush(timeout: float | None = None) -> bool:  # noqa: ASYNC109 - same signature as flush()
-    """Async :func:`flush`: await pending classifications, then flush the configured RudderStack client."""
+    """Async :func:`flush`: await pending classifications, then flush every client the SDK used."""
     done = await _classify.await_pending(_default_wait() if timeout is None else timeout)
-    _flush_client(_config.analytics)
+    _flush_clients()
     return done
+
+
+def _running_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
 
 
 def _default_wait() -> float:
@@ -272,9 +278,29 @@ def _default_wait() -> float:
     return (classifier.timeout_ms if classifier is not None else _classify.DEFAULT_TIMEOUT_MS) / 1000 + 1
 
 
-def shutdown(timeout: float | None = None) -> bool:
-    """:func:`flush`, for process shutdown. The RudderStack client itself is yours to close."""
-    return flush(timeout)
+# Every client events went through, so one flush() covers clients passed to wrappers and contexts too.
+_clients: weakref.WeakSet[Any] = weakref.WeakSet()
+_strong_clients: list[Any] = []  # clients that can't be weakly referenced
+_clients_lock = threading.Lock()
+
+
+def note_client(analytics: Any) -> None:
+    """Remember a RudderStack client for :func:`flush` (internal)."""
+    if analytics is None:
+        return
+    with _clients_lock:
+        try:
+            _clients.add(analytics)
+        except TypeError:
+            if not any(c is analytics for c in _strong_clients):
+                _strong_clients.append(analytics)
+
+
+def _flush_clients() -> None:
+    with _clients_lock:
+        clients = [*_clients, *_strong_clients]
+    for client in clients:
+        _flush_client(client)
 
 
 def _flush_client(analytics: AnalyticsClient | None) -> None:
@@ -338,6 +364,7 @@ def _emit(
     if analytics is None:
         logger.debug("rudderstack.ai: no analytics client; dropping %s", event)
         return
+    note_client(analytics)
     if not user_id and not anonymous_id:
         anonymous_id = SYSTEM_ANONYMOUS_ID
     kwargs: dict[str, Any] = {}
@@ -809,8 +836,7 @@ class Interaction:
             prompt_text: The prompt. Sent only with content capture on.
         """
         props = self._base_properties()
-        if self.wants_text and prompt_text is not None and self._prompt_text is None:
-            self._prompt_text = prompt_text
+        self._note_prompt(prompt_text)
         if input_method:
             props["input_method"] = input_method
         if prompt_text is not None and self.capture_content:
@@ -1197,18 +1223,23 @@ class Interaction:
         return props
 
     @property
-    def wants_text(self) -> bool:
-        """Whether prompt, messages and answer text are kept for intent classification (internal)."""
-        return self.classify and not self._ended and (_config.classifier or _config.classify) is not None
+    def _wants_text(self) -> bool:
+        """Whether prompt, messages and answer text are kept for intent classification."""
+        return self.classify and not self._ended and _config.classifier is not None
 
-    def note_request(self, messages: Any) -> None:
-        """Keep the latest request's messages, for intent classification (internal; never sent)."""
-        if self.wants_text and messages is not None:
+    def _note_prompt(self, text: str | None) -> None:
+        """Keep the prompt for intent classification, also when no prompt event is sent (never sent)."""
+        if self._wants_text and text is not None and self._prompt_text is None:
+            self._prompt_text = text
+
+    def _note_request(self, messages: Any) -> None:
+        """Keep the latest request's messages, for intent classification (never sent)."""
+        if self._wants_text and messages is not None:
             self._request_messages = messages
 
-    def note_answer(self, text: Any) -> None:
-        """Keep the latest model answer text, for intent classification (internal; never sent)."""
-        if self.wants_text and isinstance(text, str) and text:
+    def _note_answer(self, text: Any) -> None:
+        """Keep the latest model answer text, for intent classification (never sent)."""
+        if self._wants_text and isinstance(text, str) and text:
             self._answer_text = text
 
     def mark_first_token(self) -> None:
@@ -1379,8 +1410,7 @@ class Interaction:
 
     def _classify_after(self, status: str, response_text: str | None) -> None:
         """Start this interaction's classification in the background. Never raises or blocks."""
-        classify = _config.classify
-        classifier = _config.classifier or (Classifier() if classify is not None else None)
+        classifier = _config.classifier
         # Only answers that succeeded: an error, timeout or cancellation has nothing to label.
         if classifier is None or not self.classify or status != "success":
             return
@@ -1406,7 +1436,7 @@ class Interaction:
                 props.update(_classify.event_properties(labels, classifier, mask_text))
                 self._send(_classify.EVENT, props)
 
-            self._classification = _classify.schedule(self, classifier, classify, turn, send)
+            self._classification = _classify.schedule(self, classifier, turn, send)
         except Exception:
             logger.debug("rudderstack.ai: failed to start classification", exc_info=True)
         finally:
@@ -1659,6 +1689,8 @@ def start_interaction(
     )
     if emit_prompt and trigger == "user":
         interaction.emit_prompt(input_method=input_method, prompt_text=prompt_text)
+    else:
+        interaction._note_prompt(prompt_text)
     return interaction
 
 
@@ -1862,8 +1894,16 @@ class AITask:
     def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
         if not self._end(exc):
             return
-        if self._interaction is not None:  # its own label goes out with this flush
-            _classify.wait_one(self._interaction._classification, _default_wait())
+        handle = self._interaction._classification if self._interaction is not None else None
+        if handle is not None and not handle.done():  # its own label goes out with this flush
+            if _running_loop():
+                # Blocking here would stall every request on the loop.
+                logger.warning(
+                    "rudderstack.ai: ai_task exited with `with` inside an event loop, so the flush does not "
+                    "wait for its classification; use `async with ai_task(...)`"
+                )
+            else:
+                _classify.wait_one(handle, _default_wait())
         pending = self._flush_client()
         if inspect.isawaitable(pending):  # an async flush() can't be awaited from `with`
             if inspect.iscoroutine(pending):
@@ -2088,7 +2128,8 @@ def resolve_interaction_for_call(
         active.adopt_analytics(analytics)
         active.flush_prompt()  # a model call is starting
         return active, False
-    interaction = Interaction(trigger="system", integration=integration)
+    # Never classified: only explicit interactions are (one label per answer, not per model call).
+    interaction = Interaction(trigger="system", integration=integration, classify=False)
     if interaction.user_id or interaction.anonymous_id:  # identity from the context or its cookies
         interaction.trigger = "user"
     interaction.adopt_analytics(analytics)

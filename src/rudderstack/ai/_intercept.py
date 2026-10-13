@@ -84,7 +84,7 @@ def build_interceptor(
             resolved = safe_call(resolve_interaction_for_call, analytics, integration)
             interaction, ephemeral = resolved if resolved else (None, False)
             if interaction is not None:
-                safe_call(interaction.note_request, request_messages(kwargs))
+                safe_call(interaction._note_request, request_messages(kwargs))
                 if on_request is not None:
                     safe_call(on_request, interaction, kwargs)
             model = kwargs.get("model")
@@ -216,7 +216,7 @@ def build_stream_helper_interceptor(
             if resolved is None:
                 return manager
             interaction, ephemeral = resolved
-            safe_call(interaction.note_request, request_messages(kwargs))
+            safe_call(interaction._note_request, request_messages(kwargs))
             if on_request is not None:
                 safe_call(on_request, interaction, kwargs)
             return _StreamManagerProxy(
@@ -346,7 +346,7 @@ class BaseStreamObserver(StreamObserver):
             usage_known=usage_known,
             started_ns=self.started_ns,
         )
-        self.interaction.note_answer("".join(self.text_parts))
+        self.interaction._note_answer("".join(self.text_parts))
         if self.tool_call_ids:
             self.interaction.record_tool_call(
                 tool_call_ids=self.tool_call_ids, tool_names=self.tool_names, tool_args=self.tool_args

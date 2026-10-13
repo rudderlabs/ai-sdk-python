@@ -51,7 +51,7 @@ def _record_message(provider: str) -> Any:
         total_in, cache_read, cache_write = _normalise_usage(usage)
         content = get(message, "content") or []
         tool_uses = [block for block in content if get(block, "type") in _TOOL_BLOCKS]
-        interaction.note_answer("".join(get(b, "text") or "" for b in content if get(b, "type") == "text"))
+        interaction._note_answer("".join(get(b, "text") or "" for b in content if get(b, "type") == "text"))
         interaction.record_call(
             provider=provider,
             model=get(message, "model") or requested_model,

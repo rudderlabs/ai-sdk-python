@@ -315,17 +315,22 @@ def event_rules(spec: dict[str, Any] | None) -> dict[str, Any] | None:
     return {"tools": tools}
 
 
-def classify_fn(spec: dict[str, Any] | str | None) -> Any:
-    """The fixture's deterministic classifier (see FIXTURE-FORMAT.md)."""
+def classifier_config(config: dict[str, Any]) -> dict[str, Any] | None:
+    """The fixture's classifier lists plus its deterministic classify function (see FIXTURE-FORMAT.md)."""
+    spec = config.get("classify")
     if spec is None:
         return None
     if spec == "throw":
 
-        def fail(turn: Any) -> Any:
+        def classify(turn: Any) -> Any:
             raise RuntimeError("classifier failed")
 
-        return fail
-    return lambda turn: dict(spec)
+    else:
+
+        def classify(turn: Any) -> Any:
+            return dict(spec)
+
+    return {**config.get("classifier", {}), "classify": classify}
 
 
 @pytest.mark.parametrize("scenario", FIXTURE["scenarios"], ids=[s["name"] for s in FIXTURE["scenarios"]])
@@ -342,8 +347,7 @@ async def test_conformance(server, scenario):
         identity_from_cookies=config.get("identity_from_cookies", True),
         redact=config.get("redact", True),
         event_rules=event_rules(config.get("event_rules")),
-        classifier=config.get("classifier"),
-        classify=classify_fn(config.get("classify")),
+        classifier=classifier_config(config),
     )
     for route, replies in scenario.get("replies", {}).items():
         server.script(ROUTES[route], *(to_reply(r) for r in replies))

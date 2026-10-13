@@ -37,7 +37,6 @@ from ._core import (
     current_context,
     current_interaction,
     flush,
-    shutdown,
     start_interaction,
     track_action,
 )
@@ -69,7 +68,6 @@ __all__ = [
     "current_interaction",
     "flush",
     "register_price",
-    "shutdown",
     "start_interaction",
     "track_action",
     "unwrap",

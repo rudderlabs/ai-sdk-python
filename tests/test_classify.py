@@ -61,7 +61,7 @@ def test_custom_classify_sends_one_event_after_the_answer(analytics):
         seen.append(turn)
         return {"intent": "order_status", "outcome": "resolved"}
 
-    rudderstack.ai.configure(classify=classify)
+    rudderstack.ai.configure(classifier={"classify": classify})
     with ai_context(user_id="u1", account_id="acme", context={"sessionId": 7}):
         with ai_interaction(prompt_text="where is order 7?", feature="support") as interaction:
             interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup_order"])
@@ -96,7 +96,7 @@ def test_custom_classify_sends_one_event_after_the_answer(analytics):
     ids=["off-list", "none", "empty"],
 )
 def test_off_list_or_missing_values_become_other_and_unclear(analytics, returned):
-    rudderstack.ai.configure(classifier={"intents": INTENTS}, classify=lambda turn: returned)
+    rudderstack.ai.configure(classifier={"intents": INTENTS, "classify": lambda turn: returned})
     with ai_interaction(prompt_text="hi"):
         pass
     props = classified(analytics)[0]["properties"]
@@ -104,7 +104,9 @@ def test_off_list_or_missing_values_become_other_and_unclear(analytics, returned
 
 
 def test_without_lists_a_custom_intent_is_kept(analytics):
-    rudderstack.ai.configure(classify=lambda turn: {"intent": "anything", "outcome": "partial"})
+    rudderstack.ai.configure(
+        classifier={"classify": lambda turn: {"intent": "anything", "outcome": "partial"}}
+    )
     with ai_interaction(prompt_text="hi"):
         pass
     props = classified(analytics)[0]["properties"]
@@ -120,7 +122,7 @@ def test_without_lists_a_custom_intent_is_kept(analytics):
     ],
 )
 def test_failure_sends_no_event(analytics, classify):
-    rudderstack.ai.configure(classify=classify)
+    rudderstack.ai.configure(classifier={"classify": classify})
     with ai_interaction(prompt_text="hi"):
         pass
     assert classified(analytics) == []
@@ -132,7 +134,7 @@ def test_a_slow_classify_times_out(analytics):
         time.sleep(0.3)
         return {"intent": "order_status", "outcome": "resolved"}
 
-    rudderstack.ai.configure(classifier={"timeout_ms": 50}, classify=slow)
+    rudderstack.ai.configure(classifier={"timeout_ms": 50, "classify": slow})
     with ai_interaction(prompt_text="hi"):
         pass
     assert classified(analytics) == []
@@ -140,21 +142,21 @@ def test_a_slow_classify_times_out(analytics):
 
 @pytest.mark.parametrize("status", ["error", "timeout", "cancelled"])
 def test_failed_and_cancelled_interactions_are_skipped(analytics, status):
-    rudderstack.ai.configure(classify=labels())
+    rudderstack.ai.configure(classifier={"classify": labels()})
     with ai_interaction(prompt_text="hi") as interaction:
         interaction.end(status=status)
     assert classified(analytics) == []
 
 
 def test_nothing_to_classify_is_skipped(analytics):
-    rudderstack.ai.configure(classify=labels())
+    rudderstack.ai.configure(classifier={"classify": labels()})
     with ai_interaction():
         pass
     assert classified(analytics) == []
 
 
 def test_tasks_are_off_by_default_and_opt_in(analytics):
-    rudderstack.ai.configure(classify=labels())
+    rudderstack.ai.configure(classifier={"classify": labels()})
     with ai_task("nightly") as interaction:
         interaction.end(response_text="done")
     assert classified(analytics) == []
@@ -165,7 +167,7 @@ def test_tasks_are_off_by_default_and_opt_in(analytics):
 
 
 def test_system_interactions_are_off_by_default(analytics):
-    rudderstack.ai.configure(classify=labels())
+    rudderstack.ai.configure(classifier={"classify": labels()})
     with ai_interaction(trigger="system") as interaction:
         interaction.end(response_text="done")
     with ai_interaction(trigger="system", classify=True) as interaction:
@@ -175,8 +177,8 @@ def test_system_interactions_are_off_by_default(analytics):
 
 def test_no_text_is_kept_without_a_classifier(analytics):
     with ai_interaction(prompt_text="hi") as interaction:
-        interaction.note_request([{"role": "user", "content": "hi"}])
-        interaction.note_answer("hello")
+        interaction._note_request([{"role": "user", "content": "hi"}])
+        interaction._note_answer("hello")
         assert (interaction._prompt_text, interaction._request_messages, interaction._answer_text) == (
             None,
             None,
@@ -184,16 +186,37 @@ def test_no_text_is_kept_without_a_classifier(analytics):
         )
 
 
-def test_shutdown_waits_like_flush(analytics):
-    rudderstack.ai.configure(classify=labels())
-    with ai_interaction(prompt_text="hi"):
+def test_shutdown_is_gone():
+    assert not hasattr(rudderstack.ai, "shutdown")  # flush() is the one call
+
+
+def test_flush_flushes_every_client_the_sdk_sent_through(analytics, make_client, server):
+    """Serverless: one flush() covers the configured client and clients passed to wrappers and contexts."""
+    flushed: list[str] = []
+
+    def counting(recorder: Any, name: str) -> Any:
+        class Client:
+            def track(self, **kwargs: Any) -> Any:
+                return recorder.track(**kwargs)
+
+            def flush(self) -> None:
+                flushed.append(name)
+
+        return Client()
+
+    in_context, in_wrapper = counting(make_client(), "context"), counting(make_client(), "wrapper")
+    client = wrap_openai(
+        openai.OpenAI(api_key="sk-test", base_url=f"{server.url}/v1", max_retries=0), analytics=in_wrapper
+    )
+    with ai_context(analytics=in_context, user_id="u1"), ai_interaction():
         pass
-    assert rudderstack.ai.shutdown()
-    assert len(analytics.named("ai_interaction_classified")) == 1
+    client.chat.completions.create(model="gpt-4o-mini", messages=[{"role": "user", "content": "hi"}])
+    assert rudderstack.ai.flush(1)
+    assert sorted(flushed) == ["context", "wrapper"]
 
 
 def test_per_interaction_opt_out(analytics):
-    rudderstack.ai.configure(classify=labels())
+    rudderstack.ai.configure(classifier={"classify": labels()})
     with ai_interaction(prompt_text="hi", classify=False):
         pass
     assert classified(analytics) == []
@@ -201,7 +224,9 @@ def test_per_interaction_opt_out(analytics):
 
 def test_intent_summary_is_capped_and_masked(analytics):
     words = " ".join(f"w{i}" for i in range(40))
-    rudderstack.ai.configure(classify=labels(intent_summary=f"Asked to email ana@example.com {words}"))
+    rudderstack.ai.configure(
+        classifier={"classify": labels(intent_summary=f"Asked to email ana@example.com {words}")}
+    )
     with ai_interaction(prompt_text="hi"):
         pass
     summary = classified(analytics)[0]["properties"]["intent_summary"]
@@ -211,7 +236,7 @@ def test_intent_summary_is_capped_and_masked(analytics):
 
 def test_intent_summary_is_withheld_when_it_still_matches(analytics):
     rudderstack.ai.configure(
-        redact=False, classify=labels(intent_summary="Wants a refund to ana@example.com")
+        redact=False, classifier={"classify": labels(intent_summary="Wants a refund to ana@example.com")}
     )
     with ai_interaction(prompt_text="hi"):
         pass
@@ -219,14 +244,16 @@ def test_intent_summary_is_withheld_when_it_still_matches(analytics):
 
 
 def test_intent_summary_keeps_the_first_sentence(analytics):
-    rudderstack.ai.configure(classify=labels(intent_summary="  Wants a refund.\nThen   more text. "))
+    rudderstack.ai.configure(
+        classifier={"classify": labels(intent_summary="  Wants a refund.\nThen   more text. ")}
+    )
     with ai_interaction(prompt_text="hi"):
         pass
     assert classified(analytics)[0]["properties"]["intent_summary"] == "Wants a refund."
 
 
 def test_intent_summary_is_capped_at_280_characters(analytics):
-    rudderstack.ai.configure(classify=labels(intent_summary=" ".join(["x" * 30] * 20)))
+    rudderstack.ai.configure(classifier={"classify": labels(intent_summary=" ".join(["x" * 30] * 20))})
     with ai_interaction(prompt_text="hi"):
         pass
     assert len(classified(analytics)[0]["properties"]["intent_summary"]) == 280
@@ -237,7 +264,7 @@ async def test_async_classify_runs_on_the_loop(analytics):
         await asyncio.sleep(0.01)
         return {"intent": "order_status", "outcome": "partial"}
 
-    rudderstack.ai.configure(classify=classify)
+    rudderstack.ai.configure(classifier={"classify": classify})
     with ai_interaction(prompt_text="hi"):
         pass
     assert analytics.named("ai_interaction_classified") == []  # never blocks the answer
@@ -254,7 +281,7 @@ def test_a_classifier_that_finishes_at_once_never_deadlocks(classify):
             pass
 
     reset()
-    rudderstack.ai.configure(analytics=Quick(), classify=classify)
+    rudderstack.ai.configure(analytics=Quick(), classifier={"classify": classify})
 
     def run() -> None:
         for _ in range(200):
@@ -269,20 +296,139 @@ def test_a_classifier_that_finishes_at_once_never_deadlocks(classify):
     reset()
 
 
-def test_concurrency_cap_drops_instead_of_queueing(analytics):
+def test_capacity_is_16_in_flight_and_1000_queued():
+    assert (_classify.MAX_IN_FLIGHT, _classify.MAX_QUEUED) == (16, 1000)
+
+
+def test_concurrency_cap_drops_with_a_warning(caplog):
     release = threading.Event()
+    sent: list[str] = []
+
+    class Memory:
+        def track(self, *, event: str, **kwargs: Any) -> None:
+            sent.append(event)
 
     def blocked(turn: Turn) -> dict[str, Any]:
         release.wait(5)
         return {"intent": "order_status", "outcome": "resolved"}
 
-    rudderstack.ai.configure(classify=blocked)
+    reset()
+    rudderstack.ai.configure(analytics=Memory(), classifier={"classify": blocked})
     total = _classify.MAX_IN_FLIGHT + _classify.MAX_QUEUED + 5
-    for _ in range(total):
-        with ai_interaction(prompt_text="hi"):
-            pass
+    with caplog.at_level("WARNING", logger="rudderstack.ai"):
+        for _ in range(total):
+            with ai_interaction(prompt_text="hi"):
+                pass
     release.set()
-    assert len(classified(analytics)) == total - 5
+    assert rudderstack.ai.flush(10)
+    assert sent.count("ai_interaction_classified") == total - 5
+    dropped = [r for r in caplog.records if "not classified" in r.getMessage()]
+    assert len(dropped) == 1 and dropped[0].levelname == "WARNING"  # rate-limited, never debug-only
+    reset()
+
+
+def test_calls_outside_an_interaction_are_never_classified(analytics, server):
+    """Only explicit interactions are labelled: an agent loop outside one would cost one per step."""
+    rudderstack.ai.configure(classifier={"classify": labels()})
+    client = wrap_openai(openai.OpenAI(api_key="sk-test", base_url=f"{server.url}/v1", max_retries=0))
+    with ai_context(user_id="u1"):
+        client.chat.completions.create(model="gpt-4o-mini", messages=[{"role": "user", "content": "hi"}])
+    assert classified(analytics) == []
+    assert analytics.one("ai_response_received")["properties"]["trigger"] == "user"
+
+
+def test_classifier_failures_warn_once(analytics, caplog):
+    rudderstack.ai.configure(classifier={"classify": lambda turn: 1 / 0})
+    with caplog.at_level("WARNING", logger="rudderstack.ai"):
+        for _ in range(3):
+            with ai_interaction(prompt_text="hi"):
+                pass
+        assert classified(analytics) == []
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "ZeroDivisionError" in warnings[0].getMessage()
+
+
+def test_a_rejected_model_call_warns_once(analytics, server, caplog):
+    error = {"type": "error", "error": {"type": "not_found_error", "message": "model: nope"}}
+    server.script("messages", {"status": 404, "json": error}, {"status": 404, "json": error})
+    rudderstack.ai.configure(
+        classifier={"client": anthropic_client(server), "model": "nope", "intents": INTENTS}
+    )
+    with caplog.at_level("WARNING", logger="rudderstack.ai"):
+        for _ in range(2):
+            with ai_interaction(prompt_text="hi"):
+                pass
+        assert classified(analytics) == []
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "NotFoundError" in warnings[0].getMessage()
+
+
+async def test_an_async_client_without_a_running_loop_is_skipped_with_one_warning(analytics, server, caplog):
+    """A sync route (no loop on its thread) must never run the app's async client on a throwaway loop."""
+    client = anthropic.AsyncAnthropic(api_key="sk-test", base_url=server.url, max_retries=0)
+    rudderstack.ai.configure(classifier={"client": client, "model": "claude-haiku-4-5", "intents": INTENTS})
+
+    def sync_route() -> None:
+        for _ in range(2):
+            with ai_interaction(prompt_text="hi"):
+                pass
+
+    with caplog.at_level("WARNING", logger="rudderstack.ai"):
+        await asyncio.to_thread(sync_route)
+    assert await rudderstack.ai.aflush(5)
+    assert classified(analytics) == [] and server.requests == []
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "event loop" in warnings[0].getMessage()
+    # The app's own calls on its loop are untouched.
+    server.script("messages", anthropic_reply("ok"))
+    reply = await client.messages.create(
+        model="claude-haiku-4-5", max_tokens=10, messages=[{"role": "user", "content": "hi"}]
+    )
+    assert reply.content[0].text == "ok"
+    await client.close()
+
+
+async def test_a_sync_task_exit_inside_a_loop_never_blocks_it(analytics, caplog):
+    release = threading.Event()
+
+    def slow(turn: Turn) -> dict[str, Any]:
+        release.wait(5)
+        return {"intent": "order_status", "outcome": "resolved"}
+
+    rudderstack.ai.configure(classifier={"classify": slow})
+    started = time.monotonic()
+    with caplog.at_level("WARNING", logger="rudderstack.ai"):
+        with ai_task("job", classify=True) as interaction:
+            interaction.end(response_text="done")
+    assert time.monotonic() - started < 1
+    assert any("async with ai_task" in r.getMessage() for r in caplog.records)
+    release.set()
+    assert await rudderstack.ai.aflush(5)
+    assert len(analytics.named("ai_interaction_classified")) == 1
+
+
+def test_the_prompt_reaches_the_classifier_without_a_prompt_event(analytics):
+    seen: list[Turn] = []
+
+    def classify(turn: Turn) -> dict[str, Any]:
+        seen.append(turn)
+        return {"intent": "order_status", "outcome": "resolved"}
+
+    rudderstack.ai.configure(classifier={"classify": classify})
+    with ai_interaction(trigger="system", classify=True, prompt_text="nightly report") as interaction:
+        interaction.end(response_text="done")
+    interaction = rudderstack.ai.start_interaction(emit_prompt=False, prompt_text="quiet prompt")
+    interaction.end(response_text="done")
+    classified(analytics)
+    assert [t.prompt for t in seen] == ["nightly report", "quiet prompt"]
+    assert "ai_user_prompt_created" not in analytics.names()
+
+
+def test_intent_summary_never_exceeds_280_characters_after_masking(analytics):
+    rudderstack.ai.configure(classifier={"classify": labels(intent_summary="x" * 273 + " a@b.co")})
+    with ai_interaction(prompt_text="hi"):
+        pass
+    assert len(classified(analytics)[0]["properties"]["intent_summary"]) <= 280
 
 
 # ------------------------------------------------------------------ model classifier
@@ -446,7 +592,7 @@ def test_openai_wrapper_feeds_the_turn(analytics, server):
         seen.append(turn)
         return {"intent": "order_status", "outcome": "resolved"}
 
-    rudderstack.ai.configure(classify=classify)
+    rudderstack.ai.configure(classifier={"classify": classify})
     client = wrap_openai(openai.OpenAI(api_key="sk-test", base_url=f"{server.url}/v1", max_retries=0))
     with ai_interaction():
         client.chat.completions.create(
@@ -493,14 +639,32 @@ def test_turn_content_cannot_break_the_fence():
         {"client": object(), "model": "m", "intents": INTENTS, "timeout_ms": 0},
         {"client": object(), "model": "m", "intents": INTENTS, "sample_rate": 0.1},
         {"client": object(), "model": "m", "intents": INTENTS, "outcomes": []},
+        {"classify": "yes"},
+        {"classify": labels(), "intents": []},
         "yes",
     ],
 )
-def test_invalid_classifier_is_rejected(classifier):
-    with pytest.raises((TypeError, ValueError)):
+def test_invalid_classifier_warns_once_and_stays_off(analytics, classifier, caplog):
+    with caplog.at_level("WARNING", logger="rudderstack.ai"):
         rudderstack.ai.configure(classifier=classifier)
+    [warning] = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert "classifier" in warning.getMessage()
+    with ai_interaction(prompt_text="hi"):
+        pass
+    assert classified(analytics) == []
 
 
-def test_classify_must_be_callable():
+def test_classify_and_a_model_are_exclusive(analytics, caplog):
+    with caplog.at_level("WARNING", logger="rudderstack.ai"):
+        rudderstack.ai.configure(
+            classifier={"client": object(), "model": "m", "intents": INTENTS, "classify": labels()}
+        )
+    assert any("classifier" in r.getMessage() for r in caplog.records)
+    with ai_interaction(prompt_text="hi"):
+        pass
+    assert classified(analytics) == []
+
+
+def test_the_top_level_classify_option_is_gone():
     with pytest.raises(TypeError):
-        rudderstack.ai.configure(classify="yes")  # type: ignore[arg-type]
+        rudderstack.ai.configure(classify=labels())  # type: ignore[call-arg]

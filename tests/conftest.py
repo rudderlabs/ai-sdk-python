@@ -113,7 +113,6 @@ def reset() -> None:
         redact=None,
         event_rules=None,
         classifier=None,
-        classify=None,
     )
     _pricing.clear_prices()
 
