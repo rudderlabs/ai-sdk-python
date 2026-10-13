@@ -469,6 +469,10 @@ By default no free text leaves your server: `prompt_text`, `response_text` and `
 
 Where the text comes from: `prompt_text` from `ai_interaction(prompt_text=...)` or the `tracked_query` prompt; `response_text` from `interaction.end(response_text=...)` or the Claude Agent SDK result (successful runs only); `feedback_text` from `track_action(action_details=...)`.
 
+### AI analytics without personal data in events
+
+AI events carry IDs and metrics only: conversation and interaction IDs, models, tokens, latency, cost and status. Prompt, answer and feedback text is opt-in (`capture_content`), and no traits or email are copied into events. Identify users with the same RudderStack client's `identify` call, so the `users` and `identifies` tables stay the one governed place for personal data and a deletion request only has to touch that profile. The `userId` on every AI event joins each prompt, answer, cost and feedback to that profile, ready for segments and activation through Audiences or Reverse ETL.
+
 ## Cost
 
 No price table ships with the package: list prices change and many teams pay negotiated rates. Cost is resolved in this order:
