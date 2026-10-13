@@ -27,6 +27,7 @@ from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_chec
 
 from ._cookies import CookieIdentity, CookieSource, cookie_header, read_identity
 from ._pricing import Price, estimate_cost, register_prices
+from ._redact import mask_builtin
 from ._version import __version__
 
 logger = logging.getLogger("rudderstack.ai")
@@ -100,6 +101,7 @@ class _Config:
     emit_llm_calls: bool = False
     tool_breakdown: bool = False
     identity_from_cookies: bool = True
+    redact: Callable[[str], str] | bool = True
 
 
 _config = _Config()
@@ -121,6 +123,7 @@ def configure(
     emit_llm_calls: bool = _UNSET,
     tool_breakdown: bool = _UNSET,
     identity_from_cookies: bool = _UNSET,
+    redact: Callable[[str], str] | bool | None = _UNSET,
 ) -> None:
     """Set process-wide defaults. Only the arguments you pass change.
 
@@ -136,7 +139,17 @@ def configure(
             ``ai_response_received``. Off by default.
         identity_from_cookies: Read ``anonymousId``, ``context.sessionId`` and a fallback ``userId``
             from the RudderStack JavaScript SDK's cookies on a request. On by default.
+        redact: Masking of the opt-in text fields (prompt, response and feedback text). By default
+            emails, phone numbers, payment cards, IP addresses and API keys or tokens are replaced
+            with ``[email]``, ``[phone]``, ``[card]``, ``[ip]`` and ``[secret]``. A callable
+            ``(text) -> str`` runs after them (e.g. NER-based masking of names); when it raises,
+            the field is dropped. ``False`` turns masking off; ``None`` restores the default.
+
+    Raises:
+        TypeError: ``redact`` has the wrong type.
     """
+    if redact is not _UNSET and not (redact is None or isinstance(redact, bool) or callable(redact)):
+        raise TypeError("redact must be a callable, a bool or None")
     if analytics is not _UNSET:
         _config.analytics = analytics
     if prices:
@@ -149,6 +162,27 @@ def configure(
         _config.tool_breakdown = bool(tool_breakdown)
     if identity_from_cookies is not _UNSET:
         _config.identity_from_cookies = bool(identity_from_cookies)
+    if redact is not _UNSET:
+        _config.redact = True if redact is None else redact
+
+
+def mask_text(text: str) -> str | None:
+    """Mask one opt-in text field per ``configure(redact=...)``; ``None`` means drop the field."""
+    redact = _config.redact
+    if redact is False:
+        return text
+    masked = mask_builtin(text)
+    if redact is True:
+        return masked
+    try:
+        result: Any = redact(masked)
+    except Exception:
+        logger.debug("rudderstack.ai: redact hook failed; text field dropped", exc_info=True)
+        return None
+    if isinstance(result, str):
+        return result
+    logger.debug("rudderstack.ai: redact hook returned a non-string; text field dropped")
+    return None
 
 
 def _emit(
@@ -615,7 +649,9 @@ class Interaction:
         if input_method:
             props["input_method"] = input_method
         if prompt_text is not None and self.capture_content:
-            props["prompt_text"] = prompt_text
+            masked = mask_text(prompt_text)
+            if masked is not None:
+                props["prompt_text"] = masked
         with self._lock:
             self._pending_prompt = props
             self._prompt_time = datetime.now(UTC)
@@ -1138,7 +1174,9 @@ class Interaction:
         if self.tool_breakdown and tool_calls:
             props["tool_breakdown"] = _tool_breakdown(tool_calls)
         if response_text is not None and self.capture_content:
-            props["response_text"] = response_text
+            masked = mask_text(response_text)
+            if masked is not None:
+                props["response_text"] = masked
         if self.trace_id:
             props["trace_id"] = self.trace_id
         return props
@@ -1673,6 +1711,12 @@ def track_action(
             capture = active.capture_content if active is not None else _config.capture_content
             if not capture:
                 details.pop("feedback_text", None)
+            elif isinstance(details.get("feedback_text"), str):
+                masked = mask_text(details["feedback_text"])
+                if masked is None:
+                    details.pop("feedback_text")
+                else:
+                    details["feedback_text"] = masked
             # The spec types these as strings: drop a wrong-typed value rather than send an invalid event.
             for key in ("feedback_type", "feedback_text"):
                 if key in details and not isinstance(details[key], str):

@@ -15,11 +15,11 @@ One JSON file, shared by the Node.js (`@rudderstack/ai`) and Python (`rudderstac
 
 ## Per scenario
 
-Start each scenario from a clean state: a fresh in-memory RudderStack client set as the global client, `capture_content`, `emit_llm_calls` and `tool_breakdown` from `config` (all default `false`), `identity_from_cookies` from `config` (default `true`), an empty price table, and an empty reply queue on the mock LLM server.
+Start each scenario from a clean state: a fresh in-memory RudderStack client set as the global client, `capture_content`, `emit_llm_calls` and `tool_breakdown` from `config` (all default `false`), `identity_from_cookies` from `config` (default `true`), `redact` from `config` (default `true`: built-in masking, no hook), an empty price table, and an empty reply queue on the mock LLM server.
 
 ### `config`
 
-`{ "capture_content"?: boolean, "emit_llm_calls"?: boolean, "tool_breakdown"?: boolean, "identity_from_cookies"?: boolean }`, passed to `configure`.
+`{ "capture_content"?: boolean, "emit_llm_calls"?: boolean, "tool_breakdown"?: boolean, "identity_from_cookies"?: boolean, "redact"?: boolean }`, passed to `configure`.
 
 ### `replies`
 
@@ -106,6 +106,7 @@ Each emitted event must also validate against `spec/ai-events-v0.2.schema.json` 
 - `error_count` counts calls known to have failed and is present only when the outcome of at least one call of that tool is known. An Anthropic call's outcome comes from the `tool_result` block a later request in the same interaction sends back (`is_error: true` is a failure); a LangChain tool run's from its end or error callback. Chat Completions calls never have a known outcome.
 - `duration_ms` is the sum of measured execution times (LangChain tool runs), rounded to whole milliseconds, present only when every call of that tool was measured.
 - Identity from cookies (RudderStack JavaScript SDK v3): `rl_anonymous_id` → `anonymousId`, `rl_user_id` → `userId` (fallback only), the `rl_session` object's `id` → `context.sessionId` (a number; `sessionStart` is never sent). Explicit interaction options > `aiContext` values > cookies. Unreadable cookies are skipped. `identity_from_cookies: false` (global, or per interaction, which wins) ignores cookies, also for a `track_action` inside that interaction. `aiTask` never reads cookies.
+- Opt-in text (`prompt_text`, `response_text`, `action_details.feedback_text`) is masked by the built-in patterns by default, exactly as `spec/fixtures/redaction-v0.1.json` specifies (`[email]`, `[phone]`, `[card]`, `[ip]`, `[secret]`). `redact: false` sends it unmasked.
 
 # Cookie fixture format (`cookies-v3.json`)
 

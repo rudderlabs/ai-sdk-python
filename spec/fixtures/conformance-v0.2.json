@@ -11023,6 +11023,205 @@
           }
         }
       ]
+    },
+    {
+      "name": "content_masked_by_default",
+      "description": "With content capture on, prompt_text, response_text and action_details.feedback_text are masked by the built-in patterns (spec/fixtures/redaction-v0.1.json) by default.",
+      "config": {
+        "capture_content": true
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_mask_on",
+            "prompt_text": "Refund order 7 for jane@example.com, card 4111 1111 1111 1111"
+          },
+          "steps": [
+            {
+              "op": "end",
+              "response_text": "Refunded. We will call +1 415 555 0123 from 203.0.113.9."
+            }
+          ]
+        },
+        {
+          "op": "track_action",
+          "options": {
+            "action_type": "feedback_given",
+            "interaction_id": "$last",
+            "conversation_id": "conv_mask_on",
+            "user_id": "user_1",
+            "action_details": {
+              "feedback_type": "thumbs",
+              "feedback_value": -1,
+              "feedback_text": "my key sk-ant-api03-AbCdEf0123456789xyz leaked"
+            }
+          }
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_mask_on",
+            "interaction_id": "$int1",
+            "prompt_text": "Refund order 7 for [email], card [card]"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_mask_on",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "response_text": "Refunded. We will call [phone] from [ip]."
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_user_action",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_mask_on",
+            "interaction_id": "$int1",
+            "action_type": "feedback_given",
+            "action_details": {
+              "feedback_type": "thumbs",
+              "feedback_value": -1,
+              "feedback_text": "my key [secret] leaked"
+            }
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "content_redact_off",
+      "description": "configure(redact: false) is the explicit opt-out: content is sent unmasked.",
+      "config": {
+        "capture_content": true,
+        "redact": false
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_mask_off",
+            "prompt_text": "Refund order 7 for jane@example.com, card 4111 1111 1111 1111"
+          },
+          "steps": [
+            {
+              "op": "end",
+              "response_text": "Refunded. We will call +1 415 555 0123 from 203.0.113.9."
+            }
+          ]
+        },
+        {
+          "op": "track_action",
+          "options": {
+            "action_type": "feedback_given",
+            "interaction_id": "$last",
+            "conversation_id": "conv_mask_off",
+            "user_id": "user_1",
+            "action_details": {
+              "feedback_type": "thumbs",
+              "feedback_value": -1,
+              "feedback_text": "my key sk-ant-api03-AbCdEf0123456789xyz leaked"
+            }
+          }
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_mask_off",
+            "interaction_id": "$int1",
+            "prompt_text": "Refund order 7 for jane@example.com, card 4111 1111 1111 1111"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_mask_off",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "response_text": "Refunded. We will call +1 415 555 0123 from 203.0.113.9."
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_user_action",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_mask_off",
+            "interaction_id": "$int1",
+            "action_type": "feedback_given",
+            "action_details": {
+              "feedback_type": "thumbs",
+              "feedback_value": -1,
+              "feedback_text": "my key sk-ant-api03-AbCdEf0123456789xyz leaked"
+            }
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
     }
   ]
 }

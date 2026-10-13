@@ -345,6 +345,7 @@ rudderstack.ai.configure(
     emit_llm_calls=False,  # also send one ai_llm_response_received per model call
     tool_breakdown=False,  # add calls, failures and duration per tool name to ai_response_received
     identity_from_cookies=True,  # anonymousId, context.sessionId and a fallback userId from browser cookies
+    redact=None,  # extra masking hook for opt-in text, after the built-in patterns; False turns masking off
 )
 ```
 
@@ -358,6 +359,7 @@ rudderstack.ai.configure(
 | `emit_llm_calls` | `False` | Also send `ai_llm_response_received` for each model call. Totals belong on `ai_response_received`; don't sum both. |
 | `tool_breakdown` | `False` | Add [`tool_breakdown`](#tool-breakdown) to `ai_response_received`. `ai_interaction(tool_breakdown=...)` and `ai_task(tool_breakdown=...)` override it per run. |
 | `identity_from_cookies` | `True` | Read the RudderStack JavaScript SDK's cookies on a request (see [Identity from the browser](#identity-from-the-browser)). |
+| `redact` | built-in patterns | A `(text) -> str` hook run after the built-in [masking](#masking), or `False` to send opt-in text unmasked. `None` restores the default. |
 
 **Which client is used.** `ai_interaction(analytics=...)` > `ai_context(analytics=...)` > the adapter's `analytics=` (`wrap_openai(client, analytics=...)`, `RudderStackCallbackHandler(analytics=...)`, `tracked_query(analytics=...)`) > `configure(analytics=...)`. With no client anywhere, events are dropped with a debug log.
 
@@ -369,7 +371,7 @@ rudderstack.ai.configure(
 
 | Name | Signature |
 | --- | --- |
-| `configure` | `configure(*, analytics=..., prices=None, capture_content=..., emit_llm_calls=..., tool_breakdown=..., identity_from_cookies=...)` |
+| `configure` | `configure(*, analytics=..., prices=None, capture_content=..., emit_llm_calls=..., tool_breakdown=..., identity_from_cookies=..., redact=...)` |
 | `register_price` | `register_price(model, *, input_per_mtok, output_per_mtok, cached_input_per_mtok=None, cache_write_per_mtok=None, provider=None)` |
 | `clear_prices` | `clear_prices()` |
 | `ai_context` | `ai_context(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, analytics=None, context=None, account_id=None, on_behalf_of=None, request=None, cookies=None)` |
@@ -549,6 +551,27 @@ The Claude Agent SDK reports usage per model, not per call, so there it sends on
 By default no free text leaves your server: `prompt_text`, `response_text` and `action_details.feedback_text` are stripped. `configure(capture_content=True)` turns all three on; `ai_interaction(capture_content=True)` turns on prompt and response text for that interaction only (`track_action` follows the active interaction's setting when it runs inside one, else the global one). Treat captured text as personal data. (The examples turn it on so you can see the fields.) The opt-in `tool_breakdown` carries tool names and counts only, never tool inputs or outputs.
 
 Where the text comes from: `prompt_text` from `ai_interaction(prompt_text=...)` or the `tracked_query` prompt; `response_text` from `interaction.end(response_text=...)` or the Claude Agent SDK result (successful runs only); `feedback_text` from `track_action(action_details=...)`.
+
+### Masking
+
+Opt-in text (`prompt_text`, `response_text`, `action_details.feedback_text`) is masked before it is sent, on by default:
+
+| Pattern | Replaced by |
+| --- | --- |
+| Email addresses (incl. non-ASCII letters) | `[email]` |
+| Phone numbers: `+` and 9 to 15 digits, or `(555) 123-4567` / `555-123-4567` shapes with 10 to 12 digits | `[phone]` |
+| Payment cards: 13 to 19 digits, spaces or dashes allowed, Luhn-valid only | `[card]` |
+| IPv4 and IPv6 addresses | `[ip]` |
+| API keys and tokens: `sk-...` (OpenAI, Anthropic `sk-ant-`), Slack `xox?-`, GitHub `gh?_`, AWS `AKIA`/`ASIA` key IDs, JWTs, `Bearer <token>` | `[secret]` |
+
+```python
+rudderstack.ai.configure(redact=lambda text: my_ner.mask_names(text))  # runs after the built-ins
+rudderstack.ai.configure(redact=False)  # opt out: send opt-in text as captured
+```
+
+A `redact` hook that raises or returns a non-string drops that field from the event, so unmasked text is never sent. The patterns are shared with the Node.js SDK through `spec/fixtures/redaction-v0.1.json`, so both SDKs mask the same text the same way.
+
+Limits: patterns catch fixed shapes only. Names, postal addresses and free-form IDs are not caught (use a `redact` hook for those); phone numbers in other shapes are missed; a card number directly followed by a space and another digit is left alone; and an order number shaped like a phone number is masked as `[phone]`.
 
 ### AI analytics without personal data in events
 

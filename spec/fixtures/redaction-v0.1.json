@@ -1,0 +1,153 @@
+{
+  "fixture_version": 1,
+  "description": "Built-in masking of opt-in text fields (prompt_text, response_text, action_details.feedback_text, intent_summary). Each SDK's built-in masking must turn every input into its expected output exactly. Rules are applied in order (secrets, email, IPv4, IPv6, card, phone); each rule runs over the previous rule's output, so the first rule to match a span wins. Names and postal addresses are not caught.",
+  "tokens": {
+    "email": "[email]",
+    "phone": "[phone]",
+    "card": "[card]",
+    "ip": "[ip]",
+    "secret": "[secret]"
+  },
+  "cases": [
+    {
+      "name": "email_plain",
+      "input": "Contact me at jane.doe+billing@example.co.uk please.",
+      "expected": "Contact me at [email] please."
+    },
+    {
+      "name": "email_in_url",
+      "input": "https://app.example.com/reset?email=bob@corp.io&x=1",
+      "expected": "https://app.example.com/reset?email=[email]&x=1"
+    },
+    {
+      "name": "email_unicode",
+      "input": "Écrivez à josé.núñez@exemple.fr ou à 李@例子.中国",
+      "expected": "Écrivez à [email] ou à [email]"
+    },
+    {
+      "name": "email_trailing_period",
+      "input": "mailto:ops@example.com.",
+      "expected": "mailto:[email]."
+    },
+    {
+      "name": "phone_us",
+      "input": "Call (555) 123-4567 or 555-987-6543.",
+      "expected": "Call [phone] or [phone]."
+    },
+    {
+      "name": "phone_international",
+      "input": "UK office: +44 20 7946 0958, India +91 98765 43210",
+      "expected": "UK office: [phone], India [phone]"
+    },
+    {
+      "name": "phone_e164",
+      "input": "+14155550123",
+      "expected": "[phone]"
+    },
+    {
+      "name": "phone_unicode_neighbours",
+      "input": "Ünïcödé text 😀 with +1 415 555 0123 ✓",
+      "expected": "Ünïcödé text 😀 with [phone] ✓"
+    },
+    {
+      "name": "not_phone_dates_times_versions",
+      "input": "Released 2026-10-13 at 12:30:45, version 1.2.3, build 20261013.",
+      "expected": "Released 2026-10-13 at 12:30:45, version 1.2.3, build 20261013."
+    },
+    {
+      "name": "card_luhn_valid",
+      "input": "Card 4111 1111 1111 1111 exp 12/29, or 4111-1111-1111-1111, or 4111111111111111",
+      "expected": "Card [card] exp 12/29, or [card], or [card]"
+    },
+    {
+      "name": "card_amex",
+      "input": "Amex 3782 822463 10005",
+      "expected": "Amex [card]"
+    },
+    {
+      "name": "card_not_luhn_left_alone",
+      "input": "Order 1234 5678 9012 3456 shipped",
+      "expected": "Order 1234 5678 9012 3456 shipped"
+    },
+    {
+      "name": "long_digit_run_left_alone",
+      "input": "Tracking 12345678901234567890123",
+      "expected": "Tracking 12345678901234567890123"
+    },
+    {
+      "name": "ipv4",
+      "input": "Server 10.0.0.12:8080 and client 192.168.1.254",
+      "expected": "Server [ip]:8080 and client [ip]"
+    },
+    {
+      "name": "not_ipv4",
+      "input": "Version 1.2.3.4.5 and 256.1.1.1 and 999.10.10.10",
+      "expected": "Version 1.2.3.4.5 and 256.1.1.1 and 999.10.10.10"
+    },
+    {
+      "name": "ipv6",
+      "input": "Client 2001:db8:85a3::8a2e:370:7334, fe80::1, ::1 and 2001:0db8:0000:0000:0000:ff00:0042:8329",
+      "expected": "Client [ip], [ip], [ip] and [ip]"
+    },
+    {
+      "name": "not_ipv6",
+      "input": "Meet at 10:30 or 10:30:15, MAC 00:1A:2B:3C:4D:5E, std::vector",
+      "expected": "Meet at 10:30 or 10:30:15, MAC 00:1A:2B:3C:4D:5E, std::vector"
+    },
+    {
+      "name": "secret_openai_anthropic",
+      "input": "key sk-proj-AbCdEf0123456789xyzXYZ and sk-ant-api03-AbCdEf0123456789_-xyz",
+      "expected": "key [secret] and [secret]"
+    },
+    {
+      "name": "secret_needs_token_boundary",
+      "input": "task-abcdefghijklmnopqrstu is a slug; risk-free",
+      "expected": "task-abcdefghijklmnopqrstu is a slug; risk-free"
+    },
+    {
+      "name": "secret_slack_github_aws",
+      "input": "xoxb-1234567890-abcdefghij ghp_0123456789abcdefghijABCDEFGHIJ012345 AKIAIOSFODNN7EXAMPLE",
+      "expected": "[secret] [secret] [secret]"
+    },
+    {
+      "name": "secret_jwt",
+      "input": "token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+      "expected": "token=[secret]"
+    },
+    {
+      "name": "secret_bearer",
+      "input": "Authorization: Bearer abcdef0123456789ABCDEF.ghij",
+      "expected": "Authorization: [secret]"
+    },
+    {
+      "name": "bearer_word_left_alone",
+      "input": "The bearer of bad news",
+      "expected": "The bearer of bad news"
+    },
+    {
+      "name": "overlap_first_rule_wins",
+      "input": "sk-abcdefghijklmnop1234@example.com",
+      "expected": "[secret]@example.com"
+    },
+    {
+      "name": "overlap_email_with_ip_host",
+      "input": "http://admin@192.168.0.1/ and mail ops@10.0.0.1",
+      "expected": "http://admin@[ip]/ and mail ops@[ip]"
+    },
+    {
+      "name": "mixed",
+      "input": "I'm Jane (jane@acme.com, +1 415 555 0123), card 5555 5555 5555 4444, from 203.0.113.9",
+      "expected": "I'm Jane ([email], [phone]), card [card], from [ip]"
+    },
+    {
+      "name": "names_not_caught",
+      "input": "My name is Jane Doe and I live at 12 Baker Street",
+      "expected": "My name is Jane Doe and I live at 12 Baker Street"
+    },
+    {
+      "name": "empty",
+      "input": "",
+      "expected": ""
+    }
+  ]
+}

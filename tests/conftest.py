@@ -98,6 +98,7 @@ def reset() -> None:
         emit_llm_calls=False,
         tool_breakdown=False,
         identity_from_cookies=True,
+        redact=None,
     )
     _pricing.clear_prices()
 
