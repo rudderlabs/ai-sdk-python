@@ -17,7 +17,22 @@ Lifecycle:
       from the run's ``metadata`` (``user_id``, ``anonymous_id``, ``conversation_id``,
       ``interaction_id``, ``feature``, ``intent``, ``trace_id``), and ends it with the root
       run. Metadata propagates to every nested run, including subagents, so this is robust
-      for agents that hop threads or tasks.
+      for agents that hop threads or tasks. Without ``conversation_id``, a LangGraph
+      ``thread_id`` is the conversation. Resuming an interrupted graph
+      (``Command(resume=...)``) opens a new interaction without a prompt event.
+    * Interactions the handler opens are not classified by default (only app-created ones are).
+    * The handler can't make its interaction current for code inside the run, so a wrapped
+      OpenAI or Anthropic client called directly from a graph node reports its call as a separate
+      interaction. Wrap ``graph.invoke`` in :func:`~rudderstack.ai.ai_interaction` to join them.
+    * A model call still running when its interaction ends is a cancelled call with the tokens
+      streamed so far.
+
+A streamed LangChain OpenAI call may carry no ``response_id``: langchain-openai replaces the provider's id
+of streamed chunks with a run id.
+
+Pass the handler in the run's ``config``, not to a model's constructor: a handler that only sees
+model runs never sees the run that ends the answer, so each model call becomes its own interaction
+(a warning is logged once).
 
 Agent attribution: ``agent_name`` in ``usage_breakdown`` comes from run metadata
 (``agent_name`` or ``lc_agent_name``, which LangChain agents and Deep Agents subagents
@@ -26,6 +41,7 @@ set from their ``name``) or an ``agent:<name>`` tag.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections.abc import Sequence
@@ -33,6 +49,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.messages import ToolMessage
 
 from ._core import (
     AnalyticsClient,
@@ -40,11 +57,13 @@ from ._core import (
     Trigger,
     current_interaction,
     error_type_for_exception,
+    mark_recorded,
     safe_call,
     start_interaction,
     status_for_exception,
     was_recorded,
 )
+from ._intercept import parse_arguments
 
 if TYPE_CHECKING:
     from langchain_core.messages import BaseMessage
@@ -52,7 +71,26 @@ if TYPE_CHECKING:
 
 __all__ = ["RudderStackCallbackHandler"]
 
+logger = logging.getLogger("rudderstack.ai")
+_warned_detached = False
+
+
+def _warn_detached() -> None:
+    """Warn once per process: a model run inside a run the handler never saw (handler on a model)."""
+    global _warned_detached
+    if not _warned_detached:
+        _warned_detached = True
+        logger.warning(
+            "rudderstack.ai: RudderStackCallbackHandler saw a model run whose parent run it never saw, so "
+            "each model call is its own interaction; pass the handler in the invoke/stream config, not to "
+            "the model"
+        )
+
+
 INTEGRATION = "langchain"
+STALE_S = 10 * 60  # a handler-owned interaction no callback touched this long is ended as cancelled
+SWEEP_EVERY_S = 60
+_clock = time.time
 _IDENTITY_KEYS = (
     "user_id",
     "anonymous_id",
@@ -76,11 +114,56 @@ def _agent_name(metadata: dict[str, Any] | None, tags: Sequence[str] | None) -> 
 
 
 def _identity(metadata: dict[str, Any] | None) -> dict[str, str]:
-    return {k: str(v) for k in _IDENTITY_KEYS if (v := (metadata or {}).get(k))}
+    ids = {k: str(v) for k in _IDENTITY_KEYS if (v := (metadata or {}).get(k))}
+    thread_id = (metadata or {}).get("thread_id")
+    if "conversation_id" not in ids and thread_id:
+        ids["conversation_id"] = str(thread_id)  # LangGraph's checkpointer thread is the conversation
+    return ids
+
+
+# LangChain ls_provider -> OTel gen_ai.provider.name (same table as the Node.js SDK)
+_PROVIDERS = {
+    "amazon_bedrock": "aws.bedrock",
+    "bedrock": "aws.bedrock",
+    "google_vertexai": "gcp.vertex_ai",
+    "google_genai": "gcp.gemini",
+    "azure": "azure.ai.openai",
+    "azure_openai": "azure.ai.openai",
+}
+
+
+def _text(value: Any) -> str | None:
+    """A non-empty string, else ``None``."""
+    return value if isinstance(value, str) and value else None
+
+
+def _is_resume(inputs: Any) -> bool:
+    """A LangGraph ``Command`` (e.g. ``Command(resume=...)`` after an interrupt): no new prompt."""
+    return type(inputs).__name__ == "Command" and type(inputs).__module__.startswith("langgraph")
+
+
+_ROLES = {"human": "user", "ai": "assistant"}
+
+
+def _as_dict(message: BaseMessage) -> dict[str, Any]:
+    """A LangChain message as ``{"role", "content"}``, for intent classification."""
+    return {"role": _ROLES.get(message.type, message.type), "content": message.content}
 
 
 class _RunInfo:
-    __slots__ = ("agent_name", "interaction", "model", "owned", "provider", "started_ns")
+    __slots__ = (
+        "agent_name",
+        "interaction",
+        "model",
+        "open_call",
+        "owned",
+        "provider",
+        "seen",
+        "started_ns",
+        "tool_call_id",
+        "tool_started",
+        "usage",
+    )
 
     def __init__(self, interaction: Interaction, owned: bool) -> None:
         self.interaction = interaction
@@ -89,6 +172,50 @@ class _RunInfo:
         self.model: str | None = None
         self.agent_name: str | None = None
         self.started_ns: int | None = None  # when the model call started
+        self.tool_call_id: str | None = None  # the ID a tool run was counted under
+        self.tool_started: int | None = None  # time.monotonic_ns() at the tool run's start
+        self.usage: dict[str, int] = {}  # a model run's usage streamed so far
+        self.open_call: _OpenModelCall | None = None
+        self.seen = _clock()  # the last callback for this run
+
+
+class _OpenModelCall:
+    """A running model call, registered with its interaction.
+
+    If the interaction ends first, the call is recorded as cancelled with the usage streamed so far.
+    """
+
+    def __init__(self, handler: RudderStackCallbackHandler, run_id: UUID) -> None:
+        self.handler = handler
+        self.run_id = run_id
+
+    def finish_cancelled(self) -> None:
+        info = self.handler._detach(self.run_id)
+        if info is not None:
+            info.interaction.record_call(**_call_fields(info), error_type="cancelled")
+
+
+def _cache_write(details: dict[str, Any]) -> int:
+    """Cache-write tokens; langchain-anthropic zeroes cache_creation when the API splits writes by TTL."""
+    return int(
+        details.get("cache_creation")
+        or sum(details.get(key) or 0 for key in ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"))
+    )
+
+
+def _call_fields(info: _RunInfo) -> dict[str, Any]:
+    """``record_call`` arguments known before the model run ends, with the usage streamed so far."""
+    return {
+        "provider": info.provider,
+        "model": info.model,
+        "agent_name": info.agent_name,
+        "started_ns": info.started_ns,
+        "input_tokens": info.usage.get("input", 0),
+        "output_tokens": info.usage.get("output", 0),
+        "cached_input_tokens": info.usage.get("cache_read", 0),
+        "cache_write_tokens": info.usage.get("cache_write", 0),
+        "cache_write_1h_tokens": info.usage.get("cache_write_1h", 0),
+    }
 
 
 class RudderStackCallbackHandler(BaseCallbackHandler):
@@ -122,6 +249,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         self.agent_name = agent_name
         self._runs: dict[UUID, _RunInfo] = {}
         self._lock = threading.Lock()
+        self._swept = 0.0
 
     # ------------------------------------------------------------ run tracking
 
@@ -131,7 +259,11 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         parent_run_id: UUID | None,
         metadata: dict[str, Any] | None,
         tags: Sequence[str] | None,
+        inputs: Any = None,
+        *,
+        model_run: bool = False,
     ) -> _RunInfo:
+        self._sweep()
         with self._lock:
             parent = self._runs.get(parent_run_id) if parent_run_id else None
             if parent is not None:
@@ -143,7 +275,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                 else:
                     ids = _identity(metadata)
                     interaction = start_interaction(
-                        emit_prompt=self.emit_prompt,
+                        emit_prompt=self.emit_prompt and not _is_resume(inputs),
                         trigger=self.trigger,
                         integration=INTEGRATION,
                         user_id=ids.get("user_id"),
@@ -153,15 +285,46 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                         feature=ids.get("feature"),
                         intent=ids.get("intent"),
                         trace_id=ids.get("trace_id"),
+                        classify=False,  # opened by the integration, not the app: not classified by default
                     )
                     info = _RunInfo(interaction, owned=True)
+                    # A model run inside a run the handler never saw (LangGraph still tags its node).
+                    if model_run and (parent_run_id is not None or "langgraph_node" in (metadata or {})):
+                        _warn_detached()
                 info.interaction.note_integration(INTEGRATION)
                 info.interaction.adopt_analytics(self.analytics)
             info.agent_name = (
-                _agent_name(metadata, tags) or (parent.agent_name if parent else None) or self.agent_name
+                _agent_name(metadata, tags)
+                or (parent.agent_name if parent else None)
+                or self.agent_name
+                or None
             )
             self._runs[run_id] = info
             return info
+
+    def _sweep(self) -> None:
+        """End owned interactions no callback touched for :data:`STALE_S` (streams their consumer abandoned).
+
+        LangChain reports an abandoned stream to no callback, so nothing else would ever end them.
+        """
+        now = _clock()
+        with self._lock:
+            if now - self._swept < SWEEP_EVERY_S:
+                return
+            self._swept = now
+            owned = {id(i.interaction) for i in self._runs.values() if i.owned}
+            last_seen: dict[int, tuple[Interaction, float]] = {}
+            for info in self._runs.values():
+                key = id(info.interaction)
+                if key in owned:
+                    seen = max(last_seen.get(key, (info.interaction, 0.0))[1], info.seen)
+                    last_seen[key] = (info.interaction, seen)
+            stale = [interaction for interaction, seen in last_seen.values() if now - seen > STALE_S]
+            for run_id in [r for r, i in self._runs.items() if any(i.interaction is s for s in stale)]:
+                if self._runs[run_id].open_call is None:
+                    del self._runs[run_id]  # open model calls leave as cancelled calls when it ends
+        for interaction in stale:
+            safe_call(interaction.end, status="cancelled")
 
     def _detach(self, run_id: UUID) -> _RunInfo | None:
         with self._lock:
@@ -194,7 +357,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Attach the run to an interaction (opening one for a root run)."""
-        safe_call(self._attach, run_id, parent_run_id, metadata, tags)
+        safe_call(self._attach, run_id, parent_run_id, metadata, tags, inputs)
 
     def on_chain_end(
         self, outputs: Any, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
@@ -222,7 +385,12 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Start tracking a chat model call."""
-        safe_call(self._on_model_start, run_id, parent_run_id, tags, metadata)
+        safe_call(
+            self._on_model_start, run_id, parent_run_id, tags, metadata, kwargs.get("invocation_params")
+        )
+        info = self._runs.get(run_id)
+        if info is not None and messages:
+            safe_call(info.interaction._note_request, [_as_dict(m) for m in messages[0]])
 
     def on_llm_start(
         self,
@@ -236,7 +404,9 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Start tracking a completion-style model call."""
-        safe_call(self._on_model_start, run_id, parent_run_id, tags, metadata)
+        safe_call(
+            self._on_model_start, run_id, parent_run_id, tags, metadata, kwargs.get("invocation_params")
+        )
 
     def _on_model_start(
         self,
@@ -244,12 +414,27 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         parent_run_id: UUID | None,
         tags: Sequence[str] | None,
         metadata: dict[str, Any] | None,
+        invocation_params: dict[str, Any] | None = None,
     ) -> None:
-        info = self._attach(run_id, parent_run_id, metadata, tags)
-        info.provider = (metadata or {}).get("ls_provider")
-        info.model = (metadata or {}).get("ls_model_name")
+        info = self._attach(run_id, parent_run_id, metadata, tags, model_run=True)
+        provider = _text((metadata or {}).get("ls_provider"))
+        info.provider = _PROVIDERS.get(provider, provider) if provider else None
+        params = invocation_params or {}
+        info.model = (
+            _text(params.get("model"))
+            or _text(params.get("model_name"))
+            or _text((metadata or {}).get("ls_model_name"))
+        )
         info.started_ns = time.time_ns()
+        info.open_call = _OpenModelCall(self, run_id)
+        info.interaction.track_stream(info.open_call)
         info.interaction.flush_prompt()  # a model call is starting
+
+    def _detach_model(self, run_id: UUID) -> _RunInfo | None:
+        info = self._detach(run_id)
+        if info is not None and info.open_call is not None:
+            safe_call(info.interaction.untrack_stream, info.open_call)
+        return info
 
     def on_llm_new_token(
         self,
@@ -261,16 +446,36 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         tags: list[str] | None = None,
         **kwargs: Any,
     ) -> None:
-        """Record time to first token."""
+        """Record time to first token: the first text or tool call delta, never an empty role chunk."""
         info = self._runs.get(run_id)
-        if info is not None and token:
+        if info is None:
+            return
+        info.seen = _clock()
+        message = getattr(chunk, "message", None)
+        if token or getattr(message, "tool_call_chunks", None):
             safe_call(info.interaction.mark_first_token)
+        safe_call(self._add_usage, info, getattr(message, "usage_metadata", None))
+
+    @staticmethod
+    def _add_usage(info: _RunInfo, usage: Any) -> None:
+        """Chunk usage adds up (as LangChain merges chunks), so a cut-off stream keeps what it saw."""
+        if not usage:
+            return
+        details = usage.get("input_token_details") or {}
+        for key, value in (
+            ("input", usage.get("input_tokens")),
+            ("output", usage.get("output_tokens")),
+            ("cache_read", details.get("cache_read")),
+            ("cache_write", _cache_write(details)),
+            ("cache_write_1h", details.get("ephemeral_1h_input_tokens")),
+        ):
+            info.usage[key] = info.usage.get(key, 0) + (value or 0)
 
     def on_llm_end(
         self, response: LLMResult, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
         """Record the model call's usage."""
-        info = self._detach(run_id)
+        info = self._detach_model(run_id)
         if info is None:
             return
         safe_call(self._record_llm_result, info, response)
@@ -280,28 +485,39 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
     def on_llm_error(
         self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
-        """Record a failed model call."""
-        info = self._detach(run_id)
+        """Record a failed model call (a cancelled one with the usage streamed so far)."""
+        info = self._detach_model(run_id)
         if info is None:
             return
         kind = error_type_for_exception(error)
-        if not was_recorded(error):  # a wrapped provider client already counted this failure
-            safe_call(
-                info.interaction.record_call,
-                provider=info.provider,
-                model=info.model,
-                agent_name=info.agent_name,
-                error_type=kind,
-                started_ns=info.started_ns,
-            )
+        # A wrapped provider client may have counted this failure already; LangChain can rethrow it wrapped.
+        if not any(
+            isinstance(e, BaseException) and was_recorded(e)
+            for e in (error, error.__cause__, getattr(error, "error", None))
+        ):
+            mark_recorded(error)
+            fields = _call_fields(info)
+            if kind != "cancelled":
+                fields.update(
+                    input_tokens=0,
+                    output_tokens=0,
+                    cached_input_tokens=0,
+                    cache_write_tokens=0,
+                    cache_write_1h_tokens=0,
+                )
+            safe_call(info.interaction.record_call, **fields, error_type=kind)
         if info.owned:
             safe_call(info.interaction.end, status=status_for_exception(error), error_type=kind)
 
     def _record_llm_result(self, info: _RunInfo, response: LLMResult) -> None:
         generations = (response.generations or [[]])[0]
-        message = getattr(generations[0], "message", None) if generations else None
+        generation = generations[0] if generations else None
+        message = getattr(generation, "message", None)
+        if generations:
+            info.interaction._note_answer(getattr(generations[0], "text", None))
         usage: Any = getattr(message, "usage_metadata", None) if message is not None else None
         metadata: dict[str, Any] = getattr(message, "response_metadata", None) or {}
+        extra: dict[str, Any] = getattr(message, "additional_kwargs", None) or {}
         if usage is None:  # older integrations put usage in llm_output
             token_usage = (response.llm_output or {}).get("token_usage") or {}
             if token_usage:
@@ -310,17 +526,31 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                     "output_tokens": token_usage.get("completion_tokens", 0),
                 }
         details = (usage or {}).get("input_token_details") or {}
+        # A provider message ID, unless LangChain minted it from the run ID.
+        message_id = _text(getattr(message, "id", None))
+        if message_id and message_id.startswith(("run-", "lc_run-")):
+            message_id = None
         info.interaction.record_call(
             provider=info.provider,
-            model=metadata.get("model_name") or metadata.get("model") or info.model,
+            model=_text(metadata.get("model_name"))
+            or _text(metadata.get("model"))
+            or _text(extra.get("model"))
+            or info.model,
             # usage_metadata.input_tokens already includes cache reads and writes
             input_tokens=(usage or {}).get("input_tokens", 0) or 0,
             output_tokens=(usage or {}).get("output_tokens", 0) or 0,
             cached_input_tokens=details.get("cache_read", 0) or 0,
-            cache_write_tokens=details.get("cache_creation", 0) or 0,
+            cache_write_tokens=_cache_write(details),
+            cache_write_1h_tokens=details.get("ephemeral_1h_input_tokens", 0) or 0,
             agent_name=info.agent_name,
-            response_id=metadata.get("id"),  # provider ID: dedupes with the provider wrappers
-            finish_reason=metadata.get("finish_reason") or metadata.get("stop_reason"),
+            # provider ID: dedupes with the provider wrappers
+            response_id=_text(metadata.get("id"))
+            or _text((response.llm_output or {}).get("id"))
+            or message_id,
+            finish_reason=_text(metadata.get("finish_reason"))
+            or _text(metadata.get("stop_reason"))
+            or _text(extra.get("stop_reason"))
+            or _text((getattr(generation, "generation_info", None) or {}).get("finish_reason")),
             usage_known=usage is not None,
             started_ns=info.started_ns,
         )
@@ -343,21 +573,49 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         def start() -> None:
             info = self._attach(run_id, parent_run_id, metadata, tags)
             # The provider's tool call ID: a wrapped provider client may have counted it already.
-            info.interaction.record_tool_call(tool_call_ids=[kwargs.get("tool_call_id")])
+            # Without one, the run ID keys the call: unique, so it is still always counted.
+            info.tool_call_id = kwargs.get("tool_call_id") or f"langchain:{run_id}"
+            info.tool_started = time.monotonic_ns()
+            name = kwargs.get("name") or (serialized or {}).get("name")  # the run name, else the tool's
+            args = kwargs.get("inputs")
+            info.interaction.record_tool_call(
+                tool_call_ids=[info.tool_call_id],
+                tool_names=[name],
+                tool_args=[parse_arguments(input_str) if args is None else args],
+                agent_name=info.agent_name,
+            )
 
         safe_call(start)
 
     def on_tool_end(
         self, output: Any, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
-        """Forget the tool run."""
+        """Record the tool call's outcome and duration."""
+        # A tool that handles its own error returns a ToolMessage with status "error".
+        # A ToolMessage wraps what the tool returned.
+        result = output.content if isinstance(output, ToolMessage) else output
+        self._finish_tool(run_id, error=getattr(output, "status", None) == "error", result=result)
         self._end_owned(run_id)
 
     def on_tool_error(
         self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
-        """Forget the tool run."""
+        """Record the failed tool call."""
+        self._finish_tool(run_id, error=True)
         self._end_owned(run_id, error)
+
+    def _finish_tool(self, run_id: UUID, *, error: bool, **result: Any) -> None:
+        info = self._runs.get(run_id)
+        if info is None or info.tool_call_id is None or info.tool_started is None:
+            return
+        duration_ms = (time.monotonic_ns() - info.tool_started) / 1e6
+        safe_call(
+            info.interaction.record_tool_result,
+            info.tool_call_id,
+            error=error,
+            duration_ms=duration_ms,
+            **result,
+        )
 
     # ------------------------------------------------------------ retrievers (keep the run tree intact)
 

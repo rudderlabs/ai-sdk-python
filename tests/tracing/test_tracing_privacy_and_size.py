@@ -9,7 +9,9 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExportResult
 from opentelemetry.trace import SpanContext, TraceFlags
+from rudderstack.analytics.request import DatetimeSerializer
 
+import rudderstack.ai
 from rudderstack.ai.tracing import (
     CONTENT_ATTRIBUTE_KEYS,
     CONTENT_ATTRIBUTE_PREFIXES,
@@ -120,7 +122,7 @@ def _attr_strings(event: dict[str, Any]) -> dict[str, str]:
 
 def test_oversized_event_is_truncated_to_fit(make_harness: Any) -> None:
     h = make_harness(capture_content=True)
-    big = {"gen_ai.input.messages": "q" * 50_000, "gen_ai.output.messages": "a" * 9_000}
+    big = {"gen_ai.input.messages": "q" * 30_000, "gen_ai.output.messages": "a" * 9_000}
     with h.tracer.start_as_current_span("chat", attributes={**GEN_AI_ATTRS, **big}):
         pass
     [event] = h.events()
@@ -172,8 +174,18 @@ class _Recorder:
         pass
 
 
-def test_message_size_is_compact_utf8() -> None:
-    assert message_size({"a": "é", "b": [1, 2]}) == len('{"a":"é","b":[1,2]}'.encode())
+def test_message_size_is_what_the_rudderstack_client_sends() -> None:
+    message = {"a": "é", "b": [1, 2]}
+    assert message_size(message) == len(json.dumps(message, cls=DatetimeSerializer).encode())
+
+
+def test_non_ascii_span_fits_as_the_client_serialises_it() -> None:
+    exporter = RudderStackSpanExporter(_Recorder(), capture_content=True)
+    span = _readable(attributes={**GEN_AI_ATTRS, "gen_ai.output.messages": "\u6f22" * 16_000})
+    message = exporter.to_message(span)
+    assert message is not None
+    assert message["properties"]["truncated"] is True
+    assert len(json.dumps(message, cls=DatetimeSerializer).encode()) <= 32_000
 
 
 def test_unfittable_span_is_dropped_with_a_warning(caplog: pytest.LogCaptureFixture) -> None:
@@ -211,7 +223,7 @@ def test_track_call_carries_the_message() -> None:
     assert call["user_id"] == "u-9"
     assert call["anonymous_id"] == "0af7651916cd43dd8448eb211c80319c"
     assert call["message_id"] == "0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331"
-    assert call["timestamp"].isoformat() == "2025-10-09T08:53:21.623458+00:00"
+    assert call["timestamp"].isoformat() == "2025-10-09T08:53:21.623000+00:00"  # ms, like Node
     assert call["event"] == "ai_otel_span"
 
 
@@ -279,3 +291,104 @@ def test_truncation_reaches_nested_array_and_kvlist_strings() -> None:
     assert truncate_to_fit(message, 3000)
     assert message["properties"]["truncated"] is True
     assert nested["kvlistValue"]["values"][0]["value"]["stringValue"].endswith(TRUNCATION_SUFFIX)
+
+
+def test_custom_identity_values_are_sent_as_strings() -> None:
+    def resolve(span: Any) -> Any:
+        return {"user_id": 7, "anonymous_id": 42}
+
+    message = RudderStackSpanExporter(_Recorder(), resolve_identity=resolve).to_message(_readable())
+    assert message is not None
+    assert (message["userId"], message["anonymousId"]) == ("7", "42")
+
+
+def test_custom_identity_without_a_usable_value_falls_back() -> None:
+    message = RudderStackSpanExporter(
+        _Recorder(), resolve_identity=lambda span: {"user_id": True}
+    ).to_message(_readable(attributes={"user.id": "u-1"}))
+    assert message is not None
+    assert message["userId"] == "u-1"
+
+
+def test_sdk_flush_flushes_the_tracing_client() -> None:
+    import rudderstack.ai
+
+    flushed: list[bool] = []
+
+    class Client(_Recorder):
+        def flush(self) -> None:
+            flushed.append(True)
+
+    client = Client()
+    RudderStackSpanExporter(client)
+    rudderstack.ai.flush()
+    assert flushed
+
+
+def _span_otlp(event: dict[str, Any]) -> dict[str, Any]:
+    span: dict[str, Any] = event["properties"]["otlp"]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+    return span
+
+
+def test_captured_span_content_is_masked(make_harness: Any) -> None:
+    h = make_harness(capture_content=True)
+    content = {
+        "gen_ai.input.messages": "mail jane@example.com, key sk-abcdefghijklmnopqrstuv",
+        "gen_ai.prompt.0.content": ("call +44 20 7946 0958", "plain"),
+        "gen_ai.request.model": "jane@example.com",  # not content: never masked
+    }
+    with h.tracer.start_as_current_span("chat", attributes={**GEN_AI_ATTRS, **content}) as span:
+        span.add_event("gen_ai.user.message", {"content": "from bob@corp.io", "n": 1})
+        span.add_event("note", {"input.value": "ip 10.0.0.12", "other": "carol@corp.io"})
+    [event] = h.events()
+    validate_event(event)
+    otlp = _span_otlp(event)
+    attrs = {kv["key"]: kv["value"] for kv in otlp["attributes"]}
+    assert attrs["gen_ai.input.messages"] == {"stringValue": "mail [email], key [secret]"}
+    assert attrs["gen_ai.prompt.0.content"] == {
+        "arrayValue": {"values": [{"stringValue": "call [phone]"}, {"stringValue": "plain"}]}
+    }
+    assert attrs["gen_ai.request.model"] == {"stringValue": "jane@example.com"}
+    user, note = ({kv["key"]: kv["value"] for kv in e["attributes"]} for e in otlp["events"])
+    assert user["content"] == {"stringValue": "from [email]"}
+    assert note["input.value"] == {"stringValue": "ip [ip]"}
+    assert note["other"] == {"stringValue": "carol@corp.io"}
+
+
+def test_span_content_withheld_by_the_redact_hook_is_removed(make_harness: Any) -> None:
+    def hook(text: str) -> str:
+        raise RuntimeError("ner down")
+
+    rudderstack.ai.configure(redact=hook)
+    h = make_harness(capture_content=True)
+    with h.tracer.start_as_current_span("chat", attributes={**GEN_AI_ATTRS, "gen_ai.input.messages": "hi"}):
+        pass
+    [event] = h.events()
+    assert "gen_ai.input.messages" not in _attr_strings(event)
+    assert _attr_strings(event)["gen_ai.request.model"] == "gpt-5"
+
+
+def test_span_content_is_unmasked_with_redact_off(make_harness: Any) -> None:
+    rudderstack.ai.configure(redact=False)
+    h = make_harness(capture_content=True)
+    text = "mail jane@example.com"
+    with h.tracer.start_as_current_span("chat", attributes={**GEN_AI_ATTRS, "gen_ai.input.messages": text}):
+        pass
+    [event] = h.events()
+    assert _attr_strings(event)["gen_ai.input.messages"] == text
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_request_headers_are_never_exported(make_harness: Any, capture: bool) -> None:
+    h = make_harness(capture_content=capture)
+    attributes = {
+        **GEN_AI_ATTRS,
+        "ai.request.headers.authorization": "Bearer abc",
+        "ai.response.providerMetadata": '{"openai":{}}',
+    }
+    with h.tracer.start_as_current_span("chat", attributes=attributes):
+        pass
+    [event] = h.events()
+    strings = _attr_strings(event)
+    assert "ai.request.headers.authorization" not in strings
+    assert ("ai.response.providerMetadata" in strings) is capture

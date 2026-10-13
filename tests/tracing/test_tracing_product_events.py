@@ -30,7 +30,7 @@ CHAT = {
     "gen_ai.response.id": "msg_1",
     "gen_ai.usage.input_tokens": 120,
     "gen_ai.usage.output_tokens": 30,
-    "gen_ai.usage.cache_read_input_tokens": 100,
+    "gen_ai.usage.cache_read.input_tokens": 100,  # the semconv name current instrumentations use
     "gen_ai.response.finish_reasons": ("stop",),
 }
 
@@ -372,9 +372,11 @@ def test_each_call_is_matched_once_and_only_without_a_shared_response_id(
             tracer, "chat", {**CHAT, "gen_ai.response.id": "msg_span"}, start=started + 1, end=time.time_ns()
         )
         interaction.record_call(
-            provider="anthropic", model="m", response_id="msg_wrapper", started_ns=started
+            provider="anthropic", model="claude-haiku-4-5", response_id="msg_wrapper", started_ns=started
         )
-        interaction.record_call(provider="anthropic", model="m", response_id="msg_other", started_ns=started)
+        interaction.record_call(
+            provider="anthropic", model="claude-haiku-4-5", response_id="msg_other", started_ns=started
+        )
     # The first wrapper call matches the first span; the second matches the other id-less span;
     # the span with its own response id never matches a wrapper call that has one too.
     assert answer(analytics)["llm_call_count"] == 3
@@ -398,7 +400,12 @@ def test_real_openllmetry_spans_with_and_without_the_wrapper(server: MockServer,
         "model": "claude-haiku-4-5-20251001",
         "content": [{"type": "text", "text": "Hello"}],
         "stop_reason": "end_turn",
-        "usage": {"input_tokens": 10, "output_tokens": 3},
+        "usage": {
+            "input_tokens": 10,
+            "output_tokens": 3,
+            "cache_read_input_tokens": 40,
+            "cache_creation_input_tokens": 0,
+        },
     }
     server.script("messages", {"json": reply}, {"json": {**reply, "id": "msg_real_2"}})
     plain = anthropic.Anthropic(api_key="sk-test", base_url=server.url, max_retries=0)
@@ -415,12 +422,13 @@ def test_real_openllmetry_spans_with_and_without_the_wrapper(server: MockServer,
         instrumentor.uninstrument()
         provider.shutdown()
     spans_only, wrapped = [e["properties"] for e in analytics.named("ai_response_received")]
-    assert (spans_only["llm_call_count"], spans_only["total_tokens"]) == (1, 13)
+    assert (spans_only["llm_call_count"], spans_only["total_tokens"]) == (1, 53)
+    assert spans_only["total_cached_input_tokens"] == wrapped["total_cached_input_tokens"] == 40
     assert (spans_only["primary_provider"], spans_only["primary_model"]) == (
         "anthropic",
         "claude-haiku-4-5-20251001",
     )
-    assert (wrapped["llm_call_count"], wrapped["total_tokens"]) == (1, 13)
+    assert (wrapped["llm_call_count"], wrapped["total_tokens"]) == (1, 53)
     assert [e["properties"]["response_id"] for e in analytics.named("ai_llm_response_received")] == [
         "msg_real",
         "msg_real_2",
@@ -463,3 +471,149 @@ def test_real_openinference_spans_and_the_langchain_handler_count_once(
         True,
         False,
     ]
+
+
+# ------------------------------------------------------------------ tool_breakdown
+
+GENAI_TOOL = {"gen_ai.operation.name": "execute_tool"}
+
+
+def test_tool_spans_give_outcome_and_duration(analytics: Recorder, tracer: Tracer) -> None:
+    rudderstack.ai.configure(tool_breakdown=True)
+    with ai_interaction():
+        span(tracer, "chat", CHAT)
+        weather = {**GENAI_TOOL, "gen_ai.tool.name": "weather"}
+        span(tracer, "t", {**weather, "gen_ai.tool.call.id": "c1"}, end=T0 + 200 * MS)
+        span(tracer, "t", {**weather, "gen_ai.tool.call.id": "c1"}, end=T0 + 200 * MS)  # same call: once
+        span(tracer, "t", {**weather, "gen_ai.tool.call.id": "c2"}, end=T0 + 50 * MS, error=True)
+        span(tracer, "t", {**GENAI_TOOL, "gen_ai.tool.name": "clock"}, end=T0 + 7 * MS)  # no call ID
+        span(tracer, "t", {"openinference.span.kind": "TOOL", "tool.name": "search"}, end=T0 + 3 * MS)
+    props = answer(analytics)
+    assert props["tool_call_count"] == 4
+    assert props["tool_breakdown"] == [
+        {"tool_name": "clock", "call_count": 1, "error_count": 0, "duration_ms": 7},
+        {"tool_name": "search", "call_count": 1, "error_count": 0, "duration_ms": 3},
+        {"tool_name": "weather", "call_count": 2, "error_count": 1, "duration_ms": 250},
+    ]
+
+
+def test_wrapper_and_span_of_one_tool_call_count_once(analytics: Recorder, tracer: Tracer) -> None:
+    rudderstack.ai.configure(tool_breakdown=True)
+    with ai_interaction() as interaction:
+        interaction.record_tool_call(tool_call_ids=["toolu_1"], tool_names=["weather"])  # as a wrapper does
+        span(tracer, "t", {**GENAI_TOOL, "gen_ai.tool.call.id": "toolu_1"}, end=T0 + 20 * MS)
+    props = answer(analytics)
+    assert props["tool_call_count"] == 1
+    assert props["tool_breakdown"] == [
+        {"tool_name": "weather", "call_count": 1, "error_count": 0, "duration_ms": 20}
+    ]
+
+
+def test_tool_spans_fire_declared_tool_events(analytics: Recorder, tracer: Tracer) -> None:
+    rudderstack.ai.configure(
+        event_rules={
+            "tools": {
+                "weather": {
+                    "event": "weather_checked",
+                    "properties": lambda a, r: {"city": a["city"], "r": r},
+                }
+            }
+        }
+    )
+    with ai_interaction():
+        attributes = {
+            **GENAI_TOOL,
+            "gen_ai.tool.name": "weather",
+            "gen_ai.tool.call.arguments": json.dumps({"city": "Paris"}),
+            "gen_ai.tool.call.result": "sunny",
+        }
+        span(tracer, "t", {**attributes, "gen_ai.tool.call.id": "c1"}, end=T0 + 20 * MS)
+        span(tracer, "t", attributes, end=T0 + 5 * MS, error=True)  # no call ID: keyed by the span
+    first, second = (e["properties"] for e in analytics.named("weather_checked"))
+    assert (first["tool_call_id"], first["tool_status"], first["tool_duration_ms"]) == ("c1", "success", 20)
+    assert (first["city"], first["r"]) == ("Paris", "sunny")
+    assert "tool_call_id" not in second and second["tool_status"] == "error"
+
+
+def test_spans_of_the_classifier_call_are_dropped(analytics: Recorder, tracer: Tracer) -> None:
+    from rudderstack.ai._core import suppress_tracking
+
+    with ai_interaction():
+        with suppress_tracking():  # how the classifier runs its own model call
+            span(tracer, "chat", CHAT)
+    assert answer(analytics)["llm_call_count"] == 0
+    assert [e["event"] for e in analytics.events] == ["ai_user_prompt_created", "ai_response_received"]
+
+
+def test_suppression_is_decided_when_the_span_starts(analytics: Recorder, tracer: Tracer) -> None:
+    from rudderstack.ai._core import suppress_tracking
+
+    with ai_interaction(user_id="u1"):
+        with suppress_tracking():
+            classifier_span = tracer.start_span("chat", attributes=CHAT, start_time=T0)
+        classifier_span.end(end_time=T0 + 500 * MS)  # ended outside the suppressed block
+        user_span = tracer.start_span(
+            "chat", attributes={**CHAT, "gen_ai.response.id": "msg_2"}, start_time=T0
+        )
+        with suppress_tracking():
+            user_span.end(end_time=T0 + 500 * MS)  # ended inside one
+    assert answer(analytics)["llm_call_count"] == 1
+    assert [e["properties"]["gen_ai"]["response_model"] for e in analytics.named("ai_otel_span")] == [
+        "claude-haiku-4-5-20251001"
+    ]
+
+
+def test_the_classifier_call_runs_with_instrumentation_suppressed(analytics: Recorder) -> None:
+    utils = pytest.importorskip(
+        "opentelemetry.instrumentation.utils", reason="example dependency: `uv sync --all-packages`"
+    )
+    is_instrumentation_enabled = utils.is_instrumentation_enabled
+
+    seen: list[bool] = []
+
+    def classify(turn: Any) -> dict[str, str]:
+        seen.append(is_instrumentation_enabled())  # what OTel instrumentations check before tracing
+        return {"intent": "x", "outcome": "resolved"}
+
+    rudderstack.ai.configure(classifier={"classify": classify})
+    with ai_interaction(prompt_text="hi") as interaction:
+        interaction.end(response_text="hello")
+    rudderstack.ai.flush()
+    assert seen == [False]
+    assert is_instrumentation_enabled()
+
+
+def test_a_real_openllmetry_streamed_call_counts_once(server: MockServer, analytics: Recorder) -> None:
+    instrumentation = pytest.importorskip(
+        "opentelemetry.instrumentation.anthropic", reason="example dependency: `uv sync --all-packages`"
+    )
+    provider = TracerProvider()
+    provider.add_span_processor(create_span_processor(processor="simple", product_events=True))
+    instrumentor = instrumentation.AnthropicInstrumentor()
+    instrumentor.instrument(tracer_provider=provider)
+    plain = anthropic.Anthropic(api_key="sk-test", base_url=server.url, max_retries=0)
+    try:
+        with ai_interaction():
+            stream = plain.messages.create(
+                model="claude-haiku-4-5",
+                max_tokens=8,
+                stream=True,
+                messages=[{"role": "user", "content": "hi"}],
+            )
+            for _ in stream:
+                pass
+        with ai_interaction():
+            stream = wrap_anthropic(plain).messages.create(
+                model="claude-haiku-4-5",
+                max_tokens=8,
+                stream=True,
+                messages=[{"role": "user", "content": "hi"}],
+            )
+            for _ in stream:
+                pass
+    finally:
+        instrumentor.uninstrument()
+        provider.shutdown()
+    spans_only, wrapped = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert spans_only["llm_call_count"] == wrapped["llm_call_count"] == 1
+    assert spans_only["total_tokens"] == wrapped["total_tokens"] > 0

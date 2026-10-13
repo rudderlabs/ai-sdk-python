@@ -8,6 +8,7 @@ async client; ``stream=True`` means a stream to wrap).
 from __future__ import annotations
 
 import inspect
+import json
 import time
 from collections.abc import Callable
 from typing import Any
@@ -30,6 +31,8 @@ OnResponse = Callable[[Interaction, Any, str | None, int], None]
 MakeObserver = Callable[[Interaction, bool, str | None, Any], StreamObserver]
 # prepare(kwargs) -> state; may mutate kwargs before a streaming call
 Prepare = Callable[[dict[str, Any]], Any]
+# on_request(interaction, kwargs): reads the request, e.g. tool results the app sends back
+OnRequest = Callable[[Interaction, dict[str, Any]], None]
 
 
 def get(obj: Any, name: str, default: Any = None) -> Any:
@@ -41,6 +44,32 @@ def get(obj: Any, name: str, default: Any = None) -> Any:
     return getattr(obj, name, default)
 
 
+def request_messages(kwargs: dict[str, Any]) -> Any:
+    """A request's conversation: ``messages`` (Chat Completions, Anthropic) or ``input`` (Responses)."""
+    return kwargs["messages"] if "messages" in kwargs else kwargs.get("input")
+
+
+def parse_arguments(raw: Any) -> Any:
+    """Tool call arguments as sent by the model: a JSON string is decoded, anything else kept."""
+    if not isinstance(raw, str):
+        return raw
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return raw
+
+
+def tool_result_value(content: Any) -> Any:
+    """An Anthropic ``tool_result`` content as tool rules see it.
+
+    A string, or a list of exactly one text block, is decoded like an OpenAI tool output (non-JSON stays
+    text); anything else is kept as sent.
+    """
+    if isinstance(content, list) and len(content) == 1 and get(content[0], "type") == "text":
+        content = get(content[0], "text")
+    return parse_arguments(content)
+
+
 def build_interceptor(
     *,
     provider: str,
@@ -50,6 +79,7 @@ def build_interceptor(
     make_observer: MakeObserver,
     prepare_stream: Prepare | None = None,
     untracked: Callable[[dict[str, Any]], bool] | None = None,
+    on_request: OnRequest | None = None,
 ) -> Interceptor:
     """Interceptor for a ``create``-style method (``stream=True`` returns a stream).
 
@@ -64,6 +94,10 @@ def build_interceptor(
             state = safe_call(prepare_stream, kwargs) if (is_stream and prepare_stream) else None
             resolved = safe_call(resolve_interaction_for_call, analytics, integration)
             interaction, ephemeral = resolved if resolved else (None, False)
+            if interaction is not None:
+                safe_call(interaction._note_request, request_messages(kwargs))
+                if on_request is not None:
+                    safe_call(on_request, interaction, kwargs)
             model = kwargs.get("model")
             started = time.time_ns()
             try:
@@ -175,6 +209,7 @@ def build_stream_helper_interceptor(
     analytics: AnalyticsClient | None,
     make_observer: MakeObserver,
     prepare_stream: Prepare | None = None,
+    on_request: OnRequest | None = None,
 ) -> Interceptor:
     """Interceptor for a ``.stream()`` helper that returns a stream manager.
 
@@ -192,6 +227,9 @@ def build_stream_helper_interceptor(
             if resolved is None:
                 return manager
             interaction, ephemeral = resolved
+            safe_call(interaction._note_request, request_messages(kwargs))
+            if on_request is not None:
+                safe_call(on_request, interaction, kwargs)
             return _StreamManagerProxy(
                 manager, interaction, ephemeral, provider, kwargs.get("model"), make_observer, state
             )
@@ -282,20 +320,31 @@ class BaseStreamObserver(StreamObserver):
         self.cache_write_tokens = 0
         self.finish_reason: str | None = None
         self.tool_call_ids: list[str | None] = []
+        self.tool_names: list[str | None] = []  # aligned with tool_call_ids
+        self.tool_args: list[Any] = []  # aligned with tool_call_ids
+        self.text_parts: list[str] = []  # the answer's text, for intent classification
         self.started_ns: int | None = None  # set by the interceptor
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
         if status == "error" and exc is not None:
             kind = error_type_for_exception(exc)
-            self.interaction.record_call(
-                provider=self.provider, model=self.model, error_type=kind, started_ns=self.started_ns
-            )
-            mark_recorded(exc)
-            if self.tool_call_ids:  # tools the model invoked before the stream failed
-                self.interaction.record_tool_call(tool_call_ids=self.tool_call_ids)
-            if self.ephemeral:
-                self.interaction.end(status=status_for_exception(exc), error_type=kind)
-            return
+            if kind != "cancelled":  # a task cancelled mid-stream is the consumer going away: see below
+                self.interaction.record_call(
+                    provider=self.provider,
+                    model=self.model,
+                    response_id=self.response_id,
+                    error_type=kind,
+                    started_ns=self.started_ns,
+                )
+                mark_recorded(exc)
+                if self.tool_call_ids:  # tools the model invoked before the stream failed
+                    self.interaction.record_tool_call(
+                        tool_call_ids=self.tool_call_ids, tool_names=self.tool_names, tool_args=self.tool_args
+                    )
+                if self.ephemeral:
+                    self.interaction.end(status=status_for_exception(exc), error_type=kind)
+                return
+            status = "cancelled"
         # Closed or abandoned before the end: a cancelled call. Its usage is at best partial,
         # so it stays unpriced rather than understating the cost.
         usage_known = status != "cancelled" and (
@@ -309,12 +358,16 @@ class BaseStreamObserver(StreamObserver):
             output_tokens=self.output_tokens or 0,
             cached_input_tokens=self.cached_input_tokens,
             cache_write_tokens=self.cache_write_tokens,
+            cache_write_1h_tokens=getattr(self, "cache_write_1h", 0),
             response_id=self.response_id,
             finish_reason=self.finish_reason,
             usage_known=usage_known,
             started_ns=self.started_ns,
         )
+        self.interaction._note_answer("".join(self.text_parts))
         if self.tool_call_ids:
-            self.interaction.record_tool_call(tool_call_ids=self.tool_call_ids)
+            self.interaction.record_tool_call(
+                tool_call_ids=self.tool_call_ids, tool_names=self.tool_names, tool_args=self.tool_args
+            )
         if self.ephemeral:
             self.interaction.end()  # status derived from the recorded call

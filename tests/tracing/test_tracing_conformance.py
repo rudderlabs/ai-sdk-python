@@ -4,7 +4,8 @@
 (``test/tracing/conformance.test.ts``) and copied here unchanged: span inputs and the exact track
 message both SDKs must produce, minus ``context``. Cases with ``aiContext`` / ``interaction`` run the
 span processor's ``on_start`` inside that AI context (and interaction) first;
-``expectedExportedByDefault`` is whether the default AI-span filter exports the started span.
+``expectedExportedByDefault`` is whether the default AI-span filter exports the started span. A case
+with ``spans`` exports them in one batch through a client whose ``track()`` fails for one of them.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from typing import Any
 import pytest
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import Event, ReadableSpan, Span
+from opentelemetry.sdk.trace.export import SpanExportResult
 from opentelemetry.sdk.util.instrumentation import InstrumentationScope
 from opentelemetry.trace import SpanContext, SpanKind, Status, StatusCode, TraceFlags
 
@@ -108,9 +110,40 @@ def _started_attributes(case: dict[str, Any], exporter: RudderStackSpanExporter)
     return dict(span.attributes or {})
 
 
+class _Client:
+    """Records each message as the client received it; ``track()`` raises for one span id."""
+
+    def __init__(self, throw_on_span_id: str | None) -> None:
+        self.throw_on_span_id = throw_on_span_id
+        self.received: list[dict[str, Any]] = []
+
+    def track(self, **kwargs: Any) -> None:
+        if kwargs["properties"]["span_id"] == self.throw_on_span_id:
+            raise RuntimeError("track failed")
+        message = {"event": kwargs["event"], "anonymousId": kwargs["anonymous_id"]}
+        if kwargs.get("user_id"):
+            message["userId"] = kwargs["user_id"]
+        stamp = kwargs["timestamp"]
+        message["messageId"] = kwargs["message_id"]
+        message["timestamp"] = stamp.strftime("%Y-%m-%dT%H:%M:%S.") + f"{stamp.microsecond // 1000:03d}Z"
+        message["properties"] = kwargs["properties"]
+        self.received.append(message)
+
+
+def _export_batch(case: dict[str, Any], options: dict[str, Any]) -> None:
+    """A case with ``spans``: one export of all of them; one failing track() loses only its own span."""
+    client = _Client(case.get("client", {}).get("throw_on_span_id"))
+    result = RudderStackSpanExporter(client, **options).export([_span(s) for s in case["spans"]])
+    assert result is SpanExportResult.FAILURE
+    assert client.received == case["expected"]
+
+
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_matches_node_sdk(case: dict[str, Any]) -> None:
     options = {OPTION_NAMES[k]: v for k, v in case["options"].items()}
+    if "spans" in case:
+        _export_batch(case, options)
+        return
     exporter = RudderStackSpanExporter(_Null(), **options)
     span = _span(case["span"], _started_attributes(case, exporter))
     if "expectedExportedByDefault" in case:

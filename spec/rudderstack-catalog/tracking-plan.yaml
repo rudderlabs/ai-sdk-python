@@ -78,6 +78,14 @@ spec:
               required: true
             - property: '#property:cached_input_tokens'
             - property: '#property:cost_usd'
+        - property: '#property:tool_breakdown'
+          properties:
+            - property: '#property:tool_name'
+              required: true
+            - property: '#property:call_count'
+              required: true
+            - property: '#property:error_count'
+            - property: '#property:duration_ms'
 
     - type: event_rule
       id: ai_llm_response_received_rule
@@ -107,6 +115,32 @@ spec:
         - property: '#property:response_id'
         - property: '#property:finish_reason'
         - property: '#property:error_type'
+
+    - type: event_rule
+      id: ai_interaction_classified_rule
+      event: '#event:ai_interaction_classified'
+      properties:
+        - property: '#property:conversation_id'
+          required: true
+        - property: '#property:interaction_id'
+          required: true
+        - property: '#property:feature'
+        - property: '#property:account_id'
+        - property: '#property:on_behalf_of'
+        - property: '#property:trigger_source'
+        - property: '#property:task_name'
+        - property: '#property:parent_interaction_id'
+        - property: '#property:trigger'
+        - property: '#property:intent'
+          required: true
+        - property: '#property:outcome'
+          required: true
+        - property: '#property:intent_summary'
+        - property: '#property:classifier'
+          required: true
+        - property: '#property:classifier_model'
+        - property: '#property:classifier_duration_ms'
+        - property: '#property:classifier_cost_usd'
 
     - type: event_rule
       id: ai_user_action_rule

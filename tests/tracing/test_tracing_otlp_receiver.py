@@ -50,7 +50,7 @@ def test_collector_accepts_every_payload(make_harness: Any) -> None:
         links=[Link(root.get_span_context(), {"why": "follows"})],
         attributes={
             **GEN_AI_ATTRS,
-            "gen_ai.input.messages": "x" * 40_000,
+            "gen_ai.input.messages": "x" * 30_000,  # under the masking cap, over the event limit
             "list.int": (1, 2, 3),
             "ratio": 0.5,
             "flag": True,

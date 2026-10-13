@@ -182,6 +182,19 @@ def test_task_flushes_on_success_and_error(analytics):
     assert client.flushes == 2
 
 
+def test_a_task_chained_inside_an_interaction_does_not_flush_by_default(analytics):
+    """The enclosing request flushes once; a sub-agent's flush would block it on every nested task."""
+    client = FlushRecorder(analytics.client)
+    with ai_interaction(user_id="u"):
+        with ai_task("sub", analytics=client):
+            pass
+        with ai_task("sub", analytics=client, flush=True):
+            pass
+        with ai_task("detached", analytics=client, parent_interaction_id=None):
+            pass
+    assert client.flushes == 2
+
+
 def test_task_flush_failure_is_swallowed(analytics, caplog):
     client = FlushRecorder(analytics.client, fail=True)
     with ai_task("t", analytics=client):
@@ -291,3 +304,50 @@ def test_sync_task_cannot_await_an_async_flush(analytics, caplog):
     assert client.flushes == 0
     assert "async with" in caplog.text
     assert analytics.one("ai_response_received")
+
+
+def test_track_action_inside_a_task_uses_the_tasks_identity_and_conversation(analytics):
+    with ai_context(user_id="person", conversation_id="person-conv"):
+        with ai_task("job", user_id="svc", conversation_id="conv-task", parent_interaction_id=None) as task:
+            track_action("copied_response", interaction_id=task.id)
+    action = analytics.one("ai_user_action")
+    assert action["userId"] == "svc" and action["properties"]["conversation_id"] == "conv-task"
+
+
+async def test_one_task_object_shared_by_concurrent_runs(analytics):
+    task = ai_task("shared")
+
+    async def run(n: int) -> str:
+        async with task as interaction:
+            await asyncio.sleep(0.01 * n)
+            interaction.record_call(provider="openai", model="m", input_tokens=n, output_tokens=0)
+            return interaction.id
+
+    ids = await asyncio.gather(run(1), run(2))
+    events = analytics.named("ai_response_received")
+    assert len(events) == 2 and len(set(ids)) == 2
+    assert sorted(e["properties"]["total_input_tokens"] for e in events) == [1, 2]
+
+
+async def test_decorated_async_generator_is_one_run_for_the_whole_iteration(analytics):
+    @ai_task("streamer")
+    async def stream():
+        for n in (1, 2):
+            current_interaction().record_call(provider="openai", model="m", input_tokens=n, output_tokens=0)
+            yield n
+
+    assert [n async for n in stream()] == [1, 2]
+    [event] = analytics.named("ai_response_received")
+    assert event["properties"]["llm_call_count"] == 2
+
+
+def test_decorated_generator_is_one_run_for_the_whole_iteration(analytics):
+    @ai_task("gen")
+    def gen():
+        for n in (1, 2):
+            current_interaction().record_call(provider="openai", model="m", input_tokens=n, output_tokens=0)
+            yield n
+
+    assert list(gen()) == [1, 2]
+    [event] = analytics.named("ai_response_received")
+    assert event["properties"]["llm_call_count"] == 2

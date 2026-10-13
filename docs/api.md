@@ -1,0 +1,51 @@
+# API reference
+
+Public names only. Every function and class has a docstring with the details; the package ships type hints (`py.typed`).
+
+## `rudderstack.ai`
+
+| Name | Signature |
+| --- | --- |
+| `configure` | `configure(*, analytics=..., prices=None, capture_content=..., emit_llm_calls=..., tool_breakdown=..., identity_from_cookies=..., redact=..., event_rules=..., classifier=...)` |
+| `ai_context` | `ai_context(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, analytics=None, context=None, account_id=None, on_behalf_of=None, request=None, cookies=None)` |
+| `ai_interaction` | `with` / `async with ai_interaction(*, user_id, anonymous_id, conversation_id, feature, intent, trace_id, input_method, prompt_text, interaction_id, analytics, capture_content, context, trigger="user", account_id, on_behalf_of, trigger_source, task_name, parent_interaction_id, tool_breakdown, request, cookies, identity_from_cookies, classify)`; every argument defaults to `None` unless shown |
+| `start_interaction` | `start_interaction(*, input_method=None, prompt_text=None, emit_prompt=True, trigger="user", **interaction_fields)`: an `Interaction` that is not active; use `activate()` and `end()` |
+| `ai_task` | `ai_task(task_name, *, flush=None, parent_interaction_id=<current interaction>, account_id, on_behalf_of, trigger_source, user_id, anonymous_id, conversation_id, interaction_id, feature, intent, trace_id, analytics, capture_content, context, tool_breakdown, classify=False)`: an `AITask` (`with`, `async with`, decorator) |
+| `Interaction` | `.id`, `.set_intent()`, `.set_outcome()`, `.set_trace_id()`, `.set_primary_model()`, `.record_call()`, `.record_tool_call()`, `.record_tool_result()`, `.bind()`, `.activate()`, `.end()` |
+| `track_action` | `track_action(action_type, *, interaction_id, conversation_id=None, action_details=None, user_id=None, anonymous_id=None, analytics=None, context=None, account_id=None, on_behalf_of=None)` |
+| `flush`, `aflush` | `flush(timeout=None) -> bool`, `await aflush(timeout=None) -> bool` |
+| `propagate` | `propagate(fn)`: `fn` run with the current interaction and context, for thread pools |
+| `current_context`, `current_interaction` | the active `AIContext` / `Interaction`, or `None` |
+| `register_price`, `register_prices`, `clear_prices` | `register_price(model, *, input_per_mtok, output_per_mtok, cached_input_per_mtok=None, cache_write_per_mtok=None, cache_write_1h_per_mtok=None, provider=None)`; `register_prices({model: price})` |
+| `estimate_cost` | `estimate_cost(provider, model, input_tokens, output_tokens, cached_input_tokens=0, cache_write_tokens=0, cache_write_1h_tokens=0) -> float \| None` |
+| `Classifier`, `Turn` | `Classifier(client=None, model=None, intents=None, outcomes=(...), intent_summary=False, timeout_ms=5000, classify=None)`; `Turn`: what `classify` receives |
+| `ToolRule` | `ToolRule(event, properties=None, when=None)` |
+| `Price` | `Price(input_per_mtok, output_per_mtok, cached_input_per_mtok=None, cache_write_per_mtok=None, cache_write_1h_per_mtok=None)` |
+| `error_type_for_exception`, `status_for_exception` | the spec `error_type` / `response_status` of an exception, for custom integrations |
+| `unwrap` | `unwrap(client)`: the original client of a wrapped one |
+| `LIBRARY_NAME`, `SPEC_VERSION`, `SYSTEM_ANONYMOUS_ID`, `__version__` | `"rudderstack-ai"`, `"0.2.0"`, `"ai_system"`, the package version |
+
+## Integrations
+
+| Name | Signature |
+| --- | --- |
+| `rudderstack.ai.openai.wrap_openai` | `wrap_openai(client, *, analytics=None, provider="openai", stream_usage=None)` |
+| `rudderstack.ai.anthropic.wrap_anthropic` | `wrap_anthropic(client, *, analytics=None, provider="anthropic")` |
+| `rudderstack.ai.langchain.RudderStackCallbackHandler` | `RudderStackCallbackHandler(*, analytics=None, emit_prompt=True, trigger="user", agent_name=None)` |
+| `rudderstack.ai.claude_agent_sdk.tracked_query` | `tracked_query(*, prompt, options=None, transport=None, analytics=None, usage_baseline=None, **interaction_fields)` |
+| `rudderstack.ai.claude_agent_sdk.tracked_messages` | `tracked_messages(messages, *, analytics=None, prompt_text=None, usage_baseline=None, resumed=False, **interaction_fields)` |
+| `rudderstack.ai.claude_agent_sdk.record_claude_result` | `record_claude_result(result, interaction=None, *, calls_by_model=None, primary_model=None, usage_baseline=None, end=True, **interaction_fields)` |
+| `rudderstack.ai.claude_agent_sdk.usage_snapshot` | `usage_snapshot(result)`: the session's cumulative usage, for the next turn's `usage_baseline` |
+| `rudderstack.ai.middleware` | `AIContextMiddleware(app)` (ASGI), `DjangoAIContextMiddleware(get_response)`, `init_flask(app)` |
+
+## `rudderstack.ai.tracing`
+
+| Name | Signature |
+| --- | --- |
+| `register_tracing` | `register_tracing(analytics=None, *, tracer_provider=None, resource=None, set_global=True, processor="batch", propagate_identity=True, product_events=False, batch_config=None, **exporter_options) -> TracingHandle` |
+| `create_span_processor` | `create_span_processor(analytics=None, *, processor="batch", propagate_identity=True, product_events=False, batch_config=None, **exporter_options) -> RudderStackSpanProcessor` |
+| `RudderStackSpanExporter` | `RudderStackSpanExporter(analytics=None, *, capture_content=None, export_all_spans=False, filter=None, resolve_identity=None, max_event_bytes=32000, event_name="ai_otel_span", extra_properties=None)` |
+| `is_ai_span`, `default_resolve_identity` | the default span filter and identity resolver |
+| `IDENTITY_ATTRIBUTES`, `SCHEMA_VERSION`, `DEFAULT_EVENT_NAME`, `DEFAULT_MAX_EVENT_BYTES` | constants |
+
+Deprecated (working, removed in 1.0): the `Interaction` methods `adopt_analytics`, `note_integration`, `flush_prompt`, `record_span_call`, `note_outcome`, `mark_first_token`, `track_stream`, `untrack_stream`; `start_interaction(integration=...)`; `rudderstack.ai.tracing.AnalyticsClient`, `__version__`, `CONTENT_*`, `is_content_attribute`, `is_content_event`.

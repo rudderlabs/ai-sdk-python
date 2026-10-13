@@ -6,7 +6,8 @@ Example:
     >>> client = wrap_anthropic(Anthropic(), analytics=rudder_client)  # doctest: +SKIP
 
 Tracked: ``messages.create`` (incl. ``stream=True``), ``messages.parse``, the
-``messages.stream()`` helper, and the same three under ``beta.messages``; sync and async.
+``messages.stream()`` helper, and the same three under ``beta.messages``, plus every model call
+of ``beta.messages.tool_runner()``; sync and async.
 
 Token normalisation (spec v0.2): Anthropic reports cache reads and writes separately
 from ``input_tokens``. Events report ``input_tokens`` as the total (uncached + cache
@@ -16,10 +17,19 @@ counted in ``cached_input_tokens``.
 
 from __future__ import annotations
 
+import copy
+from collections.abc import Callable
 from typing import Any, cast
 
-from ._core import AnalyticsClient, Interaction
-from ._intercept import BaseStreamObserver, build_interceptor, build_stream_helper_interceptor, get
+from ._core import AnalyticsClient, Interaction, safe_call
+from ._intercept import (
+    BaseStreamObserver,
+    build_interceptor,
+    build_stream_helper_interceptor,
+    get,
+    parse_arguments,
+    tool_result_value,
+)
 from ._proxy import ClientProxy, Interceptor, Path
 
 __all__ = ["wrap_anthropic"]
@@ -37,6 +47,11 @@ def _normalise_usage(usage: Any) -> tuple[int, int, int]:
     return uncached + cache_read + cache_write, cache_read, cache_write
 
 
+def _write_1h(usage: Any) -> int:
+    """One-hour cache writes, priced at their own rate (``cache_write_1h_per_mtok``)."""
+    return get(get(usage, "cache_creation"), "ephemeral_1h_input_tokens", 0) or 0
+
+
 def _record_message(provider: str) -> Any:
     def on_response(
         interaction: Interaction, message: Any, requested_model: str | None, started_ns: int | None = None
@@ -45,6 +60,7 @@ def _record_message(provider: str) -> Any:
         total_in, cache_read, cache_write = _normalise_usage(usage)
         content = get(message, "content") or []
         tool_uses = [block for block in content if get(block, "type") in _TOOL_BLOCKS]
+        interaction._note_answer("".join(get(b, "text") or "" for b in content if get(b, "type") == "text"))
         interaction.record_call(
             provider=provider,
             model=get(message, "model") or requested_model,
@@ -52,22 +68,46 @@ def _record_message(provider: str) -> Any:
             output_tokens=get(usage, "output_tokens", 0) or 0,
             cached_input_tokens=cache_read,
             cache_write_tokens=cache_write,
+            cache_write_1h_tokens=_write_1h(usage),
             response_id=get(message, "id"),
             finish_reason=get(message, "stop_reason"),
             usage_known=usage is not None,
             started_ns=started_ns,
         )
         if tool_uses:
-            interaction.record_tool_call(tool_call_ids=[get(block, "id") for block in tool_uses])
+            interaction.record_tool_call(
+                tool_call_ids=[get(block, "id") for block in tool_uses],
+                tool_names=[get(block, "name") for block in tool_uses],
+                tool_args=[get(block, "input") for block in tool_uses],
+            )
 
     return on_response
+
+
+def _record_tool_results(interaction: Interaction, kwargs: dict[str, Any]) -> None:
+    """Outcomes of this interaction's tool calls, from the results the next request sends back."""
+    for message in kwargs.get("messages") or []:
+        content = get(message, "content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if get(block, "type") == "tool_result" and get(block, "tool_use_id"):
+                # Results of an earlier turn's calls are ignored: no call of this interaction has their ID.
+                interaction.record_tool_result(
+                    get(block, "tool_use_id"),
+                    error=get(block, "is_error") is True,
+                    result=tool_result_value(get(block, "content")),
+                )
 
 
 class _MessagesStreamObserver(BaseStreamObserver):
     def __init__(self, interaction: Interaction, ephemeral: bool, model: str | None, provider: str) -> None:
         super().__init__(interaction, ephemeral, model, provider)
         self.uncached_input = 0
+        self.cache_write_1h = 0
         self.stopped = False
+        self.input_json: dict[Any, list[str]] = {}  # content block index -> streamed tool input
+        self.tool_positions: dict[Any, int] = {}  # content block index -> position in tool_call_ids
 
     def _update_usage(self, usage: Any) -> None:
         # message_delta may omit fields or send null: only overwrite what is reported
@@ -84,6 +124,8 @@ class _MessagesStreamObserver(BaseStreamObserver):
         value = get(usage, "output_tokens")
         if value is not None:
             self.output_tokens = value
+        if get(usage, "cache_creation") is not None:
+            self.cache_write_1h = _write_1h(usage)
         self.input_tokens = self.uncached_input + self.cached_input_tokens + self.cache_write_tokens
 
     def on_chunk(self, chunk: Any) -> bool:
@@ -96,10 +138,19 @@ class _MessagesStreamObserver(BaseStreamObserver):
             if usage is not None:
                 self._update_usage(usage)
         elif kind == "content_block_start":
-            if get(get(chunk, "content_block"), "type") in _TOOL_BLOCKS:
-                self.tool_call_ids.append(get(get(chunk, "content_block"), "id"))
+            block = get(chunk, "content_block")
+            if get(block, "type") in _TOOL_BLOCKS:
+                self.tool_positions[get(chunk, "index")] = len(self.tool_call_ids)
+                self.tool_call_ids.append(get(block, "id"))
+                self.tool_names.append(get(block, "name"))
+                self.tool_args.append(get(block, "input"))
         elif kind == "content_block_delta":
             self.interaction.mark_first_token()
+            delta = get(chunk, "delta")
+            if get(delta, "type") == "text_delta":
+                self.text_parts.append(get(delta, "text") or "")
+            elif get(delta, "type") == "input_json_delta":
+                self.input_json.setdefault(get(chunk, "index"), []).append(get(delta, "partial_json") or "")
         elif kind == "message_delta":
             usage = get(chunk, "usage")
             if usage is not None:
@@ -110,13 +161,18 @@ class _MessagesStreamObserver(BaseStreamObserver):
         return True
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
+        for index, parts in self.input_json.items():
+            if index in self.tool_positions and "".join(parts):
+                self.tool_args[self.tool_positions[index]] = parse_arguments("".join(parts))
         if status is None and not self.stopped:
             # The stream ended cleanly but without message_stop: a truncated response.
             self.interaction.record_call(
                 provider=self.provider, model=self.model, error_type="api_error", started_ns=self.started_ns
             )
             if self.tool_call_ids:
-                self.interaction.record_tool_call(tool_call_ids=self.tool_call_ids)
+                self.interaction.record_tool_call(
+                    tool_call_ids=self.tool_call_ids, tool_names=self.tool_names, tool_args=self.tool_args
+                )
             if self.ephemeral:
                 self.interaction.end()
             return
@@ -130,6 +186,32 @@ def _observer(provider: str) -> Any:
         return _MessagesStreamObserver(interaction, ephemeral, model, provider)
 
     return make
+
+
+def _tool_runner(interceptors: dict[Path, Interceptor]) -> Interceptor:
+    """``beta.messages.tool_runner`` on the wrapped client, so each of the runner's model calls is tracked.
+
+    The runner calls ``parse`` / ``stream`` on the client its resource holds, not through the proxy.
+    """
+
+    def interceptor(original: Callable[..., Any]) -> Callable[..., Any]:
+        def tracked_resource() -> Any:
+            resource = original.__self__  # type: ignore[attr-defined]
+            shim = copy.copy(resource)
+            shim._client = ClientProxy(resource._client, interceptors)
+            return shim
+
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            shim = safe_call(tracked_resource)
+            if shim is None:
+                return original(*args, **kwargs)
+            return type(shim).tool_runner(shim, *args, **kwargs)
+
+        wrapper.__wrapped__ = original  # type: ignore[attr-defined]
+        wrapper.__doc__ = original.__doc__
+        return wrapper
+
+    return interceptor
 
 
 def wrap_anthropic[ClientT](
@@ -161,6 +243,7 @@ def wrap_anthropic[ClientT](
             analytics=analytics,
             on_response=on_response,
             make_observer=make_observer,
+            on_request=_record_tool_results,
         )
         interceptors[(*prefix, "parse")] = build_interceptor(
             provider=provider,
@@ -168,11 +251,14 @@ def wrap_anthropic[ClientT](
             analytics=analytics,
             on_response=on_response,
             make_observer=make_observer,
+            on_request=_record_tool_results,
         )
         interceptors[(*prefix, "stream")] = build_stream_helper_interceptor(
             provider=provider,
             integration=INTEGRATION,
             analytics=analytics,
             make_observer=make_observer,
+            on_request=_record_tool_results,
         )
+    interceptors[("beta", "messages", "tool_runner")] = _tool_runner(interceptors)
     return cast(ClientT, ClientProxy(client, interceptors))

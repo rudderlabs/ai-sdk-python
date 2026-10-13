@@ -1,0 +1,5 @@
+# Fake keys and tokens the masking fixture must replace (shared with @rudderstack/ai).
+spec/fixtures/redaction-v0.1.json:github-pat:111
+spec/fixtures/redaction-v0.1.json:jwt:116
+spec/fixtures/redaction-v0.1.json:stripe-access-token:156
+spec/fixtures/redaction-v0.1.json:gcp-api-key:166

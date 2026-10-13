@@ -46,6 +46,19 @@ def shifted(span: dict[str, Any], offset: int) -> dict[str, Any]:
     return span
 
 
+def classifier(spec: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The fixture's deterministic classifier: returns ``classify`` after ``delay_ms``."""
+    if spec is None:
+        return None
+    labels, delay = spec["classify"], spec.get("delay_ms", 0) / 1000
+
+    def classify(turn: Any) -> dict[str, Any]:
+        time.sleep(delay)
+        return dict(labels)
+
+    return {"classify": classify, **{k: spec[k] for k in ("intents", "outcomes") if k in spec}}
+
+
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_matches_node_sdk(server: MockServer, case: dict[str, Any]) -> None:
     write_key = f"wk_pe_{uuid.uuid4().hex[:8]}"
@@ -53,9 +66,12 @@ def test_matches_node_sdk(server: MockServer, case: dict[str, Any]) -> None:
     reset()
     config = case["config"]
     rudderstack.ai.configure(
-        analytics=client,
+        # "processor_only": the span processor's client is the only one.
+        analytics=None if config.get("analytics") == "processor_only" else client,
+        classifier=classifier(config.get("classifier")),
         capture_content=config.get("captureContent", False),
         emit_llm_calls=config.get("emitLlmCalls", False),
+        tool_breakdown=config.get("toolBreakdown", False),
         prices={
             model: {snake(k): v for k, v in price.items()}
             for model, price in config.get("prices", {}).items()
@@ -76,6 +92,8 @@ def test_matches_node_sdk(server: MockServer, case: dict[str, Any]) -> None:
                 ended = int(call.pop("end_time_unix_nano")) + offset
                 if interaction._record(started_ns=started, ended_ns=ended, **call) and tool_call_ids:
                     interaction.record_tool_call(tool_call_ids=tool_call_ids)
+            elif step["op"] == "flush":
+                assert processor.force_flush()
             else:
                 assert step["op"] == "end", step
                 interaction.end(response_text=step.get("responseText"))
@@ -85,5 +103,5 @@ def test_matches_node_sdk(server: MockServer, case: dict[str, Any]) -> None:
     emitted = [e for e in server.events if e.get("_write_key") == write_key and e["event"] != "ai_otel_span"]
     invalid = [(e["event"], errs) for e in emitted if (errs := conformance_errors(e))]
     assert not invalid, invalid
-    diffs = differences(normalise(emitted), case["expected"])
+    diffs = differences(normalise(emitted, exact_durations=True), case["expected"])
     assert not diffs, "\n".join(diffs)

@@ -39,3 +39,12 @@ class ExporterOptions(TypedDict, total=False):
     max_event_bytes: int
     event_name: str
     extra_properties: ExtraProperties | None
+
+
+class BatchConfig(TypedDict, total=False):
+    """``BatchSpanProcessor`` tuning (``batch_config``); unset keys keep the SDK's defaults."""
+
+    max_queue_size: int
+    schedule_delay_millis: float
+    max_export_batch_size: int
+    export_timeout_millis: float

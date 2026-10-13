@@ -1,0 +1,101 @@
+"""Request middleware: every interaction in a request takes the browser's identity from its cookies.
+
+Each one wraps the request in :func:`~rudderstack.ai.ai_context` with the request, so interactions get
+``anonymousId``, ``context.sessionId`` and a fallback ``userId`` from the RudderStack JavaScript SDK
+(v3) cookies. Explicit values still win, and :func:`~rudderstack.ai.ai_task` never reads them.
+
+Importing this module imports no web framework.
+
+* Starlette / FastAPI: ``app.add_middleware(AIContextMiddleware)``
+* Django: ``"rudderstack.ai.middleware.DjangoAIContextMiddleware"`` in ``MIDDLEWARE``
+* Flask: ``init_flask(app)``
+"""
+
+from __future__ import annotations
+
+import contextlib
+import inspect
+import logging
+from collections.abc import Awaitable, Callable, MutableMapping
+from typing import Any
+
+from ._core import ai_context
+
+logger = logging.getLogger("rudderstack.ai")
+
+__all__ = ["AIContextMiddleware", "DjangoAIContextMiddleware", "init_flask"]
+
+_Scope = MutableMapping[str, Any]
+_ASGIApp = Callable[[_Scope, Any, Any], Awaitable[None]]
+
+
+class AIContextMiddleware:
+    """ASGI middleware (Starlette, FastAPI or any ASGI app) for HTTP and WebSocket requests."""
+
+    def __init__(self, app: _ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: _Scope, receive: Any, send: Any) -> None:
+        """Run the request inside :func:`~rudderstack.ai.ai_context`; other scopes pass through."""
+        if scope.get("type") not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        with ai_context(request=scope):
+            await self.app(scope, receive, send)
+
+
+class DjangoAIContextMiddleware:
+    """Django middleware, sync and async."""
+
+    sync_capable = True
+    async_capable = True
+
+    def __init__(self, get_response: Callable[[Any], Any]) -> None:
+        self.get_response = get_response
+        self._async = inspect.iscoroutinefunction(get_response)
+        if self._async:
+            inspect.markcoroutinefunction(self)  # Django then awaits this middleware
+
+    def __call__(self, request: Any) -> Any:
+        """Run the request inside :func:`~rudderstack.ai.ai_context`."""
+        if self._async:
+            return self._acall(request)
+        with ai_context(request=request):
+            return self.get_response(request)
+
+    async def _acall(self, request: Any) -> Any:
+        with ai_context(request=request):
+            return await self.get_response(request)
+
+
+_FLASK_SCOPE = "_rudderstack_ai_context"
+
+
+def init_flask(app: Any) -> Any:
+    """Register ``before_request`` / ``teardown_request`` hooks on a Flask app (or blueprint).
+
+    Returns:
+        The app, for chaining.
+    """
+
+    def enter() -> None:
+        from flask import g, request
+
+        scope = contextlib.ExitStack()
+        scope.enter_context(ai_context(request=request))
+        setattr(g, _FLASK_SCOPE, scope)
+
+    def leave(_: BaseException | None) -> None:
+        from flask import g
+
+        scope = g.pop(_FLASK_SCOPE, None)
+        if scope is None:
+            return
+        try:
+            scope.close()
+        except ValueError:  # torn down in another contextvars context; the request's context ends anyway
+            logger.debug("rudderstack.ai: could not reset the request context", exc_info=True)
+
+    app.before_request(enter)
+    app.teardown_request(leave)
+    return app
