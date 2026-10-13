@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.2.0...v0.3.0) (2026-10-13)
+
+
+### Features
+
+* add opt-in tool_breakdown to ai_response_received ([#11](https://github.com/rudderlabs/ai-sdk-python/issues/11)) ([baf6164](https://github.com/rudderlabs/ai-sdk-python/commit/baf6164e605f7ecfc1673107abf4d9d550472b09))
+
 ## [0.2.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.1.1...v0.2.0) (2026-10-13)
 
 
