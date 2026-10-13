@@ -42,12 +42,15 @@ MODEL_USAGE = {
 }
 
 
-def assistant(message_id, model, content, parent=None):
+def assistant(message_id, model, content, parent=None, usage=None):
+    message = {"id": message_id, "model": model, "role": "assistant", "content": content}
+    if usage is not None:
+        message["usage"] = usage
     return {
         "type": "assistant",
         "parent_tool_use_id": parent,
         "session_id": "sess_1",
-        "message": {"id": message_id, "model": model, "role": "assistant", "content": content},
+        "message": message,
     }
 
 
@@ -181,7 +184,95 @@ async def test_model_usage_aliases_map_to_the_dated_api_model(analytics):
     p = analytics.one("ai_response_received")["properties"]
     assert p["primary_model"] == dated
     calls = {e["model"]: e["call_count"] for e in p["usage_breakdown"]}
-    assert calls == {dated: 2, internal: 1}  # never seen in an assistant message: alias kept
+    assert calls == {dated: 2}  # model_usage-only CLI bookkeeping calls are not customer LLM calls
+    assert p["total_input_tokens"] == 10 and p["total_output_tokens"] == 5
+    assert p["total_cost_usd"] == pytest.approx(0.02)
+
+
+async def test_provider_form_model_usage_matches_observed_assistant_model(analytics):
+    provider_model = "anthropic.claude-haiku-4-5-20251001-v1:0"
+    usage = {
+        "inputTokens": 10,
+        "outputTokens": 5,
+        "cacheReadInputTokens": 0,
+        "cacheCreationInputTokens": 0,
+        "webSearchRequests": 0,
+        "contextWindow": 200000,
+        "maxOutputTokens": 32000,
+        "costUSD": 0.02,
+        "provider": "bedrock",
+    }
+    script = [
+        assistant("a1", provider_model, [{"type": "text", "text": "Done."}]),
+        {**result_frame(), "modelUsage": {"claude-haiku-4-5": usage}},
+    ]
+    async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
+        pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["primary_model"] == provider_model and p["primary_provider"] == "aws.bedrock"
+    assert p["usage_breakdown"] == [
+        {
+            "provider": "aws.bedrock",
+            "model": provider_model,
+            "call_count": 1,
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "cached_input_tokens": 0,
+            "cost_usd": 0.02,
+            "total_tokens": 15,
+        }
+    ]
+
+
+async def test_same_model_internal_usage_uses_assistant_message_usage(analytics):
+    from rudderstack.ai import register_price
+
+    register_price("claude-sonnet-4-5", input_per_mtok=1, output_per_mtok=2)
+    dated = "claude-sonnet-4-5-20250929"
+    script = [
+        assistant(
+            "a1",
+            dated,
+            [{"type": "text", "text": "Hello."}],
+            usage={
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0,
+            },
+        ),
+        {
+            **result_frame(usage={"input_tokens": 10, "output_tokens": 5}),
+            "modelUsage": {
+                "claude-sonnet-4-5": {
+                    "inputTokens": 1010,
+                    "outputTokens": 15,
+                    "cacheReadInputTokens": 0,
+                    "cacheCreationInputTokens": 0,
+                    "costUSD": 9,
+                    "provider": "firstParty",
+                }
+            },
+        },
+    ]
+    async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
+        pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["llm_call_count"] == 1
+    assert p["total_input_tokens"] == 10 and p["total_output_tokens"] == 5
+    assert p["total_cost_usd"] == pytest.approx(0.00002)
+    assert p["usage_breakdown"] == [
+        {
+            "provider": "anthropic",
+            "model": dated,
+            "call_count": 1,
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "cached_input_tokens": 0,
+            "cost_usd": 0.00002,
+            "total_tokens": 15,
+        }
+    ]
 
 
 async def test_primary_provider_follows_the_main_models_usage_entry(analytics):
@@ -543,7 +634,7 @@ async def test_usage_baseline_subtracts_the_previous_turns_snapshot(analytics):
     json.dumps(baseline)  # storable with the session between requests
     await run_turn(turn_script(TURN2), options=ClaudeAgentOptions(resume="sess_1"), usage_baseline=baseline)
     turn1, turn2 = (e["properties"] for e in analytics.named("ai_response_received"))
-    assert turn1["total_cost_usd"] == pytest.approx(TURN1["total_cost_usd"])  # a fresh session is unchanged
+    assert turn1["total_cost_usd"] == pytest.approx(TURN1["modelUsage"][HAIKU]["costUSD"])
     assert turn2["total_input_tokens"] == TURN2_ALONE["input"]
     assert turn2["total_output_tokens"] == TURN2_ALONE["output"]
     assert turn2["total_cost_usd"] == pytest.approx(TURN2_ALONE["cost"])

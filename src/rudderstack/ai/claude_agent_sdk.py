@@ -111,12 +111,67 @@ def _provider(label: Any) -> str:
     return _PROVIDERS.get(label, label or "anthropic")
 
 
-def _api_model_id(alias: str, seen: set[str]) -> str:
-    """The dated model ID (``<alias>-YYYYMMDD``) seen in the run for ``alias``, else ``alias``."""
+_MODEL_ID_SUFFIX = re.compile(
+    r"^(?:-[0-9]{4}-[0-9]{2}-[0-9]{2}|-[0-9]{8}|-[0-9]{3,4}|-v[0-9]+(?:\.[0-9]+)*|-latest)*"
+    r"(?:[:@][0-9a-z._-]+)?$"
+)
+_MODEL_SUFFIX_PARTS = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"[:@][0-9a-z._-]+$",
+        r"-[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+        r"-[0-9]{8}$",
+        r"-[0-9]{3,4}$",
+        r"-v[0-9]+(?:\.[0-9]+)*$",
+        r"-latest$",
+    )
+)
+
+
+def _canonical_model_id(model: str) -> str:
+    """Provider-neutral model ID used only to match SDK usage aliases to observed calls."""
+    value = model.lower()
+    if "/" in value:  # Vertex resource IDs can end in /models/<model>
+        value = value.rsplit("/", 1)[-1]
+    # Bedrock can prefix Anthropic model IDs as anthropic.* or regional inference profiles like
+    # us.anthropic.*.
+    return re.sub(r"^(?:[a-z0-9-]+\.)*anthropic\.", "", value)
+
+
+def _canonical_model_base(model: str) -> str:
+    """A Claude family name with provider prefixes and deploy/version suffixes removed."""
+    value = _canonical_model_id(model)
+    while True:
+        for pattern in _MODEL_SUFFIX_PARTS:
+            stripped = pattern.sub("", value)
+            if stripped != value:
+                value = stripped
+                break
+        else:
+            return value
+
+
+def _model_ids_match(a: str, b: str) -> bool:
+    """Whether two provider/deployment-shaped Claude model IDs can name the same API call."""
+    x, y = _canonical_model_id(a), _canonical_model_id(b)
+    if x == y or _canonical_model_base(x) == _canonical_model_base(y):
+        return True
+    return any(
+        long.startswith(short) and _MODEL_ID_SUFFIX.match(long[len(short) :])
+        for short, long in ((x, y), (y, x))
+    )
+
+
+def _matching_model_id(alias: str, seen: set[str]) -> str | None:
     if alias in seen:
         return alias
-    dated = sorted(m for m in seen if re.fullmatch(re.escape(alias) + r"-\d{8}", m))
-    return dated[-1] if dated else alias
+    matches = sorted((model for model in seen if _model_ids_match(alias, model)), key=_canonical_model_id)
+    return matches[-1] if matches else None
+
+
+def _api_model_id(alias: str, seen: set[str]) -> str:
+    """The API model ID seen in the run for a ``model_usage`` alias, else ``alias``."""
+    return _matching_model_id(alias, seen) or alias
 
 
 # ResultMessage.usage / AssistantMessage.usage keys -> model_usage keys
@@ -259,7 +314,8 @@ class _Recorder:
         self.calls: Counter[str] = Counter(calls_by_model or {})
         self.seen: set[str] = set()
         self.main_model: str | None = None
-        self.turn_calls: dict[str, tuple[str, bool, dict[str, Any]]] = {}  # ID -> (model, main loop, usage)
+        # ID -> (model, main loop, usage, whether AssistantMessage carried usage)
+        self.turn_calls: dict[str, tuple[str, bool, dict[str, Any], bool]] = {}
         self.tool_started: dict[str, int] = {}  # tool_use ID -> time.monotonic_ns() it arrived
         if baseline is not None:
             self._load(baseline)
@@ -295,12 +351,21 @@ class _Recorder:
         if message_id and message_id not in self.seen:
             self.seen.add(message_id)
             self.calls[message.model] += 1
+            has_usage = bool(message.usage)
             usage = {field: _int(get(message.usage, key)) for key, field in _USAGE_KEYS.items()}
-            self.turn_calls[message_id] = (message.model, message.parent_tool_use_id is None, usage)
+            self.turn_calls[message_id] = (
+                message.model,
+                message.parent_tool_use_id is None,
+                usage,
+                has_usage,
+            )
         elif message_id in self.turn_calls:
             # Streamed messages carry the stream-start usage: keep the highest output count seen.
-            seen = self.turn_calls[message_id][2]
+            model, main, seen, has_usage = self.turn_calls[message_id]
+            if message.usage:
+                has_usage = True
             seen["outputTokens"] = max(seen["outputTokens"], _int(get(message.usage, "output_tokens")))
+            self.turn_calls[message_id] = (model, main, seen, has_usage)
         for block in message.content:
             # Client tools and server tools (web search, web fetch...) are both tool calls.
             if isinstance(block, ToolUseBlock) or type(block).__name__ == "ServerToolUseBlock":
@@ -332,6 +397,36 @@ class _Recorder:
         """The CLI keys model_usage by alias (``claude-haiku-4-5``): report the API's model ID instead."""
         seen = set(self.calls) | {m for m in (self.main_model, primary_model) if m}
         return _api_model_id(alias, seen)
+
+    def _observed_model(self, alias: str, primary_model: str | None = None) -> str | None:
+        """The observed assistant model corresponding to this usage alias, if this stream saw one."""
+        seen = set(self.calls) | {m for m in (self.main_model, primary_model) if m}
+        return _matching_model_id(alias, seen)
+
+    def _observed_usage_by_model(self) -> dict[str, dict[str, float]]:
+        rows: dict[str, dict[str, float]] = {}
+        for model, _, usage, has_usage in self.turn_calls.values():
+            if not has_usage:
+                continue
+            row = rows.setdefault(model, dict.fromkeys(_TOKEN_FIELDS, 0.0))
+            for field in _TOKEN_FIELDS:
+                row[field] += _number(usage.get(field))
+        return rows
+
+    @staticmethod
+    def _observed_model_by_usage(usage: Any, observed_usage: Mapping[str, Mapping[str, float]]) -> str | None:
+        wanted = {field: _number(get(usage, field)) for field in _TOKEN_FIELDS}
+        matches = [model for model, row in observed_usage.items() if row == wanted]
+        return matches[0] if len(matches) == 1 else None
+
+    @staticmethod
+    def _same_usage(delta: Mapping[str, Any], observed: Mapping[str, float]) -> bool:
+        return (
+            round_half_up(delta["input"]) == round_half_up(observed["inputTokens"])
+            and round_half_up(delta["output"]) == round_half_up(observed["outputTokens"])
+            and round_half_up(delta["cache_read"]) == round_half_up(observed["cacheReadInputTokens"])
+            and round_half_up(delta["cache_write"]) == round_half_up(observed["cacheCreationInputTokens"])
+        )
 
     def record(self, interaction: Interaction, result: Any, primary_model: str | None = None) -> None:
         """Record one result's calls (this turn's part of it) into ``interaction``."""
@@ -372,7 +467,7 @@ class _Recorder:
             return False
         others = sum(
             sum(v for k, v in observed.items() if k != "outputTokens")
-            for model, main, observed in self.turn_calls.values()
+            for model, main, observed, _ in self.turn_calls.values()
             if model == self.main_model and not main
         )
         totals = _totals(row)
@@ -402,12 +497,28 @@ class _Recorder:
             if primary_alias and not self._includes_baseline(result, primary_alias, model_usage):
                 self.previous, self.previous_cost = {}, _FRESH
         turns = max(_int(get(result, "num_turns")), 1)
+        observed_counts = Counter(self.calls)
+        observed_usage = self._observed_usage_by_model()
         if self.standalone and primary_alias:
             # A standalone result has no per-call detail: num_turns for the main model, 1 for the others.
             self.calls = Counter({self._api_model(primary_alias, main): turns})
         stop_reason = get(result, "stop_reason")
         # The main model's call is recorded last and carries the result's stop reason.
+        # model_usage can also contain Claude CLI bookkeeping calls that never produce an
+        # AssistantMessage. Once a message stream has identified the calls for this turn,
+        # match rows to those observed calls using provider-aware model normalization. If
+        # the row has extra same-model bookkeeping tokens, prefer the call-level assistant
+        # usage and leave cost to registered prices rather than reporting the inflated row.
         for alias, usage in sorted(model_usage.items(), key=lambda kv: kv[0] == primary_alias):
+            model = self._api_model(alias, main)
+            observed_model = None
+            if not self.standalone and observed_counts:
+                observed_model = self._observed_model(alias, main) or self._observed_model_by_usage(
+                    usage, observed_usage
+                )
+                if observed_model is None or observed_counts[observed_model] <= 0:
+                    continue
+                model = observed_model
             now, before = _totals(usage), self.previous.get(alias)
             # A counter that went down means the session was reset (e.g. /clear): start over.
             reset = (
@@ -426,9 +537,24 @@ class _Recorder:
                 delta["cost"] = (
                     None if now["cost"] is None or before["cost"] is None else now["cost"] - before["cost"]
                 )
+            if observed_model is not None:
+                observed = None
+                if observed_model == main and observed_model in observed_usage and get(result, "usage"):
+                    observed = {
+                        field: _number(get(get(result, "usage"), key)) for key, field in _USAGE_KEYS.items()
+                    }
+                elif observed_model in observed_usage:
+                    observed = observed_usage[observed_model]
+                if observed is not None and not self._same_usage(delta, observed):
+                    delta = {
+                        "input": observed["inputTokens"],
+                        "output": observed["outputTokens"],
+                        "cache_read": observed["cacheReadInputTokens"],
+                        "cache_write": observed["cacheCreationInputTokens"],
+                        "cost": None,
+                    }
             if not (_tokens(delta) or delta["cost"]):
                 continue  # restored from the transcript: no call this turn
-            model = self._api_model(alias, main)
             cache_read, cache_write = round_half_up(delta["cache_read"]), round_half_up(delta["cache_write"])
             interaction.record_call(
                 provider=_provider(get(usage, "provider")),
@@ -484,13 +610,13 @@ class _Recorder:
         primary = self.main_model
         rows: dict[str, dict[str, Any]] = {}
         from_result = bool(get(result, "usage")) and any(
-            main and model == primary for model, main, _ in self.turn_calls.values()
+            main and model == primary for model, main, _, _ in self.turn_calls.values()
         )
         if from_result:
             rows[str(primary)] = {
                 field: _int(get(get(result, "usage"), key)) for key, field in _USAGE_KEYS.items()
             }
-        for model, main, usage in self.turn_calls.values():
+        for model, main, usage, _ in self.turn_calls.values():
             if from_result and main and model == primary:
                 continue
             row = rows.setdefault(model, {})
