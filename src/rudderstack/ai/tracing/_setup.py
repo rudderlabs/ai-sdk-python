@@ -70,9 +70,13 @@ class RudderStackSpanProcessor(SpanProcessor):
         self._inner: SpanProcessor = (
             SimpleSpanProcessor(exporter) if processor == "simple" else BatchSpanProcessor(exporter)
         )
+        # Spans started inside suppress_tracking (the classifier's own call), skipped when they end
+        # even if that is outside the suppressed block.
+        self._suppressed: set[tuple[int, int]] = set()
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
         if tracking_suppressed():  # the classifier's own call: not exported, not a product event
+            self._suppressed.add(_key(span))
             return
         try:
             _tag_from_ai_context(span)
@@ -95,7 +99,9 @@ class RudderStackSpanProcessor(SpanProcessor):
             on_ending(span)
 
     def on_end(self, span: ReadableSpan) -> None:
-        if tracking_suppressed():
+        key = _key(span)
+        if key in self._suppressed:
+            self._suppressed.discard(key)
             return
         if self._product_events:
             try:
@@ -112,6 +118,11 @@ class RudderStackSpanProcessor(SpanProcessor):
         _classify.wait(min(timeout_millis / 1000, _default_wait()))
         flushed = self._inner.force_flush(timeout_millis)
         return self.exporter.force_flush(timeout_millis) and flushed
+
+
+def _key(span: ReadableSpan) -> tuple[int, int]:
+    context = span.get_span_context()
+    return (context.trace_id, context.span_id) if context is not None else (0, 0)
 
 
 def _tag_from_ai_context(span: Span) -> None:

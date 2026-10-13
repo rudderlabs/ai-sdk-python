@@ -535,3 +535,21 @@ def test_spans_of_the_classifier_call_are_dropped(analytics: Recorder, tracer: T
             span(tracer, "chat", CHAT)
     assert answer(analytics)["llm_call_count"] == 0
     assert [e["event"] for e in analytics.events] == ["ai_user_prompt_created", "ai_response_received"]
+
+
+def test_suppression_is_decided_when_the_span_starts(analytics: Recorder, tracer: Tracer) -> None:
+    from rudderstack.ai._core import suppress_tracking
+
+    with ai_interaction(user_id="u1"):
+        with suppress_tracking():
+            classifier_span = tracer.start_span("chat", attributes=CHAT, start_time=T0)
+        classifier_span.end(end_time=T0 + 500 * MS)  # ended outside the suppressed block
+        user_span = tracer.start_span(
+            "chat", attributes={**CHAT, "gen_ai.response.id": "msg_2"}, start_time=T0
+        )
+        with suppress_tracking():
+            user_span.end(end_time=T0 + 500 * MS)  # ended inside one
+    assert answer(analytics)["llm_call_count"] == 1
+    assert [e["properties"]["gen_ai"]["response_model"] for e in analytics.named("ai_otel_span")] == [
+        "claude-haiku-4-5-20251001"
+    ]
