@@ -150,9 +150,11 @@ def usage_snapshot(result: ResultMessage | Any) -> dict[str, Any]:
 _MAX_SESSIONS = 1000
 _sessions: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _sessions_lock = threading.Lock()
+# The conversation each session's turns were reported under, so resuming it keeps that conversation.
+_conversations: dict[str, str] = {}
 
 
-def _remember(result: Any) -> None:
+def _remember(result: Any, conversation_id: str) -> None:
     session_id = get(result, "session_id")
     if not isinstance(session_id, str) or not session_id:
         return
@@ -160,8 +162,15 @@ def _remember(result: Any) -> None:
     with _sessions_lock:
         _sessions[session_id] = snapshot
         _sessions.move_to_end(session_id)
+        _conversations[session_id] = conversation_id
         while len(_sessions) > _MAX_SESSIONS:
-            _sessions.popitem(last=False)
+            oldest, _ = _sessions.popitem(last=False)
+            _conversations.pop(oldest, None)
+
+
+def _conversation_of(session_id: str) -> str | None:
+    with _sessions_lock:
+        return _conversations.get(session_id)
 
 
 def _previous_result(session_id: Any) -> dict[str, Any] | None:
@@ -348,7 +357,7 @@ class _Recorder:
         self.calls.clear()
         self.turn_calls.clear()
         self.main_model = None
-        _remember(result)
+        _remember(result, interaction.conversation_id)
 
     def _looks_cumulative(self, result: Any, model_usage: Mapping[str, Any]) -> bool:
         """The main model's row holds more input than this turn's main loop and subagents sent.
@@ -740,7 +749,8 @@ async def tracked_query(
     resumed = bool(resume or (options is not None and options.continue_conversation))
     current = current_context()
     if resume and not interaction_kwargs.get("conversation_id") and not (current and current.conversation_id):
-        interaction_kwargs["conversation_id"] = resume  # the resumed session is the conversation
+        # The resumed session's conversation: the one its turns already used here, else the session ID.
+        interaction_kwargs["conversation_id"] = _conversation_of(resume) or resume
     tracked = _track(
         stream,
         analytics=analytics,

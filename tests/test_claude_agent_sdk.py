@@ -979,10 +979,11 @@ async def test_resuming_a_session_seen_in_this_process_uses_its_last_result(anal
     _ = [
         m async for m in tracked_query(prompt="two", options=options, transport=ScriptedCLITransport(second))
     ]
-    _, turn2 = (e["properties"] for e in analytics.named("ai_response_received"))
+    turn1, turn2 = (e["properties"] for e in analytics.named("ai_response_received"))
     assert turn2["total_cost_usd"] == pytest.approx(0.02)  # the SDK's own cost, not re-priced
     assert (turn2["total_input_tokens"], turn2["total_output_tokens"]) == (150, 20)
-    assert turn2["conversation_id"] == "sess_r"  # a resumed session is the conversation
+    # A resumed session stays in the conversation its first query used.
+    assert turn2["conversation_id"] == turn1["conversation_id"]
 
 
 async def test_a_zeroed_result_records_no_call(analytics):
