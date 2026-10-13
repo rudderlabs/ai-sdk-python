@@ -23,17 +23,25 @@ _REWRAP = ("with_options", "copy")  # these return a new client: keep it instrum
 class ClientProxy:
     """Attribute-forwarding proxy that instruments selected method paths."""
 
-    __slots__ = ("_interceptors", "_path", "_target")
+    __slots__ = ("_interceptors", "_path", "_rewrap", "_target")
 
-    def __init__(self, target: Any, interceptors: dict[Path, Interceptor], path: Path = ()) -> None:
+    def __init__(
+        self,
+        target: Any,
+        interceptors: dict[Path, Interceptor],
+        path: Path = (),
+        rewrap: Callable[[Any], Any] | None = None,
+    ) -> None:
         object.__setattr__(self, "_target", target)
         object.__setattr__(self, "_path", path)
         object.__setattr__(self, "_interceptors", interceptors)
+        # Wraps a client that with_options() / copy() returns (default: the same interceptors).
+        object.__setattr__(self, "_rewrap", rewrap or (lambda client: ClientProxy(client, interceptors)))
 
     def __getattr__(self, name: str) -> Any:
         attr = getattr(self._target, name)
         if not self._path and name in _REWRAP:
-            return _rewrapping(attr, self._interceptors)
+            return _rewrapping(attr, self._rewrap)
         path = (*self._path, name)
         if path in self._interceptors:
             return self._interceptors[path](attr)
@@ -75,9 +83,9 @@ def unwrap(client: Any) -> Any:
     return client.unwrapped if isinstance(client, ClientProxy) else client
 
 
-def _rewrapping(method: Callable[..., Any], interceptors: dict[Path, Interceptor]) -> Callable[..., Any]:
+def _rewrapping(method: Callable[..., Any], rewrap: Callable[[Any], Any]) -> Callable[..., Any]:
     def wrapper(*args: Any, **kwargs: Any) -> Any:
-        return ClientProxy(method(*args, **kwargs), interceptors)
+        return rewrap(method(*args, **kwargs))
 
     return wrapper
 

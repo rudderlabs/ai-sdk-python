@@ -408,4 +408,9 @@ def wrap_openai[ClientT](
     interceptors[("responses", "with_raw_response", "parse")] = build_interceptor(
         **responses_options, untracked=_is_stream, on_response=_parsed(on_response)
     )
-    return cast(ClientT, ClientProxy(client, interceptors))
+
+    def rewrap(copy: Any) -> Any:
+        # A with_options() / copy() client may point elsewhere: decide stream usage for it again.
+        return wrap_openai(copy, analytics=analytics, provider=provider, stream_usage=stream_usage)
+
+    return cast(ClientT, ClientProxy(client, interceptors, rewrap=rewrap))

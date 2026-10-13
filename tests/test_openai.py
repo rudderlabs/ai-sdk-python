@@ -691,6 +691,22 @@ def test_stream_usage_option_wins(analytics, server, chat, stream_usage, sent):
     assert all(c.choices for c in chunks)  # an injected usage chunk is hidden
 
 
+def test_a_copy_pointing_elsewhere_decides_stream_usage_again(analytics, server, chat):
+    official = wrap_openai(openai.OpenAI(api_key="test", base_url="https://api.openai.com/v1", max_retries=0))
+    copy = official.with_options(base_url=f"{server.url}/v1")
+    chat({"sse": sse(stream_chunks(usage=False))})
+    with ai_interaction(user_id="u"):
+        list(copy.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
+    assert "stream_options" not in server.requests[0]
+    explicit = wrap_openai(
+        openai.OpenAI(api_key="test", base_url="https://api.openai.com/v1", max_retries=0), stream_usage=True
+    ).with_options(base_url=f"{server.url}/v1")
+    chat({"sse": sse(stream_chunks(usage=True))})
+    with ai_interaction(user_id="u"):
+        list(explicit.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
+    assert server.requests[1]["stream_options"] == {"include_usage": True}  # an explicit option is inherited
+
+
 def test_a_callers_own_usage_chunk_is_kept(analytics, client, chat):
     chat({"sse": sse(stream_chunks())})
     chunks = list(
