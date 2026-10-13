@@ -5233,9 +5233,7 @@
             "conversation_id": "conv_langchain_outside_metadata",
             "intent": "x"
           },
-          "tags": [
-            "agent:triage"
-          ]
+          "tags": ["agent:triage"]
         }
       ],
       "expected": [
@@ -7097,9 +7095,7 @@
                   "type": "file_search_call",
                   "id": "fs_1",
                   "status": "completed",
-                  "queries": [
-                    "refund"
-                  ],
+                  "queries": ["refund"],
                   "results": null
                 },
                 {
@@ -11232,9 +11228,7 @@
             "lookup_order": "order_looked_up",
             "refund": {
               "event": "refund_issued",
-              "properties_args": [
-                "amount"
-              ]
+              "properties_args": ["amount"]
             }
           }
         }
@@ -11524,9 +11518,7 @@
             "lookup_order": "order_looked_up",
             "refund": {
               "event": "refund_issued",
-              "properties_args": [
-                "amount"
-              ]
+              "properties_args": ["amount"]
             }
           }
         }
@@ -11789,9 +11781,7 @@
             "lookup_order": "order_looked_up",
             "refund": {
               "event": "refund_issued",
-              "properties_args": [
-                "amount"
-              ]
+              "properties_args": ["amount"]
             }
           }
         }
@@ -11988,16 +11978,12 @@
             "refund": {
               "event": "refund_issued",
               "properties": "throw",
-              "properties_args": [
-                "amount"
-              ]
+              "properties_args": ["amount"]
             },
             "search_kb": {
               "event": "kb_searched",
               "when": "throw",
-              "properties_args": [
-                "query"
-              ]
+              "properties_args": ["query"]
             }
           }
         }
@@ -12176,9 +12162,7 @@
             "lookup_order": "order_looked_up",
             "refund": {
               "event": "refund_issued",
-              "properties_args": [
-                "amount"
-              ]
+              "properties_args": ["amount"]
             }
           }
         }
@@ -12332,11 +12316,7 @@
       "description": "With a classify function, every successful user interaction gets one ai_interaction_classified after its ai_response_received: intent and outcome from the closed lists, classifier custom, the interaction envelope and identity. No intent_summary unless returned.",
       "config": {
         "classifier": {
-          "intents": [
-            "refund_request",
-            "order_status",
-            "bug_report"
-          ],
+          "intents": ["refund_request", "order_status", "bug_report"],
           "classify": {
             "intent": "refund_request",
             "outcome": "resolved"
@@ -12432,15 +12412,8 @@
       "description": "An intent outside the configured intents becomes other; an outcome outside the outcomes (here a custom list) becomes unclear.",
       "config": {
         "classifier": {
-          "intents": [
-            "refund_request",
-            "order_status",
-            "bug_report"
-          ],
-          "outcomes": [
-            "resolved",
-            "escalated"
-          ],
+          "intents": ["refund_request", "order_status", "bug_report"],
+          "outcomes": ["resolved", "escalated"],
           "classify": {
             "intent": "jane@example.com",
             "outcome": "happy"
@@ -12528,11 +12501,7 @@
       "description": "A classify function that raises sends no ai_interaction_classified; ai_response_received is unchanged.",
       "config": {
         "classifier": {
-          "intents": [
-            "refund_request",
-            "order_status",
-            "bug_report"
-          ],
+          "intents": ["refund_request", "order_status", "bug_report"],
           "classify": "throw"
         }
       },
@@ -12598,11 +12567,7 @@
       "description": "Interactions that end with an error (or are cancelled) are not classified.",
       "config": {
         "classifier": {
-          "intents": [
-            "refund_request",
-            "order_status",
-            "bug_report"
-          ],
+          "intents": ["refund_request", "order_status", "bug_report"],
           "classify": {
             "intent": "refund_request",
             "outcome": "resolved"
@@ -12673,11 +12638,7 @@
       "description": "Inside aiTask classification is off by default (no person typed a prompt); the task option classify: true turns it on, and the event carries the task envelope.",
       "config": {
         "classifier": {
-          "intents": [
-            "refund_request",
-            "order_status",
-            "bug_report"
-          ],
+          "intents": ["refund_request", "order_status", "bug_report"],
           "classify": {
             "intent": "bug_report",
             "outcome": "partial"
@@ -12793,11 +12754,7 @@
       "description": "intent_summary is opt-in (classifier intent_summary, or returned by classify), cut to one sentence, and masked by the built-in patterns.",
       "config": {
         "classifier": {
-          "intents": [
-            "refund_request",
-            "order_status",
-            "bug_report"
-          ],
+          "intents": ["refund_request", "order_status", "bug_report"],
           "classify": {
             "intent": "refund_request",
             "outcome": "resolved",
@@ -12887,10 +12844,7 @@
       "description": "A wrapped call outside any interaction, with an identity in aiContext: trigger user, but never classified (only interactions the app opens are).",
       "config": {
         "classifier": {
-          "intents": [
-            "order_status",
-            "refund_request"
-          ],
+          "intents": ["order_status", "refund_request"],
           "classify": {
             "intent": "order_status",
             "outcome": "resolved"
@@ -12996,10 +12950,7 @@
       "description": "A wrapped call outside any interaction and identity: trigger system, not classified.",
       "config": {
         "classifier": {
-          "intents": [
-            "order_status",
-            "refund_request"
-          ],
+          "intents": ["order_status", "refund_request"],
           "classify": {
             "intent": "order_status",
             "outcome": "resolved"
@@ -13519,9 +13470,7 @@
       "description": "intent_summary is cut to 280 code points, never splitting a character.",
       "config": {
         "classifier": {
-          "intents": [
-            "order_status"
-          ],
+          "intents": ["order_status"],
           "classify": {
             "intent": "order_status",
             "outcome": "resolved",
@@ -13663,9 +13612,7 @@
       "description": "intent_summary is masked first, then cut to 280 code points, so a longer token never pushes it over the limit.",
       "config": {
         "classifier": {
-          "intents": [
-            "order_status"
-          ],
+          "intents": ["order_status"],
           "classify": {
             "intent": "order_status",
             "outcome": "resolved",
@@ -15045,35 +14992,34 @@
       ]
     },
     {
-      "name": "claude_internal_cli_same_model_usage_excluded",
-      "description": "When Claude CLI bookkeeping is aggregated into the same modelUsage row as a visible assistant response, call-level assistant usage wins so hidden usage is not counted or priced.",
+      "name": "claude_subagent_model_from_task_result_kept",
+      "description": "A subagent's calls are not streamed; its tool result names the model it ran on, so that model's modelUsage row is a real call and is kept, even when the CLI's own call on the same model is aggregated into it.",
       "config": {},
       "replies": {},
       "steps": [
         {
-          "op": "register_price",
-          "model": "claude-sonnet-4-5",
-          "input_per_mtok": 1,
-          "output_per_mtok": 2
-        },
-        {
           "op": "claude_messages",
-          "prompt": "Say hello.",
+          "prompt": "Ask the echoer subagent for pong.",
           "frames": [
             {
               "type": "assistant",
               "message": {
-                "id": "msg-same-model",
+                "id": "msg-launch",
                 "type": "message",
                 "role": "assistant",
                 "model": "claude-sonnet-4-5-20250929",
                 "content": [
                   {
-                    "type": "text",
-                    "text": "Hello."
+                    "type": "tool_use",
+                    "id": "toolu_agent",
+                    "name": "Agent",
+                    "input": {
+                      "subagent_type": "echoer",
+                      "prompt": "Reply with pong"
+                    }
                   }
                 ],
-                "stop_reason": "end_turn",
+                "stop_reason": null,
                 "stop_sequence": null,
                 "usage": {
                   "input_tokens": 10,
@@ -15083,43 +15029,109 @@
                 }
               },
               "parent_tool_use_id": null,
-              "session_id": "sess-same-model-internal",
-              "uuid": "sess-same-model-internal-msg"
+              "session_id": "sess-claude_subagent_model_from_task_result_kept",
+              "uuid": "sess-claude_subagent_model_from_task_result_kept-msg-launch"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_agent",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "pong"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-claude_subagent_model_from_task_result_kept",
+              "uuid": "sess-claude_subagent_model_from_task_result_kept-tool-result",
+              "tool_use_result": {
+                "status": "completed",
+                "agentType": "echoer",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "pong"
+                  }
+                ],
+                "resolvedModel": "claude-haiku-5-5"
+              }
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg-answer",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-4-5-20250929",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "pong"
+                  }
+                ],
+                "stop_reason": null,
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 10,
+                  "output_tokens": 3,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0
+                }
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-claude_subagent_model_from_task_result_kept",
+              "uuid": "sess-claude_subagent_model_from_task_result_kept-msg-answer"
             },
             {
               "type": "result",
               "subtype": "success",
               "is_error": false,
-              "duration_ms": 500,
-              "duration_api_ms": 400,
-              "num_turns": 1,
-              "result": "Hello.",
+              "duration_ms": 900,
+              "duration_api_ms": 800,
+              "num_turns": 2,
+              "result": "pong",
               "stop_reason": "end_turn",
-              "session_id": "sess-same-model-internal",
-              "total_cost_usd": 9,
+              "session_id": "sess-claude_subagent_model_from_task_result_kept",
+              "total_cost_usd": 0.0302,
               "usage": {
-                "input_tokens": 10,
-                "output_tokens": 5,
+                "input_tokens": 20,
+                "output_tokens": 8,
                 "cache_read_input_tokens": 0,
                 "cache_creation_input_tokens": 0
               },
               "modelUsage": {
                 "claude-sonnet-4-5": {
-                  "inputTokens": 1010,
-                  "outputTokens": 15,
+                  "inputTokens": 20,
+                  "outputTokens": 8,
                   "cacheReadInputTokens": 0,
                   "cacheCreationInputTokens": 0,
-                  "costUSD": 9,
+                  "costUSD": 0.03,
+                  "provider": "firstParty"
+                },
+                "claude-haiku-5-5": {
+                  "inputTokens": 1200,
+                  "outputTokens": 20,
+                  "cacheReadInputTokens": 0,
+                  "cacheCreationInputTokens": 0,
+                  "costUSD": 0.0002,
                   "provider": "firstParty"
                 }
               },
               "permission_denials": [],
-              "uuid": "sess-same-model-internal-result"
+              "uuid": "sess-claude_subagent_model_from_task_result_kept-result"
             }
           ],
           "tracking": {
             "user_id": "user_1",
-            "conversation_id": "conv_same_model_internal"
+            "conversation_id": "conv_claude_subagent_model_from_task_result_kept"
           }
         }
       ],
@@ -15128,7 +15140,7 @@
           "event": "ai_user_prompt_created",
           "userId": "user_1",
           "properties": {
-            "conversation_id": "conv_same_model_internal",
+            "conversation_id": "conv_claude_subagent_model_from_task_result_kept",
             "interaction_id": "$int1"
           },
           "context": {
@@ -15142,7 +15154,7 @@
           "event": "ai_response_received",
           "userId": "user_1",
           "properties": {
-            "conversation_id": "conv_same_model_internal",
+            "conversation_id": "conv_claude_subagent_model_from_task_result_kept",
             "interaction_id": "$int1",
             "response_status": "success",
             "trigger": "user",
@@ -15150,24 +15162,244 @@
             "primary_provider": "anthropic",
             "latency_ms": "<number>",
             "time_to_first_token_ms": "<number>",
-            "llm_call_count": 1,
-            "tool_call_count": 0,
-            "total_input_tokens": 10,
-            "total_output_tokens": 5,
-            "total_tokens": 15,
+            "llm_call_count": 3,
+            "tool_call_count": 1,
+            "total_input_tokens": 1220,
+            "total_output_tokens": 28,
+            "total_tokens": 1248,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 2e-05,
+            "total_cost_usd": 0.0302,
             "finish_reason": "end_turn",
             "usage_breakdown": [
               {
                 "provider": "anthropic",
-                "model": "claude-sonnet-4-5-20250929",
+                "model": "claude-haiku-5-5",
                 "call_count": 1,
-                "input_tokens": 10,
-                "output_tokens": 5,
-                "total_tokens": 15,
+                "input_tokens": 1200,
+                "output_tokens": 20,
+                "total_tokens": 1220,
                 "cached_input_tokens": 0,
-                "cost_usd": 2e-05
+                "cost_usd": 0.0002
+              },
+              {
+                "provider": "anthropic",
+                "model": "claude-sonnet-4-5-20250929",
+                "call_count": 2,
+                "input_tokens": 20,
+                "output_tokens": 8,
+                "total_tokens": 28,
+                "cached_input_tokens": 0,
+                "cost_usd": 0.03
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "claude_subagent_unknown_model_keeps_rows",
+      "description": "A subagent whose model the stream never names could account for any modelUsage row, so no row is treated as an internal CLI call in that turn.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "claude_messages",
+          "prompt": "Ask the echoer subagent for pong.",
+          "frames": [
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg-launch",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-4-5-20250929",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_agent",
+                    "name": "Agent",
+                    "input": {
+                      "subagent_type": "echoer",
+                      "prompt": "Reply with pong"
+                    }
+                  }
+                ],
+                "stop_reason": null,
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 10,
+                  "output_tokens": 5,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0
+                }
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-claude_subagent_unknown_model_keeps_rows",
+              "uuid": "sess-claude_subagent_unknown_model_keeps_rows-msg-launch"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_agent",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "pong"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-claude_subagent_unknown_model_keeps_rows",
+              "uuid": "sess-claude_subagent_unknown_model_keeps_rows-tool-result",
+              "tool_use_result": {
+                "status": "completed",
+                "agentType": "echoer",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "pong"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg-answer",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-4-5-20250929",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "pong"
+                  }
+                ],
+                "stop_reason": null,
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 10,
+                  "output_tokens": 3,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0
+                }
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-claude_subagent_unknown_model_keeps_rows",
+              "uuid": "sess-claude_subagent_unknown_model_keeps_rows-msg-answer"
+            },
+            {
+              "type": "result",
+              "subtype": "success",
+              "is_error": false,
+              "duration_ms": 900,
+              "duration_api_ms": 800,
+              "num_turns": 2,
+              "result": "pong",
+              "stop_reason": "end_turn",
+              "session_id": "sess-claude_subagent_unknown_model_keeps_rows",
+              "total_cost_usd": 0.0302,
+              "usage": {
+                "input_tokens": 20,
+                "output_tokens": 8,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0
+              },
+              "modelUsage": {
+                "claude-sonnet-4-5": {
+                  "inputTokens": 20,
+                  "outputTokens": 8,
+                  "cacheReadInputTokens": 0,
+                  "cacheCreationInputTokens": 0,
+                  "costUSD": 0.03,
+                  "provider": "firstParty"
+                },
+                "claude-haiku-5-5": {
+                  "inputTokens": 1200,
+                  "outputTokens": 20,
+                  "cacheReadInputTokens": 0,
+                  "cacheCreationInputTokens": 0,
+                  "costUSD": 0.0002,
+                  "provider": "firstParty"
+                }
+              },
+              "permission_denials": [],
+              "uuid": "sess-claude_subagent_unknown_model_keeps_rows-result"
+            }
+          ],
+          "tracking": {
+            "user_id": "user_1",
+            "conversation_id": "conv_claude_subagent_unknown_model_keeps_rows"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_claude_subagent_unknown_model_keeps_rows",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_claude_subagent_unknown_model_keeps_rows",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "claude-sonnet-4-5-20250929",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 3,
+            "tool_call_count": 1,
+            "total_input_tokens": 1220,
+            "total_output_tokens": 28,
+            "total_tokens": 1248,
+            "total_cached_input_tokens": 0,
+            "total_cost_usd": 0.0302,
+            "finish_reason": "end_turn",
+            "usage_breakdown": [
+              {
+                "provider": "anthropic",
+                "model": "claude-haiku-5-5",
+                "call_count": 1,
+                "input_tokens": 1200,
+                "output_tokens": 20,
+                "total_tokens": 1220,
+                "cached_input_tokens": 0,
+                "cost_usd": 0.0002
+              },
+              {
+                "provider": "anthropic",
+                "model": "claude-sonnet-4-5-20250929",
+                "call_count": 2,
+                "input_tokens": 20,
+                "output_tokens": 8,
+                "total_tokens": 28,
+                "cached_input_tokens": 0,
+                "cost_usd": 0.03
               }
             ]
           },
@@ -17966,9 +18198,7 @@
           "tools": {
             "lookup_order": {
               "event": "order_looked_up",
-              "properties_args": [
-                "order_id"
-              ]
+              "properties_args": ["order_id"]
             }
           }
         }

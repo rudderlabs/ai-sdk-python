@@ -152,6 +152,10 @@ def _model_ids_match(a: str, b: str) -> bool:
     return _canonical_model_base(a) == _canonical_model_base(b)
 
 
+# Tools that run a subagent (``Agent`` is the newer name of ``Task``).
+_SUBAGENT_TOOLS = frozenset({"Task", "Agent"})
+
+
 def _matching_model_id(alias: str, seen: set[str]) -> str | None:
     if alias in seen:
         return alias
@@ -304,8 +308,11 @@ class _Recorder:
         self.calls: Counter[str] = Counter(calls_by_model or {})
         self.seen: set[str] = set()
         self.main_model: str | None = None
-        # ID -> (model, main loop, usage, whether AssistantMessage carried usage)
-        self.turn_calls: dict[str, tuple[str, bool, dict[str, Any], bool]] = {}
+        self.turn_calls: dict[str, tuple[str, bool, dict[str, Any]]] = {}  # ID -> (model, main loop, usage)
+        # This turn's subagent tool calls, those whose model is known, and the models they ran on.
+        self.subagent_launches: set[str] = set()
+        self.subagents_resolved: set[str] = set()
+        self.subagent_models: set[str] = set()
         self.tool_started: dict[str, int] = {}  # tool_use ID -> time.monotonic_ns() it arrived
         if baseline is not None:
             self._load(baseline)
@@ -324,8 +331,14 @@ class _Recorder:
             if isinstance(message.content, list) and not (message.tool_use_result or {}).get(
                 "detachedToolCall"
             ):
+                # A finished subagent's result names the model it ran on; its calls are not streamed.
+                resolved = (message.tool_use_result or {}).get("resolvedModel")
+                if isinstance(resolved, str) and resolved:
+                    self.subagent_models.add(resolved)
                 for block in message.content:
                     if isinstance(block, ToolResultBlock):
+                        if isinstance(resolved, str) and resolved:
+                            self.subagents_resolved.add(block.tool_use_id)
                         self._tool_result(interaction, block)
             return
         if isinstance(message, StreamEvent):  # include_partial_messages
@@ -341,21 +354,14 @@ class _Recorder:
         if message_id and message_id not in self.seen:
             self.seen.add(message_id)
             self.calls[message.model] += 1
-            has_usage = bool(message.usage)
             usage = {field: _int(get(message.usage, key)) for key, field in _USAGE_KEYS.items()}
-            self.turn_calls[message_id] = (
-                message.model,
-                message.parent_tool_use_id is None,
-                usage,
-                has_usage,
-            )
+            self.turn_calls[message_id] = (message.model, message.parent_tool_use_id is None, usage)
         elif message_id in self.turn_calls:
             # Streamed messages carry the stream-start usage: keep the highest output count seen.
-            model, main, seen, has_usage = self.turn_calls[message_id]
-            if message.usage:
-                has_usage = True
+            seen = self.turn_calls[message_id][2]
             seen["outputTokens"] = max(seen["outputTokens"], _int(get(message.usage, "output_tokens")))
-            self.turn_calls[message_id] = (model, main, seen, has_usage)
+        if message.parent_tool_use_id is not None:
+            self.subagents_resolved.add(message.parent_tool_use_id)
         for block in message.content:
             # Client tools and server tools (web search, web fetch...) are both tool calls.
             if isinstance(block, ToolUseBlock) or type(block).__name__ == "ServerToolUseBlock":
@@ -367,6 +373,8 @@ class _Recorder:
                 )
                 if tool_call_id:
                     self.tool_started.setdefault(tool_call_id, time.monotonic_ns())
+                    if isinstance(block, ToolUseBlock) and block.name in _SUBAGENT_TOOLS:
+                        self.subagent_launches.add(tool_call_id)
             elif isinstance(block, TextBlock) and block.text:
                 interaction.mark_first_token()
 
@@ -388,35 +396,20 @@ class _Recorder:
         seen = set(self.calls) | {m for m in (self.main_model, primary_model) if m}
         return _api_model_id(alias, seen)
 
-    def _observed_model(self, alias: str, primary_model: str | None = None) -> str | None:
-        """The observed assistant model corresponding to this usage alias, if this stream saw one."""
+    def _is_internal_row(self, alias: str, primary_model: str | None = None) -> bool:
+        """A ``model_usage`` row is the CLI's own bookkeeping call (e.g. its small-model haiku call).
+
+        True when this turn's stream shows no assistant message and no subagent on that model.
+        Unknowable while a subagent's model is unknown, or without a stream: then every row is kept.
+        """
+        if self.standalone or not self.calls:
+            return False
+        if self.subagent_launches - self.subagents_resolved:
+            return False
         seen = set(self.calls) | {m for m in (self.main_model, primary_model) if m}
-        return _matching_model_id(alias, seen)
-
-    def _observed_usage_by_model(self) -> dict[str, dict[str, float]]:
-        rows: dict[str, dict[str, float]] = {}
-        for model, _, usage, has_usage in self.turn_calls.values():
-            if not has_usage:
-                continue
-            row = rows.setdefault(model, dict.fromkeys(_TOKEN_FIELDS, 0.0))
-            for field in _TOKEN_FIELDS:
-                row[field] += _number(usage.get(field))
-        return rows
-
-    @staticmethod
-    def _observed_model_by_usage(usage: Any, observed_usage: Mapping[str, Mapping[str, float]]) -> str | None:
-        wanted = {field: _number(get(usage, field)) for field in _TOKEN_FIELDS}
-        matches = [model for model, row in observed_usage.items() if row == wanted]
-        return matches[0] if len(matches) == 1 else None
-
-    @staticmethod
-    def _same_usage(delta: Mapping[str, Any], observed: Mapping[str, float]) -> bool:
-        return (
-            round_half_up(delta["input"]) == round_half_up(observed["inputTokens"])
-            and round_half_up(delta["output"]) == round_half_up(observed["outputTokens"])
-            and round_half_up(delta["cache_read"]) == round_half_up(observed["cacheReadInputTokens"])
-            and round_half_up(delta["cache_write"]) == round_half_up(observed["cacheCreationInputTokens"])
-        )
+        if _matching_model_id(alias, seen) is not None:
+            return False
+        return not any(_model_ids_match(alias, model) for model in self.subagent_models)
 
     def record(self, interaction: Interaction, result: Any, primary_model: str | None = None) -> None:
         """Record one result's calls (this turn's part of it) into ``interaction``."""
@@ -441,6 +434,9 @@ class _Recorder:
         self.previous_cost = None if cost is None else _number(cost)
         self.calls.clear()
         self.turn_calls.clear()
+        self.subagent_launches.clear()
+        self.subagents_resolved.clear()
+        self.subagent_models.clear()
         self.main_model = None
         _remember(result, interaction.conversation_id)
 
@@ -457,7 +453,7 @@ class _Recorder:
             return False
         others = sum(
             sum(v for k, v in observed.items() if k != "outputTokens")
-            for model, main, observed, _ in self.turn_calls.values()
+            for model, main, observed in self.turn_calls.values()
             if model == self.main_model and not main
         )
         totals = _totals(row)
@@ -487,28 +483,16 @@ class _Recorder:
             if primary_alias and not self._includes_baseline(result, primary_alias, model_usage):
                 self.previous, self.previous_cost = {}, _FRESH
         turns = max(_int(get(result, "num_turns")), 1)
-        observed_counts = Counter(self.calls)
-        observed_usage = self._observed_usage_by_model()
         if self.standalone and primary_alias:
             # A standalone result has no per-call detail: num_turns for the main model, 1 for the others.
             self.calls = Counter({self._api_model(primary_alias, main): turns})
         stop_reason = get(result, "stop_reason")
         # The main model's call is recorded last and carries the result's stop reason.
-        # model_usage can also contain Claude CLI bookkeeping calls that never produce an
-        # AssistantMessage. Once a message stream has identified the calls for this turn,
-        # match rows to those observed calls using provider-aware model normalization. If
-        # the row has extra same-model bookkeeping tokens, prefer the call-level assistant
-        # usage and leave cost to registered prices rather than reporting the inflated row.
         for alias, usage in sorted(model_usage.items(), key=lambda kv: kv[0] == primary_alias):
+            # The primary row is never dropped, whatever its alias looks like.
+            if alias != primary_alias and self._is_internal_row(alias, main):
+                continue
             model = self._api_model(alias, main)
-            observed_model = None
-            if not self.standalone and observed_counts:
-                observed_model = self._observed_model(alias, main) or self._observed_model_by_usage(
-                    usage, observed_usage
-                )
-                if observed_model is None or observed_counts[observed_model] <= 0:
-                    continue
-                model = observed_model
             now, before = _totals(usage), self.previous.get(alias)
             # A counter that went down means the session was reset (e.g. /clear): start over.
             reset = (
@@ -527,22 +511,6 @@ class _Recorder:
                 delta["cost"] = (
                     None if now["cost"] is None or before["cost"] is None else now["cost"] - before["cost"]
                 )
-            if observed_model is not None:
-                observed = None
-                if observed_model == main and observed_model in observed_usage and get(result, "usage"):
-                    observed = {
-                        field: _number(get(get(result, "usage"), key)) for key, field in _USAGE_KEYS.items()
-                    }
-                elif observed_model in observed_usage:
-                    observed = observed_usage[observed_model]
-                if observed is not None and not self._same_usage(delta, observed):
-                    delta = {
-                        "input": observed["inputTokens"],
-                        "output": observed["outputTokens"],
-                        "cache_read": observed["cacheReadInputTokens"],
-                        "cache_write": observed["cacheCreationInputTokens"],
-                        "cost": None,
-                    }
             if not (_tokens(delta) or delta["cost"]):
                 continue  # restored from the transcript: no call this turn
             cache_read, cache_write = round_half_up(delta["cache_read"]), round_half_up(delta["cache_write"])
@@ -600,13 +568,13 @@ class _Recorder:
         primary = self.main_model
         rows: dict[str, dict[str, Any]] = {}
         from_result = bool(get(result, "usage")) and any(
-            main and model == primary for model, main, _, _ in self.turn_calls.values()
+            main and model == primary for model, main, _ in self.turn_calls.values()
         )
         if from_result:
             rows[str(primary)] = {
                 field: _int(get(get(result, "usage"), key)) for key, field in _USAGE_KEYS.items()
             }
-        for model, main, usage, _ in self.turn_calls.values():
+        for model, main, usage in self.turn_calls.values():
             if from_result and main and model == primary:
                 continue
             row = rows.setdefault(model, {})

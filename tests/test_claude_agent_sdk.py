@@ -42,15 +42,12 @@ MODEL_USAGE = {
 }
 
 
-def assistant(message_id, model, content, parent=None, usage=None):
-    message = {"id": message_id, "model": model, "role": "assistant", "content": content}
-    if usage is not None:
-        message["usage"] = usage
+def assistant(message_id, model, content, parent=None):
     return {
         "type": "assistant",
         "parent_tool_use_id": parent,
         "session_id": "sess_1",
-        "message": message,
+        "message": {"id": message_id, "model": model, "role": "assistant", "content": content},
     }
 
 
@@ -219,57 +216,6 @@ async def test_provider_form_model_usage_matches_observed_assistant_model(analyt
             "output_tokens": 5,
             "cached_input_tokens": 0,
             "cost_usd": 0.02,
-            "total_tokens": 15,
-        }
-    ]
-
-
-async def test_same_model_internal_usage_uses_assistant_message_usage(analytics):
-    from rudderstack.ai import register_price
-
-    register_price("claude-sonnet-4-5", input_per_mtok=1, output_per_mtok=2)
-    dated = "claude-sonnet-4-5-20250929"
-    script = [
-        assistant(
-            "a1",
-            dated,
-            [{"type": "text", "text": "Hello."}],
-            usage={
-                "input_tokens": 10,
-                "output_tokens": 5,
-                "cache_read_input_tokens": 0,
-                "cache_creation_input_tokens": 0,
-            },
-        ),
-        {
-            **result_frame(usage={"input_tokens": 10, "output_tokens": 5}),
-            "modelUsage": {
-                "claude-sonnet-4-5": {
-                    "inputTokens": 1010,
-                    "outputTokens": 15,
-                    "cacheReadInputTokens": 0,
-                    "cacheCreationInputTokens": 0,
-                    "costUSD": 9,
-                    "provider": "firstParty",
-                }
-            },
-        },
-    ]
-    async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
-        pass
-    p = analytics.one("ai_response_received")["properties"]
-    assert p["llm_call_count"] == 1
-    assert p["total_input_tokens"] == 10 and p["total_output_tokens"] == 5
-    assert p["total_cost_usd"] == pytest.approx(0.00002)
-    assert p["usage_breakdown"] == [
-        {
-            "provider": "anthropic",
-            "model": dated,
-            "call_count": 1,
-            "input_tokens": 10,
-            "output_tokens": 5,
-            "cached_input_tokens": 0,
-            "cost_usd": 0.00002,
             "total_tokens": 15,
         }
     ]
