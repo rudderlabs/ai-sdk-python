@@ -44,6 +44,11 @@ def get(obj: Any, name: str, default: Any = None) -> Any:
     return getattr(obj, name, default)
 
 
+def request_messages(kwargs: dict[str, Any]) -> Any:
+    """A request's conversation: ``messages`` (Chat Completions, Anthropic) or ``input`` (Responses)."""
+    return kwargs["messages"] if "messages" in kwargs else kwargs.get("input")
+
+
 def parse_arguments(raw: Any) -> Any:
     """Tool call arguments as sent by the model: a JSON string is decoded, anything else kept."""
     if not isinstance(raw, str):
@@ -78,8 +83,10 @@ def build_interceptor(
             state = safe_call(prepare_stream, kwargs) if (is_stream and prepare_stream) else None
             resolved = safe_call(resolve_interaction_for_call, analytics, integration)
             interaction, ephemeral = resolved if resolved else (None, False)
-            if interaction is not None and on_request is not None:
-                safe_call(on_request, interaction, kwargs)
+            if interaction is not None:
+                safe_call(interaction.note_request, request_messages(kwargs))
+                if on_request is not None:
+                    safe_call(on_request, interaction, kwargs)
             model = kwargs.get("model")
             started = time.time_ns()
             try:
@@ -209,6 +216,7 @@ def build_stream_helper_interceptor(
             if resolved is None:
                 return manager
             interaction, ephemeral = resolved
+            safe_call(interaction.note_request, request_messages(kwargs))
             if on_request is not None:
                 safe_call(on_request, interaction, kwargs)
             return _StreamManagerProxy(
@@ -303,6 +311,7 @@ class BaseStreamObserver(StreamObserver):
         self.tool_call_ids: list[str | None] = []
         self.tool_names: list[str | None] = []  # aligned with tool_call_ids
         self.tool_args: list[Any] = []  # aligned with tool_call_ids
+        self.text_parts: list[str] = []  # the answer's text, for intent classification
         self.started_ns: int | None = None  # set by the interceptor
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
@@ -337,6 +346,7 @@ class BaseStreamObserver(StreamObserver):
             usage_known=usage_known,
             started_ns=self.started_ns,
         )
+        self.interaction.note_answer("".join(self.text_parts))
         if self.tool_call_ids:
             self.interaction.record_tool_call(
                 tool_call_ids=self.tool_call_ids, tool_names=self.tool_names, tool_args=self.tool_args

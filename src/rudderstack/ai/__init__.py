@@ -5,7 +5,7 @@ model calls, agents or tool steps it took, joined to the prompt and to later fee
 ``interaction_id``. Events follow the AI events spec v0.2.
 
 Core API (this module): :func:`configure`, :func:`register_price`, :func:`ai_context`,
-:func:`ai_interaction`, :func:`ai_task`, :func:`start_interaction`, :func:`track_action`.
+:func:`ai_interaction`, :func:`ai_task`, :func:`start_interaction`, :func:`track_action`, :func:`flush`.
 
 Integrations (import explicitly; each needs its extra installed):
 
@@ -18,6 +18,7 @@ Request middleware (no extra; imports no framework): ``rudderstack.ai.middleware
 Django and Flask, taking the browser's identity from the RudderStack JavaScript SDK's cookies.
 """
 
+from ._classify import Classifier, Turn
 from ._core import (
     SPEC_VERSION,
     ActionType,
@@ -28,12 +29,15 @@ from ._core import (
     ResponseStatus,
     ToolRule,
     Trigger,
+    aflush,
     ai_context,
     ai_interaction,
     ai_task,
     configure,
     current_context,
     current_interaction,
+    flush,
+    shutdown,
     start_interaction,
     track_action,
 )
@@ -47,12 +51,15 @@ __all__ = [
     "AITask",
     "ActionType",
     "AnalyticsClient",
+    "Classifier",
     "Interaction",
     "Price",
     "ResponseStatus",
     "ToolRule",
     "Trigger",
+    "Turn",
     "__version__",
+    "aflush",
     "ai_context",
     "ai_interaction",
     "ai_task",
@@ -60,7 +67,9 @@ __all__ = [
     "configure",
     "current_context",
     "current_interaction",
+    "flush",
     "register_price",
+    "shutdown",
     "start_interaction",
     "track_action",
     "unwrap",

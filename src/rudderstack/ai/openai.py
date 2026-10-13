@@ -67,6 +67,8 @@ def _record_chat_completion(provider: str) -> Any:
         choices = get(response, "choices") or []
         # With n > 1 every choice can call tools; usage and finish reason stay request / first-choice level.
         tool_calls = [call for choice in choices for call in get(get(choice, "message"), "tool_calls") or []]
+        if choices:
+            interaction.note_answer(get(get(choices[0], "message"), "content"))
         interaction.record_call(
             provider=provider,
             model=get(response, "model") or requested_model,
@@ -122,6 +124,8 @@ class _ChatStreamObserver(BaseStreamObserver):
             delta = get(choice, "delta")
             if get(delta, "content") or get(delta, "tool_calls"):
                 self.interaction.mark_first_token()
+            if get(delta, "content") and get(choice, "index", 0) == 0:  # the primary choice
+                self.text_parts.append(get(delta, "content"))
             for tool_call in get(delta, "tool_calls") or []:
                 key = (get(choice, "index"), get(tool_call, "index"))
                 self.tool_ids[key] = self.tool_ids.get(key) or get(tool_call, "id")
@@ -183,6 +187,15 @@ def _record_response(provider: str) -> Any:
         # Every tool the model invoked, hosted ones too (web_search_call, mcp_call, ...): output
         # items of type "*_call". Their results ("*_call_output") and mcp_list_tools don't count.
         tool_calls = [item for item in output if str(get(item, "type") or "").endswith("_call")]
+        interaction.note_answer(
+            "".join(
+                get(part, "text") or ""
+                for item in output
+                if get(item, "type") == "message"
+                for part in get(item, "content") or []
+                if get(part, "type") == "output_text"
+            )
+        )
         status = get(response, "status")
         # A failed or cancelled response arrives as a normal object, not an exception. The
         # provider's failure code (e.g. server_error) is not a spec error_type: it maps to api_error.

@@ -51,6 +51,7 @@ def _record_message(provider: str) -> Any:
         total_in, cache_read, cache_write = _normalise_usage(usage)
         content = get(message, "content") or []
         tool_uses = [block for block in content if get(block, "type") in _TOOL_BLOCKS]
+        interaction.note_answer("".join(get(b, "text") or "" for b in content if get(b, "type") == "text"))
         interaction.record_call(
             provider=provider,
             model=get(message, "model") or requested_model,
@@ -133,7 +134,9 @@ class _MessagesStreamObserver(BaseStreamObserver):
         elif kind == "content_block_delta":
             self.interaction.mark_first_token()
             delta = get(chunk, "delta")
-            if get(delta, "type") == "input_json_delta":
+            if get(delta, "type") == "text_delta":
+                self.text_parts.append(get(delta, "text") or "")
+            elif get(delta, "type") == "input_json_delta":
                 self.input_json.setdefault(get(chunk, "index"), []).append(get(delta, "partial_json") or "")
         elif kind == "message_delta":
             usage = get(chunk, "usage")

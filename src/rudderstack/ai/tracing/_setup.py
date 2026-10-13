@@ -10,7 +10,7 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
 
-from .._core import AIContext, current_context, current_interaction
+from .._core import AIContext, current_context, current_interaction, tracking_suppressed
 from ._event import (
     ANONYMOUS_ID_ATTRIBUTE,
     CONVERSATION_ID_ATTRIBUTE,
@@ -70,6 +70,8 @@ class RudderStackSpanProcessor(SpanProcessor):
         )
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
+        if tracking_suppressed():  # the classifier's own call: not exported, not a product event
+            return
         try:
             _tag_from_ai_context(span)
         except Exception:
@@ -91,6 +93,8 @@ class RudderStackSpanProcessor(SpanProcessor):
             on_ending(span)
 
     def on_end(self, span: ReadableSpan) -> None:
+        if tracking_suppressed():
+            return
         if self._product_events:
             try:
                 record_span(span, self.exporter.analytics)

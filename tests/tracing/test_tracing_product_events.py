@@ -525,3 +525,13 @@ def test_tool_spans_fire_declared_tool_events(analytics: Recorder, tracer: Trace
     assert (first["tool_call_id"], first["tool_status"], first["tool_duration_ms"]) == ("c1", "success", 20)
     assert (first["city"], first["r"]) == ("Paris", "sunny")
     assert "tool_call_id" not in second and second["tool_status"] == "error"
+
+
+def test_spans_of_the_classifier_call_are_dropped(analytics: Recorder, tracer: Tracer) -> None:
+    from rudderstack.ai._core import suppress_tracking
+
+    with ai_interaction():
+        with suppress_tracking():  # how the classifier runs its own model call
+            span(tracer, "chat", CHAT)
+    assert answer(analytics)["llm_call_count"] == 0
+    assert [e["event"] for e in analytics.events] == ["ai_user_prompt_created", "ai_response_received"]

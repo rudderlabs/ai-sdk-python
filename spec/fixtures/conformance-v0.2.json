@@ -12345,6 +12345,562 @@
           }
         }
       ]
+    },
+    {
+      "name": "classified_success",
+      "description": "With a classify function, every successful user interaction gets one ai_interaction_classified after its ai_response_received: intent and outcome from the closed lists, classifier custom, the interaction envelope and identity. No intent_summary unless returned.",
+      "config": {
+        "classifier": {
+          "intents": [
+            "refund_request",
+            "order_status",
+            "bug_report"
+          ]
+        },
+        "classify": {
+          "intent": "refund_request",
+          "outcome": "resolved"
+        }
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_cls_ok",
+            "prompt_text": "Where is my refund?",
+            "account_id": "acct_1",
+            "feature": "support"
+          },
+          "steps": [
+            {
+              "op": "end",
+              "response_text": "It was sent yesterday."
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_cls_ok",
+            "interaction_id": "$int1",
+            "feature": "support",
+            "account_id": "acct_1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_cls_ok",
+            "interaction_id": "$int1",
+            "feature": "support",
+            "account_id": "acct_1",
+            "response_status": "success",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_interaction_classified",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_cls_ok",
+            "interaction_id": "$int1",
+            "feature": "support",
+            "account_id": "acct_1",
+            "trigger": "user",
+            "intent": "refund_request",
+            "outcome": "resolved",
+            "classifier": "custom",
+            "classifier_duration_ms": "<number>"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "classified_off_list_values",
+      "description": "An intent outside the configured intents becomes other; an outcome outside the outcomes (here a custom list) becomes unclear.",
+      "config": {
+        "classifier": {
+          "intents": [
+            "refund_request",
+            "order_status",
+            "bug_report"
+          ],
+          "outcomes": [
+            "resolved",
+            "escalated"
+          ]
+        },
+        "classify": {
+          "intent": "jane@example.com",
+          "outcome": "happy"
+        }
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_cls_off_list",
+            "prompt_text": "Where is my refund?"
+          },
+          "steps": [
+            {
+              "op": "end",
+              "response_text": "It was sent yesterday."
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_cls_off_list",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_cls_off_list",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_interaction_classified",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_cls_off_list",
+            "interaction_id": "$int1",
+            "trigger": "user",
+            "intent": "other",
+            "outcome": "unclear",
+            "classifier": "custom",
+            "classifier_duration_ms": "<number>"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "classified_failure_sends_nothing",
+      "description": "A classify function that raises sends no ai_interaction_classified; ai_response_received is unchanged.",
+      "config": {
+        "classifier": {
+          "intents": [
+            "refund_request",
+            "order_status",
+            "bug_report"
+          ]
+        },
+        "classify": "throw"
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_cls_fail",
+            "prompt_text": "Where is my refund?"
+          },
+          "steps": [
+            {
+              "op": "end",
+              "response_text": "It was sent yesterday."
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_cls_fail",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_cls_fail",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "classified_skipped_on_error",
+      "description": "Interactions that end with an error (or are cancelled) are not classified.",
+      "config": {
+        "classifier": {
+          "intents": [
+            "refund_request",
+            "order_status",
+            "bug_report"
+          ]
+        },
+        "classify": {
+          "intent": "refund_request",
+          "outcome": "resolved"
+        }
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "expect_error": true,
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_cls_error",
+            "prompt_text": "Where is my refund?"
+          },
+          "steps": [
+            {
+              "op": "raise",
+              "message": "boom"
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_cls_error",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_cls_error",
+            "interaction_id": "$int1",
+            "response_status": "error",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "error_type": "api_error"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "classified_task_off_by_default_and_opt_in",
+      "description": "Inside aiTask classification is off by default (no person typed a prompt); the task option classify: true turns it on, and the event carries the task envelope.",
+      "config": {
+        "classifier": {
+          "intents": [
+            "refund_request",
+            "order_status",
+            "bug_report"
+          ]
+        },
+        "classify": {
+          "intent": "bug_report",
+          "outcome": "partial"
+        }
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "task",
+          "task_name": "triage",
+          "options": {
+            "account_id": "acct_1"
+          },
+          "steps": [
+            {
+              "op": "end",
+              "response_text": "Filed."
+            }
+          ]
+        },
+        {
+          "op": "task",
+          "task_name": "triage",
+          "options": {
+            "account_id": "acct_1",
+            "classify": true
+          },
+          "steps": [
+            {
+              "op": "end",
+              "response_text": "Filed."
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_response_received",
+          "anonymousId": "ai_system",
+          "properties": {
+            "conversation_id": "$conv1",
+            "interaction_id": "$int1",
+            "account_id": "acct_1",
+            "task_name": "triage",
+            "response_status": "success",
+            "trigger": "system",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "anonymousId": "ai_system",
+          "properties": {
+            "conversation_id": "$conv2",
+            "interaction_id": "$int2",
+            "account_id": "acct_1",
+            "task_name": "triage",
+            "response_status": "success",
+            "trigger": "system",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_interaction_classified",
+          "anonymousId": "ai_system",
+          "properties": {
+            "conversation_id": "$conv2",
+            "interaction_id": "$int2",
+            "account_id": "acct_1",
+            "task_name": "triage",
+            "trigger": "system",
+            "intent": "bug_report",
+            "outcome": "partial",
+            "classifier": "custom",
+            "classifier_duration_ms": "<number>"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "classified_intent_summary_masked",
+      "description": "intent_summary is opt-in (classifier intent_summary, or returned by classify), cut to one sentence, and masked by the built-in patterns.",
+      "config": {
+        "classifier": {
+          "intents": [
+            "refund_request",
+            "order_status",
+            "bug_report"
+          ],
+          "intent_summary": true
+        },
+        "classify": {
+          "intent": "refund_request",
+          "outcome": "resolved",
+          "intent_summary": "User jane@example.com asked where the refund is. They were polite."
+        }
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_cls_summary",
+            "prompt_text": "Where is my refund?"
+          },
+          "steps": [
+            {
+              "op": "end",
+              "response_text": "It was sent yesterday."
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_cls_summary",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_cls_summary",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_interaction_classified",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_cls_summary",
+            "interaction_id": "$int1",
+            "trigger": "user",
+            "intent": "refund_request",
+            "outcome": "resolved",
+            "intent_summary": "User [email] asked where the refund is.",
+            "classifier": "custom",
+            "classifier_duration_ms": "<number>"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
     }
   ]
 }

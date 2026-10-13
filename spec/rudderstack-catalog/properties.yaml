@@ -67,6 +67,13 @@ spec:
       name: response_text
       type: string
       description: Opt-in answer text. Treat as personal data.
+    - id: intent_summary
+      name: intent_summary
+      type: string
+      description: Opt-in classifier summary of what the user tried to do; masked, at most 280 characters. Treat as personal data.
+      config:
+        min_length: 1
+        max_length: 280
 
     # Answer status and models
     - id: response_status
@@ -226,6 +233,30 @@ spec:
       name: duration_ms
       type: number
       description: Sum of measured tool execution durations. Absent unless every call was measured.
+      config:
+        minimum: 0
+
+    # Intent classification (ai_interaction_classified)
+    - id: classifier
+      name: classifier
+      type: string
+      description: Who labelled the interaction, the customer's model client or their classify function.
+      config:
+        enum: [model, custom]
+    - id: classifier_model
+      name: classifier_model
+      type: string
+      description: Model the classifier used.
+    - id: classifier_duration_ms
+      name: classifier_duration_ms
+      type: integer
+      description: How long the classification took.
+      config:
+        minimum: 0
+    - id: classifier_cost_usd
+      name: classifier_cost_usd
+      type: number
+      description: Classifier call cost when priced. Never part of the interaction's total_cost_usd.
       config:
         minimum: 0
 

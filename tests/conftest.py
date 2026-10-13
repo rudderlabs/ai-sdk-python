@@ -24,7 +24,13 @@ from rudderstack.ai import _pricing
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCHEMA = json.loads((ROOT / "spec" / "ai-events-v0.2.schema.json").read_text())
-SPEC_EVENTS = {"ai_user_prompt_created", "ai_response_received", "ai_user_action", "ai_llm_response_received"}
+SPEC_EVENTS = {
+    "ai_user_prompt_created",
+    "ai_response_received",
+    "ai_user_action",
+    "ai_llm_response_received",
+    "ai_interaction_classified",
+}
 
 
 def has_tracing_extra() -> bool:
@@ -106,6 +112,8 @@ def reset() -> None:
         identity_from_cookies=True,
         redact=None,
         event_rules=None,
+        classifier=None,
+        classify=None,
     )
     _pricing.clear_prices()
 

@@ -81,6 +81,14 @@ def _identity(metadata: dict[str, Any] | None) -> dict[str, str]:
     return {k: str(v) for k in _IDENTITY_KEYS if (v := (metadata or {}).get(k))}
 
 
+_ROLES = {"human": "user", "ai": "assistant"}
+
+
+def _as_dict(message: BaseMessage) -> dict[str, Any]:
+    """A LangChain message as ``{"role", "content"}``, for intent classification."""
+    return {"role": _ROLES.get(message.type, message.type), "content": message.content}
+
+
 class _RunInfo:
     __slots__ = (
         "agent_name",
@@ -236,6 +244,9 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
     ) -> None:
         """Start tracking a chat model call."""
         safe_call(self._on_model_start, run_id, parent_run_id, tags, metadata)
+        info = self._runs.get(run_id)
+        if info is not None and messages:
+            safe_call(info.interaction.note_request, [_as_dict(m) for m in messages[0]])
 
     def on_llm_start(
         self,
@@ -313,6 +324,8 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
     def _record_llm_result(self, info: _RunInfo, response: LLMResult) -> None:
         generations = (response.generations or [[]])[0]
         message = getattr(generations[0], "message", None) if generations else None
+        if generations:
+            info.interaction.note_answer(getattr(generations[0], "text", None))
         usage: Any = getattr(message, "usage_metadata", None) if message is not None else None
         metadata: dict[str, Any] = getattr(message, "response_metadata", None) or {}
         if usage is None:  # older integrations put usage in llm_output

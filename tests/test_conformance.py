@@ -87,6 +87,7 @@ class Driver:
                 raise
         else:
             assert not step.get("expect_error"), "interaction was expected to raise"
+        await rudderstack.ai.aflush()  # classifications land before the next step
 
     async def op_task(self, step: dict[str, Any]) -> None:
         try:
@@ -102,6 +103,7 @@ class Driver:
                 raise
         else:
             assert not step.get("expect_error"), "task was expected to raise"
+        await rudderstack.ai.aflush()
 
     async def op_context(self, step: dict[str, Any]) -> None:
         with ai_context(**step["values"]):
@@ -233,7 +235,7 @@ def normalise(events: list[dict[str, Any]], *, exact_durations: bool = False) ->
         for key, kind in ALIASED.items():
             if key in props:
                 props[key] = alias(kind, props[key])
-        for key in ("latency_ms", "time_to_first_token_ms", "tool_duration_ms"):
+        for key in ("latency_ms", "time_to_first_token_ms", "tool_duration_ms", "classifier_duration_ms"):
             if isinstance(props.get(key), int | float) and props[key] >= 0:
                 props[key] = "<number>"
         # Measured tool durations vary run to run; span-derived ones are exact.
@@ -313,6 +315,19 @@ def event_rules(spec: dict[str, Any] | None) -> dict[str, Any] | None:
     return {"tools": tools}
 
 
+def classify_fn(spec: dict[str, Any] | str | None) -> Any:
+    """The fixture's deterministic classifier (see FIXTURE-FORMAT.md)."""
+    if spec is None:
+        return None
+    if spec == "throw":
+
+        def fail(turn: Any) -> Any:
+            raise RuntimeError("classifier failed")
+
+        return fail
+    return lambda turn: dict(spec)
+
+
 @pytest.mark.parametrize("scenario", FIXTURE["scenarios"], ids=[s["name"] for s in FIXTURE["scenarios"]])
 async def test_conformance(server, scenario):
     write_key = f"wk_conf_{uuid.uuid4().hex[:8]}"
@@ -327,6 +342,8 @@ async def test_conformance(server, scenario):
         identity_from_cookies=config.get("identity_from_cookies", True),
         redact=config.get("redact", True),
         event_rules=event_rules(config.get("event_rules")),
+        classifier=config.get("classifier"),
+        classify=classify_fn(config.get("classify")),
     )
     for route, replies in scenario.get("replies", {}).items():
         server.script(ROUTES[route], *(to_reply(r) for r in replies))

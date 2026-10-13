@@ -347,6 +347,8 @@ rudderstack.ai.configure(
     identity_from_cookies=True,  # anonymousId, context.sessionId and a fallback userId from browser cookies
     redact=None,  # extra masking hook for opt-in text, after the built-in patterns; False turns masking off
     event_rules=None,  # {"tools": {...}}: declared tool events
+    classifier=None,  # intent classification with your own model client
+    classify=None,  # or your own classifier function
 )
 ```
 
@@ -360,6 +362,7 @@ rudderstack.ai.configure(
 | `emit_llm_calls` | `False` | Also send `ai_llm_response_received` for each model call. Totals belong on `ai_response_received`; don't sum both. |
 | `tool_breakdown` | `False` | Add [`tool_breakdown`](#tool-breakdown) to `ai_response_received`. `ai_interaction(tool_breakdown=...)` and `ai_task(tool_breakdown=...)` override it per run. |
 | `identity_from_cookies` | `True` | Read the RudderStack JavaScript SDK's cookies on a request (see [Identity from the browser](#identity-from-the-browser)). |
+| `classifier`, `classify` | `None` | [Intent classification](#intent-classification). |
 | `event_rules` | `None` | `{"tools": {tool_name: rule}}`: [declared tool events](#declared-tool-events). |
 | `redact` | built-in patterns | A `(text) -> str` hook run after the built-in [masking](#masking), or `False` to send opt-in text unmasked. `None` restores the default. |
 
@@ -367,25 +370,27 @@ rudderstack.ai.configure(
 
 **Logging.** The package logs to the `rudderstack.ai` logger: warnings for dropped `ai_user_action` events, debug messages for swallowed tracking errors.
 
-**Serverless.** The RudderStack client sends events from a background queue. In AWS Lambda and similar runtimes, call `rudder_analytics.flush()` before the handler returns (`ai_task` does this for you).
+**Serverless.** The RudderStack client sends events from a background queue. In AWS Lambda and similar runtimes, call `rudder_analytics.flush()` before the handler returns (`ai_task` does this for you). With intent classification on, call `rudderstack.ai.flush()` instead: it waits for pending classifications first.
 
 ### API reference
 
 | Name | Signature |
 | --- | --- |
-| `configure` | `configure(*, analytics=..., prices=None, capture_content=..., emit_llm_calls=..., tool_breakdown=..., identity_from_cookies=..., redact=..., event_rules=...)` |
+| `configure` | `configure(*, analytics=..., prices=None, capture_content=..., emit_llm_calls=..., tool_breakdown=..., identity_from_cookies=..., redact=..., event_rules=..., classifier=..., classify=...)` |
 | `ToolRule` | `ToolRule(event, properties=None, when=None)`: one [declared tool event](#declared-tool-events) rule |
 | `register_price` | `register_price(model, *, input_per_mtok, output_per_mtok, cached_input_per_mtok=None, cache_write_per_mtok=None, provider=None)` |
 | `clear_prices` | `clear_prices()` |
 | `ai_context` | `ai_context(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, analytics=None, context=None, account_id=None, on_behalf_of=None, request=None, cookies=None)` |
-| `ai_interaction` | `ai_interaction(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, intent=None, trace_id=None, input_method=None, prompt_text=None, interaction_id=None, analytics=None, capture_content=None, context=None, trigger="user", account_id=None, on_behalf_of=None, trigger_source=None, task_name=None, parent_interaction_id=None, tool_breakdown=None, request=None, cookies=None, identity_from_cookies=None)` |
-| `ai_task` | `ai_task(task_name, *, flush=True, parent_interaction_id=<current>, account_id=None, on_behalf_of=None, trigger_source=None, user_id=None, anonymous_id=None, conversation_id=None, interaction_id=None, feature=None, intent=None, trace_id=None, analytics=None, capture_content=None, context=None, tool_breakdown=None)`: an `AITask` (`with`, `async with`, decorator) |
+| `ai_interaction` | `ai_interaction(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, intent=None, trace_id=None, input_method=None, prompt_text=None, interaction_id=None, analytics=None, capture_content=None, context=None, trigger="user", account_id=None, on_behalf_of=None, trigger_source=None, task_name=None, parent_interaction_id=None, tool_breakdown=None, request=None, cookies=None, identity_from_cookies=None, classify=True)` |
+| `ai_task` | `ai_task(task_name, *, flush=True, parent_interaction_id=<current>, account_id=None, on_behalf_of=None, trigger_source=None, user_id=None, anonymous_id=None, conversation_id=None, interaction_id=None, feature=None, intent=None, trace_id=None, analytics=None, capture_content=None, context=None, tool_breakdown=None, classify=False)`: an `AITask` (`with`, `async with`, decorator) |
 | `start_interaction` | `start_interaction(*, input_method=None, prompt_text=None, emit_prompt=True, trigger="user", **interaction_fields)` |
 | `Interaction` | `.id`, `.set_intent()`, `.set_outcome()`, `.set_trace_id()`, `.set_primary_model()`, `.record_call()`, `.record_tool_call()`, `.record_tool_result()`, `.bind()`, `.activate()`, `.end()` |
 | `track_action` | `track_action(action_type, *, interaction_id, conversation_id=None, action_details=None, user_id=None, anonymous_id=None, analytics=None, context=None, account_id=None, on_behalf_of=None)` |
 | `current_context`, `current_interaction` | the active `AIContext` / `Interaction`, or `None` |
 | `rudderstack.ai.middleware` | `AIContextMiddleware(app)` (ASGI), `DjangoAIContextMiddleware(get_response)`, `init_flask(app)` |
 | `unwrap` | `unwrap(client)`: the original client of a wrapped one |
+| `flush`, `aflush`, `shutdown` | `flush(timeout=None) -> bool`, `await aflush(timeout=None) -> bool`, `shutdown(timeout=None) -> bool`: wait for pending [classifications](#intent-classification), then flush the configured client |
+| `Classifier`, `Turn` | `Classifier(client=None, model=None, intents=None, outcomes=(...), intent_summary=False, timeout_ms=5000)`; `Turn`: what `classify` receives |
 | `rudderstack.ai.openai.wrap_openai` | `wrap_openai(client, *, analytics=None, provider="openai")` |
 | `rudderstack.ai.anthropic.wrap_anthropic` | `wrap_anthropic(client, *, analytics=None, provider="anthropic")` |
 | `rudderstack.ai.langchain.RudderStackCallbackHandler` | `RudderStackCallbackHandler(*, analytics=None, emit_prompt=True, trigger="user", agent_name=None)` |
@@ -398,7 +403,7 @@ Every public function and class has a docstring with the details; the package sh
 
 ## Events
 
-All four events are `track` calls. Every event has `conversation_id` and `interaction_id`, plus `feature` when set; the spec version travels in `context.wrapperLibrary.specVersion`. IDs the SDK mints (`interaction_id`, and `conversation_id` when you don't give one) are UUID v4 strings; IDs you pass are used as given. The JSON Schema is in [`spec/ai-events-v0.2.schema.json`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/ai-events-v0.2.schema.json); use it in a tracking plan.
+All events are `track` calls. Every event has `conversation_id` and `interaction_id`, plus `feature` when set; the spec version travels in `context.wrapperLibrary.specVersion`. IDs the SDK mints (`interaction_id`, and `conversation_id` when you don't give one) are UUID v4 strings; IDs you pass are used as given. The JSON Schema is in [`spec/ai-events-v0.2.schema.json`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/ai-events-v0.2.schema.json); use it in a tracking plan.
 
 **Run fields** (optional, sent only when set, never `null`). The prompt, per-call and response events of an interaction carry all five; `ai_user_action` carries `account_id` and `on_behalf_of`.
 
@@ -549,6 +554,64 @@ Every call of a named tool sends its event once (per tool call ID, from the same
 
 `when()` filters calls at the source. A `properties()` or `when()` that raises still sends the event, without custom properties (debug log). Event names starting with `ai_` are reserved for the spec, and `configure()` raises `ValueError` for them and for malformed rules. `event_rules=None` clears the rules. Works with every integration that reports tool calls: the provider wrappers, LangChain, the Claude Agent SDK and tracing `product_events`; hand-instrumented tools pass `tool_args=[...]` to `record_tool_call` and `result=` to `record_tool_result`.
 
+### Intent classification
+
+Opt-in. After each answer, the SDK labels the interaction with your own model client and intent and outcome lists from your code, and sends the labels as one `ai_interaction_classified`. Nothing waits for it: `ai_response_received` is sent first, and the classification runs in the background.
+
+```python
+import anthropic
+
+rudderstack.ai.configure(
+    analytics=rudder_analytics,
+    classifier={
+        "client": anthropic.Anthropic(),  # or AsyncAnthropic, OpenAI, AsyncOpenAI; your key and provider
+        "model": "claude-haiku-4-5",
+        "intents": ["refund_request", "order_status", "bug_report"],  # required
+        "outcomes": ["resolved", "partial", "unresolved", "unclear"],  # optional, the default
+        "intent_summary": False,  # optional opt-in
+        "timeout_ms": 5000,  # optional
+    },
+)
+
+# Escape hatch: your own classifier, sync or async. It receives a rudderstack.ai.Turn.
+rudderstack.ai.configure(classify=lambda turn: {"intent": my_intent(turn.prompt), "outcome": "resolved"})
+```
+
+`classifier` also takes a `rudderstack.ai.Classifier`. With `classify`, `classifier` is optional and only its lists (and `timeout_ms`, `intent_summary`) apply. `classifier=None` / `classify=None` turn them off.
+
+```json
+{
+  "conversation_id": "7d1f3c2a-9b4e-4c8d-a6f1-2e5b8c9d0a3f",
+  "interaction_id": "0b6e2f4a-3c1d-4e7f-9a8b-5c6d7e8f9a0b",
+  "feature": "support_chat",
+  "trigger": "user",
+  "intent": "refund_request",
+  "outcome": "resolved",
+  "classifier": "model",
+  "classifier_model": "claude-haiku-4-5",
+  "classifier_duration_ms": 640,
+  "classifier_cost_usd": 0.00042
+}
+```
+
+| Property | Value |
+| --- | --- |
+| `intent` | One of `intents`, else `other`. The same name as the app-set `intent` on the prompt and answer events, so queries can coalesce them (the app-set value wins). |
+| `outcome` | One of `outcomes`, else `unclear`. The same name as the app-set `outcome` on `ai_response_received`. |
+| `intent_summary` | Opt-in (`intent_summary: True`, or returned by `classify`): one sentence of at most 25 words and 280 characters on what the user tried to do, [masked](#masking); withheld when it still matches a sensitive pattern. Treat it as personal data, like `prompt_text`. |
+| `classifier` | `model` or `custom`. |
+| `classifier_model`, `classifier_duration_ms` | For cost and latency tracking. |
+| `classifier_cost_usd` | Only when the model is priced ([Cost](#cost)). Never added to the interaction's `total_cost_usd`. |
+| envelope | The interaction's IDs, `trigger` and run fields, identity and `context` (`context.sessionId` included). |
+
+- **When.** One classification per interaction, after `ai_response_received`. Only answers with `response_status: success` are classified (not `error`, `timeout` or `cancelled`), and only when the SDK saw a prompt or an answer. Inside `ai_task` it is off by default (no person typed a prompt): `ai_task(..., classify=True)` turns it on, and the task's exit waits for its label before flushing. Other system-triggered interactions are off by default too; `ai_interaction(classify=...)` overrides per interaction.
+- **Input.** The prompt, the final answer, the tool names (never arguments or results) and the most recent earlier messages of the request, within one fixed 12,000-character cap (start and end kept). Not configurable. Prompt and answer come from `ai_interaction(prompt_text=...)` / `end(response_text=...)` when given, otherwise from what the wrappers and the LangChain handler saw, with or without content capture; they never leave your process except to your own provider.
+- **Prompt.** The turn is fenced as untrusted data; the model must reply with JSON only, from closed lists, and is told never to copy names, IDs or values. No sampling: every eligible interaction is classified; gate with `classify` to classify fewer.
+- **Isolation.** The classifier's own model call is never tracked: a wrapped client is unwrapped, and the call runs outside any interaction with tracking suppressed, so it adds no AI event, no count to the interaction, and its spans are neither exported nor turned into product events.
+- **Failure.** A timeout, an unparseable reply or a `classify` that raises sends no event (debug log). At most 4 classifications run at once and 16 more wait; beyond that, work is dropped rather than queued without bound.
+- **Shutdown.** `rudderstack.ai.flush()` (`shutdown()` is the same; `await rudderstack.ai.aflush()` inside an event loop) waits for pending classifications, by default up to the classifier's timeout plus a second, then flushes the configured RudderStack client.
+- **Cost.** One extra small model call per answer, on your key.
+
 ### `ai_user_action`
 
 ```json
@@ -593,7 +656,7 @@ Where the text comes from: `prompt_text` from `ai_interaction(prompt_text=...)` 
 
 ### Masking
 
-Opt-in text (`prompt_text`, `response_text`, `action_details.feedback_text`) is masked before it is sent, on by default:
+Opt-in text (`prompt_text`, `response_text`, `action_details.feedback_text` and the classifier's `intent_summary`) is masked before it is sent, on by default:
 
 | Pattern | Replaced by |
 | --- | --- |

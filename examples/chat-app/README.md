@@ -31,6 +31,14 @@ uv run main.py         # http://localhost:3000, or set PORT
 
 All server events carry `userId: demo_user_1` and the browser's `anonymousId` and `context.sessionId`.
 
+## Intent classification (optional)
+
+With `RUDDERSTACK_CLASSIFY=1`, the backend also configures a `classifier` on the same Anthropic client and model, with a few demo intents and `intent_summary` on. Each answer then adds one `ai_interaction_classified` (`intent`, `outcome`, `intent_summary`, `classifier_cost_usd`), sent after `ai_response_received`; the classifier's own model call is not tracked.
+
+```bash
+RUDDERSTACK_CLASSIFY=1 uv run main.py
+```
+
 ## Tracing (optional)
 
 With `RUDDERSTACK_TRACING=1`, the backend also calls `register_tracing()` from `rudderstack.ai.tracing` (client and content capture from `configure()`) and instruments Anthropic with [`opentelemetry-instrumentation-anthropic`](https://pypi.org/project/opentelemetry-instrumentation-anthropic/). Each message then adds one `ai_otel_span` event, joined to the AI events:
