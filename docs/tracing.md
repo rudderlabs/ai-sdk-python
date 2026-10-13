@@ -1,0 +1,141 @@
+# Tracing reference
+
+`rudderstack.ai.tracing` needs the `tracing` extra (`pip install "rudderstack-ai[tracing]"`); importing it without the extra raises an `ImportError` that names it. Each finished AI span becomes one `ai_otel_span` track event, sent through your RudderStack client, with the complete span as an OTLP/JSON payload.
+
+| | Product events | Tracing |
+| --- | --- | --- |
+| What you get | One `ai_response_received` per answer, with totals, intent and outcome | One event per OpenTelemetry span (LLM call, tool call, chain step, agent) |
+| Source | Wrappers, the LangChain handler, `tracked_query` | Any OpenTelemetry instrumentation |
+| Use it for | Product analytics, audiences, feedback joined to answers | Latency and token analysis in the warehouse, forwarding to LLM observability tools |
+
+## Set up
+
+**Your app already uses OpenTelemetry** (Langfuse, Braintrust, Arize, Traceloop, Honeycomb, the distro): add the RudderStack span processor next to your vendor's. Use the processor, not only the exporter: the processor tags spans as they start (identity, `rudderstack.interaction_id`) and gives the interaction its `trace_id`.
+
+```python
+from opentelemetry.sdk.trace import TracerProvider
+from rudderstack.ai.tracing import create_span_processor
+
+tracer_provider = TracerProvider()
+tracer_provider.add_span_processor(create_span_processor())  # client and capture_content from configure()
+```
+
+With the Traceloop SDK: `Traceloop.init(processor=[create_span_processor(), *your_processors])`.
+
+If your vendor or the distro already set the global SDK `TracerProvider`, `register_tracing()` adds the processor to it and returns a handle whose `shutdown()` leaves that provider running. It raises `RuntimeError` when the global provider is not an SDK `TracerProvider` or already has a RudderStack processor (the Node.js SDK's `registerTracing()` always throws on an existing provider, because OpenTelemetry JS providers take processors only at construction).
+
+**No OpenTelemetry yet**: `register_tracing()` creates a `TracerProvider`, makes it global and adds the processor:
+
+```python
+from opentelemetry.instrumentation.openai_v2 import OpenAIInstrumentor
+from opentelemetry.sdk.resources import Resource
+from rudderstack.ai.tracing import register_tracing
+
+tracing = register_tracing(resource=Resource.create({"service.name": "chat-api"}))
+OpenAIInstrumentor().instrument(tracer_provider=tracing.tracer_provider)
+# ...
+tracing.shutdown()  # exports pending spans and flushes the RudderStack client
+```
+
+**Exporter only** (`BatchSpanProcessor(RudderStackSpanExporter())`): raw spans without the join. Spans get no `interaction_id` and no identity from `ai_context`, and `ai_response_received` gets no `trace_id`.
+
+**Serverless**: `processor="simple"` exports spans as they end; call `tracing.force_flush()` before the handler returns.
+
+Tested instrumentations ([`examples/`](../examples)): `opentelemetry-instrumentation-openai-v2` (`tracing-openai`), `openinference-instrumentation-langchain` (`tracing-langchain-openinference`), openai-v2 with `opentelemetry-instrumentation-fastapi` and `opentelemetry-processor-baggage` (`tracing-fastapi-chat`), `opentelemetry-instrumentation-anthropic` (`chat-app` with `RUDDERSTACK_TRACING=1`).
+
+## Joined to the product events
+
+An AI span that starts inside `ai_context` or `ai_interaction` gets, unless it already has them:
+
+| Attribute | From |
+| --- | --- |
+| `user.id` | the interaction's `user_id`; outside one, the context's, else the `rl_user_id` cookie |
+| `rudderstack.anonymous_id` | the interaction's `anonymous_id`; outside one, the context's, else the `rl_anonymous_id` cookie |
+| `session.id` | the `rl_session` cookie |
+| `gen_ai.conversation.id` | the interaction's or context's `conversation_id` |
+| `rudderstack.interaction_id` | the active interaction's ID |
+
+Other spans (HTTP, database) get none of them. A span that becomes an AI span after it started (OpenInference sets its kind later) gets them when it ends. Spans inside an `ai_task` never carry the requesting person's identity, not even from a parent span. The interaction adopts the first span's trace ID as its `trace_id` unless you set one.
+
+## Product events from spans
+
+With `product_events=True`, the spans build the interaction's product events, so you can instrument with OpenTelemetry only:
+
+```python
+tracing = register_tracing(product_events=True)
+AnthropicInstrumentor().instrument(tracer_provider=tracing.tracer_provider)
+
+with ai_interaction(user_id=user_id, conversation_id=chat_id):  # the interaction is still required
+    reply = anthropic_client.messages.create(...)  # a plain client: its span is the call
+```
+
+| Span | Counts as |
+| --- | --- |
+| `gen_ai.operation.name` `chat`, `text_completion` or `generate_content` | one model call |
+| `openinference.span.kind` `LLM` | one model call |
+| `llm.request.type` `chat` or `completion` without `gen_ai.operation.name` (older OpenLLMetry) | one model call |
+| `gen_ai.operation.name` `execute_tool`, `openinference.span.kind` `TOOL` | one tool call |
+| anything else | nothing |
+
+A recorded call carries model, provider, tokens (cache reads and writes included), cost from your prices, finish reason, status and `error_type`, and `time_to_first_token_ms` when the span has `gen_ai.response.time_to_first_chunk`. With content capture on and no `response_text` given to `end()`, `response_text` is the output of the last successful LLM span. Spans outside an interaction, ending after it, or naming an interaction not open in this process produce no product events. A call reported by both a wrapper and a span counts once: by response ID, otherwise when the provider matches and the time windows overlap.
+
+## Options
+
+`RudderStackSpanExporter(analytics=None, **options)`, `create_span_processor(analytics=None, processor="batch", propagate_identity=True, product_events=False, batch_config=None, **options)` and `register_tracing(analytics=None, tracer_provider=None, resource=None, set_global=True, processor="batch", propagate_identity=True, product_events=False, batch_config=None, **options)`:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `analytics` | `configure()`'s client | Your RudderStack client. `ValueError` at registration when there is none. |
+| `capture_content` | `configure()`'s value | Keep prompt and completion content (masked). |
+| `export_all_spans` | `False` | Export every span, not only AI spans. |
+| `filter` | `None` | `(span) -> bool`; wins over `export_all_spans` and `is_ai_span`. |
+| `resolve_identity` | `None` | `(span) -> {"user_id": ..., "anonymous_id": ...}`; falls back to the default when it returns neither or raises. |
+| `max_event_bytes` | `32000` | Size limit per event. |
+| `event_name` | `"ai_otel_span"` | Track event name. |
+| `extra_properties` | `None` | A mapping or `(span) -> mapping`; never overrides the event's own properties. |
+| `processor` | `"batch"` | `"batch"` or `"simple"`. |
+| `propagate_identity` | `True` | A starting AI span inherits `user.id` / `session.id` from its nearest parent that has them (not inside `ai_task`). |
+| `product_events` | `False` | See above. |
+| `batch_config` | `None` | `BatchSpanProcessor` tuning: `max_queue_size`, `schedule_delay_millis`, `max_export_batch_size`, `export_timeout_millis`. |
+
+`register_tracing` returns a `TracingHandle` with `tracer_provider`, `span_processor`, `exporter`, `force_flush()` and `shutdown()`. The processor's `force_flush()` and `shutdown()` first wait for pending intent classifications, then flush the RudderStack client; neither closes it.
+
+**Which spans are exported** (`is_ai_span`): spans with any `gen_ai.*` attribute, an `openinference.span.kind` attribute or an `ai.operationId` attribute. Parents such as HTTP spans are not exported, but `parent_span_id` still points at them.
+
+**Identity**: `userId` from `user.id`, then `traceloop.association.properties.user_id`; `anonymousId` from `rudderstack.anonymous_id`, `session.id`, `traceloop.association.properties.session_id`, else the trace ID (each looked up on the span, then its resource). Outside `ai_context`, OpenInference's `using_attributes(user_id=..., session_id=...)`, Langfuse's `propagate_attributes(...)` or Traceloop's `set_association_properties(...)` set them.
+
+**Errors** never raise into your app; they are logged on the `rudderstack.ai.tracing` logger.
+
+## `ai_otel_span`
+
+Schema: [`spec/ai-otel-span-v0.1.schema.json`](../spec/ai-otel-span-v0.1.schema.json), pinned across both SDKs by [`spec/fixtures/tracing-conformance-v0.1.json`](../spec/fixtures/tracing-conformance-v0.1.json). `messageId` is `<trace_id>-<span_id>`, so retries de-duplicate; `timestamp` is the span end time.
+
+| Property | Notes |
+| --- | --- |
+| `schema_version` | `"0.1"` |
+| `trace_id`, `span_id`, `parent_span_id` | lowercase hex; `parent_span_id` is `null` for root spans |
+| `span_name`, `span_kind` | `span_kind`: `internal`, `server`, `client`, `producer`, `consumer` |
+| `start_time`, `end_time`, `duration_ms` | ISO 8601 UTC with milliseconds; duration with microsecond precision |
+| `status_code`, `status_message` | `unset`, `ok` or `error`; message only when set |
+| `session_id`, `interaction_id`, `conversation_id` | from `session.id`, `rudderstack.interaction_id`, `gen_ai.conversation.id` |
+| `gen_ai` | GenAI spans only: `provider_name`, `operation_name`, `request_model`, `response_model`, `input_tokens`, `output_tokens`, `finish_reasons`, `conversation_id` |
+| `truncated` | `true` when attribute values were shortened to fit |
+| `otlp` | a complete OTLP/JSON `ExportTraceServiceRequest` holding this one span |
+
+`context.wrapperLibrary` is `{"name": "rudderstack-ai", "version": "<version>", "integration": "tracing"}`. `properties.otlp` can be posted unchanged with `Content-Type: application/json` to any OTLP/HTTP `/v1/traces` endpoint (CI checks every payload against a real OpenTelemetry Collector).
+
+## Privacy
+
+With content capture off (the default), the exporter removes these before export; the lists are identical in the Node.js SDK.
+
+| | Removed |
+| --- | --- |
+| Attribute keys | `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`, `gen_ai.retrieval.documents`, `gen_ai.retrieval.query.text`; `input.value`, `output.value`, `llm.prompt_template.template`, `llm.prompt_template.variables`, `reranker.query`; Vercel AI SDK `ai.response.*` text, objects, tool calls and files, `ai.toolCall.args`, `ai.toolCall.result`, `ai.request.text`, `ai.value(s)`, `ai.embedding(s)`, `ai.documents`, `ai.ranking`, `ai.decision.*`, `ai.response.providerMetadata` |
+| Attribute prefixes | `gen_ai.prompt`, `gen_ai.completion`, `llm.input_messages`, `llm.output_messages`, `llm.prompts`, `retrieval.documents`, `embedding.embeddings`, `reranker.input_documents`, `reranker.output_documents`, `ai.prompt` |
+| Events | `gen_ai.choice`, `gen_ai.client.inference.operation.details`, `gen_ai.<role>.message` |
+
+With content capture on, every string in these attributes and events is masked like `prompt_text` (same patterns and `redact` hook); a value the hook withholds removes its attribute. Request headers (`ai.request.headers.*`) are never exported. Identity attributes are never removed; everything else your instrumentation records is exported, so use `filter` or a span processor to drop anything else sensitive.
+
+## Size limits
+
+RudderStack rejects events over 32 KiB. The exporter measures each event as the RudderStack Python client serialises it and, while it is over `max_event_bytes`, shortens the longest attribute string in `otlp` (appending `...[truncated]`, never below 256 bytes) and sets `truncated: true`. A span that still does not fit is dropped with a warning.
