@@ -192,6 +192,52 @@ def test_example_script_live(data_plane, example, needs, integration, names):
     check_script(data_plane, example, needs, integration, names, live=True)
 
 
+def check_background_agent(server: MockServer, live: bool, model: str | None = None) -> list[dict[str, Any]]:
+    write_key = f"wk_background_{uuid.uuid4().hex[:6]}"
+    result = run_script("background-agent", example_env(server, write_key, live, "ANTHROPIC", model=model))
+    assert result.returncode == (1 if model else 0), f"{result.stdout}\n{result.stderr}"
+    events = events_for(server, write_key, 2)
+    assert [e["event"] for e in events] == ["ai_response_received"] * 2
+    child, run = (e["properties"] for e in events)
+    for event in events:
+        assert not conformance_errors(event), (event["event"], conformance_errors(event))
+        assert event["context"]["wrapperLibrary"]["specVersion"] == "0.2.0"
+        # The actor of a background run is the system; the human it works for is on_behalf_of.
+        assert event.get("userId") is None and event["anonymousId"] == "ai_system"
+        p = event["properties"]
+        assert p["trigger"] == "system"
+        assert (p["account_id"], p["on_behalf_of"]) == ("acme-workspace", "user_42")
+    assert (run["task_name"], run["trigger_source"]) == ("alert-triage", "schedule")
+    assert "parent_interaction_id" not in run
+    assert child["task_name"] == "alert-summary" and child["trigger_source"] == "agent"
+    assert child["parent_interaction_id"] == run["interaction_id"]
+    assert child["conversation_id"] == run["conversation_id"]
+    return events
+
+
+@pytest.mark.e2e
+def test_background_agent(data_plane):
+    events = check_background_agent(data_plane, live=False)
+    assert [e["context"]["wrapperLibrary"]["integration"] for e in events] == ["anthropic"] * 2
+    child, run = (e["properties"] for e in events)
+    assert child["response_status"] == run["response_status"] == "success"
+    assert child["response_text"] and run["response_text"] and run["outcome"] == "resolved"
+    assert run["llm_call_count"] == 1 and "total_cost_usd" in run
+
+
+@pytest.mark.e2e
+def test_background_agent_provider_error(data_plane):
+    """A 429 in the sub-task fails both runs; both error events are flushed before the exit."""
+    events = check_background_agent(data_plane, live=False, model=RATE_LIMITED)
+    assert all(e["properties"]["response_status"] == "error" for e in events)
+    assert all(e["properties"]["error_type"] == "rate_limit" for e in events)
+
+
+@pytest.mark.live
+def test_background_agent_live(data_plane):
+    check_background_agent(data_plane, live=True)
+
+
 def free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
