@@ -40,6 +40,7 @@ CONTENT_ATTRIBUTE_KEYS: tuple[str, ...] = (
     "ai.decision.state",
     "ai.decision.questions",
     "ai.decision.answers",
+    "ai.response.providerMetadata",
 )
 """Attribute keys holding content, removed (from spans and span events) unless capture is on."""
 
@@ -70,6 +71,9 @@ CONTENT_EVENT_NAME_PATTERN = re.compile(r"^gen_ai\..+\.message$")
 """Span events named ``gen_ai.<role>.message`` (user, system, assistant, tool) are dropped too."""
 
 _KEYS = frozenset(CONTENT_ATTRIBUTE_KEYS)
+
+NEVER_EXPORTED_ATTRIBUTE_PREFIXES: tuple[str, ...] = ("ai.request.headers.",)
+"""Attribute key prefixes removed from every span, with or without content capture (request headers)."""
 
 
 def is_content_attribute(key: str) -> bool:

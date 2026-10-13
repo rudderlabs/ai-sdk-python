@@ -666,7 +666,7 @@ Where the text comes from: `prompt_text` from `ai_interaction(prompt_text=...)` 
 
 ### Masking
 
-Opt-in text (`prompt_text`, `response_text`, `action_details.feedback_text` and the classifier's `intent_summary`) is masked before it is sent, on by default:
+Opt-in text (`prompt_text`, `response_text`, `action_details.feedback_text`, the classifier's `intent_summary` and captured span content in `ai_otel_span`) is masked before it is sent, on by default:
 
 | Pattern | Replaced by |
 | --- | --- |
@@ -976,9 +976,11 @@ Content capture follows `configure(capture_content=...)` (off by default) unless
 
 | | Removed |
 | --- | --- |
-| Attribute keys (`CONTENT_ATTRIBUTE_KEYS`) | GenAI: `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`, `gen_ai.retrieval.documents`, `gen_ai.retrieval.query.text`. OpenInference: `input.value`, `output.value`, `llm.prompt_template.template`, `llm.prompt_template.variables`, `reranker.query`. Vercel AI SDK: `ai.response.text`, `ai.response.object`, `ai.response.reasoning`, `ai.response.toolCalls`, `ai.response.files`, `ai.toolCall.args`, `ai.toolCall.result`, `ai.request.text`, `ai.value`, `ai.values`, `ai.embedding`, `ai.embeddings`, `ai.documents`, `ai.ranking`, `ai.decision.state`, `ai.decision.questions`, `ai.decision.answers` |
+| Attribute keys (`CONTENT_ATTRIBUTE_KEYS`) | GenAI: `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`, `gen_ai.retrieval.documents`, `gen_ai.retrieval.query.text`. OpenInference: `input.value`, `output.value`, `llm.prompt_template.template`, `llm.prompt_template.variables`, `reranker.query`. Vercel AI SDK: `ai.response.text`, `ai.response.object`, `ai.response.reasoning`, `ai.response.toolCalls`, `ai.response.files`, `ai.toolCall.args`, `ai.toolCall.result`, `ai.request.text`, `ai.value`, `ai.values`, `ai.embedding`, `ai.embeddings`, `ai.documents`, `ai.ranking`, `ai.decision.state`, `ai.decision.questions`, `ai.decision.answers`, `ai.response.providerMetadata` |
 | Attribute prefixes (`CONTENT_ATTRIBUTE_PREFIXES`) | `gen_ai.prompt`, `gen_ai.completion` (legacy), `llm.input_messages`, `llm.output_messages`, `llm.prompts`, `retrieval.documents`, `embedding.embeddings`, `reranker.input_documents`, `reranker.output_documents`, `ai.prompt` |
 | Events (`CONTENT_EVENT_NAMES`, `CONTENT_EVENT_NAME_PATTERN`) | `gen_ai.choice`, `gen_ai.client.inference.operation.details`, `gen_ai.<role>.message` |
+
+With content capture on, every string these attributes and events carry is [masked](#masking) like `prompt_text`, by the same patterns and `redact` hook; a value the hook withholds removes its attribute. Request headers (`ai.request.headers.*`) are never exported.
 
 The identity attributes `user.id`, `rudderstack.anonymous_id`, `rudderstack.interaction_id` and `gen_ai.conversation.id` are never removed. Everything else your instrumentation records (model names, token counts, URLs, custom attributes) is exported. Most instrumentations also only record content when you opt in (for example `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` for the official ones; OpenLLMetry records it unless `TRACELOOP_TRACE_CONTENT=false`). Use `filter` or a span processor to drop anything else sensitive.
 

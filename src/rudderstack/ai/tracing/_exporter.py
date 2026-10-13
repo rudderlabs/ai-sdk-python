@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
-from .._core import WRAPPER_NAME, AnalyticsClient, _config, note_client
+from .._core import WRAPPER_NAME, AnalyticsClient, _config, mask_text, note_client
 from .._version import __version__
 from ._event import (
     as_string,
@@ -54,7 +54,8 @@ class RudderStackSpanExporter(SpanExporter):
             Defaults to the client set with :func:`rudderstack.ai.configure`.
         capture_content: Keep prompt and completion content (see ``CONTENT_ATTRIBUTE_KEYS``,
             ``CONTENT_ATTRIBUTE_PREFIXES`` and ``CONTENT_EVENT_NAMES``). Defaults to the
-            :func:`rudderstack.ai.configure` setting, which is off by default.
+            :func:`rudderstack.ai.configure` setting, which is off by default. Kept content is
+            masked like the product events' opt-in text (``configure(redact=...)``).
         export_all_spans: Export every span, not only AI spans.
         filter: Custom predicate deciding which spans are exported; takes precedence over
             ``export_all_spans`` and the default :func:`is_ai_span`.
@@ -148,7 +149,8 @@ class RudderStackSpanExporter(SpanExporter):
         ``context.library``, ...), or ``None`` when it cannot fit ``max_event_bytes``.
         """
         props = summary_properties(span)
-        props["otlp"] = encode_span(span, capture_content=self.capture_content)
+        # Captured content is masked like the product events' opt-in text.
+        props["otlp"] = encode_span(span, capture_content=self.capture_content, mask=mask_text)
         for key, value in self._extras(span).items():
             props.setdefault(key, value)
         trace_id: str = props["trace_id"]
