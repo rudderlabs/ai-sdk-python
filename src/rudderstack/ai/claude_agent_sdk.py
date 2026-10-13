@@ -68,6 +68,7 @@ from ._core import (
     status_for_exception,
 )
 from ._intercept import get
+from ._pricing import round_cost, round_half_up
 
 __all__ = ["record_claude_result", "tracked_messages", "tracked_query", "usage_snapshot"]
 
@@ -102,12 +103,7 @@ def _number(value: Any) -> float:
 
 def _int(value: Any) -> int:
     """A token or turn count from SDK data (invalid values count as 0)."""
-    return round(_number(value))
-
-
-def _round8(value: float) -> float:
-    """Half-up to 1e-8 USD, as the Node.js SDK rounds (``Math.round(x * 1e8) / 1e8``)."""
-    return math.floor(value * 1e8 + 0.5) / 1e8
+    return round_half_up(_number(value))
 
 
 def _provider(label: Any) -> str:
@@ -410,17 +406,17 @@ class _Recorder:
             if not (_tokens(delta) or delta["cost"]):
                 continue  # restored from the transcript: no call this turn
             model = self._api_model(alias, main)
-            cache_read, cache_write = round(delta["cache_read"]), round(delta["cache_write"])
+            cache_read, cache_write = round_half_up(delta["cache_read"]), round_half_up(delta["cache_write"])
             interaction.record_call(
                 provider=_provider(get(usage, "provider")),
                 model=model,
                 # the SDK's inputTokens excludes cache reads and writes: normalise to the total
-                input_tokens=round(delta["input"]) + cache_read + cache_write,
-                output_tokens=round(delta["output"]),
+                input_tokens=round_half_up(delta["input"]) + cache_read + cache_write,
+                output_tokens=round_half_up(delta["output"]),
                 cached_input_tokens=cache_read,
                 cache_write_tokens=cache_write,
                 # SDK-reported cost wins over registered prices
-                cost_usd=None if delta["cost"] is None else _round8(delta["cost"]),
+                cost_usd=None if delta["cost"] is None else round_cost(delta["cost"]),
                 call_count=self.calls.get(model, 1),
                 finish_reason=stop_reason if alias == primary_alias else None,
             )
@@ -431,9 +427,9 @@ class _Recorder:
             if total is None or self.previous_cost is None:
                 cost = None
             elif self.previous_cost is _FRESH:
-                cost = _round8(_number(total))
+                cost = round_cost(_number(total))
             else:
-                cost = _round8(max(_number(total) - self.previous_cost, 0.0))
+                cost = round_cost(max(_number(total) - self.previous_cost, 0.0))
             cache_read = _int(get(usage, "cache_read_input_tokens"))
             cache_write = _int(get(usage, "cache_creation_input_tokens"))
             interaction.record_call(

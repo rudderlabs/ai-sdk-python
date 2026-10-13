@@ -28,7 +28,7 @@ from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_chec
 from . import _classify
 from ._classify import Classifier
 from ._cookies import CookieIdentity, CookieSource, cookie_header, read_identity
-from ._pricing import Price, estimate_cost, register_prices
+from ._pricing import Price, estimate_cost, register_prices, round_cost, round_half_up
 from ._redact import mask_builtin
 from ._version import __version__
 
@@ -215,6 +215,7 @@ def configure(
     if analytics is not _UNSET:
         _config.analytics = analytics
         note_client(analytics)
+        _emit_warnings.clear()
     if prices:
         register_prices(prices)
     if capture_content is not _UNSET:
@@ -349,6 +350,16 @@ def mask_text(text: str) -> str | None:
     return None
 
 
+_emit_warnings: set[str] = set()
+
+
+def _warn_emit(kind: str, message: str, *args: Any) -> None:
+    """A delivery problem: a WARNING the first time (per configure), then DEBUG."""
+    level = logging.DEBUG if kind in _emit_warnings else logging.WARNING
+    _emit_warnings.add(kind)
+    logger.log(level, "rudderstack.ai: " + message, *args)
+
+
 def _emit(
     analytics: AnalyticsClient | None,
     event: str,
@@ -362,7 +373,7 @@ def _emit(
 ) -> None:
     """Send one track call. Never raises."""
     if analytics is None:
-        logger.debug("rudderstack.ai: no analytics client; dropping %s", event)
+        _warn_emit("no_client", "no RudderStack client (configure(analytics=...)); dropping %s", event)
         return
     note_client(analytics)
     if not user_id and not anonymous_id:
@@ -379,8 +390,14 @@ def _emit(
             context=wrapper_context(integration, context),
             **kwargs,
         )
-    except Exception:
-        logger.debug("rudderstack.ai: failed to emit %s", event, exc_info=True)
+    except Exception as exc:
+        _warn_emit(
+            "track_failed",
+            "the RudderStack client failed to send %s (%s: %s)",
+            event,
+            type(exc).__name__,
+            exc,
+        )
 
 
 # --------------------------------------------------------------------------- request-scoped context
@@ -607,7 +624,7 @@ def _count(value: Any) -> int:
         or value <= 0
     ):
         return 0
-    return round(value)
+    return round_half_up(value)
 
 
 def _new_id() -> str:
@@ -1001,9 +1018,14 @@ class Interaction:
                 self._seen_response_ids.add(key)
             # An invalid framework cost is ignored, so registered prices can apply instead.
             if cost_usd is not None and not (
-                isinstance(cost_usd, int | float) and math.isfinite(cost_usd) and cost_usd >= 0
+                isinstance(cost_usd, int | float)
+                and not isinstance(cost_usd, bool)
+                and math.isfinite(cost_usd)
+                and cost_usd >= 0
             ):
                 cost_usd = None
+            if cost_usd is not None:
+                cost_usd = float(cost_usd)  # a framework's JSON 0 is an int; the first value types the column
             input_tokens = _count(input_tokens)
             output_tokens = _count(output_tokens)
             cached_input_tokens = _count(cached_input_tokens)
@@ -1219,7 +1241,7 @@ class Interaction:
         props["tool_status"] = "unknown" if call.error is None else "error" if call.error else "success"
         # An unknown outcome never reports a 0 duration.
         if call.duration_ms is not None and not (call.error is None and call.duration_ms == 0):
-            props["tool_duration_ms"] = math.floor(call.duration_ms + 0.5)  # Math.round
+            props["tool_duration_ms"] = round_half_up(call.duration_ms)
         return props
 
     @property
@@ -1371,6 +1393,9 @@ class Interaction:
         Returns:
             The emitted properties, or ``None`` when already ended.
         """
+        if status is not None and status not in _RESPONSE_STATUSES:
+            logger.warning("rudderstack.ai: invalid status %r; sent as error", status)
+            status = "error"
         with self._lock:
             if self._ending:
                 return None
@@ -1461,8 +1486,6 @@ class Interaction:
                 status = "success"
         if status == "cancelled":
             error_type = error_type or "cancelled"  # a cancelled answer always says so
-        if status not in _RESPONSE_STATUSES:
-            raise ValueError(f"invalid response_status {status!r}")
 
         props = self._base_properties()
         props["response_status"] = status
@@ -1483,9 +1506,9 @@ class Interaction:
             if primary[0]:
                 props["primary_provider"] = primary[0]
 
-        props["latency_ms"] = int((time.monotonic() - self._started) * 1000)
+        props["latency_ms"] = round_half_up((time.monotonic() - self._started) * 1000)
         if self._first_token is not None:
-            props["time_to_first_token_ms"] = int((self._first_token - self._started) * 1000)
+            props["time_to_first_token_ms"] = round_half_up((self._first_token - self._started) * 1000)
 
         props["llm_call_count"] = sum(c.call_count for c in calls)
         props["tool_call_count"] = len(tool_calls)
@@ -1526,7 +1549,7 @@ def _priced_total(calls: list[_Call]) -> float | None:
     priced = [c.cost_usd for c in calls if c.cost_usd is not None]
     if not priced or any(c.error_type is None and c.cost_usd is None for c in calls):
         return None
-    return round(sum(priced), 8)
+    return round_cost(sum(priced))
 
 
 def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:
@@ -1587,7 +1610,7 @@ def _tool_breakdown(tool_calls: list[_ToolCall]) -> list[dict[str, Any]]:
             entry["error_count"] = sum(1 for c in members if c.error)
         durations = [c.duration_ms for c in members if c.duration_ms is not None]
         if len(durations) == len(members):
-            entry["duration_ms"] = math.floor(sum(durations) + 0.5)  # Math.round, not banker's rounding
+            entry["duration_ms"] = round_half_up(sum(durations))
         out.append(entry)
     return out
 

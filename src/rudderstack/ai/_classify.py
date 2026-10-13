@@ -23,7 +23,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from ._pricing import estimate_cost
+from ._pricing import estimate_cost, round_half_up
 from ._redact import has_sensitive
 
 if TYPE_CHECKING:
@@ -487,7 +487,7 @@ async def run_async(classifier: Classifier, turn: Turn) -> Labels | None:
 
 
 def _ms(started: float) -> int:
-    return math.floor((time.monotonic() - started) * 1000 + 0.5)  # Math.round, as in Node.js
+    return round_half_up((time.monotonic() - started) * 1000)
 
 
 _SENTENCE = re.compile(r"^.*?[.!?](?=\s|$)")

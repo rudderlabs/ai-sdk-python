@@ -179,6 +179,17 @@ def test_a_real_zero_cost_is_kept(analytics):
     assert analytics.one("ai_response_received")["properties"]["total_cost_usd"] == 0
 
 
+def test_a_framework_cost_of_integer_zero_is_sent_as_a_float(analytics):
+    """The first value types the warehouse column: an int 0 would make it integer."""
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(
+            provider="anthropic", model="gw", input_tokens=10, output_tokens=5, cost_usd=0
+        )
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["total_cost_usd"] == 0 and isinstance(props["total_cost_usd"], float)
+    assert isinstance(props["usage_breakdown"][0]["cost_usd"], float)
+
+
 def test_framework_cost_wins_over_registered_price(analytics):
     register_price("claude-opus-4-1", input_per_mtok=100, output_per_mtok=100)
     with ai_interaction(user_id="u") as interaction:
@@ -464,10 +475,15 @@ def test_end_is_idempotent_and_late_calls_are_ignored(analytics):
     assert len(analytics.named("ai_response_received")) == 1
 
 
-def test_invalid_status_is_not_emitted(analytics):
+def test_invalid_status_is_sent_as_error_with_a_warning(analytics, caplog):
+    """A typo in status must not lose the answer's tokens and cost."""
     interaction = start_interaction(user_id="u")
-    assert interaction.end(status="bogus") is None  # type: ignore[arg-type]
-    assert analytics.named("ai_response_received") == []
+    interaction.record_call(provider="openai", model="m", input_tokens=3, output_tokens=2)
+    with caplog.at_level("WARNING", logger="rudderstack.ai"):
+        props = interaction.end(status="failed")  # type: ignore[arg-type]
+    assert props is not None and props["response_status"] == "error"
+    assert analytics.one("ai_response_received")["properties"]["total_tokens"] == 5
+    assert any("failed" in r.getMessage() for r in caplog.records if r.levelname == "WARNING")
 
 
 def test_system_trigger_skips_prompt(analytics):
@@ -710,20 +726,27 @@ def test_prompt_waits_for_adapter_client_then_flushes_first(local_analytics):
         assert_conforms(event)
 
 
-def test_no_client_anywhere_drops_quietly(local_analytics):
-    with ai_interaction(user_id="u") as interaction:
-        interaction.record_call(provider="openai", model="m", input_tokens=1, output_tokens=1)
+def test_no_client_anywhere_warns_once(local_analytics, caplog):
+    with caplog.at_level("WARNING", logger="rudderstack.ai"):
+        for _ in range(2):
+            with ai_interaction(user_id="u") as interaction:
+                interaction.record_call(provider="openai", model="m", input_tokens=1, output_tokens=1)
     assert local_analytics.server.events == []
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "no RudderStack client" in warnings[0].getMessage()
 
 
-def test_tracking_errors_never_reach_the_caller(local_analytics):
+def test_tracking_errors_never_reach_the_caller_and_warn_once(local_analytics, caplog):
     class Broken:
         def track(self, *args, **kwargs):
-            raise RuntimeError("queue full")
+            raise AssertionError("write_key must have <class 'str'>")
 
-    with ai_interaction(user_id="u", analytics=Broken()) as interaction:
-        interaction.record_call(provider="openai", model="m", input_tokens=1, output_tokens=1)
-    track_action("shared", interaction_id=interaction.id, conversation_id="c", analytics=Broken())
+    with caplog.at_level("WARNING", logger="rudderstack.ai"):
+        with ai_interaction(user_id="u", analytics=Broken()) as interaction:
+            interaction.record_call(provider="openai", model="m", input_tokens=1, output_tokens=1)
+        track_action("shared", interaction_id=interaction.id, conversation_id="c", analytics=Broken())
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "AssertionError" in warnings[0].getMessage()
 
 
 def test_write_key_setup_mode_does_not_exist():

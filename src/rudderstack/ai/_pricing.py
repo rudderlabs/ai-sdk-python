@@ -31,6 +31,16 @@ class Price:
     cache_write_per_mtok: float | None = None
 
 
+def round_half_up(value: float) -> int:
+    """JavaScript's ``Math.round``: halves round up, never to even, so both SDKs send the same numbers."""
+    return math.floor(value + 0.5)
+
+
+def round_cost(value: float) -> float:
+    """A USD amount rounded to 1e-8 the way the Node.js SDK does (``Math.round(n * 1e8) / 1e8``)."""
+    return round_half_up(value * 1e8) / 1e8
+
+
 # (provider or None for any provider, model or model prefix) -> Price
 _PRICES: dict[tuple[str | None, str], Price] = {}
 _lock = threading.Lock()
@@ -136,4 +146,4 @@ def estimate_cost(
         + cache_write_tokens * write_rate
         + output_tokens * price.output_per_mtok
     ) / 1_000_000
-    return round(cost, 8)
+    return round_cost(cost)

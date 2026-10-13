@@ -56,3 +56,16 @@ def test_invalid_rates_are_rejected(field, bad):
 def test_empty_model_is_rejected():
     with pytest.raises(ValueError, match="model"):
         register_price("", input_per_mtok=1, output_per_mtok=1)
+
+
+@pytest.mark.parametrize(("tokens", "cost"), [(1, 8e-8), (21, 1.58e-6), (3, 2.3e-7)])
+def test_costs_round_half_up_like_node(tokens, cost):
+    """Math.round(n * 1e8) / 1e8, not banker's rounding: both SDKs send the same number."""
+    register_price("m", input_per_mtok=0.075, output_per_mtok=0)
+    assert estimate_cost(None, "m", tokens, 0) == cost
+
+
+def test_round_half_up_vectors():
+    from rudderstack.ai._pricing import round_half_up
+
+    assert [round_half_up(x) for x in (0.5, 1.5, 2.5, 2.4999, 0.0)] == [1, 2, 3, 2, 0]
