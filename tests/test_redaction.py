@@ -10,7 +10,7 @@ import pytest
 
 import rudderstack.ai
 from rudderstack.ai import ai_interaction, start_interaction, track_action
-from rudderstack.ai._redact import has_sensitive, mask_builtin
+from rudderstack.ai._redact import RULES, has_sensitive, mask_builtin
 
 FIXTURE = json.loads(
     (pathlib.Path(__file__).resolve().parents[1] / "spec" / "fixtures" / "redaction-v0.1.json").read_text()
@@ -20,7 +20,40 @@ CASES: list[dict[str, Any]] = FIXTURE["cases"]
 
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_shared_fixture(case):
-    assert mask_builtin(case["input"]) == case["expected"]
+    repeat = case.get("repeat", 1)
+    expected = None if case["expected"] is None else case["expected"] * repeat
+    assert mask_builtin(case["input"] * repeat) == expected
+
+
+def test_rules_are_the_shared_pattern_sources():
+    """Both SDKs compile the same strings, in the same order, with the same tokens and checks."""
+    ours = [
+        {"name": r.name, "pattern": r.pattern.pattern, "token": r.token}
+        | ({"check": r.check} if r.check else {})
+        | ({"keep_group": 1} if r.keep_group else {})
+        for r in RULES
+    ]
+    assert ours == FIXTURE["rules"]
+
+
+def test_masking_is_linear_on_adversarial_input():
+    import time
+
+    started = time.monotonic()
+    mask_builtin("a." * 15_000 + "@" + "-" * 15_000)
+    assert time.monotonic() - started < 1
+
+
+def test_the_size_cap_withholds_masked_fields_only(analytics):
+    big = "a" * 32_001
+    rudderstack.ai.configure(capture_content=True)
+    interaction = start_interaction(prompt_text=big)
+    interaction.end(response_text="ok")
+    assert "prompt_text" not in analytics.one("ai_user_prompt_created")["properties"]
+    rudderstack.ai.configure(redact=False)
+    interaction = start_interaction(prompt_text=big)
+    interaction.end()
+    assert analytics.named("ai_user_prompt_created")[1]["properties"]["prompt_text"] == big
 
 
 def test_has_sensitive():

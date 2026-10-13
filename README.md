@@ -671,10 +671,14 @@ Opt-in text (`prompt_text`, `response_text`, `action_details.feedback_text`, the
 | Pattern | Replaced by |
 | --- | --- |
 | Email addresses (incl. non-ASCII letters) | `[email]` |
-| Phone numbers: `+` and 9 to 15 digits, or `(555) 123-4567` / `555-123-4567` shapes with 10 to 12 digits | `[phone]` |
+| Phone numbers: `+` and 9 to 15 digits, `(555) 123-4567` / `555-123-4567` shapes with 10 to 12 digits, or `98765 43210` | `[phone]` |
 | Payment cards: 13 to 19 digits, spaces or dashes allowed, Luhn-valid only | `[card]` |
 | IPv4 and IPv6 addresses | `[ip]` |
-| API keys and tokens: `sk-...` (OpenAI, Anthropic `sk-ant-`), Slack `xox?-`, GitHub `gh?_`, AWS `AKIA`/`ASIA` key IDs, JWTs, `Bearer <token>` | `[secret]` |
+| US Social Security numbers (`123-45-6789`, valid areas only) | `[ssn]` |
+| IBANs (with or without spaces, checksum-valid only) | `[iban]` |
+| API keys and tokens: `sk-...` (OpenAI, Anthropic `sk-ant-`), Stripe `sk_live_`/`rk_live_`, Google `AIza...`, Slack `xox?-`, GitHub `gh?_`, AWS `AKIA`/`ASIA` key IDs, JWTs, `Bearer <token>`, passwords in URLs (`scheme://user:<password>@`), and `api_key=` / `token:` / `password=`-style values | `[secret]` |
+
+Text longer than 32,000 characters is not scanned: with masking on, that field is withheld.
 
 ```python
 rudderstack.ai.configure(redact=lambda text: my_ner.mask_names(text))  # runs after the built-ins

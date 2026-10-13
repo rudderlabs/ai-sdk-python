@@ -1,8 +1,9 @@
-r"""Built-in masking of opt-in text (prompt, response, feedback text and ``intent_summary``).
+r"""Built-in masking of opt-in text (prompt, response, feedback text, ``intent_summary``) and span content.
 
-The patterns are shared with the Node.js SDK through ``spec/fixtures/redaction-v0.1.json``: no ``\b``,
-``\d``, ``\w`` or flags, because ``re`` makes those Unicode-aware and JavaScript does not; boundaries
-are explicit ASCII classes instead.
+The rules are shared with the Node.js SDK through ``spec/fixtures/redaction-v0.1.json``, which lists the exact
+pattern sources both SDKs compile: no ``\b``, ``\d``, ``\w`` or flags, because ``re`` makes those
+Unicode-aware and JavaScript does not; boundaries are explicit ASCII classes instead. Every pattern is
+linear-time (no nested quantifiers that can backtrack over the same text).
 
 Not caught: names, postal addresses, free-form IDs and anything else without a fixed shape.
 """
@@ -11,11 +12,20 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 
-_START = "(?<![A-Za-z0-9_-])"
-# Letters a mail address may use beyond ASCII (no astral characters, so both SDKs agree on them).
-_U = "\u00c0-\ud7ff"
-_OCTET = "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
+MAX_CHARS = 32_000
+"""Longer text is not masked (scanning it would cost too much): the field is withheld instead."""
+
+TOKENS = {
+    "email": "[email]",
+    "phone": "[phone]",
+    "card": "[card]",
+    "ip": "[ip]",
+    "secret": "[secret]",
+    "ssn": "[ssn]",
+    "iban": "[iban]",
+}
 
 
 def _digits(s: str) -> str:
@@ -52,49 +62,127 @@ def _phone(match: str) -> bool:
     return 9 <= n <= 15 if match.startswith("+") else 10 <= n <= 12
 
 
-_Rule = tuple[re.Pattern[str], str, Callable[[str], bool] | None]
+def _ssn(match: str) -> bool:
+    """A US SSN can't have area 000, 666 or 900-999, group 00 or serial 0000."""
+    area, group, serial = match.split("-")
+    return area not in ("000", "666") and area[0] != "9" and group != "00" and serial != "0000"
+
+
+def _iban(match: str) -> bool:
+    """15-34 alphanumerics and ISO 7064 mod-97 == 1."""
+    compact = match.replace(" ", "")
+    if not 15 <= len(compact) <= 34:
+        return False
+    rearranged = compact[4:] + compact[:4]
+    return int("".join(str(int(ch, 36)) for ch in rearranged)) % 97 == 1
+
+
+_CHECKS: dict[str, Callable[[str], bool]] = {
+    "luhn": _luhn,
+    "ipv6": _ipv6,
+    "phone": _phone,
+    "ssn": _ssn,
+    "iban": _iban,
+}
+
+
+@dataclass(frozen=True)
+class Rule:
+    """One masking rule: a match becomes ``TOKENS[token]`` (after group 1 with ``keep_group``)."""
+
+    name: str
+    pattern: re.Pattern[str]
+    token: str
+    check: str | None = None
+    keep_group: bool = False
+
+
+def _rule(name: str, pattern: str, token: str, *, check: str | None = None, keep_group: bool = False) -> Rule:
+    return Rule(name, re.compile(pattern), token, check, keep_group)
+
 
 # Applied in this order; each replaces matches in the output of the previous one.
-_RULES: list[_Rule] = [
-    (re.compile(f"{_START}[Bb]earer[ \\t]+[A-Za-z0-9._~+/-]{{16,}}=*"), "[secret]", None),
-    (re.compile(f"{_START}eyJ[A-Za-z0-9_-]+\\.eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+"), "[secret]", None),
-    (re.compile(f"{_START}sk-[A-Za-z0-9_-]{{16,}}"), "[secret]", None),
-    (re.compile(f"{_START}xox[abposr]-[A-Za-z0-9-]{{10,}}"), "[secret]", None),
-    (re.compile(f"{_START}gh[pousr]_[A-Za-z0-9]{{20,}}"), "[secret]", None),
-    (re.compile("(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])"), "[secret]", None),
-    (
-        re.compile(f"[A-Za-z0-9._%+{_U}-]+@[A-Za-z0-9{_U}-]+(?:\\.[A-Za-z0-9{_U}-]+)*\\.[A-Za-z{_U}]{{2,}}"),
-        "[email]",
-        None,
+RULES: tuple[Rule, ...] = (
+    _rule("bearer", r"(?<![A-Za-z0-9_-])[Bb]earer[ \t]+[A-Za-z0-9._~+/-]{16,}=*", "secret"),
+    _rule("jwt", r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", "secret"),
+    _rule("openai_anthropic_key", r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{16,}", "secret"),
+    _rule("stripe_key", r"(?<![A-Za-z0-9_-])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}", "secret"),
+    _rule("google_api_key", r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])", "secret"),
+    _rule("slack_token", r"(?<![A-Za-z0-9_-])xox[abposr]-[A-Za-z0-9-]{10,}", "secret"),
+    _rule("github_token", r"(?<![A-Za-z0-9_-])gh[pousr]_[A-Za-z0-9]{20,}", "secret"),
+    _rule("aws_access_key", r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])", "secret"),
+    _rule(
+        "url_password",
+        r"((?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^ \t\r\n:/@]*:)[^ \t\r\n/@]+(?=@)",
+        "secret",
+        keep_group=True,
     ),
-    (re.compile(f"(?<![A-Za-z0-9.])(?:{_OCTET}\\.){{3}}{_OCTET}(?![0-9]|\\.[0-9])"), "[ip]", None),
-    (
-        re.compile("(?<![A-Za-z0-9:.])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![A-Za-z0-9:])"),
-        "[ip]",
-        _ipv6,
+    _rule(
+        "key_value_secret",
+        "((?<![A-Za-z0-9_-])(?:[Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Cc][Cc][Ee][Ss][Ss][_-]?[Tt][Oo][Kk][Ee][Nn]|[Aa][Uu][Tt][Hh][_-]?[Tt][Oo][Kk][Ee][Nn]|[Cc][Ll][Ii][Ee][Nn][Tt][_-]?[Ss][Ee][Cc][Rr][Ee][Tt]|[Ss][Ee][Cc][Rr][Ee][Tt][_-]?[Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])[\"']?[ \\t]*[:=][ \\t]*[\"']?)[^ \\t\\r\\n\"'&,;]{4,}",  # noqa: E501 - the shared source, verbatim
+        "secret",
+        keep_group=True,
     ),
-    (re.compile("(?<![0-9])[0-9](?:[ -]?[0-9]){12,18}(?![0-9])"), "[card]", _luhn),
-    (
-        re.compile(
-            "(?<![A-Za-z0-9+])(?<![0-9][ .-])"
-            "(?:\\+[0-9]{1,3}(?:[ .-]?(?:\\([0-9]{1,4}\\)|[0-9]{1,4})){2,6}"
-            "|(?:\\([0-9]{2,4}\\)[ .-]?|[0-9]{2,4}[ .-])[0-9]{3,4}[ .-][0-9]{3,4})"
-            "(?![0-9A-Za-z]|[ .-][0-9])"
-        ),
-        "[phone]",
-        _phone,
+    _rule(
+        "email",
+        r"(?<![A-Za-z0-9._%+\u00C0-\uD7FF-])[A-Za-z0-9._%+\u00C0-\uD7FF-]+@[A-Za-z0-9\u00C0-\uD7FF-]+(?:\.[A-Za-z0-9\u00C0-\uD7FF-]+)*\.[A-Za-z\u00C0-\uD7FF]{2,}",
+        "email",
     ),
-]
+    _rule(
+        "ipv4",
+        r"(?<![A-Za-z0-9.])(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?![0-9]|\.[0-9])",
+        "ip",
+    ),
+    _rule(
+        "ipv6",
+        r"(?<![A-Za-z0-9:.])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![A-Za-z0-9:])",
+        "ip",
+        check="ipv6",
+    ),
+    _rule(
+        "iban",
+        r"(?<![A-Za-z0-9])[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?(?![A-Za-z0-9])",
+        "iban",
+        check="iban",
+    ),
+    _rule("us_ssn", r"(?<![0-9-])[0-9]{3}-[0-9]{2}-[0-9]{4}(?![0-9-])", "ssn", check="ssn"),
+    _rule("card", r"(?<![0-9])[0-9](?:[ -]?[0-9]){12,18}(?![0-9])", "card", check="luhn"),
+    _rule(
+        "phone",
+        r"(?<![A-Za-z0-9+])(?<![0-9][ .-])(?:\+[0-9]{1,3}(?:[ .-]?(?:\([0-9]{1,4}\)|[0-9]{1,4})){2,6}|(?:\([0-9]{2,4}\)[ .-]?|[0-9]{2,4}[ .-])[0-9]{3,4}[ .-][0-9]{3,4}|[0-9]{4,5}[ .-][0-9]{5,6})(?![0-9A-Za-z]|[ .-][0-9])",  # noqa: E501 - the shared source, verbatim
+        "phone",
+        check="phone",
+    ),
+)
 
 
-def mask_builtin(text: str) -> str:
-    """Replace emails, phone numbers, payment cards, IP addresses and API keys/tokens with tokens."""
-    out = text
-    for pattern, token, check in _RULES:
-        out = pattern.sub(lambda m, t=token, c=check: t if c is None or c(m[0]) else m[0], out)  # type: ignore[misc]
-    return out
+def _replace(rule: Rule) -> Callable[[re.Match[str]], str]:
+    check = _CHECKS[rule.check] if rule.check else None
+    token = TOKENS[rule.token]
+
+    def replace(match: re.Match[str]) -> str:
+        kept = match[1] if rule.keep_group else ""
+        value = match[0][len(kept) :]
+        return match[0] if check is not None and not check(value) else kept + token
+
+    return replace
+
+
+_REPLACERS = [(rule.pattern, _replace(rule)) for rule in RULES]
+
+
+def mask_builtin(text: str) -> str | None:
+    """Replace emails, phone numbers, cards, IPs, SSNs, IBANs and keys or tokens with tokens.
+
+    ``None`` when the text is longer than :data:`MAX_CHARS` code points: the field is withheld.
+    """
+    if len(text) > MAX_CHARS:
+        return None
+    for pattern, replace in _REPLACERS:
+        text = pattern.sub(replace, text)
+    return text
 
 
 def has_sensitive(text: str) -> bool:
-    """Whether any built-in pattern matches ``text``."""
+    """Whether any built-in pattern matches ``text`` (or it is too long to check)."""
     return mask_builtin(text) != text

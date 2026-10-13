@@ -337,7 +337,7 @@ def mask_text(text: str) -> str | None:
     if redact is False:
         return text
     masked = mask_builtin(text)
-    if redact is True:
+    if redact is True or masked is None:  # None: too long to mask, so withheld
         return masked
     try:
         result: Any = redact(masked)
