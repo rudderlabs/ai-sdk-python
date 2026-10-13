@@ -9,6 +9,7 @@ from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import tool
 
+import rudderstack.ai
 from conftest import assert_conforms
 from rudderstack.ai import ai_context, ai_interaction, register_price
 from rudderstack.ai.langchain import RudderStackCallbackHandler
@@ -518,3 +519,203 @@ def test_chat_openai_stream_usage_with_cached_tokens(analytics, server):
     assert p["llm_call_count"] == 1
     assert p["total_input_tokens"] == 1200 and p["total_cached_input_tokens"] == 1024
     assert p["total_output_tokens"] == 7 and "time_to_first_token_ms" in p
+
+
+@pytest.mark.parametrize(
+    ("ls_provider", "provider"),
+    [
+        ("amazon_bedrock", "aws.bedrock"),
+        ("bedrock", "aws.bedrock"),
+        ("google_vertexai", "gcp.vertex_ai"),
+        ("google_genai", "gcp.gemini"),
+        ("azure", "azure.ai.openai"),
+        ("azure_openai", "azure.ai.openai"),
+        ("openai", "openai"),
+    ],
+)
+def test_ls_provider_maps_to_otel_provider_names(analytics, ls_provider, provider):
+    class Labelled(GenericFakeChatModel):
+        def _get_ls_params(self, stop=None, **kwargs):
+            return {**super()._get_ls_params(stop=stop, **kwargs), "ls_provider": ls_provider}
+
+    register_price("m1", input_per_mtok=1.0, output_per_mtok=1.0, provider=provider)
+    Labelled(messages=iter([ai("hi", "m1", 10, 2)])).invoke(
+        "q", config={"callbacks": [RudderStackCallbackHandler()], "metadata": {"user_id": "u"}}
+    )
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["primary_provider"] == provider
+    assert p["total_cost_usd"] == pytest.approx(12 / 1e6)  # the provider-specific price applies
+
+
+def _checkpointed_chat_graph(replies):
+    graph_module = pytest.importorskip("langgraph.graph")
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    model = GenericFakeChatModel(messages=iter(replies))
+
+    def chat(state):
+        return {"messages": [model.invoke(state["messages"])]}
+
+    graph = graph_module.StateGraph(graph_module.MessagesState)
+    graph.add_node("chat", chat)
+    graph.add_edge(graph_module.START, "chat")
+    graph.add_edge("chat", graph_module.END)
+    return graph.compile(checkpointer=InMemorySaver())
+
+
+def test_langgraph_thread_id_is_the_conversation(analytics):
+    app = _checkpointed_chat_graph([ai("one", "gpt-4o-mini", 10, 2), ai("two", "gpt-4o-mini", 20, 2)])
+    config = {
+        "callbacks": [RudderStackCallbackHandler()],
+        "metadata": {"user_id": "u"},
+        "configurable": {"thread_id": "thread-42"},
+    }
+    app.invoke({"messages": [("user", "hi")]}, config=config)
+    app.invoke({"messages": [("user", "again")]}, config=config)
+    events = analytics.named("ai_response_received")
+    assert [e["properties"]["conversation_id"] for e in events] == ["thread-42", "thread-42"]
+    assert events[0]["properties"]["interaction_id"] != events[1]["properties"]["interaction_id"]
+
+
+def test_explicit_conversation_id_wins_over_thread_id(analytics):
+    app = _checkpointed_chat_graph([ai("one", "gpt-4o-mini", 10, 2)])
+    app.invoke(
+        {"messages": [("user", "hi")]},
+        config={
+            "callbacks": [RudderStackCallbackHandler()],
+            "metadata": {"user_id": "u", "conversation_id": "conv-1"},
+            "configurable": {"thread_id": "thread-42"},
+        },
+    )
+    assert analytics.one("ai_response_received")["properties"]["conversation_id"] == "conv-1"
+
+
+def test_resuming_an_interrupted_graph_sends_no_second_prompt(analytics):
+    graph_module = pytest.importorskip("langgraph.graph")
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.types import Command, interrupt
+
+    model = GenericFakeChatModel(messages=iter([ai("done", "gpt-4o-mini", 10, 2)]))
+
+    def ask(state):
+        approved = interrupt("approve?")
+        return {"messages": [model.invoke(f"{state['messages'][-1].content} {approved}")]}
+
+    graph = graph_module.StateGraph(graph_module.MessagesState)
+    graph.add_node("ask", ask)
+    graph.add_edge(graph_module.START, "ask")
+    graph.add_edge("ask", graph_module.END)
+    app = graph.compile(checkpointer=InMemorySaver())
+    config = {
+        "callbacks": [RudderStackCallbackHandler()],
+        "metadata": {"user_id": "u"},
+        "configurable": {"thread_id": "t-int"},
+    }
+    app.invoke({"messages": [("user", "refund?")]}, config=config)
+    app.invoke(Command(resume="yes"), config=config)
+    assert analytics.names() == ["ai_user_prompt_created", "ai_response_received", "ai_response_received"]
+    assert analytics.named("ai_response_received")[1]["properties"]["llm_call_count"] == 1
+
+
+def test_streamed_tool_call_marks_first_token(analytics, server):
+    ChatOpenAI = pytest.importorskip("langchain_openai").ChatOpenAI
+    tools = [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}]
+    model = ChatOpenAI(
+        model="gpt-4o-mini", api_key="test", base_url=f"{server.url}/v1", max_retries=0, streaming=True
+    ).bind_tools(tools)
+    reply = model.invoke(
+        "q", config={"callbacks": [RudderStackCallbackHandler()], "metadata": {"user_id": "u"}}
+    )
+    assert reply.tool_calls  # no text at all: only the tool call delta is a first token
+    assert "time_to_first_token_ms" in analytics.one("ai_response_received")["properties"]
+
+
+def test_empty_role_chunk_is_not_a_first_token(analytics):
+    from langchain_core.messages import AIMessageChunk
+    from langchain_core.outputs import ChatGenerationChunk
+
+    class RoleOnly(GenericFakeChatModel):
+        def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+            chunk = ChatGenerationChunk(message=AIMessageChunk(content="", usage_metadata=USAGE))
+            if run_manager:
+                run_manager.on_llm_new_token("", chunk=chunk)
+            yield chunk
+
+    list(
+        RoleOnly(messages=iter([])).stream(
+            "q", config={"callbacks": [RudderStackCallbackHandler()], "metadata": {"user_id": "u"}}
+        )
+    )
+    assert "time_to_first_token_ms" not in analytics.one("ai_response_received")["properties"]
+
+
+class ModelNamed(GenericFakeChatModel):
+    """A chat model without ls_model_name: its invocation params name the model."""
+
+    model: str = "fake-model-1"
+    fail: bool = False
+
+    def _get_ls_params(self, stop=None, **kwargs):
+        params = super()._get_ls_params(stop=stop, **kwargs)
+        params.pop("ls_model_name", None)
+        return params
+
+    @property
+    def _identifying_params(self):
+        return {"model": self.model}  # what LangChain passes as invocation_params, like real models
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        if self.fail:
+            raise ConnectionError("connection reset")
+        return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+
+
+def test_failed_call_names_the_model_from_invocation_params(analytics):
+    with pytest.raises(ConnectionError):
+        ModelNamed(messages=iter([]), fail=True).invoke(
+            "q", config={"callbacks": [RudderStackCallbackHandler()], "metadata": {"user_id": "u"}}
+        )
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["primary_model"] == "fake-model-1" and p["error_type"] == "connection_error"
+
+
+def test_response_id_and_finish_reason_fallbacks(analytics):
+    from langchain_core.outputs import ChatGeneration, ChatResult
+
+    rudderstack.ai.configure(emit_llm_calls=True)
+
+    class Legacy(ModelNamed):
+        message_id: str | None = None
+        llm_id: str | None = None
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            message = AIMessage(content="ok", id=self.message_id, usage_metadata=USAGE)
+            return ChatResult(
+                generations=[ChatGeneration(message=message, generation_info={"finish_reason": "length"})],
+                llm_output={"id": self.llm_id} if self.llm_id else None,
+            )
+
+    handler = RudderStackCallbackHandler()
+    with ai_interaction(user_id="u"):
+        Legacy(messages=iter([]), llm_id="chatcmpl-legacy").invoke("q", config={"callbacks": [handler]})
+        Legacy(messages=iter([]), message_id="msg_provider_1").invoke("q", config={"callbacks": [handler]})
+        Legacy(messages=iter([]), message_id="run-abc").invoke("q", config={"callbacks": [handler]})
+    calls = [e["properties"] for e in analytics.named("ai_llm_response_received")]
+    assert [c.get("response_id") for c in calls] == ["chatcmpl-legacy", "msg_provider_1", None]
+    assert [c["finish_reason"] for c in calls] == ["length"] * 3
+    assert [c["model"] for c in calls] == ["fake-model-1"] * 3
+
+
+def test_empty_agent_name_and_finish_reason_are_absent(analytics):
+    message = AIMessage(
+        content="ok", usage_metadata=USAGE, response_metadata={"model_name": "m", "finish_reason": ""}
+    )
+    handler = RudderStackCallbackHandler(agent_name="")
+    GenericFakeChatModel(messages=iter([message])).invoke(
+        "q", config={"callbacks": [handler], "metadata": {"user_id": "u", "agent_name": ""}}
+    )
+    p = analytics.one("ai_response_received")["properties"]
+    assert "finish_reason" not in p and "agent_name" not in p["usage_breakdown"][0]
+
+
+USAGE = {"input_tokens": 10, "output_tokens": 2, "total_tokens": 12}

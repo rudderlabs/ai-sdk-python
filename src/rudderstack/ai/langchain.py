@@ -17,7 +17,9 @@ Lifecycle:
       from the run's ``metadata`` (``user_id``, ``anonymous_id``, ``conversation_id``,
       ``interaction_id``, ``feature``, ``intent``, ``trace_id``), and ends it with the root
       run. Metadata propagates to every nested run, including subagents, so this is robust
-      for agents that hop threads or tasks.
+      for agents that hop threads or tasks. Without ``conversation_id``, a LangGraph
+      ``thread_id`` is the conversation. Resuming an interrupted graph
+      (``Command(resume=...)``) opens a new interaction without a prompt event.
 
 Agent attribution: ``agent_name`` in ``usage_breakdown`` comes from run metadata
 (``agent_name`` or ``lc_agent_name``, which LangChain agents and Deep Agents subagents
@@ -78,7 +80,32 @@ def _agent_name(metadata: dict[str, Any] | None, tags: Sequence[str] | None) -> 
 
 
 def _identity(metadata: dict[str, Any] | None) -> dict[str, str]:
-    return {k: str(v) for k in _IDENTITY_KEYS if (v := (metadata or {}).get(k))}
+    ids = {k: str(v) for k in _IDENTITY_KEYS if (v := (metadata or {}).get(k))}
+    thread_id = (metadata or {}).get("thread_id")
+    if "conversation_id" not in ids and thread_id:
+        ids["conversation_id"] = str(thread_id)  # LangGraph's checkpointer thread is the conversation
+    return ids
+
+
+# LangChain ls_provider -> OTel gen_ai.provider.name (same table as the Node.js SDK)
+_PROVIDERS = {
+    "amazon_bedrock": "aws.bedrock",
+    "bedrock": "aws.bedrock",
+    "google_vertexai": "gcp.vertex_ai",
+    "google_genai": "gcp.gemini",
+    "azure": "azure.ai.openai",
+    "azure_openai": "azure.ai.openai",
+}
+
+
+def _text(value: Any) -> str | None:
+    """A non-empty string, else ``None``."""
+    return value if isinstance(value, str) and value else None
+
+
+def _is_resume(inputs: Any) -> bool:
+    """A LangGraph ``Command`` (e.g. ``Command(resume=...)`` after an interrupt): no new prompt."""
+    return type(inputs).__name__ == "Command" and type(inputs).__module__.startswith("langgraph")
 
 
 _ROLES = {"human": "user", "ai": "assistant"}
@@ -152,6 +179,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         parent_run_id: UUID | None,
         metadata: dict[str, Any] | None,
         tags: Sequence[str] | None,
+        inputs: Any = None,
     ) -> _RunInfo:
         with self._lock:
             parent = self._runs.get(parent_run_id) if parent_run_id else None
@@ -164,7 +192,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                 else:
                     ids = _identity(metadata)
                     interaction = start_interaction(
-                        emit_prompt=self.emit_prompt,
+                        emit_prompt=self.emit_prompt and not _is_resume(inputs),
                         trigger=self.trigger,
                         integration=INTEGRATION,
                         user_id=ids.get("user_id"),
@@ -179,7 +207,10 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                 info.interaction.note_integration(INTEGRATION)
                 info.interaction.adopt_analytics(self.analytics)
             info.agent_name = (
-                _agent_name(metadata, tags) or (parent.agent_name if parent else None) or self.agent_name
+                _agent_name(metadata, tags)
+                or (parent.agent_name if parent else None)
+                or self.agent_name
+                or None
             )
             self._runs[run_id] = info
             return info
@@ -215,7 +246,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Attach the run to an interaction (opening one for a root run)."""
-        safe_call(self._attach, run_id, parent_run_id, metadata, tags)
+        safe_call(self._attach, run_id, parent_run_id, metadata, tags, inputs)
 
     def on_chain_end(
         self, outputs: Any, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
@@ -243,7 +274,9 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Start tracking a chat model call."""
-        safe_call(self._on_model_start, run_id, parent_run_id, tags, metadata)
+        safe_call(
+            self._on_model_start, run_id, parent_run_id, tags, metadata, kwargs.get("invocation_params")
+        )
         info = self._runs.get(run_id)
         if info is not None and messages:
             safe_call(info.interaction._note_request, [_as_dict(m) for m in messages[0]])
@@ -260,7 +293,9 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Start tracking a completion-style model call."""
-        safe_call(self._on_model_start, run_id, parent_run_id, tags, metadata)
+        safe_call(
+            self._on_model_start, run_id, parent_run_id, tags, metadata, kwargs.get("invocation_params")
+        )
 
     def _on_model_start(
         self,
@@ -268,10 +303,17 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         parent_run_id: UUID | None,
         tags: Sequence[str] | None,
         metadata: dict[str, Any] | None,
+        invocation_params: dict[str, Any] | None = None,
     ) -> None:
         info = self._attach(run_id, parent_run_id, metadata, tags)
-        info.provider = (metadata or {}).get("ls_provider")
-        info.model = (metadata or {}).get("ls_model_name")
+        provider = _text((metadata or {}).get("ls_provider"))
+        info.provider = _PROVIDERS.get(provider, provider) if provider else None
+        params = invocation_params or {}
+        info.model = (
+            _text(params.get("model"))
+            or _text(params.get("model_name"))
+            or _text((metadata or {}).get("ls_model_name"))
+        )
         info.started_ns = time.time_ns()
         info.interaction.flush_prompt()  # a model call is starting
 
@@ -285,9 +327,9 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         tags: list[str] | None = None,
         **kwargs: Any,
     ) -> None:
-        """Record time to first token."""
+        """Record time to first token: the first text or tool call delta, never an empty role chunk."""
         info = self._runs.get(run_id)
-        if info is not None and token:
+        if info is not None and (token or getattr(getattr(chunk, "message", None), "tool_call_chunks", None)):
             safe_call(info.interaction.mark_first_token)
 
     def on_llm_end(
@@ -323,7 +365,8 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
 
     def _record_llm_result(self, info: _RunInfo, response: LLMResult) -> None:
         generations = (response.generations or [[]])[0]
-        message = getattr(generations[0], "message", None) if generations else None
+        generation = generations[0] if generations else None
+        message = getattr(generation, "message", None)
         if generations:
             info.interaction._note_answer(getattr(generations[0], "text", None))
         usage: Any = getattr(message, "usage_metadata", None) if message is not None else None
@@ -340,17 +383,26 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         cache_write = details.get("cache_creation") or sum(
             details.get(key) or 0 for key in ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
         )
+        # A provider message ID, unless LangChain minted it from the run ID.
+        message_id = _text(getattr(message, "id", None))
+        if message_id and message_id.startswith(("run-", "lc_run-")):
+            message_id = None
         info.interaction.record_call(
             provider=info.provider,
-            model=metadata.get("model_name") or metadata.get("model") or info.model,
+            model=_text(metadata.get("model_name")) or _text(metadata.get("model")) or info.model,
             # usage_metadata.input_tokens already includes cache reads and writes
             input_tokens=(usage or {}).get("input_tokens", 0) or 0,
             output_tokens=(usage or {}).get("output_tokens", 0) or 0,
             cached_input_tokens=details.get("cache_read", 0) or 0,
             cache_write_tokens=cache_write,
             agent_name=info.agent_name,
-            response_id=metadata.get("id"),  # provider ID: dedupes with the provider wrappers
-            finish_reason=metadata.get("finish_reason") or metadata.get("stop_reason"),
+            # provider ID: dedupes with the provider wrappers
+            response_id=_text(metadata.get("id"))
+            or _text((response.llm_output or {}).get("id"))
+            or message_id,
+            finish_reason=_text(metadata.get("finish_reason"))
+            or _text(metadata.get("stop_reason"))
+            or _text((getattr(generation, "generation_info", None) or {}).get("finish_reason")),
             usage_known=usage is not None,
             started_ns=info.started_ns,
         )
