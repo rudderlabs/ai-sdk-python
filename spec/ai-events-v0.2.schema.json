@@ -46,10 +46,10 @@
       "required": ["tool_name", "call_count"],
       "additionalProperties": false,
       "properties": {
-        "tool_name": { "type": "string", "minLength": 1 },
+        "tool_name": { "type": "string", "minLength": 1, "description": "Tool name only, never inputs or outputs. \"unknown\" for calls reported without a name." },
         "call_count": { "type": "integer", "minimum": 1 },
-        "error_count": { "type": "integer", "minimum": 0 },
-        "duration_ms": { "type": "number", "minimum": 0 }
+        "error_count": { "type": "integer", "minimum": 0, "description": "Calls known to have failed. Present only when the outcome of at least one call of the tool is known; calls with an unknown outcome are not counted." },
+        "duration_ms": { "type": "number", "minimum": 0, "description": "Sum of the measured execution durations. Present only when every call of the tool was measured; never estimated." }
       }
     },
     "ai_response_received": {
@@ -74,7 +74,7 @@
         "intent": { "type": "string", "description": "Set by the app, e.g. refund_request." },
         "outcome": { "type": "string", "description": "Set by the app, e.g. resolved, unresolved, escalated." },
         "usage_breakdown": { "type": "array", "items": { "$ref": "#/$defs/usage_entry" } },
-        "tool_breakdown": { "type": "array", "items": { "$ref": "#/$defs/tool_entry" } },
+        "tool_breakdown": { "type": "array", "items": { "$ref": "#/$defs/tool_entry" }, "description": "Opt-in. One entry per tool name, sorted by tool_name; call_count sums to tool_call_count." },
         "response_text": { "type": "string", "description": "Opt-in. Treat as personal data." },
         "trace_id": { "type": "string", "description": "Link to the same interaction in a tracing tool (Langfuse, LangSmith, OTel)." }
       }

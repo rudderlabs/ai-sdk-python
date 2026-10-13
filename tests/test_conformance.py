@@ -201,7 +201,7 @@ class Driver:
 
         def run() -> str:
             if step.get("fail"):
-                raise RuntimeError("tool failed")
+                raise Exception("tool failed")  # the fixture's plain error
             return "ok"
 
         tool = StructuredTool.from_function(run, name=step["name"], description=step["name"])
@@ -210,12 +210,12 @@ class Driver:
             tool_input = {"name": step["name"], "args": {}, "id": step["tool_call_id"], "type": "tool_call"}
         try:
             await tool.ainvoke(tool_input, config={"callbacks": [RudderStackCallbackHandler()]})
-        except RuntimeError:
+        except Exception:
             if not step.get("fail"):
                 raise
 
 
-def normalise(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def normalise(events: list[dict[str, Any]], *, exact_durations: bool = False) -> list[dict[str, Any]]:
     aliases: dict[str, str] = {}
     counters = {"interaction_id": 0, "conversation_id": 0}
 
@@ -236,7 +236,8 @@ def normalise(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for key in ("latency_ms", "time_to_first_token_ms"):
             if isinstance(props.get(key), int | float) and props[key] >= 0:
                 props[key] = "<number>"
-        if isinstance(props.get("tool_breakdown"), list):  # measured durations vary run to run
+        # Measured tool durations vary run to run; span-derived ones are exact.
+        if not exact_durations and isinstance(props.get("tool_breakdown"), list):
             props["tool_breakdown"] = [
                 {**e, "duration_ms": "<number>"}
                 if isinstance(e.get("duration_ms"), int | float) and e["duration_ms"] >= 0

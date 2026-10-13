@@ -86,5 +86,5 @@ def test_matches_node_sdk(server: MockServer, case: dict[str, Any]) -> None:
     emitted = [e for e in server.events if e.get("_write_key") == write_key and e["event"] != "ai_otel_span"]
     invalid = [(e["event"], errs) for e in emitted if (errs := conformance_errors(e))]
     assert not invalid, invalid
-    diffs = differences(normalise(emitted), case["expected"])
+    diffs = differences(normalise(emitted, exact_durations=True), case["expected"])
     assert not diffs, "\n".join(diffs)

@@ -15,11 +15,11 @@ One JSON file, shared by the Node.js (`@rudderstack/ai`) and Python (`rudderstac
 
 ## Per scenario
 
-Start each scenario from a clean state: a fresh in-memory RudderStack client set as the global client, `capture_content` and `emit_llm_calls` from `config` (both default `false`), an empty price table, and an empty reply queue on the mock LLM server.
+Start each scenario from a clean state: a fresh in-memory RudderStack client set as the global client, `capture_content`, `emit_llm_calls` and `tool_breakdown` from `config` (all default `false`), an empty price table, and an empty reply queue on the mock LLM server.
 
 ### `config`
 
-`{ "capture_content"?: boolean, "emit_llm_calls"?: boolean }`, passed to `configure`.
+`{ "capture_content"?: boolean, "emit_llm_calls"?: boolean, "tool_breakdown"?: boolean }`, passed to `configure`.
 
 ### `replies`
 
@@ -49,7 +49,7 @@ Run in order. Ops:
 
 | `op` | Fields | Meaning |
 | --- | --- | --- |
-| `interaction` | `options`, `steps`, `expect_error`? | Run `steps` inside `aiInteraction(options)` / `ai_interaction(**options)`. Option keys: `user_id`, `anonymous_id`, `conversation_id`, `feature`, `intent`, `trace_id`, `input_method`, `prompt_text`, `trigger`, `account_id`, `on_behalf_of`, `trigger_source`, `task_name`, `parent_interaction_id`. With `expect_error`, the interaction raises and the driver swallows the error. |
+| `interaction` | `options`, `steps`, `expect_error`? | Run `steps` inside `aiInteraction(options)` / `ai_interaction(**options)`. Option keys: `user_id`, `anonymous_id`, `conversation_id`, `feature`, `intent`, `trace_id`, `input_method`, `prompt_text`, `trigger`, `account_id`, `on_behalf_of`, `trigger_source`, `task_name`, `parent_interaction_id`, `tool_breakdown`. With `expect_error`, the interaction raises and the driver swallows the error. |
 | `task` | `task_name`, `options`, `steps`, `expect_error`? | Run `steps` inside `aiTask(task_name, options)` / `ai_task(task_name, **options)`. Option keys as for `interaction` minus `trigger`, `task_name` and the prompt keys; `parent_interaction_id` may be `null` (opt out of chaining). Becomes the current interaction, like `interaction`. |
 | `context` | `values`, `steps` | Run `steps` inside `aiContext(values)` / `ai_context(**values)`. Keys: `user_id`, `anonymous_id`, `conversation_id`, `feature`, `account_id`, `on_behalf_of`, `context`. |
 | `call` | `api`, `params`, `consume`?, `timeout_ms`?, `abort_after_ms`?, `expect_error`? | One call through the SDK's wrapped client. `params` is the request body as passed to the client. `api`: `openai.chat` (`chat.completions.create`), `openai.responses` (`responses.create`), `anthropic.messages` (`messages.create`), `anthropic.messages.stream` (the `messages.stream()` helper: iterate it, then read the final message). Streams (`params.stream: true`, and the helper) are iterated to the end, or with `consume: "first_chunk"` the driver stops after the first chunk (`break`). `timeout_ms` sets the client request timeout; `abort_after_ms` aborts the request (AbortSignal / task cancellation) after that delay. With `expect_error`, the call raises and the driver swallows the error inside the interaction. |
@@ -60,6 +60,7 @@ Run in order. Ops:
 | `register_price` | `model`, `input_per_mtok`, `output_per_mtok`, `cached_input_per_mtok`?, `cache_write_per_mtok`?, `provider`? | Register one price. |
 | `configure_prices` | `prices` (`{ model: price }`) | `configure(prices=...)`: merged into the registered prices. |
 | `clear_prices` | | Empty the price table. |
+| `langchain_tool` | `name`, `tool_call_id`?, `fail`? | Run a LangChain tool named `name` (no arguments; returns `"ok"`, or with `fail` raises a plain error) with one `RudderStackCallbackHandler()`. With `tool_call_id`, invoke it with a tool call `{ name, args: {}, id: tool_call_id, type: "tool_call" }`, so the handler gets that ID; without one, invoke it with `{}`. With `fail`, the driver swallows the error inside the interaction. |
 | `langchain_invoke` | `model`, `input`, `metadata`?, `tags`?, `handler`? | `ChatOpenAI(model).invoke(input)` with one `RudderStackCallbackHandler` (options from `handler`: `emit_prompt`, `trigger`, `agent_name`) and the given run `metadata` / `tags`. |
 
 ## `expected` and normalisation
@@ -73,7 +74,7 @@ Run in order. Ops:
 - Keep only `event`, `userId`, `anonymousId` (omit when unset or null), `properties` and `context`. Drop every other envelope field (`messageId`, `timestamp`, `originalTimestamp`, `sentAt`, `type`, `integrations`, ...).
 - `context`: drop `library`; in `context.wrapperLibrary` drop the top-level `name` and `version` (each SDK sends its own) and keep `specVersion` and `integration`; a nested outer `wrapperLibrary` is kept as is.
 - IDs minted by the SDK are UUID v4 strings. An `interaction_id` or `parent_interaction_id` that is a UUID v4 becomes `$int1`, `$int2`, ... (one shared map; within an event `interaction_id` is mapped first) and a `conversation_id` that is one becomes `$conv1`, ..., numbered in order of first appearance within the scenario. Other (caller-supplied) IDs are compared literally.
-- `latency_ms` and `time_to_first_token_ms`, when present with a number >= 0, become `"<number>"`. Present vs absent still matters.
+- `latency_ms` and `time_to_first_token_ms`, when present with a number >= 0, become `"<number>"`; so does `duration_ms` in each `tool_breakdown` entry. Present vs absent still matters.
 
 Then compare:
 
@@ -101,3 +102,6 @@ Each emitted event must also validate against `spec/ai-events-v0.2.schema.json` 
 - LangChain outside an interaction: the handler opens a `user`-triggered interaction (prompt event included) with identity from run metadata; `agent_name` from `agent_name` / `lc_agent_name` metadata or an `agent:<name>` tag.
 - Background fields (`account_id`, `on_behalf_of`, `trigger_source`, `task_name`, `parent_interaction_id`) are on every event of an interaction when set (`ai_user_action`: `account_id`, `on_behalf_of`), never null or empty, and SDK-owned: extra properties with those names are ignored. `account_id` / `on_behalf_of` fall back to the context.
 - `aiTask`: `trigger: system`, no prompt event, never the enclosing `userId` / `anonymousId`. Without `parent_interaction_id` it chains to the current interaction (and takes its `conversation_id`); an explicit one wins (no conversation inherited); `null` opts out. `trigger_source` defaults to `agent` whenever there is a parent. Otherwise `conversation_id` is minted (the context's is not used).
+- `tool_breakdown` (opt-in: `configure(tool_breakdown)`, overridden per interaction or task) is one entry per tool name, sorted by `tool_name`, built from the same de-duplicated calls as `tool_call_count`, so the `call_count`s sum to it. A call reported without a name is `unknown`. Absent when off or when no tool was called; a custom `tool_breakdown` property is ignored.
+- `error_count` counts calls known to have failed and is present only when the outcome of at least one call of that tool is known. An Anthropic call's outcome comes from the `tool_result` block a later request in the same interaction sends back (`is_error: true` is a failure); a LangChain tool run's from its end or error callback. Chat Completions calls never have a known outcome.
+- `duration_ms` is the sum of measured execution times (LangChain tool runs), rounded to whole milliseconds, present only when every call of that tool was measured.

@@ -142,7 +142,7 @@ spec:
     - id: call_count
       name: call_count
       type: integer
-      description: Model calls in this usage_breakdown entry.
+      description: Model calls in this usage_breakdown entry, or tool calls in this tool_breakdown entry.
       config:
         minimum: 1
     - id: total_input_tokens
@@ -205,6 +205,29 @@ spec:
       type: array
       item_types: [object]
       description: Usage per agent, provider and model.
+    - id: tool_breakdown
+      name: tool_breakdown
+      type: array
+      item_types: [object]
+      description: Opt-in. Calls per tool name, sorted by tool_name; call_count sums to tool_call_count.
+    - id: tool_name
+      name: tool_name
+      type: string
+      description: Tool name only, never inputs or outputs. unknown for calls reported without a name.
+      config:
+        min_length: 1
+    - id: error_count
+      name: error_count
+      type: integer
+      description: Tool calls known to have failed. Absent when no call's outcome is known.
+      config:
+        minimum: 0
+    - id: duration_ms
+      name: duration_ms
+      type: number
+      description: Sum of measured tool execution durations. Absent unless every call was measured.
+      config:
+        minimum: 0
 
     # User actions
     - id: action_type
