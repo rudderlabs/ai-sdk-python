@@ -301,8 +301,10 @@ with ai_interaction(cookies={"rl_anonymous_id": anonymous_id, "rl_session": sess
 | Cookie | Becomes | Rule |
 | --- | --- | --- |
 | `rl_anonymous_id` | `anonymousId` | Unless set explicitly |
-| `rl_session` | `context.sessionId` | The session ID only (a number, as the JavaScript SDK sends it); never `sessionStart` |
-| `rl_user_id` | `userId` | Fallback only: your explicit `user_id` always wins |
+| `rl_session` | `context.sessionId` | The session ID only (a number, as the JavaScript SDK sends it); never `sessionStart`; none once its `expiresAt` has passed |
+| `rl_user_id` | `userId` | Fallback only: not used when you (or `ai_context`) set a `user_id` or an `anonymous_id` |
+
+Only these three cookies are read and kept; other cookies of the request never are. `rl_user_id` stays in the browser after logout unless your page calls the JavaScript SDK's `reset()`, so on a shared browser it can name the previous user: pass the server's own `user_id` (or an `anonymous_id` for a logged-out visitor) when you know it, or set `identity_from_cookies=False`.
 
 - **Precedence:** explicit interaction arguments, then explicit `ai_context` values, then cookies. A `context["sessionId"]` you set yourself wins too.
 - **Unreadable cookies** are skipped silently (debug log on the `rudderstack.ai` logger); tracking never raises.

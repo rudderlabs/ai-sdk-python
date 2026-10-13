@@ -27,7 +27,7 @@ from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_chec
 
 from . import _classify
 from ._classify import Classifier
-from ._cookies import CookieIdentity, CookieSource, cookie_header, read_identity
+from ._cookies import CookieIdentity, CookieSource, cookie_header, read_identity, rudderstack_cookies
 from ._pricing import Price, estimate_cost, register_prices, round_cost, round_half_up
 from ._redact import mask_builtin
 from ._version import __version__
@@ -422,12 +422,11 @@ class AIContext:
 
 
 def _cookie_source(request: Any, cookies: CookieSource | None) -> CookieSource | None:
-    if cookies is not None:
-        return cookies
-    if request is None:
-        return None
+    """The RudderStack cookies of ``cookies`` or the request (other cookies are never kept)."""
     try:
-        return cookie_header(request)
+        if cookies is None and request is not None:
+            cookies = cookie_header(request)
+        return None if cookies is None else rudderstack_cookies(cookies)
     except Exception:
         logger.debug("rudderstack.ai: could not read the request's Cookie header", exc_info=True)
         return None
@@ -441,6 +440,11 @@ def _cookie_identity(source: CookieSource | None, enabled: bool | None = None) -
         logger.debug("rudderstack.ai: identity_from_cookies is off; cookies ignored")
         return CookieIdentity()
     return read_identity(source) or CookieIdentity()
+
+
+def _cookie_user(cookie: CookieIdentity, anonymous_id: str | None) -> str | None:
+    """``rl_user_id`` only when the app named no visitor: a stale cookie never relabels an explicit one."""
+    return None if anonymous_id else cookie.user_id
 
 
 def _with_session(context: Mapping[str, Any] | None, session_id: Any) -> Mapping[str, Any] | None:
@@ -704,7 +708,7 @@ class Interaction:
             identity_from_cookies = ctx.identity_from_cookies
         source = _cookie_source(request, cookies)
         cookie = _cookie_identity(ctx.cookies if source is None else source, identity_from_cookies)
-        self.user_id = user_id or ctx.user_id or cookie.user_id
+        self.user_id = user_id or ctx.user_id or _cookie_user(cookie, anonymous_id or ctx.anonymous_id)
         self.anonymous_id = anonymous_id or ctx.anonymous_id or cookie.anonymous_id
         self.session_id = cookie.session_id
         self.conversation_id: str = conversation_id or ctx.conversation_id or _new_id()
@@ -2135,7 +2139,7 @@ def track_action(
         _emit(
             analytics or ctx.analytics or _config.analytics,
             "ai_user_action",
-            user_id or ctx.user_id or cookie.user_id,
+            user_id or ctx.user_id or _cookie_user(cookie, anonymous_id or ctx.anonymous_id),
             anonymous_id or ctx.anonymous_id or cookie.anonymous_id,
             props,
             integration=MANUAL,

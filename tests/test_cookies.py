@@ -24,7 +24,7 @@ from rudderstack.ai._core import resolve_interaction_for_call
 FIXTURE = pathlib.Path(__file__).resolve().parents[1] / "spec" / "fixtures" / "cookies-v3.json"
 
 ANON = "b7a1f0e2-5c3d-4e8f-9a6b-1c2d3e4f5a6b"
-SESSION = {"id": 1728000000123, "expiresAt": 1728001800123, "timeout": 1800000, "autoTrack": True}
+SESSION = {"id": 1728000000123, "expiresAt": 4102444800000, "timeout": 1800000, "autoTrack": True}
 
 
 def encrypt(value: Any) -> str:
@@ -206,6 +206,38 @@ def test_user_id_cookie_is_only_a_fallback(analytics):
     with ai_interaction(cookies=BROWSER, user_id="signed_in"):
         pass
     assert {ids(e) for e in analytics.events} == {("signed_in", ANON, 1728000000123)}
+
+
+def test_an_explicit_anonymous_visitor_never_gets_a_cookie_user_id(analytics):
+    """A stale rl_user_id (no reset() after logout) must not put a logged-out visitor on the last user."""
+    with ai_interaction(cookies=BROWSER, anonymous_id="server_anon"):
+        pass
+    with ai_context(anonymous_id="ctx_anon", cookies=BROWSER, conversation_id="c"):
+        track_action("shared", interaction_id="i")
+    assert {ids(e) for e in analytics.events} == {
+        (None, "server_anon", 1728000000123),
+        (None, "ctx_anon", 1728000000123),
+    }
+
+
+@pytest.mark.parametrize(
+    ("session", "expected"),
+    [
+        ({"id": 1728000000123, "expiresAt": 1728001800123}, None),
+        ({"id": 1728000000123, "expiresAt": 4102444800000}, 1728000000123),
+        ({"id": 1728000000123}, 1728000000123),
+    ],
+    ids=["expired", "live", "no-expiry"],
+)
+def test_an_expired_session_gives_no_session_id(session, expected):
+    identity = read_identity(cookie("rl_session", session))
+    assert (identity.session_id if identity else None) == expected
+
+
+def test_a_context_keeps_only_the_rudderstack_cookies():
+    header = BROWSER + "; auth_token=s3cr3t; theme=dark"
+    with ai_context(cookies=header) as ctx:
+        assert set(ctx.cookies) == {"rl_anonymous_id", "rl_user_id", "rl_session"}
 
 
 def test_interaction_cookies_replace_the_contexts(analytics):

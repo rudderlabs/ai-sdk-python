@@ -10,6 +10,7 @@ import json
 import logging
 import math
 import re
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -151,13 +152,37 @@ def _string(value: Any) -> str | None:
 
 
 def _session_id(session: Any) -> int | None:
-    """``rl_session``'s ``id`` if a positive safe integer: the JavaScript SDK's ``context.sessionId``."""
-    sid = session.get("id") if isinstance(session, dict) else None
+    """``rl_session``'s ``id`` if a positive safe integer: the JavaScript SDK's ``context.sessionId``.
+
+    None once the session's numeric ``expiresAt`` (ms) has passed: the browser starts a new one next.
+    """
+    if not isinstance(session, dict):
+        return None
+    expires = session.get("expiresAt")
+    if (
+        isinstance(expires, int | float)
+        and not isinstance(expires, bool)
+        and math.isfinite(expires)
+        and expires < time.time() * 1000
+    ):
+        return None
+    sid = session.get("id")
     if isinstance(sid, float) and math.isfinite(sid) and sid.is_integer():
         sid = int(sid)  # JSON.parse reads 1.76e12 as an integer number too
     if isinstance(sid, bool) or not isinstance(sid, int) or not 0 < sid <= _MAX_SAFE_INTEGER:
         return None
     return sid
+
+
+RUDDERSTACK_COOKIES = (ANONYMOUS_ID_COOKIE, USER_ID_COOKIE, SESSION_COOKIE)
+
+
+def rudderstack_cookies(source: CookieSource) -> dict[str, Any]:
+    """Only the JavaScript SDK's cookies of a header or map: nothing else of the request is kept."""
+    cookies: Any = parse_cookie_header(source) if isinstance(source, str) else source
+    if not isinstance(cookies, Mapping):  # a caller's wrong type: nothing to read
+        return {}
+    return {name: cookies[name] for name in RUDDERSTACK_COOKIES if name in cookies}
 
 
 def read_identity(source: CookieSource | None) -> CookieIdentity | None:
