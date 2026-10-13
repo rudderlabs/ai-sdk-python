@@ -46,9 +46,10 @@ def round_cost(value: float) -> float:
 
 # What may follow a registered name in a model it prices: dates, version numbers, tags, never a new name
 # (``gpt-4o`` prices ``gpt-4o-2024-08-06``, not ``gpt-4o-mini``). Same pattern as the Node.js SDK.
+# The alternatives never overlap and a ``:``/``@`` tag only ends the suffix, so matching is linear.
 _VERSION_SUFFIX = re.compile(
-    r"^(?:-[0-9]{4}-[0-9]{2}-[0-9]{2}|-[0-9]{8}|-[0-9]{3,4}|-v[0-9]+(?:\.[0-9]+)*|:[0-9a-z._-]+"
-    r"|@[0-9a-z._-]+|-latest)+$"
+    r"^(?:-[0-9]{4}-[0-9]{2}-[0-9]{2}|-[0-9]{8}|-[0-9]{3,4}|-v[0-9]+(?:\.[0-9]+)*|-latest)*"
+    r"(?:[:@][0-9a-z._-]+)?$"
 )
 
 # (provider or None for any provider, model) -> Price
