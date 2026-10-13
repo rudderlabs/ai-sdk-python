@@ -35,11 +35,15 @@ SPEC_VERSION = "0.2.0"
 
 WRAPPER_NAME = "rudderstack-ai"
 SYSTEM_ANONYMOUS_ID = "ai_system"
-ACTION_TYPES = frozenset({"feedback_given", "copied_response", "shared", "reported", "regenerated"})
+ACTION_TYPES = frozenset(
+    {"feedback_given", "feedback_retracted", "copied_response", "shared", "reported", "regenerated"}
+)
 
 ResponseStatus = Literal["success", "error", "timeout", "cancelled"]
 Trigger = Literal["user", "system"]
-ActionType = Literal["feedback_given", "copied_response", "shared", "reported", "regenerated"]
+ActionType = Literal[
+    "feedback_given", "feedback_retracted", "copied_response", "shared", "reported", "regenerated"
+]
 Integration = Literal["openai", "anthropic", "langchain", "claude-agent-sdk", "manual", "tracing"]
 
 _RESPONSE_STATUSES = frozenset({"success", "error", "timeout", "cancelled"})
@@ -1446,7 +1450,8 @@ def track_action(
     content capture on.
 
     Args:
-        action_type: ``feedback_given``, ``copied_response``, ``shared``, ``reported`` or ``regenerated``.
+        action_type: ``feedback_given``, ``feedback_retracted``, ``copied_response``, ``shared``, ``reported``
+            or ``regenerated``. ``feedback_retracted`` clears the interaction's feedback.
         interaction_id: The ``interaction_id`` of the answer acted on.
         conversation_id: Conversation ID. Falls back to :func:`ai_context`.
         action_details: e.g. ``{"feedback_type": "thumbs", "feedback_value": False}``.

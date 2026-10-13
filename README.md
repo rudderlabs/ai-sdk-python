@@ -202,7 +202,7 @@ track_action(
 )
 ```
 
-Action types: `feedback_given`, `copied_response`, `shared`, `reported`, `regenerated`. `conversation_id` is required (from the argument or the current `ai_context`); without it the event is dropped with a warning.
+Action types: `feedback_given`, `feedback_retracted`, `copied_response`, `shared`, `reported`, `regenerated`. When a user takes their feedback back, send `feedback_retracted` with the same `feedback_type` (and the retracted `feedback_value`, for context): it clears the interaction's feedback, so the latest `feedback_given` or `feedback_retracted` per `interaction_id` is the final state. `conversation_id` is required (from the argument or the current `ai_context`); without it the event is dropped with a warning.
 
 ## How it works
 

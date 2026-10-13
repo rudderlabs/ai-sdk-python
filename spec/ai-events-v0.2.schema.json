@@ -89,12 +89,12 @@
       "allOf": [{ "$ref": "#/$defs/ids" }],
       "required": ["action_type"],
       "properties": {
-        "action_type": { "enum": ["feedback_given", "copied_response", "shared", "reported", "regenerated"] },
+        "action_type": { "enum": ["feedback_given", "feedback_retracted", "copied_response", "shared", "reported", "regenerated"], "description": "feedback_retracted clears the interaction's feedback: the latest feedback_given or feedback_retracted per interaction_id is its final state." },
         "action_details": {
           "type": "object",
           "properties": {
             "feedback_type": { "type": "string", "examples": ["thumbs", "rating"] },
-            "feedback_value": {},
+            "feedback_value": { "description": "The feedback given; on feedback_retracted, the value being retracted, for context." },
             "feedback_text": { "type": "string", "description": "Opt-in." }
           }
         }

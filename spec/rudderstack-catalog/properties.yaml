@@ -212,7 +212,7 @@ spec:
       type: string
       description: What the user did with the answer.
       config:
-        enum: [feedback_given, copied_response, shared, reported, regenerated]
+        enum: [feedback_given, feedback_retracted, copied_response, shared, reported, regenerated]
     - id: action_details
       name: action_details
       type: object

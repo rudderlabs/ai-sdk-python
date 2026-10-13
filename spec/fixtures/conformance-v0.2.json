@@ -4365,6 +4365,80 @@
       ]
     },
     {
+      "name": "feedback_retracted",
+      "description": "Feedback given, then retracted: feedback_retracted is a standard action_type with the same action_details shape (feedback_type plus the retracted feedback_value); the latest event per interaction_id is the final state.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "track_action",
+          "options": {
+            "action_type": "feedback_given",
+            "interaction_id": "int_retracted",
+            "conversation_id": "conv_feedback_retracted",
+            "user_id": "user_1",
+            "action_details": {
+              "feedback_type": "thumbs",
+              "feedback_value": 1
+            }
+          }
+        },
+        {
+          "op": "track_action",
+          "options": {
+            "action_type": "feedback_retracted",
+            "interaction_id": "int_retracted",
+            "conversation_id": "conv_feedback_retracted",
+            "user_id": "user_1",
+            "action_details": {
+              "feedback_type": "thumbs",
+              "feedback_value": 1
+            }
+          }
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_action",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_feedback_retracted",
+            "interaction_id": "int_retracted",
+            "action_type": "feedback_given",
+            "action_details": {
+              "feedback_type": "thumbs",
+              "feedback_value": 1
+            }
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_user_action",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_feedback_retracted",
+            "interaction_id": "int_retracted",
+            "action_type": "feedback_retracted",
+            "action_details": {
+              "feedback_type": "thumbs",
+              "feedback_value": 1
+            }
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "set_intent_before_call",
       "description": "Intent set before the first model call lands on the held prompt event too.",
       "config": {},

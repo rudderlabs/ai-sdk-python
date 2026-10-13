@@ -642,6 +642,20 @@ def test_track_action_non_standard_type_warns_but_sends(local_analytics, caplog)
     local_analytics.server.reset()  # not a spec value: keep it out of the conformance check
 
 
+def test_feedback_retraction_is_a_standard_action(analytics, caplog):
+    details = {"feedback_type": "thumbs", "feedback_value": True}
+    track_action(
+        "feedback_retracted", interaction_id="i", conversation_id="c", user_id="u", action_details=details
+    )
+    assert "non-standard" not in caplog.text
+    assert analytics.one("ai_user_action")["properties"] == {
+        "conversation_id": "c",
+        "interaction_id": "i",
+        "action_type": "feedback_retracted",
+        "action_details": details,
+    }
+
+
 def test_content_capture_is_opt_in(analytics):
     with ai_interaction(user_id="u", prompt_text="secret prompt") as interaction:
         interaction.record_call(provider="openai", model="gpt-4o", input_tokens=1, output_tokens=1)
