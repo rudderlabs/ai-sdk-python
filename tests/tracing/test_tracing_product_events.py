@@ -1,0 +1,465 @@
+"""product_events=True: an open interaction's product events are built from its LLM-call and tool spans."""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Iterator
+from typing import Any
+
+import anthropic
+import pytest
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.trace import Status, StatusCode, Tracer
+
+import rudderstack.ai
+from conftest import Recorder
+from mock_server import MockServer
+from rudderstack.ai import ai_interaction, register_price
+from rudderstack.ai.anthropic import wrap_anthropic
+from rudderstack.ai.tracing import create_span_processor, register_tracing
+
+T0 = 1_760_000_000_000_000_000  # span times are wall-clock nanoseconds
+MS = 1_000_000
+
+CHAT = {
+    "gen_ai.operation.name": "chat",
+    "gen_ai.provider.name": "anthropic",
+    "gen_ai.request.model": "claude-haiku-4-5",
+    "gen_ai.response.model": "claude-haiku-4-5-20251001",
+    "gen_ai.response.id": "msg_1",
+    "gen_ai.usage.input_tokens": 120,
+    "gen_ai.usage.output_tokens": 30,
+    "gen_ai.usage.cache_read_input_tokens": 100,
+    "gen_ai.response.finish_reasons": ("stop",),
+}
+
+
+@pytest.fixture
+def tracer(analytics: Recorder) -> Iterator[Tracer]:
+    provider = TracerProvider()
+    provider.add_span_processor(create_span_processor(processor="simple", product_events=True))
+    register_price("claude-haiku-4-5", input_per_mtok=1, output_per_mtok=5, cached_input_per_mtok=0.1)
+    yield provider.get_tracer("t")
+    provider.shutdown()
+
+
+def span(
+    tracer: Tracer,
+    name: str,
+    attributes: dict[str, Any],
+    *,
+    start: int = T0,
+    end: int = T0 + 500 * MS,
+    error: bool = False,
+    exception: str | None = None,
+) -> None:
+    s = tracer.start_span(name, attributes=attributes, start_time=start)
+    if exception:
+        s.add_event("exception", {"exception.type": exception, "exception.message": "boom"})
+    if error:
+        s.set_status(Status(StatusCode.ERROR, "boom"))
+    s.end(end_time=end)
+
+
+def product(analytics: Recorder) -> list[tuple[str, str]]:
+    """``(event, integration)`` of each product event, in order (spans are exported too)."""
+    return [
+        (e["event"], e["context"]["wrapperLibrary"]["integration"])
+        for e in analytics.events
+        if e["event"] != "ai_otel_span"
+    ]
+
+
+def answer(analytics: Recorder) -> dict[str, Any]:
+    props: dict[str, Any] = analytics.one("ai_response_received")["properties"]
+    return props
+
+
+def test_a_chat_span_becomes_the_answer(analytics: Recorder, tracer: Tracer) -> None:
+    with ai_interaction(user_id="u1", prompt_text="hi") as interaction:
+        span(tracer, "chat claude-haiku-4-5", CHAT)
+    props = answer(analytics)
+    assert props["interaction_id"] == interaction.id
+    assert props["primary_model"] == "claude-haiku-4-5-20251001"
+    assert props["primary_provider"] == "anthropic"
+    assert props["llm_call_count"] == 1
+    assert (props["total_input_tokens"], props["total_output_tokens"]) == (120, 30)
+    assert props["total_cached_input_tokens"] == 100
+    assert props["total_cost_usd"] == pytest.approx((20 * 1 + 100 * 0.1 + 30 * 5) / 1e6)
+    assert props["finish_reason"] == "stop"
+    assert props["response_status"] == "success"
+    assert props["trace_id"] == interaction.trace_id
+    assert "time_to_first_token_ms" not in props
+    assert product(analytics) == [("ai_user_prompt_created", "tracing"), ("ai_response_received", "tracing")]
+
+
+def test_an_agent_counts_its_model_calls_and_tools_but_not_its_own_span(
+    analytics: Recorder, tracer: Tracer
+) -> None:
+    with ai_interaction():
+        agent = tracer.start_span("invoke_agent", attributes={"gen_ai.operation.name": "invoke_agent"})
+        span(
+            tracer,
+            "chat",
+            {**CHAT, "gen_ai.response.id": "msg_1", "gen_ai.response.finish_reasons": ["tool_use"]},
+        )
+        tool = {"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "weather"}
+        span(tracer, "execute_tool weather", {**tool, "gen_ai.tool.call.id": "toolu_1"})
+        span(tracer, "execute_tool weather", {**tool, "gen_ai.tool.call.id": "toolu_1"})  # same call: once
+        span(tracer, "execute_tool clock", {**tool, "gen_ai.tool.call.id": "toolu_2"})
+        span(tracer, "chat", {**CHAT, "gen_ai.response.id": "msg_2"})
+        span(tracer, "embeddings", {"gen_ai.operation.name": "embeddings", "gen_ai.usage.input_tokens": 9})
+        span(tracer, "GET /weather", {"http.request.method": "GET"})
+        agent.end()
+    props = answer(analytics)
+    assert (props["llm_call_count"], props["tool_call_count"]) == (2, 2)
+    assert props["total_input_tokens"] == 240
+    assert props["finish_reason"] == "stop"
+
+
+def test_a_rate_limited_call_fails_the_answer(analytics: Recorder, tracer: Tracer) -> None:
+    failed = {k: v for k, v in CHAT.items() if not k.startswith(("gen_ai.usage", "gen_ai.response"))}
+    with ai_interaction():
+        span(tracer, "chat", {**failed, "error.type": "RateLimitError"}, error=True)
+    props = answer(analytics)
+    assert (props["response_status"], props["error_type"]) == ("error", "rate_limit")
+    assert props["primary_model"] == "claude-haiku-4-5"
+    assert props["total_cost_usd"] == 0
+
+
+@pytest.mark.parametrize(
+    ("attributes", "exception", "error_type"),
+    [
+        ({"http.response.status_code": 429}, None, "rate_limit"),
+        ({"error.type": "429"}, None, "rate_limit"),
+        ({"error.type": "openai.APITimeoutError"}, None, "timeout"),
+        ({"http.response.status_code": 504}, None, "timeout"),
+        ({}, "anthropic.AuthenticationError", "auth_error"),
+        ({}, "asyncio.CancelledError", "cancelled"),
+        ({"error.type": "_OTHER"}, None, "api_error"),
+        ({}, None, "api_error"),
+    ],
+)
+def test_errors_use_the_existing_mapping(
+    analytics: Recorder, tracer: Tracer, attributes: dict[str, Any], exception: str | None, error_type: str
+) -> None:
+    rudderstack.ai.configure(emit_llm_calls=True)
+    with ai_interaction():
+        span(tracer, "chat", {**CHAT, **attributes}, error=True, exception=exception)
+    assert analytics.one("ai_llm_response_received")["properties"]["error_type"] == error_type
+
+
+def test_a_cancelled_stream_is_a_cancelled_unpriced_answer(analytics: Recorder, tracer: Tracer) -> None:
+    with ai_interaction():
+        span(tracer, "chat", {**CHAT, "error.type": "CancelledError"}, error=True)
+    props = answer(analytics)
+    assert (props["response_status"], props["error_type"]) == ("cancelled", "cancelled")
+    assert "total_cost_usd" not in props
+    assert props["total_output_tokens"] == 30
+
+
+def test_time_to_first_token_comes_from_the_streaming_span(analytics: Recorder, tracer: Tracer) -> None:
+    with ai_interaction():
+        now = time.time_ns()
+        span(
+            tracer,
+            "chat",
+            {**CHAT, "gen_ai.response.time_to_first_chunk": 0.25},
+            start=now,
+            end=now + 900 * MS,
+        )
+    props = answer(analytics)
+    assert props["time_to_first_token_ms"] >= 250
+
+
+def test_a_first_token_before_the_interaction_started_is_not_its_first_token(
+    analytics: Recorder, tracer: Tracer
+) -> None:
+    with ai_interaction():
+        early = time.time_ns() - 10_000 * MS
+        span(
+            tracer,
+            "chat",
+            {**CHAT, "gen_ai.response.time_to_first_chunk": 0.5},
+            start=early,
+            end=time.time_ns(),
+        )
+    assert "time_to_first_token_ms" not in answer(analytics)
+
+
+def test_a_span_that_ends_after_its_interaction_is_ignored(analytics: Recorder, tracer: Tracer) -> None:
+    with ai_interaction() as interaction:
+        late = tracer.start_span("chat", attributes=CHAT)
+    late.end()
+    assert answer(analytics)["llm_call_count"] == 0
+    assert interaction.ended
+
+
+def test_spans_outside_an_interaction_or_naming_an_unknown_one_produce_nothing(
+    analytics: Recorder, tracer: Tracer
+) -> None:
+    span(tracer, "chat", CHAT)
+    span(tracer, "chat", {**CHAT, "rudderstack.interaction_id": "not-open"})
+    assert product(analytics) == []
+
+
+def test_product_events_are_off_by_default(analytics: Recorder) -> None:
+    provider = TracerProvider()
+    provider.add_span_processor(create_span_processor(processor="simple"))
+    with ai_interaction():
+        span(provider.get_tracer("t"), "chat", CHAT)
+    provider.shutdown()
+    assert answer(analytics)["llm_call_count"] == 0
+
+
+def test_register_tracing_passes_product_events(analytics: Recorder) -> None:
+    handle = register_tracing(set_global=False, processor="simple", product_events=True)
+    with ai_interaction():
+        span(handle.tracer_provider.get_tracer("t"), "chat", CHAT)
+    handle.shutdown()
+    assert answer(analytics)["llm_call_count"] == 1
+
+
+@pytest.mark.parametrize("capture", [True, False])
+def test_response_text_is_the_last_successful_spans_output(
+    analytics: Recorder, tracer: Tracer, capture: bool
+) -> None:
+    def out(text: str) -> str:
+        return json.dumps([{"role": "assistant", "parts": [{"type": "text", "content": text}]}])
+
+    rudderstack.ai.configure(capture_content=capture)
+    with ai_interaction():
+        span(tracer, "chat", {**CHAT, "gen_ai.response.id": "a", "gen_ai.output.messages": out("first")})
+        span(tracer, "chat", {**CHAT, "gen_ai.response.id": "b", "gen_ai.output.messages": out("final")})
+        span(
+            tracer,
+            "chat",
+            {**CHAT, "gen_ai.response.id": "c", "gen_ai.output.messages": out("x")},
+            error=True,
+        )
+    props = answer(analytics)
+    assert props.get("response_text") == ("final" if capture else None)
+
+
+def test_an_explicit_response_text_wins(analytics: Recorder, tracer: Tracer) -> None:
+    rudderstack.ai.configure(capture_content=True)
+    out = json.dumps([{"role": "assistant", "parts": [{"type": "text", "content": "from span"}]}])
+    with ai_interaction() as interaction:
+        span(tracer, "chat", {**CHAT, "gen_ai.output.messages": out})
+        interaction.end(response_text="from app")
+    assert answer(analytics)["response_text"] == "from app"
+
+
+def test_emit_llm_calls_sends_one_event_per_span(analytics: Recorder, tracer: Tracer) -> None:
+    rudderstack.ai.configure(emit_llm_calls=True)
+    with ai_interaction():
+        span(tracer, "chat", {**CHAT, "gen_ai.response.id": "msg_1"})
+        span(tracer, "chat", {**CHAT, "gen_ai.response.id": "msg_2"})
+    calls = [e["properties"] for e in analytics.named("ai_llm_response_received")]
+    assert [c["response_id"] for c in calls] == ["msg_1", "msg_2"]
+    assert calls[0]["model"] == "claude-haiku-4-5-20251001"
+    assert calls[0]["cached_input_tokens"] == 100
+    assert {integration for _, integration in product(analytics)} == {"tracing"}
+
+
+def test_openinference_llm_spans(analytics: Recorder, tracer: Tracer) -> None:
+    rudderstack.ai.configure(capture_content=True)
+    with ai_interaction():
+        span(tracer, "ChatAnthropic", {"openinference.span.kind": "CHAIN"})
+        span(
+            tracer,
+            "ChatAnthropic",
+            {
+                "openinference.span.kind": "LLM",
+                "llm.provider": "anthropic",
+                "llm.system": "anthropic",
+                "llm.model_name": "claude-haiku-4-5",
+                "llm.token_count.prompt": 50,
+                "llm.token_count.completion": 10,
+                "llm.token_count.prompt_details.cache_read": 40,
+                "llm.output_messages.0.message.role": "assistant",
+                "llm.output_messages.0.message.content": "Hello!",
+            },
+        )
+        span(tracer, "get_weather", {"openinference.span.kind": "TOOL", "tool_call.id": "call_1"})
+    props = answer(analytics)
+    assert (props["primary_provider"], props["primary_model"]) == ("anthropic", "claude-haiku-4-5")
+    assert (props["llm_call_count"], props["tool_call_count"]) == (1, 1)
+    assert (props["total_input_tokens"], props["total_cached_input_tokens"]) == (50, 40)
+    assert props["response_text"] == "Hello!"
+
+
+def test_pre_semconv_openllmetry_spans(analytics: Recorder, tracer: Tracer) -> None:
+    rudderstack.ai.configure(capture_content=True)
+    with ai_interaction():
+        span(
+            tracer,
+            "anthropic.chat",
+            {
+                "llm.request.type": "chat",
+                "gen_ai.system": "Anthropic",
+                "gen_ai.request.model": "claude-haiku-4-5",
+                "gen_ai.usage.prompt_tokens": 20,
+                "gen_ai.usage.completion_tokens": 5,
+                "gen_ai.completion.0.content": "Hi",
+            },
+        )
+        span(tracer, "anthropic.embed", {"llm.request.type": "embedding", "gen_ai.system": "Anthropic"})
+    props = answer(analytics)
+    assert (props["primary_provider"], props["llm_call_count"]) == ("anthropic", 1)
+    assert (props["total_input_tokens"], props["total_output_tokens"]) == (20, 5)
+    assert props["response_text"] == "Hi"
+
+
+# --------------------------------------------------------------------------- double reporting
+
+
+def test_a_wrapper_and_a_span_with_the_same_response_id_count_once(
+    analytics: Recorder, tracer: Tracer
+) -> None:
+    rudderstack.ai.configure(emit_llm_calls=True)
+    with ai_interaction() as interaction:
+        interaction.record_call(
+            provider="anthropic", model="claude-haiku-4-5", response_id="msg_1", input_tokens=1
+        )
+        span(tracer, "chat", {**CHAT, "gen_ai.response.id": "msg_1"})  # wrapper first
+        span(tracer, "chat", {**CHAT, "gen_ai.response.id": "msg_2"})  # span first
+        interaction.record_call(
+            provider="anthropic", model="claude-haiku-4-5", response_id="msg_2", input_tokens=1
+        )
+    assert answer(analytics)["llm_call_count"] == 2
+    assert len(analytics.named("ai_llm_response_received")) == 2
+
+
+NO_ID = {k: v for k, v in CHAT.items() if k != "gen_ai.response.id"}
+
+
+def test_a_wrapper_call_that_ended_inside_a_span_without_response_id_counts_once(
+    analytics: Recorder, tracer: Tracer
+) -> None:
+    with ai_interaction() as interaction:
+        start = time.time_ns() - 1
+        interaction.record_call(provider="anthropic", model="claude-haiku-4-5", response_id="msg_1")
+        span(tracer, "chat", NO_ID, start=start, end=time.time_ns() + 1)  # the same call: skipped
+        span(tracer, "chat", {**NO_ID, "gen_ai.provider.name": "openai"}, start=start, end=time.time_ns() + 1)
+        later = time.time_ns() + 1
+        span(tracer, "chat", NO_ID, start=later, end=later + MS)  # a later call of its own
+    assert answer(analytics)["llm_call_count"] == 3
+
+
+def test_a_span_without_response_id_inside_a_later_reported_wrapper_call_counts_once(
+    analytics: Recorder, tracer: Tracer
+) -> None:
+    # The usual order with an instrumented SDK under the wrapper's proxy: the span ends first.
+    with ai_interaction() as interaction:
+        started = time.time_ns() - 1
+        span(tracer, "chat", NO_ID, start=started + 1, end=time.time_ns())
+        interaction.record_call(
+            provider="anthropic", model="claude-haiku-4-5", response_id="msg_1", started_ns=started
+        )
+    assert answer(analytics)["llm_call_count"] == 1
+
+
+def test_each_call_is_matched_once_and_only_without_a_shared_response_id(
+    analytics: Recorder, tracer: Tracer
+) -> None:
+    with ai_interaction() as interaction:
+        started = time.time_ns() - 1
+        span(tracer, "chat", NO_ID, start=started + 1, end=time.time_ns())
+        span(tracer, "chat", NO_ID, start=started + 1, end=time.time_ns())  # a parallel call
+        span(
+            tracer, "chat", {**CHAT, "gen_ai.response.id": "msg_span"}, start=started + 1, end=time.time_ns()
+        )
+        interaction.record_call(
+            provider="anthropic", model="m", response_id="msg_wrapper", started_ns=started
+        )
+        interaction.record_call(provider="anthropic", model="m", response_id="msg_other", started_ns=started)
+    # The first wrapper call matches the first span; the second matches the other id-less span;
+    # the span with its own response id never matches a wrapper call that has one too.
+    assert answer(analytics)["llm_call_count"] == 3
+
+
+def test_real_openllmetry_spans_with_and_without_the_wrapper(server: MockServer, analytics: Recorder) -> None:
+    instrumentation = pytest.importorskip(
+        "opentelemetry.instrumentation.anthropic", reason="example dependency: `uv sync --all-packages`"
+    )
+    AnthropicInstrumentor = instrumentation.AnthropicInstrumentor
+
+    provider = TracerProvider()
+    provider.add_span_processor(create_span_processor(processor="simple", product_events=True))
+    instrumentor = AnthropicInstrumentor()
+    instrumentor.instrument(tracer_provider=provider)
+    rudderstack.ai.configure(emit_llm_calls=True)
+    reply = {
+        "id": "msg_real",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-haiku-4-5-20251001",
+        "content": [{"type": "text", "text": "Hello"}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 10, "output_tokens": 3},
+    }
+    server.script("messages", {"json": reply}, {"json": {**reply, "id": "msg_real_2"}})
+    plain = anthropic.Anthropic(api_key="sk-test", base_url=server.url, max_retries=0)
+    try:
+        with ai_interaction():
+            plain.messages.create(
+                model="claude-haiku-4-5", max_tokens=8, messages=[{"role": "user", "content": "hi"}]
+            )
+        with ai_interaction():
+            wrap_anthropic(plain).messages.create(
+                model="claude-haiku-4-5", max_tokens=8, messages=[{"role": "user", "content": "hi"}]
+            )
+    finally:
+        instrumentor.uninstrument()
+        provider.shutdown()
+    spans_only, wrapped = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert (spans_only["llm_call_count"], spans_only["total_tokens"]) == (1, 13)
+    assert (spans_only["primary_provider"], spans_only["primary_model"]) == (
+        "anthropic",
+        "claude-haiku-4-5-20251001",
+    )
+    assert (wrapped["llm_call_count"], wrapped["total_tokens"]) == (1, 13)
+    assert [e["properties"]["response_id"] for e in analytics.named("ai_llm_response_received")] == [
+        "msg_real",
+        "msg_real_2",
+    ]
+    # The wrapper starts first, so it keeps the integration tag on the wrapped interaction.
+    assert [integration for _, integration in product(analytics)] == ["tracing"] * 3 + ["anthropic"] * 3
+
+
+def test_real_openinference_spans_and_the_langchain_handler_count_once(
+    server: MockServer, analytics: Recorder
+) -> None:
+    instrumentation = pytest.importorskip(
+        "openinference.instrumentation.langchain", reason="example dependency: `uv sync --all-packages`"
+    )
+    chat_openai = pytest.importorskip("langchain_openai").ChatOpenAI
+    from rudderstack.ai.langchain import RudderStackCallbackHandler
+
+    provider = TracerProvider()
+    provider.add_span_processor(create_span_processor(processor="simple", product_events=True))
+    instrumentor = instrumentation.LangChainInstrumentor()
+    instrumentor.instrument(tracer_provider=provider)
+    rudderstack.ai.configure(emit_llm_calls=True)
+    model = chat_openai(model="gpt-4o-mini", api_key="sk-test", base_url=f"{server.url}/v1", max_retries=0)
+    try:
+        with ai_interaction():
+            model.invoke("hi")
+        with ai_interaction():
+            model.invoke("hi", config={"callbacks": [RudderStackCallbackHandler()]})
+    finally:
+        instrumentor.uninstrument()
+        provider.shutdown()
+    spans_only, handled = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert (spans_only["llm_call_count"], spans_only["primary_provider"]) == (1, "openai")
+    assert spans_only["total_tokens"] > 0
+    # OpenInference spans carry no response id: the handler reports first, inside the span's window.
+    assert handled["llm_call_count"] == 1
+    assert [
+        e["properties"].get("response_id") is None for e in analytics.named("ai_llm_response_received")
+    ] == [
+        True,
+        False,
+    ]

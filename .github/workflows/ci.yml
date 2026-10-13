@@ -262,7 +262,9 @@ jobs:
       - name: Install
         run: uv sync --locked --all-extras
 
-      # spec/fixtures/conformance-v0.2.json and tracing-conformance-v0.1.json are shared byte for byte
-      # with @rudderstack/ai.
+      # spec/fixtures/conformance-v0.2.json, tracing-conformance-v0.1.json and
+      # tracing-product-events-v0.1.json are shared byte for byte with @rudderstack/ai.
       - name: Run every scenario of the shared fixtures
-        run: uv run --no-sync pytest tests/test_conformance.py tests/tracing/test_tracing_conformance.py -v
+        run: >-
+          uv run --no-sync pytest tests/test_conformance.py tests/tracing/test_tracing_conformance.py
+          tests/tracing/test_tracing_product_events_conformance.py -v

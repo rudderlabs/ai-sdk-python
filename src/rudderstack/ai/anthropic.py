@@ -38,7 +38,9 @@ def _normalise_usage(usage: Any) -> tuple[int, int, int]:
 
 
 def _record_message(provider: str) -> Any:
-    def on_response(interaction: Interaction, message: Any, requested_model: str | None) -> None:
+    def on_response(
+        interaction: Interaction, message: Any, requested_model: str | None, started_ns: int | None = None
+    ) -> None:
         usage = get(message, "usage")
         total_in, cache_read, cache_write = _normalise_usage(usage)
         content = get(message, "content") or []
@@ -53,6 +55,7 @@ def _record_message(provider: str) -> Any:
             response_id=get(message, "id"),
             finish_reason=get(message, "stop_reason"),
             usage_known=usage is not None,
+            started_ns=started_ns,
         )
         if tool_uses:
             interaction.record_tool_call(tool_call_ids=[get(block, "id") for block in tool_uses])
@@ -109,7 +112,9 @@ class _MessagesStreamObserver(BaseStreamObserver):
     def finish(self, status: str | None, exc: BaseException | None) -> None:
         if status is None and not self.stopped:
             # The stream ended cleanly but without message_stop: a truncated response.
-            self.interaction.record_call(provider=self.provider, model=self.model, error_type="api_error")
+            self.interaction.record_call(
+                provider=self.provider, model=self.model, error_type="api_error", started_ns=self.started_ns
+            )
             if self.tool_call_ids:
                 self.interaction.record_tool_call(tool_call_ids=self.tool_call_ids)
             if self.ephemeral:

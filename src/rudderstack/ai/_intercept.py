@@ -8,6 +8,7 @@ async client; ``stream=True`` means a stream to wrap).
 from __future__ import annotations
 
 import inspect
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -23,8 +24,8 @@ from ._core import (
 )
 from ._proxy import AsyncStreamProxy, Interceptor, StreamObserver, SyncStreamProxy, is_async_stream
 
-# on_response(interaction, response, requested_model)
-OnResponse = Callable[[Interaction, Any, str | None], None]
+# on_response(interaction, response, requested_model, started_ns)
+OnResponse = Callable[[Interaction, Any, str | None, int], None]
 # make_observer(interaction, ephemeral, requested_model, prepare_state)
 MakeObserver = Callable[[Interaction, bool, str | None, Any], StreamObserver]
 # prepare(kwargs) -> state; may mutate kwargs before a streaming call
@@ -64,10 +65,11 @@ def build_interceptor(
             resolved = safe_call(resolve_interaction_for_call, analytics, integration)
             interaction, ephemeral = resolved if resolved else (None, False)
             model = kwargs.get("model")
+            started = time.time_ns()
             try:
                 result = original(*args, **kwargs)
             except BaseException as exc:
-                record_error(interaction, ephemeral, provider, model, exc)
+                record_error(interaction, ephemeral, provider, model, exc, started)
                 raise
             if inspect.isawaitable(result):
                 return _finish_async(
@@ -80,9 +82,10 @@ def build_interceptor(
                     state,
                     on_response,
                     make_observer,
+                    started,
                 )
             return _handle(
-                result, interaction, ephemeral, model, is_stream, state, on_response, make_observer
+                result, interaction, ephemeral, model, is_stream, state, on_response, make_observer, started
             )
 
         wrapper.__wrapped__ = original  # type: ignore[attr-defined]
@@ -102,13 +105,16 @@ async def _finish_async(
     state: Any,
     on_response: OnResponse,
     make_observer: MakeObserver,
+    started: int,
 ) -> Any:
     try:
         result = await awaitable
     except BaseException as exc:
-        record_error(interaction, ephemeral, provider, model, exc)
+        record_error(interaction, ephemeral, provider, model, exc, started)
         raise
-    return _handle(result, interaction, ephemeral, model, is_stream, state, on_response, make_observer)
+    return _handle(
+        result, interaction, ephemeral, model, is_stream, state, on_response, make_observer, started
+    )
 
 
 def _handle(
@@ -120,6 +126,7 @@ def _handle(
     state: Any,
     on_response: OnResponse,
     make_observer: MakeObserver,
+    started: int,
 ) -> Any:
     if interaction is None:
         return result
@@ -127,8 +134,10 @@ def _handle(
         observer = safe_call(make_observer, interaction, ephemeral, model, state)
         if observer is None:
             return result
+        if isinstance(observer, BaseStreamObserver):
+            observer.started_ns = started
         return wrap_stream(result, observer, interaction, ephemeral)
-    safe_call(on_response, interaction, result, model)
+    safe_call(on_response, interaction, result, model, started)
     if ephemeral:
         safe_call(interaction.end)
     return result
@@ -142,13 +151,18 @@ def wrap_stream(stream: Any, observer: StreamObserver, interaction: Interaction,
 
 
 def record_error(
-    interaction: Interaction | None, ephemeral: bool, provider: str, model: str | None, exc: BaseException
+    interaction: Interaction | None,
+    ephemeral: bool,
+    provider: str,
+    model: str | None,
+    exc: BaseException,
+    started_ns: int | None = None,
 ) -> None:
     """Record a failed call (and end its ephemeral interaction)."""
     if interaction is None:
         return
     kind = error_type_for_exception(exc)
-    safe_call(interaction.record_call, provider=provider, model=model, error_type=kind)
+    safe_call(interaction.record_call, provider=provider, model=model, error_type=kind, started_ns=started_ns)
     mark_recorded(exc)
     if ephemeral:
         safe_call(interaction.end, status=status_for_exception(exc), error_type=kind)
@@ -207,6 +221,7 @@ class _StreamManagerProxy:
         self._model = model
         self._make_observer = make_observer
         self._state = state
+        self._started = time.time_ns()
 
     def _observe(self, stream: Any) -> Any:
         raw = getattr(stream, "_raw_stream", None)
@@ -219,14 +234,17 @@ class _StreamManagerProxy:
             self._make_observer, self._interaction, self._ephemeral, self._model, self._state
         )
         if observer is not None:
+            if isinstance(observer, BaseStreamObserver):
+                observer.started_ns = self._started
             stream._raw_stream = wrap_stream(raw, observer, self._interaction, self._ephemeral)
         return stream
 
     def __enter__(self) -> Any:
+        self._started = time.time_ns()
         try:
             stream = self._manager.__enter__()
         except BaseException as exc:
-            record_error(self._interaction, self._ephemeral, self._provider, self._model, exc)
+            record_error(self._interaction, self._ephemeral, self._provider, self._model, exc, self._started)
             raise
         return safe_call(self._observe, stream) or stream
 
@@ -234,10 +252,11 @@ class _StreamManagerProxy:
         return self._manager.__exit__(*exc_info)
 
     async def __aenter__(self) -> Any:
+        self._started = time.time_ns()
         try:
             stream = await self._manager.__aenter__()
         except BaseException as exc:
-            record_error(self._interaction, self._ephemeral, self._provider, self._model, exc)
+            record_error(self._interaction, self._ephemeral, self._provider, self._model, exc, self._started)
             raise
         return safe_call(self._observe, stream) or stream
 
@@ -263,11 +282,14 @@ class BaseStreamObserver(StreamObserver):
         self.cache_write_tokens = 0
         self.finish_reason: str | None = None
         self.tool_call_ids: list[str | None] = []
+        self.started_ns: int | None = None  # set by the interceptor
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
         if status == "error" and exc is not None:
             kind = error_type_for_exception(exc)
-            self.interaction.record_call(provider=self.provider, model=self.model, error_type=kind)
+            self.interaction.record_call(
+                provider=self.provider, model=self.model, error_type=kind, started_ns=self.started_ns
+            )
             mark_recorded(exc)
             if self.tool_call_ids:  # tools the model invoked before the stream failed
                 self.interaction.record_tool_call(tool_call_ids=self.tool_call_ids)
@@ -290,6 +312,7 @@ class BaseStreamObserver(StreamObserver):
             response_id=self.response_id,
             finish_reason=self.finish_reason,
             usage_known=usage_known,
+            started_ns=self.started_ns,
         )
         if self.tool_call_ids:
             self.interaction.record_tool_call(tool_call_ids=self.tool_call_ids)

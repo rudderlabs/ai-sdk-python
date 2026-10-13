@@ -47,19 +47,22 @@ register_price(
 )
 
 # Opt-in OpenTelemetry tracing (RUDDERSTACK_TRACING=1): the Anthropic calls' spans go to RudderStack as
-# ai_otel_span events, joined to the AI events by trace_id and interaction_id.
+# ai_otel_span events, joined to the AI events by trace_id and interaction_id. RUDDERSTACK_PRODUCT_EVENTS=1
+# also builds the AI events from those spans (a call the wrapper reports too is counted once), and
+# RUDDERSTACK_WRAP_CLIENT=0 leaves the client unwrapped, so the AI events come from the spans alone.
 tracing = None
 if os.getenv("RUDDERSTACK_TRACING") == "1":
     from opentelemetry.instrumentation.anthropic import AnthropicInstrumentor
 
     from rudderstack.ai.tracing import register_tracing
 
-    tracing = register_tracing()  # the client and content capture setting from configure()
+    # The client and content capture setting from configure().
+    tracing = register_tracing(product_events=os.getenv("RUDDERSTACK_PRODUCT_EVENTS") == "1")
     AnthropicInstrumentor().instrument(tracer_provider=tracing.tracer_provider)
 
-claude = wrap_anthropic(
-    anthropic.AsyncAnthropic()
-)  # reads ANTHROPIC_API_KEY, and ANTHROPIC_BASE_URL when set
+claude = anthropic.AsyncAnthropic()  # reads ANTHROPIC_API_KEY, and ANTHROPIC_BASE_URL when set
+if os.getenv("RUDDERSTACK_WRAP_CLIENT") != "0":
+    claude = wrap_anthropic(claude)
 
 # Demo only: conversation history in memory, keyed by conversation ID.
 history: dict[str, list[Any]] = defaultdict(list)

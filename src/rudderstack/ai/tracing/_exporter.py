@@ -99,6 +99,11 @@ class RudderStackSpanExporter(SpanExporter):
         self._shutdown = False
 
     @property
+    def analytics(self) -> AnalyticsClient:
+        """The RudderStack client events are sent through."""
+        return self._analytics
+
+    @property
     def capture_content(self) -> bool:
         """Whether content is kept: the explicit option, else the :func:`rudderstack.ai.configure` one."""
         return _config.capture_content if self._capture_content is None else self._capture_content
