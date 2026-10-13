@@ -279,9 +279,9 @@ class Driver:
         if tool_name := step.get("tool"):
 
             @function_tool(name_override=tool_name)
-            def fixture_tool(order_id: str) -> str:
+            def fixture_tool(orderId: str) -> str:  # Fixture mirrors the provider's JSON name.
                 """Return deterministic order status."""
-                return json.dumps({"orderId": order_id, "status": "shipped"})
+                return json.dumps({"orderId": orderId, "status": "shipped"})
 
             tools.append(fixture_tool)
         agent = Agent(

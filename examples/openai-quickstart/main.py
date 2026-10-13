@@ -48,7 +48,10 @@ def main() -> None:
         question = "Write a haiku about event data."
         with ai_interaction(intent="haiku", prompt_text=question) as interaction:
             stream = client.chat.completions.create(
-                model=MODEL, messages=[{"role": "user", "content": question}], stream=True
+                model=MODEL,
+                messages=[{"role": "user", "content": question}],
+                stream=True,
+                stream_options={"include_usage": True},
             )
             parts = []
             for chunk in stream:
