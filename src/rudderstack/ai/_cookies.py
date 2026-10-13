@@ -151,19 +151,27 @@ def _string(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _passed(expires_at: Any) -> bool:
+    """A numeric epoch-millisecond time in the past."""
+    return (
+        isinstance(expires_at, int | float)
+        and not isinstance(expires_at, bool)
+        and math.isfinite(expires_at)
+        and expires_at < time.time() * 1000
+    )
+
+
 def _session_id(session: Any) -> int | None:
     """``rl_session``'s ``id`` if a positive safe integer: the JavaScript SDK's ``context.sessionId``.
 
-    None once the session's numeric ``expiresAt`` (ms) has passed: the browser starts a new one next.
+    None once the session's numeric ``expiresAt`` (ms), or an enabled ``cutOff.expiresAt``, has passed: the
+    browser starts a new one next.
     """
     if not isinstance(session, dict):
         return None
-    expires = session.get("expiresAt")
-    if (
-        isinstance(expires, int | float)
-        and not isinstance(expires, bool)
-        and math.isfinite(expires)
-        and expires < time.time() * 1000
+    cut_off = session.get("cutOff")
+    if _passed(session.get("expiresAt")) or (
+        isinstance(cut_off, dict) and cut_off.get("enabled") is True and _passed(cut_off.get("expiresAt"))
     ):
         return None
     sid = session.get("id")
