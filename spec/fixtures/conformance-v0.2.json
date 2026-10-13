@@ -3199,7 +3199,7 @@
             "total_output_tokens": 24,
             "total_tokens": 74,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 5.84e-05,
+            "total_cost_usd": 0.0000584,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -3210,7 +3210,7 @@
                 "output_tokens": 12,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
-                "cost_usd": 2.92e-05
+                "cost_usd": 0.0000292
               },
               {
                 "provider": "openai",
@@ -3220,7 +3220,7 @@
                 "output_tokens": 12,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
-                "cost_usd": 2.92e-05
+                "cost_usd": 0.0000292
               }
             ]
           },
@@ -3595,7 +3595,7 @@
             "total_output_tokens": 12,
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 2.92e-05,
+            "total_cost_usd": 0.0000292,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -3606,7 +3606,7 @@
                 "output_tokens": 12,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
-                "cost_usd": 2.92e-05
+                "cost_usd": 0.0000292
               }
             ]
           },
@@ -3891,7 +3891,7 @@
                 "output_tokens": 12,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
-                "cost_usd": 2.92e-05
+                "cost_usd": 0.0000292
               },
               {
                 "provider": "openai",
@@ -4032,7 +4032,7 @@
             "output_tokens": 12,
             "total_tokens": 37,
             "cached_input_tokens": 0,
-            "cost_usd": 2.92e-05,
+            "cost_usd": 0.0000292,
             "response_id": "chatcmpl-1",
             "finish_reason": "stop"
           },
@@ -4083,7 +4083,7 @@
             "total_output_tokens": 12,
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 2.92e-05,
+            "total_cost_usd": 0.0000292,
             "finish_reason": "stop",
             "error_type": "rate_limit",
             "usage_breakdown": [
@@ -4095,7 +4095,7 @@
                 "output_tokens": 12,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
-                "cost_usd": 2.92e-05
+                "cost_usd": 0.0000292
               }
             ]
           },
@@ -8098,7 +8098,7 @@
             "total_output_tokens": 12,
             "total_tokens": 52,
             "total_cached_input_tokens": 30,
-            "total_cost_usd": 2.62e-05,
+            "total_cost_usd": 0.0000262,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -8109,7 +8109,7 @@
                 "output_tokens": 12,
                 "total_tokens": 52,
                 "cached_input_tokens": 30,
-                "cost_usd": 2.62e-05
+                "cost_usd": 0.0000262
               }
             ]
           },
@@ -14166,7 +14166,7 @@
             "total_output_tokens": 12,
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 4.9e-05,
+            "total_cost_usd": 0.000049,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -14177,7 +14177,7 @@
                 "output_tokens": 12,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
-                "cost_usd": 4.9e-05
+                "cost_usd": 0.000049
               }
             ]
           },
@@ -14656,102 +14656,37 @@
     },
     {
       "name": "langchain_response_id_fallback",
-      "description": "A streamed LangChain call's per-call response_id is the provider's id from the message (never a LangChain run id).",
+      "description": "A LangChain call's per-call response_id is the provider's id from the response (never a LangChain run id).",
       "config": {
         "emit_llm_calls": true
       },
       "replies": {
         "openai.chat": [
           {
-            "sse": [
-              {
-                "data": {
-                  "id": "chatcmpl-rid",
-                  "object": "chat.completion.chunk",
-                  "created": 1,
-                  "model": "gpt-4.1-mini",
-                  "choices": [
-                    {
-                      "index": 0,
-                      "delta": {
-                        "role": "assistant",
-                        "content": ""
-                      },
-                      "finish_reason": null
-                    }
-                  ]
+            "json": {
+              "id": "chatcmpl-rid",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "gpt-4.1-mini",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer."
+                  },
+                  "finish_reason": "stop"
                 }
-              },
-              {
-                "data": {
-                  "id": "chatcmpl-rid",
-                  "object": "chat.completion.chunk",
-                  "created": 1,
-                  "model": "gpt-4.1-mini",
-                  "choices": [
-                    {
-                      "index": 0,
-                      "delta": {
-                        "content": "Mock "
-                      },
-                      "finish_reason": null
-                    }
-                  ]
+              ],
+              "usage": {
+                "prompt_tokens": 20,
+                "completion_tokens": 3,
+                "total_tokens": 23,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
                 }
-              },
-              {
-                "data": {
-                  "id": "chatcmpl-rid",
-                  "object": "chat.completion.chunk",
-                  "created": 1,
-                  "model": "gpt-4.1-mini",
-                  "choices": [
-                    {
-                      "index": 0,
-                      "delta": {
-                        "content": "answer."
-                      },
-                      "finish_reason": null
-                    }
-                  ]
-                }
-              },
-              {
-                "data": {
-                  "id": "chatcmpl-rid",
-                  "object": "chat.completion.chunk",
-                  "created": 1,
-                  "model": "gpt-4.1-mini",
-                  "choices": [
-                    {
-                      "index": 0,
-                      "delta": {},
-                      "finish_reason": "stop"
-                    }
-                  ]
-                }
-              },
-              {
-                "data": {
-                  "id": "chatcmpl-rid",
-                  "object": "chat.completion.chunk",
-                  "created": 1,
-                  "model": "gpt-4.1-mini",
-                  "choices": [],
-                  "usage": {
-                    "prompt_tokens": 20,
-                    "completion_tokens": 3,
-                    "total_tokens": 23,
-                    "prompt_tokens_details": {
-                      "cached_tokens": 0
-                    }
-                  }
-                }
-              },
-              {
-                "data": "[DONE]"
               }
-            ]
+            }
           }
         ]
       },
@@ -14764,7 +14699,7 @@
           },
           "steps": [
             {
-              "op": "langchain_stream",
+              "op": "langchain_invoke",
               "model": "gpt-4.1-mini",
               "input": "Where is my refund?"
             }
@@ -14819,7 +14754,6 @@
             "primary_model": "gpt-4.1-mini",
             "primary_provider": "openai",
             "latency_ms": "<number>",
-            "time_to_first_token_ms": "<number>",
             "llm_call_count": 1,
             "tool_call_count": 0,
             "total_input_tokens": 20,
@@ -18215,7 +18149,7 @@
             "output_tokens": 0,
             "total_tokens": 1,
             "cached_input_tokens": 0,
-            "cost_usd": 8e-08,
+            "cost_usd": 8e-8,
             "response_id": "chatcmpl-1",
             "finish_reason": "stop"
           },
@@ -18239,7 +18173,7 @@
             "output_tokens": 0,
             "total_tokens": 21,
             "cached_input_tokens": 0,
-            "cost_usd": 1.58e-06,
+            "cost_usd": 0.00000158,
             "response_id": "chatcmpl-2",
             "finish_reason": "stop"
           },
@@ -18268,7 +18202,7 @@
             "total_output_tokens": 0,
             "total_tokens": 22,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 1.66e-06,
+            "total_cost_usd": 0.00000166,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -18279,7 +18213,7 @@
                 "output_tokens": 0,
                 "total_tokens": 22,
                 "cached_input_tokens": 0,
-                "cost_usd": 1.66e-06
+                "cost_usd": 0.00000166
               }
             ]
           },
