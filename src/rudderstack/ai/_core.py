@@ -583,6 +583,7 @@ class _ToolCall:
     agent_name: str | None = None
     resolved: bool = False  # its outcome or result was reported
     fired: bool = False  # its declared tool event was sent
+    span_matched: bool = False  # a tool span already reported this call's execution
 
 
 # SDK-owned property names: custom properties never override them, so they can't bypass the
@@ -1144,6 +1145,7 @@ class Interaction:
         tool_names: Iterable[str | None] | None = None,
         tool_args: Iterable[Any] | None = None,
         agent_name: str | None = None,
+        span: bool = False,
     ) -> None:
         """Count tool calls made while producing the answer.
 
@@ -1157,6 +1159,9 @@ class Interaction:
             tool_args: Arguments of each call, in the same order. Only passed to the declared tool
                 events' ``properties`` and ``when`` callbacks; never sent.
             agent_name: Agent or subagent that made the calls, sent on their declared tool events.
+            span: Reported by a tool span (internal). Without a provider ID, such a call is the execution
+                of the earliest call of that tool still without an outcome and not yet matched by another
+                span, so it completes that call instead of counting again.
         """
         resolved: list[_ToolCall] = []
         with self._lock:
@@ -1170,6 +1175,20 @@ class Interaction:
                 name = names[i] if i < len(names) and names[i] else None
                 arg = args[i] if i < len(args) else None
                 seen = self._tool_calls_by_id.get(tool_call_id) if tool_call_id else None
+                local = not tool_call_id or tool_call_id.startswith(_KEY_PREFIXES)
+                if seen is None and span and local:
+                    seen = next(
+                        (
+                            c
+                            for c in self._tool_calls
+                            if c.name == name and not c.resolved and not c.span_matched
+                        ),
+                        None,
+                    )
+                    if seen is not None and tool_call_id:  # its result is reported under the span's key
+                        self._tool_calls_by_id[tool_call_id] = seen
+                if seen is not None and span:
+                    seen.span_matched = True
                 if seen is not None:  # already counted: a later source may know the name or args
                     seen.name = seen.name or name
                     seen.args = arg if seen.args is None else seen.args
@@ -1180,7 +1199,9 @@ class Interaction:
                 provider_id = (
                     tool_call_id if tool_call_id and not tool_call_id.startswith(_KEY_PREFIXES) else None
                 )
-                call = _ToolCall(name, call_id=provider_id, args=arg, agent_name=agent_name or None)
+                call = _ToolCall(
+                    name, call_id=provider_id, args=arg, agent_name=agent_name or None, span_matched=span
+                )
                 self._tool_calls.append(call)
                 if tool_call_id:  # no (or an empty) ID: always counted
                     self._tool_calls_by_id[tool_call_id] = call

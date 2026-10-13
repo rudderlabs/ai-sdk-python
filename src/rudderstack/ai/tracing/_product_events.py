@@ -84,7 +84,9 @@ def record_span(span: ReadableSpan, analytics: AnalyticsClient | None) -> None:
         name = _first_string(a, "gen_ai.tool.name", "tool.name")
         # Arguments and result only reach declared tool events' callbacks, never an event.
         args = _decoded(a, "gen_ai.tool.call.arguments", "input.value", "ai.toolCall.args")
-        interaction.record_tool_call(tool_call_ids=[tool_call_id], tool_names=[name], tool_args=[args])
+        interaction.record_tool_call(
+            tool_call_ids=[tool_call_id], tool_names=[name], tool_args=[args], span=True
+        )
         if tool_call_id and span.start_time is not None and span.end_time is not None:
             interaction.record_tool_result(
                 tool_call_id,
