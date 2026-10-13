@@ -578,3 +578,39 @@ def test_the_classifier_call_runs_with_instrumentation_suppressed(analytics: Rec
     rudderstack.ai.flush()
     assert seen == [False]
     assert is_instrumentation_enabled()
+
+
+def test_a_real_openllmetry_streamed_call_counts_once(server: MockServer, analytics: Recorder) -> None:
+    instrumentation = pytest.importorskip(
+        "opentelemetry.instrumentation.anthropic", reason="example dependency: `uv sync --all-packages`"
+    )
+    provider = TracerProvider()
+    provider.add_span_processor(create_span_processor(processor="simple", product_events=True))
+    instrumentor = instrumentation.AnthropicInstrumentor()
+    instrumentor.instrument(tracer_provider=provider)
+    plain = anthropic.Anthropic(api_key="sk-test", base_url=server.url, max_retries=0)
+    try:
+        with ai_interaction():
+            stream = plain.messages.create(
+                model="claude-haiku-4-5",
+                max_tokens=8,
+                stream=True,
+                messages=[{"role": "user", "content": "hi"}],
+            )
+            for _ in stream:
+                pass
+        with ai_interaction():
+            stream = wrap_anthropic(plain).messages.create(
+                model="claude-haiku-4-5",
+                max_tokens=8,
+                stream=True,
+                messages=[{"role": "user", "content": "hi"}],
+            )
+            for _ in stream:
+                pass
+    finally:
+        instrumentor.uninstrument()
+        provider.shutdown()
+    spans_only, wrapped = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert spans_only["llm_call_count"] == wrapped["llm_call_count"] == 1
+    assert spans_only["total_tokens"] == wrapped["total_tokens"] > 0
