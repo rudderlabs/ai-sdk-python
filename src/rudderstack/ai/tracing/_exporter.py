@@ -37,6 +37,7 @@ DEFAULT_EVENT_NAME = "ai_otel_span"
 # RudderStack rejects events over 32 KiB; the headroom covers what the RudderStack client adds
 # after us (context.library, channel, integrations, sentAt, JSON whitespace).
 DEFAULT_MAX_EVENT_BYTES = 32_000
+_NS_PER_MS = 1_000_000
 
 
 class RudderStackSpanExporter(SpanExporter):
@@ -192,7 +193,10 @@ class RudderStackSpanExporter(SpanExporter):
                     event=message["event"],
                     properties=message["properties"],
                     context=message["context"],
-                    timestamp=datetime.fromtimestamp((span.end_time or span.start_time or 0) / 1e9, UTC),
+                    # Millisecond precision, as the Node.js SDK sends it.
+                    timestamp=datetime.fromtimestamp(
+                        (span.end_time or span.start_time or 0) // _NS_PER_MS / 1e3, UTC
+                    ),
                     message_id=message["messageId"],
                 )
             except Exception:

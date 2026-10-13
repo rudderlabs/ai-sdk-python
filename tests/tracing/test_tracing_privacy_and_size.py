@@ -222,7 +222,7 @@ def test_track_call_carries_the_message() -> None:
     assert call["user_id"] == "u-9"
     assert call["anonymous_id"] == "0af7651916cd43dd8448eb211c80319c"
     assert call["message_id"] == "0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331"
-    assert call["timestamp"].isoformat() == "2025-10-09T08:53:21.623458+00:00"
+    assert call["timestamp"].isoformat() == "2025-10-09T08:53:21.623000+00:00"  # ms, like Node
     assert call["event"] == "ai_otel_span"
 
 
