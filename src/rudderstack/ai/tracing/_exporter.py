@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
-from .._core import WRAPPER_NAME, AnalyticsClient, _config
+from .._core import WRAPPER_NAME, AnalyticsClient, _config, mask_text, note_client
 from .._version import __version__
 from ._event import (
+    as_string,
     default_resolve_identity,
     is_ai_span,
     summary_properties,
@@ -37,6 +38,7 @@ DEFAULT_EVENT_NAME = "ai_otel_span"
 # RudderStack rejects events over 32 KiB; the headroom covers what the RudderStack client adds
 # after us (context.library, channel, integrations, sentAt, JSON whitespace).
 DEFAULT_MAX_EVENT_BYTES = 32_000
+_NS_PER_MS = 1_000_000
 
 
 class RudderStackSpanExporter(SpanExporter):
@@ -52,16 +54,17 @@ class RudderStackSpanExporter(SpanExporter):
             Defaults to the client set with :func:`rudderstack.ai.configure`.
         capture_content: Keep prompt and completion content (see ``CONTENT_ATTRIBUTE_KEYS``,
             ``CONTENT_ATTRIBUTE_PREFIXES`` and ``CONTENT_EVENT_NAMES``). Defaults to the
-            :func:`rudderstack.ai.configure` setting, which is off by default.
+            :func:`rudderstack.ai.configure` setting, which is off by default. Kept content is
+            masked like the product events' opt-in text (``configure(redact=...)``).
         export_all_spans: Export every span, not only AI spans.
         filter: Custom predicate deciding which spans are exported; takes precedence over
             ``export_all_spans`` and the default :func:`is_ai_span`.
         resolve_identity: Maps a span to ``{"user_id", "anonymous_id"}``. When it returns
             neither (or raises), :func:`default_resolve_identity` is used; without any id the
             trace id is the anonymousId.
-        max_event_bytes: Size limit per event (compact JSON, UTF-8). The longest attribute
-            strings are truncated to fit and the event gets ``truncated: true``; a span that still
-            does not fit is dropped with a warning.
+        max_event_bytes: Size limit per event, measured as the RudderStack client serialises it.
+            The longest attribute strings are truncated to fit and the event gets ``truncated: true``;
+            a span that still does not fit is dropped with a warning.
         event_name: Track event name.
         extra_properties: Extra event properties, static or computed per span. They never
             override the event's own properties.
@@ -89,6 +92,7 @@ class RudderStackSpanExporter(SpanExporter):
         if not callable(getattr(analytics, "track", None)):
             raise TypeError("analytics must be a RudderStack client (an object with track and flush)")
         self._analytics = analytics
+        note_client(analytics)  # rudderstack.ai.flush() flushes it too
         self._capture_content = capture_content
         self._export_all_spans = export_all_spans
         self._filter = filter
@@ -117,9 +121,11 @@ class RudderStackSpanExporter(SpanExporter):
     def _identity(self, span: ReadableSpan) -> Identity:
         if self._resolve_identity is not None:
             try:
-                custom = self._resolve_identity(span)
-                if custom and (custom.get("user_id") or custom.get("anonymous_id")):
-                    return custom
+                custom = self._resolve_identity(span) or {}
+                # Numbers are sent as strings, as the Node.js SDK does; other non-strings are ignored.
+                ids = {k: v for k in ("user_id", "anonymous_id") if (v := as_string(custom.get(k)))}
+                if ids:
+                    return cast("Identity", ids)
             except Exception:
                 logger.warning("resolve_identity raised; using the default identity", exc_info=True)
         return default_resolve_identity(span)
@@ -143,7 +149,8 @@ class RudderStackSpanExporter(SpanExporter):
         ``context.library``, ...), or ``None`` when it cannot fit ``max_event_bytes``.
         """
         props = summary_properties(span)
-        props["otlp"] = encode_span(span, capture_content=self.capture_content)
+        # Captured content is masked like the product events' opt-in text.
+        props["otlp"] = encode_span(span, capture_content=self.capture_content, mask=mask_text)
         for key, value in self._extras(span).items():
             props.setdefault(key, value)
         trace_id: str = props["trace_id"]
@@ -192,7 +199,10 @@ class RudderStackSpanExporter(SpanExporter):
                     event=message["event"],
                     properties=message["properties"],
                     context=message["context"],
-                    timestamp=datetime.fromtimestamp((span.end_time or span.start_time or 0) / 1e9, UTC),
+                    # Millisecond precision, as the Node.js SDK sends it.
+                    timestamp=datetime.fromtimestamp(
+                        (span.end_time or span.start_time or 0) // _NS_PER_MS / 1e3, UTC
+                    ),
                     message_id=message["messageId"],
                 )
             except Exception:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -180,9 +181,45 @@ def test_identity_propagates_from_parent_spans(
     if propagate:
         assert by_name["chat"]["userId"] == "u-7"
         assert by_name["chat"]["anonymousId"] == "s-7"
+        # A non-AI span gets no identity attributes, inherited or not.
         assert by_name["other"]["userId"] == "own-user"
-        assert by_name["other"]["anonymousId"] == "s-7"
+        assert by_name["other"]["anonymousId"] == by_name["other"]["properties"]["trace_id"]
     else:
         assert by_name["chat"]["userId"] is None
         assert by_name["chat"]["anonymousId"] == by_name["chat"]["properties"]["trace_id"]
+    provider.shutdown()
+
+
+@pytest.mark.parametrize("finish", ["force_flush", "shutdown"])
+def test_flush_waits_for_classifications(server: MockServer, rudder_client: Client, finish: str) -> None:
+    def slow(turn: Any) -> dict[str, str]:
+        time.sleep(0.3)
+        return {"intent": "order_status", "outcome": "resolved"}
+
+    rudderstack.ai.configure(analytics=rudder_client, classifier={"classify": slow})
+    provider = TracerProvider()
+    handle = register_tracing(rudder_client, tracer_provider=provider, product_events=True)
+    with ai_interaction(user_id="u1", prompt_text="where is my order") as interaction:
+        with provider.get_tracer("t").start_as_current_span("chat", attributes=GEN_AI_ATTRS):
+            pass
+        interaction.end(response_text="on its way")
+    getattr(handle, finish)()
+    assert "ai_interaction_classified" in [e["event"] for e in server.events]
+    provider.shutdown()
+
+
+def test_batch_config_tunes_the_batch_processor(server: MockServer, rudder_client: Client) -> None:
+    with pytest.raises(ValueError, match="max_export_batch_size"):
+        create_span_processor(rudder_client, batch_config={"max_queue_size": 1, "max_export_batch_size": 2})
+    provider = TracerProvider()
+    handle = register_tracing(
+        rudder_client, tracer_provider=provider, batch_config={"schedule_delay_millis": 10}
+    )
+    with provider.get_tracer("t").start_as_current_span("chat", attributes=GEN_AI_ATTRS):
+        pass
+    deadline = time.monotonic() + 5
+    while not server.events and time.monotonic() < deadline:  # exported by the 10 ms schedule, no flush
+        time.sleep(0.02)
+    assert [e["event"] for e in server.events] == ["ai_otel_span"]
+    handle.shutdown()
     provider.shutdown()

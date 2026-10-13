@@ -17,6 +17,10 @@ spec:
       name: ai_llm_response_received
       event_type: track
       description: Optional, one per model call. Totals belong on ai_response_received.
+    - id: ai_interaction_classified
+      name: ai_interaction_classified
+      event_type: track
+      description: Opt-in labels for one answered interaction, from the customer's own classifier.
     - id: ai_user_action
       name: ai_user_action
       event_type: track

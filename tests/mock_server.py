@@ -169,7 +169,8 @@ class MockServer:
         """Queue exact replies for ``route`` (``chat``, ``responses`` or ``messages``).
 
         Each item is ``{"json": body, "status": 200}``, ``{"sse": text}`` or ``{"hang": True}``
-        (never answer, until :meth:`reset` or :meth:`stop`).
+        (never answer, until :meth:`reset` or :meth:`stop`). ``{"sse": text, "hang_after": True}`` sends
+        the events, then keeps the stream open without ending it.
         """
         with self.state.lock:
             self.state.scripts[route].extend(items)
@@ -220,6 +221,19 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _send_open_stream(self, status: int, sse: str) -> None:
+        """Send ``sse`` as the first chunk of a stream that never ends (until reset or stop)."""
+        data = sse.encode()
+        self.send_response(status)
+        self.send_header("content-type", "text/event-stream")
+        self.send_header("transfer-encoding", "chunked")
+        self.send_header("request-id", "req_mock")
+        self.end_headers()
+        self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
+        self.wfile.flush()
+        self.state.release.wait(60)
+        self.close_connection = True
+
     def _scripted(self, route: str) -> bool:
         with self.state.lock:
             queue = self.state.scripts.get(route)
@@ -231,7 +245,9 @@ class _Handler(BaseHTTPRequestHandler):
             self.state.release.wait(60)
             self.close_connection = True
             return True
-        if "sse" in item:
+        if "sse" in item and item.get("hang_after"):
+            self._send_open_stream(item.get("status", 200), item["sse"])
+        elif "sse" in item:
             self._send(item.get("status", 200), sse=item["sse"])
         else:
             self._send(item.get("status", 200), item.get("json"))
@@ -322,7 +338,9 @@ class _Handler(BaseHTTPRequestHandler):
             "prompt_tokens": 20 + 5 * len(messages),
             "completion_tokens": 12,
             "total_tokens": 32 + 5 * len(messages),
-            "prompt_tokens_details": {"cached_tokens": 0},
+            # Non-zero cache and reasoning counts, so every test exercises the cache arithmetic.
+            "prompt_tokens_details": {"cached_tokens": 8},
+            "completion_tokens_details": {"reasoning_tokens": 4},
         }
         tools = body.get("tools") or []
         wants_tool = bool(tools) and not any(m.get("role") == "tool" for m in messages)
@@ -456,8 +474,8 @@ class _Handler(BaseHTTPRequestHandler):
                 "input_tokens": 20 + 5 * len(items),
                 "output_tokens": 12,
                 "total_tokens": 32 + 5 * len(items),
-                "input_tokens_details": {"cached_tokens": 0},
-                "output_tokens_details": {"reasoning_tokens": 0},
+                "input_tokens_details": {"cached_tokens": 8},
+                "output_tokens_details": {"reasoning_tokens": 4},
             },
         }
         if not body.get("stream"):
@@ -500,8 +518,8 @@ class _Handler(BaseHTTPRequestHandler):
         usage = {
             "input_tokens": 20 + 5 * len(messages),
             "output_tokens": 12,
-            "cache_read_input_tokens": 0,
-            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 16,
+            "cache_creation_input_tokens": 8,
         }
         message = {
             "id": mid,

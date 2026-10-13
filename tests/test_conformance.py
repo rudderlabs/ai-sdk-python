@@ -19,6 +19,7 @@ from typing import Any
 import anthropic
 import openai
 import pytest
+from claude_agent_sdk import Transport
 from rudderstack.analytics.client import Client
 
 import rudderstack.ai
@@ -48,7 +49,7 @@ def to_reply(reply: dict[str, Any]) -> dict[str, Any]:
             + f"data: {e['data'] if isinstance(e['data'], str) else json.dumps(e['data'])}\n\n"
             for e in reply["sse"]
         )
-        return {"status": reply.get("status", 200), "sse": text}
+        return {"status": reply.get("status", 200), "sse": text, "hang_after": reply.get("hang_after", False)}
     return reply
 
 
@@ -87,6 +88,7 @@ class Driver:
                 raise
         else:
             assert not step.get("expect_error"), "interaction was expected to raise"
+        await rudderstack.ai.aflush()  # classifications land before the next step
 
     async def op_task(self, step: dict[str, Any]) -> None:
         try:
@@ -102,10 +104,13 @@ class Driver:
                 raise
         else:
             assert not step.get("expect_error"), "task was expected to raise"
+        await rudderstack.ai.aflush()
 
     async def op_context(self, step: dict[str, Any]) -> None:
         with ai_context(**step["values"]):
             await self.run(step["steps"])
+        if not self.interactions:  # a top-level context: its calls' classifications land first
+            await rudderstack.ai.aflush()
 
     async def op_call(self, step: dict[str, Any]) -> None:
         coro = self.call(step)
@@ -117,6 +122,11 @@ class Driver:
                 await task
             else:
                 await coro
+        except asyncio.CancelledError:
+            # An abort mid-stream may raise (a cancelled task) or end quietly (Node.js): either is fine.
+            mid_stream = "abort_after_ms" in step and step["params"].get("stream")
+            if not (step.get("expect_error") or mid_stream):
+                raise
         except BaseException:
             if not step.get("expect_error"):
                 raise
@@ -128,9 +138,13 @@ class Driver:
         first_only = step.get("consume") == "first_chunk"
         if "timeout_ms" in step:
             params["timeout"] = step["timeout_ms"] / 1000
+        during = step.get("during")
         if api == "anthropic.messages.stream":
             async with self.anthropic.messages.stream(**params) as stream:
                 async for _ in stream:
+                    if during:
+                        await self.run(during)
+                        during = None
                     if first_only:
                         return
                 await stream.get_final_message()
@@ -143,6 +157,9 @@ class Driver:
         result = await create(**params)
         if params.get("stream"):
             async for _ in result:
+                if during:  # after the first chunk, before the rest is consumed
+                    await self.run(during)
+                    during = None
                 if first_only:
                     break
             await result.close()
@@ -158,8 +175,13 @@ class Driver:
 
     async def op_end(self, step: dict[str, Any]) -> None:
         self.interactions[-1].end(
-            response_text=step.get("response_text"), extra_properties=step.get("extra_properties")
+            response_text=step.get("response_text"),
+            extra_properties=step.get("extra_properties"),
+            status=step.get("status"),
         )
+
+    async def op_record_call(self, step: dict[str, Any]) -> None:
+        self.interactions[-1].record_call(**{k: v for k, v in step.items() if k != "op"})
 
     async def op_track_action(self, step: dict[str, Any]) -> None:
         options = dict(step["options"])
@@ -177,22 +199,69 @@ class Driver:
     async def op_clear_prices(self, step: dict[str, Any]) -> None:
         clear_prices()
 
-    async def op_langchain_invoke(self, step: dict[str, Any]) -> None:
+    def langchain_model(self, step: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
         ChatOpenAI = pytest.importorskip("langchain_openai").ChatOpenAI  # absent in the lowest-versions run
 
         from rudderstack.ai.langchain import RudderStackCallbackHandler
 
-        model = ChatOpenAI(
-            model=step["model"], api_key="sk-test", base_url=f"{self.server.url}/v1", max_retries=0
-        )
-        handler = RudderStackCallbackHandler(**step.get("handler", {}))
-        config: dict[str, Any] = {"callbacks": [handler]}
+        ls_provider = step.get("ls_provider")
+
+        class Model(ChatOpenAI):  # type: ignore[misc, valid-type]
+            def _get_ls_params(self, stop: Any = None, **kwargs: Any) -> Any:
+                params = super()._get_ls_params(stop=stop, **kwargs)
+                if ls_provider is not None:
+                    params["ls_provider"] = ls_provider
+                return params
+
+        model = Model(model=step["model"], api_key="sk-test", base_url=f"{self.server.url}/v1", max_retries=0)
+        config: dict[str, Any] = {"callbacks": [RudderStackCallbackHandler(**step.get("handler", {}))]}
         if "metadata" in step:
             config["metadata"] = step["metadata"]
         if "tags" in step:
             config["tags"] = step["tags"]
-        # Sync invoke: langchain-openai caches its async HTTP client across event loops.
+        return model, config
+
+    async def op_langchain_invoke(self, step: dict[str, Any]) -> None:
+        model, config = self.langchain_model(step)
+        # Sync calls: langchain-openai caches its async HTTP client across event loops.
         model.invoke(step["input"], config=config)
+
+    async def op_langchain_stream(self, step: dict[str, Any]) -> None:
+        model, config = self.langchain_model(step)
+        for _ in model.stream(step["input"], config=config):
+            if step.get("consume") == "first_chunk":
+                break
+
+    async def op_claude_messages(self, step: dict[str, Any]) -> None:
+        import dataclasses
+
+        from claude_agent_sdk import ClaudeAgentOptions, ResultMessage
+
+        from rudderstack.ai.claude_agent_sdk import tracked_query
+
+        fields = {f.name for f in dataclasses.fields(ResultMessage)}
+        if "terminal_reason" not in fields and any("terminal_reason" in f for f in step["frames"]):
+            pytest.skip(
+                "this claude-agent-sdk drops terminal_reason, so an abort can't be told apart (documented)"
+            )
+
+        options = step.get("options", {})
+        transport = FrameTransport(step["frames"], streaming=step["prompt"] is None)
+        tracking = dict(step.get("tracking", {}))
+        if "usage_baseline" in tracking:
+            baseline = tracking.pop("usage_baseline")
+            tracking["usage_baseline"] = {
+                "model_usage": baseline.get("modelUsage"),
+                "total_cost_usd": baseline.get("total_cost_usd"),
+            }
+        prompt = transport.prompts() if step["prompt"] is None else step["prompt"]
+        query_options = ClaudeAgentOptions(
+            resume=options.get("resume"),
+            continue_conversation=bool(options.get("continue")),
+            fork_session=bool(options.get("fork_session")),
+        )
+        async for _ in tracked_query(prompt=prompt, options=query_options, transport=transport, **tracking):
+            pass
 
     async def op_langchain_tool(self, step: dict[str, Any]) -> None:
         from langchain_core.tools import StructuredTool
@@ -215,6 +284,68 @@ class Driver:
                 raise
 
 
+class FrameTransport(Transport):
+    """The ``claude`` CLI's stream-JSON side, scripted: answers control requests, then plays ``frames``.
+
+    A ``{"type": "prompt"}`` frame makes the app's prompt iterable yield that text, and the transport waits
+    for the SDK to write it before playing on (streaming input). Otherwise play starts with the prompt.
+    """
+
+    def __init__(self, frames: list[dict[str, Any]], *, streaming: bool) -> None:
+        self.frames = frames
+        self.streaming = streaming
+        self.out: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        self.prompt_queue: asyncio.Queue[str | None] = asyncio.Queue()
+        self.user_written = asyncio.Event()
+        self.player: asyncio.Task[None] | None = None
+        self.ready = False
+
+    async def connect(self) -> None:
+        self.ready = True
+
+    async def prompts(self) -> Any:
+        while (text := await self.prompt_queue.get()) is not None:
+            yield {"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": None}
+
+    async def play(self) -> None:
+        if not self.streaming:
+            await self.user_written.wait()
+        for frame in self.frames:
+            if frame.get("type") == "prompt":
+                self.user_written.clear()
+                await self.prompt_queue.put(frame["text"])
+                await self.user_written.wait()
+                continue
+            await self.out.put(frame)
+        await self.prompt_queue.put(None)
+        await self.out.put(None)
+
+    async def write(self, data: str) -> None:
+        message = json.loads(data)
+        if message.get("type") == "control_request":
+            response = {"subtype": "success", "request_id": message["request_id"], "response": {}}
+            await self.out.put({"type": "control_response", "response": response})
+            if self.player is None:
+                self.player = asyncio.ensure_future(self.play())
+        elif message.get("type") == "user":
+            self.user_written.set()
+
+    async def read_messages(self) -> Any:
+        while (frame := await self.out.get()) is not None:
+            yield frame
+
+    async def close(self) -> None:
+        self.ready = False
+        if self.player is not None:
+            self.player.cancel()
+
+    def is_ready(self) -> bool:
+        return self.ready
+
+    async def end_input(self) -> None:
+        pass
+
+
 def normalise(events: list[dict[str, Any]], *, exact_durations: bool = False) -> list[dict[str, Any]]:
     aliases: dict[str, str] = {}
     counters = {"interaction_id": 0, "conversation_id": 0}
@@ -233,7 +364,7 @@ def normalise(events: list[dict[str, Any]], *, exact_durations: bool = False) ->
         for key, kind in ALIASED.items():
             if key in props:
                 props[key] = alias(kind, props[key])
-        for key in ("latency_ms", "time_to_first_token_ms"):
+        for key in ("latency_ms", "time_to_first_token_ms", "tool_duration_ms", "classifier_duration_ms"):
             if isinstance(props.get(key), int | float) and props[key] >= 0:
                 props[key] = "<number>"
         # Measured tool durations vary run to run; span-derived ones are exact.
@@ -257,12 +388,12 @@ def normalise(events: list[dict[str, Any]], *, exact_durations: bool = False) ->
     return out
 
 
-def differences(actual: Any, expected: Any, path: str = "$") -> list[str]:
+def differences(actual: Any, expected: Any, path: str = "$", *, exact: bool = False) -> list[str]:
     if isinstance(expected, dict) and isinstance(actual, dict):
         diffs = [f"{path}.{k}: missing" for k in expected.keys() - actual.keys()]
         diffs += [f"{path}.{k}: unexpected {actual[k]!r}" for k in actual.keys() - expected.keys()]
         for key in expected.keys() & actual.keys():
-            diffs += differences(actual[key], expected[key], f"{path}.{key}")
+            diffs += differences(actual[key], expected[key], f"{path}.{key}", exact=exact)
         return diffs
     if isinstance(expected, list) and isinstance(actual, list):
         if len(expected) != len(actual):
@@ -270,11 +401,12 @@ def differences(actual: Any, expected: Any, path: str = "$") -> list[str]:
         return [
             d
             for i, (a, e) in enumerate(zip(actual, expected, strict=True))
-            for d in differences(a, e, f"{path}[{i}]")
+            for d in differences(a, e, f"{path}[{i}]", exact=exact)
         ]
     numbers = (int, float)
     if isinstance(expected, numbers) and isinstance(actual, numbers) and not isinstance(expected, bool):
-        if not isinstance(actual, bool) and math.isclose(actual, expected, rel_tol=1e-9, abs_tol=0.0):
+        tolerance = 0.0 if exact else 1e-9
+        if not isinstance(actual, bool) and math.isclose(actual, expected, rel_tol=tolerance, abs_tol=0.0):
             return []
         return [f"{path}: {actual!r} != {expected!r}"]
     return (
@@ -284,6 +416,62 @@ def differences(actual: Any, expected: Any, path: str = "$") -> list[str]:
     )
 
 
+def event_rules(spec: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The fixture's tool rules as real ones (see FIXTURE-FORMAT.md)."""
+    if spec is None:
+        return None
+
+    def fail(*_: Any) -> Any:
+        raise RuntimeError("rule failed")
+
+    def picker(keys: list[str]) -> Any:
+        return lambda args, result: {k: args[k] for k in keys if isinstance(args, dict) and k in args}
+
+    tools: dict[str, Any] = {}
+    for name, rule in spec["tools"].items():
+        if isinstance(rule, str):
+            tools[name] = rule
+            continue
+        real: dict[str, Any] = {"event": rule["event"]}
+        if "properties_args" in rule:
+            real["properties"] = picker(rule["properties_args"])
+        if rule.get("properties") == "throw":
+            real["properties"] = fail
+        if rule.get("when") == "never":
+            real["when"] = lambda args, result: False
+        elif rule.get("when") == "throw":
+            real["when"] = fail
+        tools[name] = real
+    return {"tools": tools}
+
+
+def classifier_config(config: dict[str, Any]) -> dict[str, Any] | None:
+    """The fixture's classifier: its lists plus a deterministic classify function (see FIXTURE-FORMAT.md)."""
+    spec = config.get("classifier")
+    if spec is None:
+        return None
+    labels, delay = spec["classify"], spec.get("delay_ms")
+
+    def result() -> Any:
+        if labels == "throw":
+            raise RuntimeError("classifier failed")
+        return dict(labels)
+
+    if delay is None:
+
+        def classify(turn: Any) -> Any:
+            return result()
+
+    else:  # the driver's interactions end inside the event loop: an async function runs there
+
+        async def classify(turn: Any) -> Any:
+            await asyncio.sleep(delay / 1000)
+            return result()
+
+    return {**{k: v for k, v in spec.items() if k in ("intents", "outcomes")}, "classify": classify}
+
+
+@pytest.mark.filterwarnings("ignore:The model .* is deprecated:DeprecationWarning")  # fixture model names
 @pytest.mark.parametrize("scenario", FIXTURE["scenarios"], ids=[s["name"] for s in FIXTURE["scenarios"]])
 async def test_conformance(server, scenario):
     write_key = f"wk_conf_{uuid.uuid4().hex[:8]}"
@@ -295,6 +483,10 @@ async def test_conformance(server, scenario):
         capture_content=config.get("capture_content", False),
         emit_llm_calls=config.get("emit_llm_calls", False),
         tool_breakdown=config.get("tool_breakdown", False),
+        identity_from_cookies=config.get("identity_from_cookies", True),
+        redact=config.get("redact", True),
+        event_rules=event_rules(config.get("event_rules")),
+        classifier=classifier_config(config),
     )
     for route, replies in scenario.get("replies", {}).items():
         server.script(ROUTES[route], *(to_reply(r) for r in replies))
@@ -307,5 +499,5 @@ async def test_conformance(server, scenario):
     emitted = [e for e in server.events if e.get("_write_key") == write_key]
     invalid = [(e["event"], errs) for e in emitted if (errs := conformance_errors(e))]
     assert not invalid, invalid
-    diffs = differences(normalise(emitted), scenario["expected"])
+    diffs = differences(normalise(emitted), scenario["expected"], exact=scenario.get("exact_numbers", False))
     assert not diffs, "\n".join(diffs)

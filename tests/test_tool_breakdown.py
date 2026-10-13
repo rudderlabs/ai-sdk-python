@@ -331,3 +331,21 @@ def test_langchain_and_wrapper_see_one_call(analytics, server):
     [entry] = answer(analytics)["tool_breakdown"]
     assert (entry["tool_name"], entry["call_count"], entry["error_count"]) == ("lookup_order", 1, 0)
     assert "duration_ms" in entry
+
+
+def test_an_id_less_tool_span_completes_the_wrappers_call_instead_of_adding_one(analytics):
+    """A tool span without a call id is the execution of a call a wrapper already counted (I-7)."""
+    rudderstack.ai.configure(tool_breakdown=True)
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_tool_call(tool_call_ids=["call_1", "call_2"], tool_names=["search", "search"])
+        for key in ("span:a", "span:b", "span:c"):
+            interaction.record_tool_call(tool_call_ids=[key], tool_names=["search"], span=True)
+            interaction.record_tool_result(key, error=False, duration_ms=5)
+        interaction.record_tool_call(tool_call_ids=["span:d"], tool_names=["fetch"], span=True)
+    p = analytics.one("ai_response_received")["properties"]
+    # span a and b complete call_1 and call_2 (earliest first); c finds no open call and counts; d is new
+    assert p["tool_call_count"] == 4
+    assert p["tool_breakdown"] == [
+        {"tool_name": "fetch", "call_count": 1},
+        {"tool_name": "search", "call_count": 3, "error_count": 0, "duration_ms": 15},
+    ]
