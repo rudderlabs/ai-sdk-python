@@ -1,0 +1,231 @@
+# AI events spec v0.2 properties for the RudderStack data catalog (rudder-cli, rudder/v1).
+# Shared byte for byte by @rudderstack/ai (Node.js) and rudderstack-ai (Python).
+version: rudder/v1
+kind: properties
+metadata:
+  name: ai_events
+spec:
+  properties:
+    # Identity of the answer
+    - id: conversation_id
+      name: conversation_id
+      type: string
+      description: Conversation (thread, chat) the interaction belongs to.
+      config:
+        min_length: 1
+    - id: interaction_id
+      name: interaction_id
+      type: string
+      description: One user prompt and the one answer it gets; joins feedback to the answer.
+      config:
+        min_length: 1
+    - id: feature
+      name: feature
+      type: string
+      description: Product surface, for example support_bot.
+    - id: account_id
+      name: account_id
+      type: string
+      description: Customer, workspace or tenant the work is for.
+    - id: on_behalf_of
+      name: on_behalf_of
+      type: string
+      description: The human who requested or owns the work; not the actor.
+    - id: trigger_source
+      name: trigger_source
+      type: string
+      description: Why the run started, for example schedule, webhook, queue, agent or user.
+    - id: task_name
+      name: task_name
+      type: string
+      description: The background job or task being run, for example alert-triage.
+    - id: parent_interaction_id
+      name: parent_interaction_id
+      type: string
+      description: The interaction that started this one (agent hand-offs, sub-tasks).
+    - id: intent
+      name: intent
+      type: string
+      description: What the user wants, set by the app, for example refund_request.
+    - id: outcome
+      name: outcome
+      type: string
+      description: Result set by the app, for example resolved, unresolved or escalated.
+    - id: trace_id
+      name: trace_id
+      type: string
+      description: Link to the same interaction in a tracing tool (Langfuse, LangSmith, OpenTelemetry).
+    - id: input_method
+      name: input_method
+      type: string
+      description: How the prompt was entered, for example text, voice or button.
+    - id: prompt_text
+      name: prompt_text
+      type: string
+      description: Opt-in prompt text. Treat as personal data.
+    - id: response_text
+      name: response_text
+      type: string
+      description: Opt-in answer text. Treat as personal data.
+
+    # Answer status and models
+    - id: response_status
+      name: response_status
+      type: string
+      description: Final status of the answer.
+      config:
+        enum: [success, error, timeout, cancelled]
+    - id: trigger
+      name: trigger
+      type: string
+      description: Who started the interaction.
+      config:
+        enum: [user, system]
+    - id: primary_model
+      name: primary_model
+      type: string
+      description: Model of the last successful call, or of the last attempted one when none succeeded.
+    - id: primary_provider
+      name: primary_provider
+      type: string
+      description: Provider of the primary model, as an OpenTelemetry gen_ai.provider.name value.
+    - id: provider
+      name: provider
+      types: [string, 'null']
+      description: Provider of the call, as an OpenTelemetry gen_ai.provider.name value.
+    - id: model
+      name: model
+      types: [string, 'null']
+      description: Model the provider reported, or the requested model.
+    - id: agent_name
+      name: agent_name
+      type: string
+      description: Agent or step label.
+    - id: finish_reason
+      name: finish_reason
+      type: string
+      description: Why the model stopped, as the provider reports it.
+    - id: error_type
+      name: error_type
+      type: string
+      description: Failure category, for example rate_limit, timeout, cancelled or api_error.
+    - id: response_id
+      name: response_id
+      type: string
+      description: Provider response ID, for debugging only.
+
+    # Metrics
+    - id: latency_ms
+      name: latency_ms
+      type: integer
+      description: Milliseconds from the prompt to the end of the answer.
+      config:
+        minimum: 0
+    - id: time_to_first_token_ms
+      name: time_to_first_token_ms
+      type: integer
+      description: Milliseconds from the prompt to the first streamed token.
+      config:
+        minimum: 0
+    - id: llm_call_count
+      name: llm_call_count
+      type: integer
+      description: Model calls the answer took.
+      config:
+        minimum: 0
+    - id: tool_call_count
+      name: tool_call_count
+      type: integer
+      description: Tools the model invoked.
+      config:
+        minimum: 0
+    - id: call_count
+      name: call_count
+      type: integer
+      description: Model calls in this usage_breakdown entry.
+      config:
+        minimum: 1
+    - id: total_input_tokens
+      name: total_input_tokens
+      type: integer
+      description: Input tokens of every call, including cached and cache-write tokens.
+      config:
+        minimum: 0
+    - id: total_output_tokens
+      name: total_output_tokens
+      type: integer
+      description: Output tokens of every call.
+      config:
+        minimum: 0
+    - id: total_tokens
+      name: total_tokens
+      type: integer
+      description: Input plus output tokens.
+      config:
+        minimum: 0
+    - id: total_cached_input_tokens
+      name: total_cached_input_tokens
+      type: integer
+      description: Cache-read input tokens, a subset of the input tokens.
+      config:
+        minimum: 0
+    - id: input_tokens
+      name: input_tokens
+      type: integer
+      description: Input tokens, including cached and cache-write tokens.
+      config:
+        minimum: 0
+    - id: output_tokens
+      name: output_tokens
+      type: integer
+      description: Output tokens.
+      config:
+        minimum: 0
+    - id: cached_input_tokens
+      name: cached_input_tokens
+      type: integer
+      description: Cache-read input tokens, a subset of the input tokens.
+      config:
+        minimum: 0
+    # Costs are decimals. Absent when unknown, never a placeholder 0.
+    - id: total_cost_usd
+      name: total_cost_usd
+      type: number
+      description: Cost of the answer in USD (decimal). Sent only when every successful call was priced.
+      config:
+        minimum: 0
+    - id: cost_usd
+      name: cost_usd
+      type: number
+      description: Cost of a call or usage_breakdown entry in USD (decimal). Absent when unknown.
+      config:
+        minimum: 0
+    - id: usage_breakdown
+      name: usage_breakdown
+      type: array
+      item_types: [object]
+      description: Usage per agent, provider and model.
+
+    # User actions
+    - id: action_type
+      name: action_type
+      type: string
+      description: What the user did with the answer.
+      config:
+        enum: [feedback_given, feedback_retracted, copied_response, shared, reported, regenerated]
+    - id: action_details
+      name: action_details
+      type: object
+      description: Details of the action, such as feedback type and value.
+    - id: feedback_type
+      name: feedback_type
+      type: string
+      description: Kind of feedback, for example thumbs or rating.
+    - id: feedback_value
+      name: feedback_value
+      types: [string, number, boolean, 'null']
+      description: The feedback given, for example 1, -1, 4 or true.
+    - id: feedback_text
+      name: feedback_text
+      type: string
+      description: Opt-in free-text feedback. Treat as personal data.

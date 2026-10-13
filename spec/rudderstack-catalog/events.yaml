@@ -1,0 +1,23 @@
+# AI events spec v0.2 events for the RudderStack data catalog (rudder-cli, rudder/v1).
+version: rudder/v1
+kind: events
+metadata:
+  name: ai_events
+spec:
+  events:
+    - id: ai_user_prompt_created
+      name: ai_user_prompt_created
+      event_type: track
+      description: The user asked something.
+    - id: ai_response_received
+      name: ai_response_received
+      event_type: track
+      description: One answer, with totals across every model call, tool and agent it took.
+    - id: ai_llm_response_received
+      name: ai_llm_response_received
+      event_type: track
+      description: Optional, one per model call. Totals belong on ai_response_received.
+    - id: ai_user_action
+      name: ai_user_action
+      event_type: track
+      description: What the user did with an answer, joined to it by interaction_id.

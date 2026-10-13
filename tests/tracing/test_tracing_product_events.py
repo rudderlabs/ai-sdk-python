@@ -125,7 +125,7 @@ def test_a_rate_limited_call_fails_the_answer(analytics: Recorder, tracer: Trace
     props = answer(analytics)
     assert (props["response_status"], props["error_type"]) == ("error", "rate_limit")
     assert props["primary_model"] == "claude-haiku-4-5"
-    assert props["total_cost_usd"] == 0
+    assert "total_cost_usd" not in props  # a failed call carries no cost, not $0
 
 
 @pytest.mark.parametrize(

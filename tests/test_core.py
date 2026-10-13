@@ -144,6 +144,41 @@ def test_unknown_usage_is_unpriced_not_zero(analytics):
     assert "total_cost_usd" not in analytics.one("ai_response_received")["properties"]
 
 
+def test_failed_calls_carry_no_cost(analytics):
+    # A warehouse types a column from its first value; a 0 (or 0.0) makes cost columns integer.
+    rudderstack.ai.configure(emit_llm_calls=True)
+    register_price("m", input_per_mtok=1, output_per_mtok=1)
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="m", error_type="rate_limit")
+    calls = analytics.named("ai_llm_response_received")
+    p = analytics.one("ai_response_received")["properties"]
+    assert "cost_usd" not in calls[0]["properties"]
+    assert "total_cost_usd" not in p and "cost_usd" not in p["usage_breakdown"][0]
+
+
+def test_failed_calls_do_not_hide_the_priced_total(analytics):
+    register_price("m", input_per_mtok=1_000_000, output_per_mtok=1_000_000)
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="m", error_type="rate_limit")
+        interaction.record_call(provider="openai", model="m", input_tokens=2, output_tokens=1)
+        interaction.record_call(provider="openai", model="m", error_type="cancelled")
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["total_cost_usd"] == 3.0 and p["usage_breakdown"][0]["cost_usd"] == 3.0
+
+
+def test_framework_cost_of_a_failed_call_is_kept(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="anthropic", model="m", error_type="max_turns", cost_usd=0.02)
+    assert analytics.one("ai_response_received")["properties"]["total_cost_usd"] == 0.02
+
+
+def test_a_real_zero_cost_is_kept(analytics):
+    register_price("free-model", input_per_mtok=0, output_per_mtok=0)
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="free-model", input_tokens=10, output_tokens=5)
+    assert analytics.one("ai_response_received")["properties"]["total_cost_usd"] == 0
+
+
 def test_framework_cost_wins_over_registered_price(analytics):
     register_price("claude-opus-4-1", input_per_mtok=100, output_per_mtok=100)
     with ai_interaction(user_id="u") as interaction:
@@ -308,7 +343,7 @@ def test_final_call_timing_out_is_a_timeout(analytics):
     with ai_interaction(user_id="u") as interaction:
         interaction.record_call(provider="openai", model="m", error_type="timeout")
     p = analytics.one("ai_response_received")["properties"]
-    assert p["response_status"] == "timeout" and p["total_cost_usd"] == 0
+    assert p["response_status"] == "timeout" and "total_cost_usd" not in p  # cost unknown: not $0
 
 
 def test_cancelled_calls_are_never_priced(analytics):
@@ -605,6 +640,20 @@ def test_track_action_non_standard_type_warns_but_sends(local_analytics, caplog)
     assert "non-standard action_type" in caplog.text
     assert local_analytics.names() == ["ai_user_action"]
     local_analytics.server.reset()  # not a spec value: keep it out of the conformance check
+
+
+def test_feedback_retraction_is_a_standard_action(analytics, caplog):
+    details = {"feedback_type": "thumbs", "feedback_value": True}
+    track_action(
+        "feedback_retracted", interaction_id="i", conversation_id="c", user_id="u", action_details=details
+    )
+    assert "non-standard" not in caplog.text
+    assert analytics.one("ai_user_action")["properties"] == {
+        "conversation_id": "c",
+        "interaction_id": "i",
+        "action_type": "feedback_retracted",
+        "action_details": details,
+    }
 
 
 def test_content_capture_is_opt_in(analytics):

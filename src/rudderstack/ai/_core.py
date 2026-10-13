@@ -35,11 +35,15 @@ SPEC_VERSION = "0.2.0"
 
 WRAPPER_NAME = "rudderstack-ai"
 SYSTEM_ANONYMOUS_ID = "ai_system"
-ACTION_TYPES = frozenset({"feedback_given", "copied_response", "shared", "reported", "regenerated"})
+ACTION_TYPES = frozenset(
+    {"feedback_given", "feedback_retracted", "copied_response", "shared", "reported", "regenerated"}
+)
 
 ResponseStatus = Literal["success", "error", "timeout", "cancelled"]
 Trigger = Literal["user", "system"]
-ActionType = Literal["feedback_given", "copied_response", "shared", "reported", "regenerated"]
+ActionType = Literal[
+    "feedback_given", "feedback_retracted", "copied_response", "shared", "reported", "regenerated"
+]
 Integration = Literal["openai", "anthropic", "langchain", "claude-agent-sdk", "manual", "tracing"]
 
 _RESPONSE_STATUSES = frozenset({"success", "error", "timeout", "cancelled"})
@@ -581,7 +585,8 @@ class Interaction:
             output_tokens: Output tokens.
             cached_input_tokens: Cache-read tokens (part of ``input_tokens``).
             cache_write_tokens: Cache-write tokens (part of ``input_tokens``).
-            cost_usd: Cost reported by the framework. Wins over registered prices.
+            cost_usd: Cost reported by the framework. Wins over registered prices. A failed call
+                without one stays unpriced.
             call_count: Number of calls this record stands for.
             agent_name: Agent or subagent that made the call.
             response_id: Provider response ID, used to de-duplicate reports.
@@ -704,21 +709,17 @@ class Interaction:
             cache_write_tokens = _count(cache_write_tokens)
             if error_type == "cancelled":
                 cost_usd = None  # a cancelled call is never priced
-            if cost_usd is None:
-                # Failed calls are generally not billed ($0); a cancelled call's usage is at best
-                # partial, so it stays unpriced rather than understating the cost.
-                if error_type is None:
-                    if usage_known:
-                        cost_usd = estimate_cost(
-                            provider,
-                            model,
-                            input_tokens,
-                            output_tokens,
-                            cached_input_tokens,
-                            cache_write_tokens,
-                        )
-                elif error_type != "cancelled":
-                    cost_usd = 0.0
+            # Never send a cost the SDK doesn't know: a failed call is priced only by its framework
+            # (a warehouse types a column from its first value, and 0 makes it integer).
+            if cost_usd is None and error_type is None and usage_known:
+                cost_usd = estimate_cost(
+                    provider,
+                    model,
+                    input_tokens,
+                    output_tokens,
+                    cached_input_tokens,
+                    cache_write_tokens,
+                )
             call = _Call(
                 provider,
                 model,
@@ -1003,10 +1004,9 @@ class Interaction:
         props["total_output_tokens"] = sum(c.output_tokens for c in calls)
         props["total_tokens"] = props["total_input_tokens"] + props["total_output_tokens"]
         props["total_cached_input_tokens"] = sum(c.cached_input_tokens for c in calls)
-        # Total cost only when EVERY call was priced: a partial total silently understates spend.
-        costs = [c.cost_usd for c in calls]
-        if calls and all(cost is not None for cost in costs):
-            props["total_cost_usd"] = round(sum(cost or 0.0 for cost in costs), 8)
+        total_cost = _priced_total(calls)
+        if total_cost is not None:
+            props["total_cost_usd"] = total_cost
         if successful and successful[-1].finish_reason:
             props["finish_reason"] = successful[-1].finish_reason
         if status != "success" and error_type:
@@ -1025,9 +1025,20 @@ class Interaction:
         return props
 
 
+def _priced_total(calls: list[_Call]) -> float | None:
+    """Sum of the known call costs, or ``None`` when no call was priced or a successful one was not.
+
+    A partial total would understate spend; failed and cancelled calls add only a framework-reported cost.
+    """
+    priced = [c.cost_usd for c in calls if c.cost_usd is not None]
+    if not priced or any(c.error_type is None and c.cost_usd is None for c in calls):
+        return None
+    return round(sum(priced), 8)
+
+
 def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:
     groups: dict[tuple[str | None, str | None, str | None], dict[str, Any]] = {}
-    priced: dict[tuple[str | None, str | None, str | None], bool] = {}
+    members: dict[tuple[str | None, str | None, str | None], list[_Call]] = {}
     for c in calls:
         key = (c.agent_name, c.provider, c.model)
         entry = groups.setdefault(
@@ -1040,22 +1051,18 @@ def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "cached_input_tokens": 0,
-                "cost_usd": 0.0,
             },
         )
         entry["call_count"] += c.call_count
         entry["input_tokens"] += c.input_tokens
         entry["output_tokens"] += c.output_tokens
         entry["cached_input_tokens"] += c.cached_input_tokens
-        priced[key] = priced.get(key, True) and c.cost_usd is not None
-        if c.cost_usd is not None:
-            entry["cost_usd"] += c.cost_usd
+        members.setdefault(key, []).append(c)
     out = []
     for key, entry in groups.items():
-        if priced[key]:
-            entry["cost_usd"] = round(entry["cost_usd"], 8)
-        else:
-            entry.pop("cost_usd")
+        cost = _priced_total(members[key])
+        if cost is not None:
+            entry["cost_usd"] = cost
         if entry["agent_name"] is None:
             entry.pop("agent_name")
         entry["total_tokens"] = entry["input_tokens"] + entry["output_tokens"]
@@ -1443,7 +1450,8 @@ def track_action(
     content capture on.
 
     Args:
-        action_type: ``feedback_given``, ``copied_response``, ``shared``, ``reported`` or ``regenerated``.
+        action_type: ``feedback_given``, ``feedback_retracted``, ``copied_response``, ``shared``, ``reported``
+            or ``regenerated``. ``feedback_retracted`` clears the interaction's feedback.
         interaction_id: The ``interaction_id`` of the answer acted on.
         conversation_id: Conversation ID. Falls back to :func:`ai_context`.
         action_details: e.g. ``{"feedback_type": "thumbs", "feedback_value": False}``.

@@ -15,6 +15,13 @@ Example:
 With ``ClaudeSDKClient``, wrap the response stream: ``tracked_messages(client.receive_response())``,
 or map the final message yourself with :func:`record_claude_result`.
 
+A resumed session (``options.resume``) and every later turn of a ``ClaudeSDKClient`` report
+``model_usage`` and ``total_cost_usd`` for the whole session so far. Keep
+:func:`usage_snapshot` of each turn's ``ResultMessage`` with the session and pass it as the next
+turn's ``usage_baseline``, so each event carries that turn alone. Without a baseline, a resumed
+``tracked_query`` takes the turn's tokens from the turn itself and prices them with the registered
+prices (no cost when none is registered).
+
 Anthropic documents ``total_cost_usd`` / ``model_usage`` as accurate for tracking, but
 points to its Usage and Cost API for invoice reconciliation.
 """
@@ -22,10 +29,11 @@ points to its Usage and Cost API for invoice reconciliation.
 from __future__ import annotations
 
 import contextlib
+import copy
 import math
 import re
 from collections import Counter
-from collections.abc import AsyncGenerator, AsyncIterable
+from collections.abc import AsyncGenerator, AsyncIterable, Iterable, Mapping
 from typing import Any
 
 from claude_agent_sdk import AssistantMessage, ResultMessage, query
@@ -43,7 +51,7 @@ from ._core import (
 )
 from ._intercept import get
 
-__all__ = ["record_claude_result", "tracked_messages", "tracked_query"]
+__all__ = ["record_claude_result", "tracked_messages", "tracked_query", "usage_snapshot"]
 
 INTEGRATION = "claude-agent-sdk"
 
@@ -87,6 +95,56 @@ def _api_model_id(alias: str, seen: set[str]) -> str:
     return dated[-1] if dated else alias
 
 
+_TOKEN_FIELDS = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
+# ResultMessage.usage / AssistantMessage.usage keys -> model_usage keys
+_USAGE_KEYS = {
+    "input_tokens": "inputTokens",
+    "output_tokens": "outputTokens",
+    "cache_read_input_tokens": "cacheReadInputTokens",
+    "cache_creation_input_tokens": "cacheCreationInputTokens",
+}
+
+
+def usage_snapshot(result: ResultMessage | Any) -> dict[str, Any]:
+    """The cumulative usage a ``ResultMessage`` reports, to pass as the next turn's ``usage_baseline``.
+
+    It is JSON-serialisable, so a stateless app can store it with the session ID.
+
+    Args:
+        result: The last ``ResultMessage`` of a turn.
+
+    Returns:
+        ``{"model_usage": ..., "total_cost_usd": ...}``.
+    """
+    return {
+        "model_usage": copy.deepcopy(dict(get(result, "model_usage") or {})),
+        "total_cost_usd": get(result, "total_cost_usd"),
+    }
+
+
+def _since(usage: Any, base: Any) -> dict[str, Any] | None:
+    """This turn's part of a cumulative ``model_usage`` row, or ``None`` when the model made no call."""
+    if base is None or any(_number(get(usage, f)) < _number(get(base, f)) for f in _TOKEN_FIELDS):
+        return dict(usage)  # no baseline row, or one from another session
+    delta: dict[str, Any] = {
+        **usage,
+        **{f: _number(get(usage, f)) - _number(get(base, f)) for f in _TOKEN_FIELDS},
+    }
+    if not any(delta[f] for f in _TOKEN_FIELDS):
+        return None  # restored from the transcript: no call this turn
+    cost, base_cost = get(usage, "costUSD"), get(base, "costUSD")
+    delta.pop("costUSD", None)
+    if cost is not None and base_cost is not None:
+        delta["costUSD"] = max(_number(cost) - _number(base_cost), 0.0)
+    return delta
+
+
+def _add_usage(row: dict[str, Any], usage: Any) -> None:
+    """Add an API ``usage`` (snake_case) to a ``model_usage`` row."""
+    for key, field in _USAGE_KEYS.items():
+        row[field] = row.get(field, 0) + _int(get(usage, key))
+
+
 def _status(result: Any) -> tuple[ResponseStatus, str | None]:
     if str(get(result, "terminal_reason") or "").startswith("aborted"):
         return "cancelled", "cancelled"
@@ -106,6 +164,7 @@ def record_claude_result(
     *,
     calls_by_model: dict[str, int] | None = None,
     primary_model: str | None = None,
+    usage_baseline: Mapping[str, Any] | ResultMessage | None = None,
     end: bool = True,
     **interaction_kwargs: Any,
 ) -> dict[str, Any] | None:
@@ -119,12 +178,38 @@ def record_claude_result(
         interaction: Interaction to report into.
         calls_by_model: Number of API calls per model, when known (``tracked_query`` counts them).
         primary_model: Model of the main agent. Defaults to the model that cost the most.
+        usage_baseline: :func:`usage_snapshot` of the session's previous turn (or that
+            ``ResultMessage``). Its usage and cost are subtracted, so the event covers this turn only.
         end: End the interaction. An interaction created here always ends.
         **interaction_kwargs: Used when a new interaction is created.
 
     Returns:
         The emitted properties, or ``None`` when nothing was emitted.
     """
+    return _record_result(
+        result,
+        interaction,
+        calls_by_model=calls_by_model,
+        primary_model=primary_model,
+        usage_baseline=usage_baseline,
+        resumed=False,
+        end=end,
+        **interaction_kwargs,
+    )
+
+
+def _record_result(
+    result: Any,
+    interaction: Interaction | None,
+    *,
+    calls_by_model: dict[str, int] | None,
+    primary_model: str | None,
+    usage_baseline: Any,
+    resumed: bool,
+    end: bool,
+    turn_calls: Iterable[tuple[str, bool, dict[str, Any]]] = (),
+    **interaction_kwargs: Any,
+) -> dict[str, Any] | None:
     owned = False
     if interaction is None:
         interaction = current_interaction()
@@ -146,6 +231,42 @@ def record_claude_result(
     if not primary_model and model_usage:
         # The model that cost the most is usually the main agent's model.
         primary_model = max(model_usage.items(), key=lambda kv: _number(get(kv[1], "costUSD")))[0]
+    total_cost = get(result, "total_cost_usd")
+    if usage_baseline is not None:
+        base_usage = {
+            _api_model_id(a, seen): u for a, u in (get(usage_baseline, "model_usage") or {}).items()
+        }
+        model_usage = {
+            model: delta
+            for model, usage in model_usage.items()
+            if (delta := _since(usage, base_usage.get(model)))
+        }
+        base_cost = get(usage_baseline, "total_cost_usd")
+        total_cost = (
+            None
+            if total_cost is None or base_cost is None
+            else max(_number(total_cost) - _number(base_cost), 0.0)
+        )
+    elif resumed:
+        # model_usage covers the whole session (models it only restored included): count this turn
+        # from its messages. Their output count is the stream-start one, so the main agent's model
+        # takes result.usage (this turn's main loop) instead. No cost: registered prices apply.
+        rows: dict[str, dict[str, Any]] = {}
+        from_result = bool(get(result, "usage")) and any(
+            main and model == primary_model for model, main, _ in turn_calls
+        )
+        if from_result:
+            _add_usage(rows.setdefault(str(primary_model), {}), get(result, "usage"))
+        for model, main, usage in turn_calls:
+            if from_result and main and model == primary_model:
+                continue
+            row = rows.setdefault(model, {})
+            for field in _TOKEN_FIELDS:
+                row[field] = row.get(field, 0) + usage[field]
+        for model, row in rows.items():
+            row["provider"] = get(model_usage.get(model), "provider")
+        model_usage = rows
+        total_cost = None
     if standalone and primary_model:
         # A standalone result has no per-call detail: num_turns for the main model, 1 for the others.
         calls_by_model = {primary_model: turns}
@@ -178,7 +299,7 @@ def record_claude_result(
             output_tokens=_int(get(usage, "output_tokens")),
             cached_input_tokens=cache_read,
             cache_write_tokens=cache_write,
-            cost_usd=get(result, "total_cost_usd"),
+            cost_usd=total_cost,
             call_count=turns,
             finish_reason=stop_reason,
             usage_known=bool(usage),
@@ -208,6 +329,7 @@ class _Observer:
         self.calls: Counter[str] = Counter()
         self.seen: set[str] = set()
         self.main_model: str | None = None
+        self.turn_calls: dict[str, tuple[str, bool, dict[str, Any]]] = {}  # ID -> (model, main loop, usage)
 
     def observe(self, message: Any) -> None:
         if not isinstance(message, AssistantMessage):
@@ -219,6 +341,13 @@ class _Observer:
         if message_id and message_id not in self.seen:
             self.seen.add(message_id)
             self.calls[message.model] += 1
+            usage: dict[str, Any] = {}
+            _add_usage(usage, message.usage)
+            self.turn_calls[message_id] = (message.model, message.parent_tool_use_id is None, usage)
+        elif message_id in self.turn_calls:
+            # Streamed messages carry the stream-start usage: keep the highest output count seen.
+            seen = self.turn_calls[message_id][2]
+            seen["outputTokens"] = max(seen["outputTokens"], _int(get(message.usage, "output_tokens")))
         for block in message.content:
             # Client tools and server tools (web search, web fetch...) are both tool calls.
             if isinstance(block, ToolUseBlock) or type(block).__name__ == "ServerToolUseBlock":
@@ -239,6 +368,8 @@ async def tracked_messages(
     feature: str | None = None,
     intent: str | None = None,
     trace_id: str | None = None,
+    usage_baseline: Mapping[str, Any] | ResultMessage | None = None,
+    resumed: bool = False,
 ) -> AsyncGenerator[Message]:
     """Pass a Claude Agent SDK message stream through unchanged, emitting the spec events.
 
@@ -258,6 +389,11 @@ async def tracked_messages(
         feature: AI feature name.
         intent: App-set intent.
         trace_id: Tracing tool ID.
+        usage_baseline: :func:`usage_snapshot` of the session's previous turn. Needed from the second
+            turn of a ``ClaudeSDKClient`` on, whose usage covers the whole session.
+        resumed: The stream continues an earlier session and no baseline is known: the main agent's
+            tokens come from ``result.usage`` (this turn only), subagents' from their messages, and
+            they are priced with registered prices.
 
     Yields:
         Every message, unchanged.
@@ -289,12 +425,15 @@ async def tracked_messages(
             if isinstance(message, ResultMessage):
                 saw_result = True
                 safe_call(
-                    record_claude_result,
+                    _record_result,
                     message,
                     interaction,
                     calls_by_model=dict(observer.calls),
                     primary_model=observer.main_model,
+                    usage_baseline=usage_baseline,
+                    resumed=resumed,
                     end=owned,
+                    turn_calls=list(observer.turn_calls.values()),
                 )
             yield message
     except GeneratorExit:
@@ -333,6 +472,7 @@ async def tracked_query(
     feature: str | None = None,
     intent: str | None = None,
     trace_id: str | None = None,
+    usage_baseline: Mapping[str, Any] | ResultMessage | None = None,
 ) -> AsyncGenerator[Message]:
     """Drop-in for ``claude_agent_sdk.query()`` that also emits the spec events.
 
@@ -351,6 +491,8 @@ async def tracked_query(
         feature: AI feature name.
         intent: App-set intent.
         trace_id: Tracing tool ID.
+        usage_baseline: :func:`usage_snapshot` of the session's previous turn, when ``options.resume``
+            continues a session. Without it, the turn's tokens are counted from the turn itself.
 
     Yields:
         Every message from ``query()``, unchanged.
@@ -367,6 +509,8 @@ async def tracked_query(
         feature=feature,
         intent=intent,
         trace_id=trace_id,
+        usage_baseline=usage_baseline,
+        resumed=bool(options and (options.resume or options.continue_conversation)),
     )
     # aclosing: an early `break` by the caller closes the tracker (cancelled) and the CLI stream.
     async with contextlib.aclosing(tracked) as messages:

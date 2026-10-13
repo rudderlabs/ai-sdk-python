@@ -1265,7 +1265,6 @@
             "total_output_tokens": 0,
             "total_tokens": 0,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 0,
             "error_type": "rate_limit",
             "usage_breakdown": [
               {
@@ -1275,8 +1274,7 @@
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "total_tokens": 0,
-                "cached_input_tokens": 0,
-                "cost_usd": 0
+                "cached_input_tokens": 0
               }
             ]
           },
@@ -1368,7 +1366,6 @@
             "total_output_tokens": 0,
             "total_tokens": 0,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 0,
             "error_type": "rate_limit",
             "usage_breakdown": [
               {
@@ -1378,8 +1375,7 @@
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "total_tokens": 0,
-                "cached_input_tokens": 0,
-                "cost_usd": 0
+                "cached_input_tokens": 0
               }
             ]
           },
@@ -1517,8 +1513,7 @@
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "total_tokens": 0,
-                "cached_input_tokens": 0,
-                "cost_usd": 0
+                "cached_input_tokens": 0
               },
               {
                 "provider": "openai",
@@ -1675,8 +1670,7 @@
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "total_tokens": 0,
-                "cached_input_tokens": 0,
-                "cost_usd": 0
+                "cached_input_tokens": 0
               }
             ]
           },
@@ -1761,7 +1755,6 @@
             "total_output_tokens": 0,
             "total_tokens": 0,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 0,
             "error_type": "timeout",
             "usage_breakdown": [
               {
@@ -1771,8 +1764,7 @@
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "total_tokens": 0,
-                "cached_input_tokens": 0,
-                "cost_usd": 0
+                "cached_input_tokens": 0
               }
             ]
           },
@@ -3922,6 +3914,324 @@
       ]
     },
     {
+      "name": "priced_success_then_failed_unpriced",
+      "description": "A priced call, then a failed call caught by the app: the failed call carries no cost_usd and adds nothing; total_cost_usd is the priced call alone.",
+      "config": {
+        "emit_llm_calls": true
+      },
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-1",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "gpt-4.1-mini",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer: Where is my refund?"
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 25,
+                "completion_tokens": 12,
+                "total_tokens": 37,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              }
+            }
+          },
+          {
+            "status": 429,
+            "json": {
+              "error": {
+                "message": "slow down",
+                "type": "rate_limit_exceeded"
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "gpt-4.1-mini",
+          "input_per_mtok": 0.4,
+          "output_per_mtok": 1.6
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_priced_success_then_failed_unpriced",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            },
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              },
+              "expect_error": true
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_priced_success_then_failed_unpriced",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_priced_success_then_failed_unpriced",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "openai",
+            "model": "gpt-4.1-mini",
+            "input_tokens": 25,
+            "output_tokens": 12,
+            "total_tokens": 37,
+            "cached_input_tokens": 0,
+            "cost_usd": 0.0000292,
+            "response_id": "chatcmpl-1",
+            "finish_reason": "stop"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_priced_success_then_failed_unpriced",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "openai",
+            "model": "gpt-4.1-mini",
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+            "cached_input_tokens": 0,
+            "error_type": "rate_limit"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_priced_success_then_failed_unpriced",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "error",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 2,
+            "tool_call_count": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "total_cost_usd": 0.0000292,
+            "finish_reason": "stop",
+            "error_type": "rate_limit",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 2,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "cached_input_tokens": 0,
+                "cost_usd": 0.0000292
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "price_zero_kept",
+      "description": "A registered price of 0 is a known cost: cost_usd and total_cost_usd are sent as 0.",
+      "config": {},
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-1",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "gpt-4.1-mini",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer: Where is my refund?"
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 25,
+                "completion_tokens": 12,
+                "total_tokens": 37,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "gpt-4.1-mini",
+          "input_per_mtok": 0,
+          "output_per_mtok": 0
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_price_zero_kept",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_price_zero_kept",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_price_zero_kept",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "total_cost_usd": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "cached_input_tokens": 0,
+                "cost_usd": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "track_action_with_conv",
       "description": "trackAction with every ID given.",
       "config": {},
@@ -4044,6 +4354,80 @@
             "conversation_id": "conv_track_action_anonymous",
             "interaction_id": "int_given",
             "action_type": "shared"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "feedback_retracted",
+      "description": "Feedback given, then retracted: feedback_retracted is a standard action_type with the same action_details shape (feedback_type plus the retracted feedback_value); the latest event per interaction_id is the final state.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "track_action",
+          "options": {
+            "action_type": "feedback_given",
+            "interaction_id": "int_retracted",
+            "conversation_id": "conv_feedback_retracted",
+            "user_id": "user_1",
+            "action_details": {
+              "feedback_type": "thumbs",
+              "feedback_value": 1
+            }
+          }
+        },
+        {
+          "op": "track_action",
+          "options": {
+            "action_type": "feedback_retracted",
+            "interaction_id": "int_retracted",
+            "conversation_id": "conv_feedback_retracted",
+            "user_id": "user_1",
+            "action_details": {
+              "feedback_type": "thumbs",
+              "feedback_value": 1
+            }
+          }
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_action",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_feedback_retracted",
+            "interaction_id": "int_retracted",
+            "action_type": "feedback_given",
+            "action_details": {
+              "feedback_type": "thumbs",
+              "feedback_value": 1
+            }
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_user_action",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_feedback_retracted",
+            "interaction_id": "int_retracted",
+            "action_type": "feedback_retracted",
+            "action_details": {
+              "feedback_type": "thumbs",
+              "feedback_value": 1
+            }
           },
           "context": {
             "wrapperLibrary": {
@@ -5079,7 +5463,6 @@
             "total_output_tokens": 0,
             "total_tokens": 0,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 0,
             "error_type": "rate_limit",
             "usage_breakdown": [
               {
@@ -5089,8 +5472,7 @@
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "total_tokens": 0,
-                "cached_input_tokens": 0,
-                "cost_usd": 0
+                "cached_input_tokens": 0
               }
             ]
           },
@@ -5350,7 +5732,6 @@
             "total_output_tokens": 0,
             "total_tokens": 0,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 0,
             "error_type": "api_error",
             "usage_breakdown": [
               {
@@ -5360,8 +5741,7 @@
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "total_tokens": 0,
-                "cached_input_tokens": 0,
-                "cost_usd": 0
+                "cached_input_tokens": 0
               }
             ]
           },
@@ -5491,7 +5871,6 @@
             "total_output_tokens": 0,
             "total_tokens": 0,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 0,
             "error_type": "api_error",
             "usage_breakdown": [
               {
@@ -5501,8 +5880,7 @@
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "total_tokens": 0,
-                "cached_input_tokens": 0,
-                "cost_usd": 0
+                "cached_input_tokens": 0
               }
             ]
           },
@@ -6026,7 +6404,6 @@
             "total_output_tokens": 0,
             "total_tokens": 0,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 0,
             "error_type": "api_error",
             "usage_breakdown": [
               {
@@ -6036,8 +6413,7 @@
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "total_tokens": 0,
-                "cached_input_tokens": 0,
-                "cost_usd": 0
+                "cached_input_tokens": 0
               }
             ]
           },
@@ -6419,7 +6795,6 @@
             "total_output_tokens": 0,
             "total_tokens": 0,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 0,
             "error_type": "api_error",
             "usage_breakdown": [
               {
@@ -6429,8 +6804,7 @@
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "total_tokens": 0,
-                "cached_input_tokens": 0,
-                "cost_usd": 0
+                "cached_input_tokens": 0
               }
             ]
           },
@@ -6522,7 +6896,6 @@
             "total_output_tokens": 0,
             "total_tokens": 0,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 0,
             "error_type": "api_error",
             "usage_breakdown": [
               {
@@ -6532,8 +6905,7 @@
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "total_tokens": 0,
-                "cached_input_tokens": 0,
-                "cost_usd": 0
+                "cached_input_tokens": 0
               }
             ]
           },
@@ -6647,7 +7019,6 @@
             "output_tokens": 12,
             "total_tokens": 37,
             "cached_input_tokens": 0,
-            "cost_usd": 0,
             "response_id": "resp_1",
             "finish_reason": "failed",
             "error_type": "api_error"
@@ -6677,7 +7048,6 @@
             "total_output_tokens": 12,
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 0,
             "error_type": "api_error",
             "usage_breakdown": [
               {
@@ -6687,8 +7057,7 @@
                 "input_tokens": 25,
                 "output_tokens": 12,
                 "total_tokens": 37,
-                "cached_input_tokens": 0,
-                "cost_usd": 0
+                "cached_input_tokens": 0
               }
             ]
           },
