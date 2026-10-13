@@ -316,21 +316,29 @@ def event_rules(spec: dict[str, Any] | None) -> dict[str, Any] | None:
 
 
 def classifier_config(config: dict[str, Any]) -> dict[str, Any] | None:
-    """The fixture's classifier lists plus its deterministic classify function (see FIXTURE-FORMAT.md)."""
-    spec = config.get("classify")
+    """The fixture's classifier: its lists plus a deterministic classify function (see FIXTURE-FORMAT.md)."""
+    spec = config.get("classifier")
     if spec is None:
         return None
-    if spec == "throw":
+    labels, delay = spec["classify"], spec.get("delay_ms")
 
-        def classify(turn: Any) -> Any:
+    def result() -> Any:
+        if labels == "throw":
             raise RuntimeError("classifier failed")
+        return dict(labels)
 
-    else:
+    if delay is None:
 
         def classify(turn: Any) -> Any:
-            return dict(spec)
+            return result()
 
-    return {**config.get("classifier", {}), "classify": classify}
+    else:  # the driver's interactions end inside the event loop: an async function runs there
+
+        async def classify(turn: Any) -> Any:
+            await asyncio.sleep(delay / 1000)
+            return result()
+
+    return {**{k: v for k, v in spec.items() if k in ("intents", "outcomes")}, "classify": classify}
 
 
 @pytest.mark.parametrize("scenario", FIXTURE["scenarios"], ids=[s["name"] for s in FIXTURE["scenarios"]])

@@ -11977,7 +11977,7 @@
     },
     {
       "name": "tool_events_rule_filters_and_failures",
-      "description": "when() false sends nothing; a when() or properties() that throws still sends the event, without custom properties.",
+      "description": "when() false or raising sends nothing; a properties() that throws still sends the event, without custom properties.",
       "config": {
         "event_rules": {
           "tools": {
@@ -12118,25 +12118,6 @@
             "trigger": "user",
             "tool_name": "refund",
             "tool_call_id": "toolu_2",
-            "tool_status": "unknown"
-          },
-          "context": {
-            "wrapperLibrary": {
-              "specVersion": "0.2.0",
-              "integration": "anthropic"
-            }
-          }
-        },
-        {
-          "event": "kb_searched",
-          "userId": "user_1",
-          "properties": {
-            "conversation_id": "conv_te_rules",
-            "interaction_id": "$int1",
-            "feature": "parity",
-            "trigger": "user",
-            "tool_name": "search_kb",
-            "tool_call_id": "toolu_3",
             "tool_status": "unknown"
           },
           "context": {
@@ -12355,11 +12336,11 @@
             "refund_request",
             "order_status",
             "bug_report"
-          ]
-        },
-        "classify": {
-          "intent": "refund_request",
-          "outcome": "resolved"
+          ],
+          "classify": {
+            "intent": "refund_request",
+            "outcome": "resolved"
+          }
         }
       },
       "replies": {},
@@ -12459,11 +12440,11 @@
           "outcomes": [
             "resolved",
             "escalated"
-          ]
-        },
-        "classify": {
-          "intent": "jane@example.com",
-          "outcome": "happy"
+          ],
+          "classify": {
+            "intent": "jane@example.com",
+            "outcome": "happy"
+          }
         }
       },
       "replies": {},
@@ -12551,9 +12532,9 @@
             "refund_request",
             "order_status",
             "bug_report"
-          ]
-        },
-        "classify": "throw"
+          ],
+          "classify": "throw"
+        }
       },
       "replies": {},
       "steps": [
@@ -12621,11 +12602,11 @@
             "refund_request",
             "order_status",
             "bug_report"
-          ]
-        },
-        "classify": {
-          "intent": "refund_request",
-          "outcome": "resolved"
+          ],
+          "classify": {
+            "intent": "refund_request",
+            "outcome": "resolved"
+          }
         }
       },
       "replies": {},
@@ -12696,11 +12677,11 @@
             "refund_request",
             "order_status",
             "bug_report"
-          ]
-        },
-        "classify": {
-          "intent": "bug_report",
-          "outcome": "partial"
+          ],
+          "classify": {
+            "intent": "bug_report",
+            "outcome": "partial"
+          }
         }
       },
       "replies": {},
@@ -12817,12 +12798,11 @@
             "order_status",
             "bug_report"
           ],
-          "intent_summary": true
-        },
-        "classify": {
-          "intent": "refund_request",
-          "outcome": "resolved",
-          "intent_summary": "User jane@example.com asked where the refund is. They were polite."
+          "classify": {
+            "intent": "refund_request",
+            "outcome": "resolved",
+            "intent_summary": "User jane@example.com asked where the refund is. They were polite."
+          }
         }
       },
       "replies": {},
