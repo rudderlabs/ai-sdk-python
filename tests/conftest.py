@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import pathlib
+import sys
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -115,6 +116,9 @@ def reset() -> None:
         classifier=None,
     )
     _pricing.clear_prices()
+    claude = sys.modules.get("rudderstack.ai.claude_agent_sdk")  # sessions remembered across results
+    if claude is not None:
+        claude._sessions.clear()
 
 
 @pytest.fixture(scope="session")

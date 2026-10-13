@@ -680,3 +680,269 @@ async def test_declared_tool_events_get_input_result_and_duration(analytics):
     assert searched["tool_status"] == "unknown" and "tool_duration_ms" not in searched
     names = analytics.names()
     assert names.index("web_searched") < names.index("ai_response_received")
+
+
+class MultiTurnTransport(ScriptedCLITransport):
+    """One script per user message, the way the CLI answers each turn of one session."""
+
+    def __init__(self, scripts, end_after_last=True):
+        super().__init__([])
+        self.scripts = list(scripts)
+        self.end_after_last = end_after_last
+
+    async def write(self, data):
+        message = json.loads(data)
+        if message.get("type") != "user":
+            await super().write(data)
+            return
+        self.prompts.append(message["message"]["content"])
+        for frame in self.scripts.pop(0):
+            await self.queue.put(frame)
+        if not self.scripts and self.end_after_last:
+            await self.queue.put(None)
+
+    async def close(self):
+        await self.queue.put(None)
+        await super().close()
+
+
+def cumulative_turn(message_id, usage, model_usage_row, total_cost, session="sess_1"):
+    """One turn as the CLI reports it: per-turn ``usage``, session-cumulative ``modelUsage`` and cost."""
+    frame = assistant(message_id, HAIKU_DATED, [{"type": "text", "text": "Hi"}])
+    frame["session_id"] = session
+    frame["message"]["usage"] = {**usage, "output_tokens": 1}
+    result = {
+        **result_frame(),
+        "session_id": session,
+        "num_turns": 1,
+        "usage": usage,
+        "modelUsage": {HAIKU: {**model_usage_row, "provider": "firstParty"}},
+        "total_cost_usd": total_cost,
+    }
+    return [frame, result]
+
+
+def row(inp, out, cost):
+    return {
+        "inputTokens": inp,
+        "outputTokens": out,
+        "cacheReadInputTokens": 0,
+        "cacheCreationInputTokens": 0,
+        "costUSD": cost,
+    }
+
+
+TURN_A = cumulative_turn("ma", {"input_tokens": 100, "output_tokens": 10}, row(100, 10, 0.01), 0.01)
+TURN_B = cumulative_turn("mb", {"input_tokens": 150, "output_tokens": 20}, row(250, 30, 0.03), 0.03)
+
+
+async def user_messages(*texts):
+    for text in texts:
+        yield {"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": None}
+
+
+async def test_claude_sdk_client_turns_report_only_their_own_usage(analytics):
+    from claude_agent_sdk import ClaudeSDKClient
+
+    transport = MultiTurnTransport([TURN_A, TURN_B], end_after_last=False)
+    async with ClaudeSDKClient(transport=transport) as client:
+        for text in ("one", "two"):
+            await client.query(text)
+            async for _ in tracked_messages(client.receive_response(), user_id="u", conversation_id="c"):
+                pass
+    turn1, turn2 = (e["properties"] for e in analytics.named("ai_response_received"))
+    assert (turn1["total_input_tokens"], turn1["total_output_tokens"]) == (100, 10)
+    assert turn1["total_cost_usd"] == pytest.approx(0.01)
+    assert (turn2["total_input_tokens"], turn2["total_output_tokens"]) == (150, 20)
+    assert turn2["total_cost_usd"] == pytest.approx(0.02) and turn2["llm_call_count"] == 1
+
+
+async def test_claude_sdk_client_cumulative_turn_detected_without_a_previous_turn(analytics):
+    # A client resumed in a new process: no snapshot, but the main model's row is bigger than this turn.
+    from claude_agent_sdk import ClaudeSDKClient
+
+    transport = MultiTurnTransport([TURN_B], end_after_last=False)
+    async with ClaudeSDKClient(transport=transport) as client:
+        await client.query("two")
+        async for _ in tracked_messages(client.receive_response(), user_id="u"):
+            pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["total_input_tokens"], p["total_output_tokens"]) == (150, 20)
+    assert "total_cost_usd" not in p  # the SDK's cost is the session's
+
+
+def test_record_claude_result_uses_the_sessions_previous_result(analytics):
+    def message(turn):
+        frame = turn[-1]
+        return ResultMessage(
+            subtype="success",
+            duration_ms=1,
+            duration_api_ms=1,
+            is_error=False,
+            num_turns=1,
+            session_id=frame["session_id"],
+            total_cost_usd=frame["total_cost_usd"],
+            usage=frame["usage"],
+            model_usage=frame["modelUsage"],
+        )
+
+    record_claude_result(message(TURN_A), user_id="u")
+    record_claude_result(message(TURN_B), user_id="u")
+    second = analytics.named("ai_response_received")[1]["properties"]
+    assert second["total_input_tokens"] == 150 and second["total_cost_usd"] == pytest.approx(0.02)
+
+
+async def test_streaming_input_owned_reports_one_answer_per_turn(analytics):
+    transport = MultiTurnTransport([TURN_A, TURN_B])
+    async for _ in tracked_query(prompt=user_messages("one", "two"), transport=transport, user_id="u"):
+        pass
+    answers = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert [(a["total_input_tokens"], a["total_output_tokens"]) for a in answers] == [(100, 10), (150, 20)]
+    assert [a["total_cost_usd"] for a in answers] == [pytest.approx(0.01), 0.02]
+    assert answers[0]["interaction_id"] != answers[1]["interaction_id"]
+    assert answers[0]["conversation_id"] == answers[1]["conversation_id"]
+    assert analytics.names().count("ai_user_prompt_created") == 2
+
+
+async def test_streaming_input_inside_an_interaction_sums_per_turn_deltas(analytics):
+    transport = MultiTurnTransport([TURN_A, TURN_B])
+    with ai_interaction(user_id="u"):
+        async for _ in tracked_query(prompt=user_messages("one", "two"), transport=transport):
+            pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["total_input_tokens"], p["total_output_tokens"]) == (250, 30)
+    assert p["total_cost_usd"] == pytest.approx(0.03) and p["llm_call_count"] == 2
+
+
+def test_per_call_cost_is_rounded_half_up(analytics):
+    import rudderstack.ai
+
+    rudderstack.ai.configure(emit_llm_calls=True)
+    message = ResultMessage(
+        subtype="success",
+        duration_ms=1,
+        duration_api_ms=1,
+        is_error=False,
+        num_turns=1,
+        session_id="r1",
+        total_cost_usd=0.03,
+        model_usage={HAIKU: row(20, 2, 0.03)},
+    )
+    record_claude_result(message, usage_baseline={"model_usage": {HAIKU: row(10, 1, 0.01)}}, user_id="u")
+    assert analytics.one("ai_llm_response_received")["properties"]["cost_usd"] == 0.02  # not 0.019999...
+
+
+def test_zero_framework_cost_is_a_float(analytics):
+    message = ResultMessage(
+        subtype="success",
+        duration_ms=1,
+        duration_api_ms=1,
+        is_error=False,
+        num_turns=1,
+        session_id="z1",
+        total_cost_usd=0,
+        model_usage={HAIKU: row(10, 1, 0)},
+    )
+    record_claude_result(message, user_id="u")
+    cost = analytics.one("ai_response_received")["properties"]["total_cost_usd"]
+    assert cost == 0 and isinstance(cost, float)
+
+
+def test_baseline_the_result_does_not_include_is_dropped(analytics):
+    # SDK versions that do not restore usage on resume report this run alone: 150/20, not 150-100.
+    message = ResultMessage(
+        subtype="success",
+        duration_ms=1,
+        duration_api_ms=1,
+        is_error=False,
+        num_turns=1,
+        session_id="nb",
+        usage={"input_tokens": 150, "output_tokens": 20},
+        model_usage={HAIKU: row(150, 20, 0.02)},
+    )
+    record_claude_result(message, usage_baseline={"model_usage": {HAIKU: row(100, 10, 0.01)}}, user_id="u")
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["total_input_tokens"], p["total_output_tokens"]) == (150, 20)
+
+
+def test_cache_counter_drop_alone_is_not_a_reset(analytics):
+    # Node's rule: only input, output or cost going down means a new session.
+    base = {**row(100, 10, 0.01), "cacheReadInputTokens": 50}
+    now = {**row(150, 20, 0.02), "cacheReadInputTokens": 40}
+    message = ResultMessage(
+        subtype="success",
+        duration_ms=1,
+        duration_api_ms=1,
+        is_error=False,
+        num_turns=1,
+        session_id="cr",
+        model_usage={HAIKU: now},
+    )
+    record_claude_result(message, usage_baseline={"model_usage": {HAIKU: base}}, user_id="u")
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["total_input_tokens"], p["total_output_tokens"]) == (50, 10)
+
+
+async def test_stream_event_delta_marks_first_token_for_a_tool_only_answer(analytics):
+    delta = {
+        "type": "stream_event",
+        "uuid": "u1",
+        "session_id": "sess_1",
+        "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta"}},
+    }
+    script = [
+        delta,
+        assistant("m1", MAIN, [{"type": "tool_use", "id": "t9", "name": "x", "input": {}}]),
+        result_frame(),
+    ]
+    async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
+        pass
+    assert "time_to_first_token_ms" in analytics.one("ai_response_received")["properties"]
+
+
+async def test_tracked_query_takes_every_interaction_option(analytics):
+    async for _ in tracked_query(
+        prompt="q",
+        transport=ScriptedCLITransport(SCRIPT),
+        user_id="u",
+        account_id="acct",
+        on_behalf_of="owner",
+        trigger_source="api",
+        task_name="t",
+        tool_breakdown=True,
+    ):
+        pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["account_id"], p["on_behalf_of"], p["trigger_source"], p["task_name"]) == (
+        "acct",
+        "owner",
+        "api",
+        "t",
+    )
+    assert "tool_breakdown" in p
+
+
+async def test_resumed_flag_on_tracked_messages_counts_the_turn_from_its_messages(analytics):
+    async def stream():
+        async for m in tracked_query(prompt="q", transport=ScriptedCLITransport(turn_script(TURN2))):
+            yield m
+
+    async for _ in tracked_messages(stream(), user_id="u", resumed=True):
+        pass
+    p = analytics.named("ai_response_received")[-1]["properties"]
+    assert p["total_input_tokens"] == TURN2_ALONE["input"] and "total_cost_usd" not in p
+
+
+async def test_detached_tool_call_result_is_not_taken_as_its_outcome(analytics):
+    import rudderstack.ai
+
+    rudderstack.ai.configure(tool_breakdown=True)
+    detached = tool_results(
+        {"type": "tool_result", "tool_use_id": "t1", "content": "started", "is_error": True}
+    )
+    detached["tool_use_result"] = {"detachedToolCall": True}
+    script = [SCRIPT[1], detached, SCRIPT[3], result_frame()]
+    async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
+        pass
+    (entry,) = analytics.one("ai_response_received")["properties"]["tool_breakdown"]
+    assert entry == {"tool_name": "Task", "call_count": 1}  # outcome and duration still unknown
