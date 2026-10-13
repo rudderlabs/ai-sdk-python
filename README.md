@@ -88,7 +88,8 @@ Tracked: `chat.completions.create` / `parse` / `stream` (also under `beta.chat`)
 from openai import AsyncOpenAI
 from rudderstack.ai.openai import wrap_openai
 
-client = wrap_openai(AsyncOpenAI())  # AzureOpenAI or a compatible endpoint: provider="azure.ai.openai", "openrouter"...
+# AzureOpenAI or a compatible endpoint: provider="azure.ai.openai", "openrouter"...
+client = wrap_openai(AsyncOpenAI())
 ```
 
 - Streamed chat calls report usage only when the response includes it. The wrapper asks for it (`stream_options.include_usage`) on api.openai.com and hides the extra chunk unless you asked for it. For a compatible endpoint that supports it, pass `stream_usage=True`; otherwise streamed calls there have no tokens or cost.
@@ -102,7 +103,8 @@ Tracked: `messages.create` (including `stream=True`), `messages.parse`, the `mes
 from anthropic import Anthropic
 from rudderstack.ai.anthropic import wrap_anthropic
 
-client = wrap_anthropic(Anthropic())  # AnthropicBedrock: provider="aws.bedrock"; AnthropicVertex: "gcp.vertex_ai"
+# AnthropicBedrock: provider="aws.bedrock"; AnthropicVertex: "gcp.vertex_ai"
+client = wrap_anthropic(Anthropic())
 ```
 
 `input_tokens` includes cache reads and writes, so totals mean the same for every provider; cache reads are also in `cached_input_tokens`.
@@ -183,12 +185,15 @@ For frameworks with their own lifecycle hooks, `start_interaction()` creates an 
 ```python
 from fastapi.responses import StreamingResponse
 
+
 @app.post("/chat")
 async def chat(body: ChatRequest) -> StreamingResponse:
     with ai_interaction(user_id=body.user_id, conversation_id=body.chat_id) as interaction:
 
         async def tokens():
-            stream = await client.chat.completions.create(model="gpt-4.1-mini", messages=body.messages, stream=True)
+            stream = await client.chat.completions.create(
+                model="gpt-4.1-mini", messages=body.messages, stream=True
+            )
             async for chunk in stream:
                 if chunk.choices and chunk.choices[0].delta.content:
                     yield chunk.choices[0].delta.content
@@ -301,7 +306,10 @@ rudderstack.ai.configure(
 
 # Or your own function (sync or async); it receives a rudderstack.ai.Turn.
 rudderstack.ai.configure(
-    classifier={"classify": lambda turn: {"intent": "order_status", "outcome": "resolved"}, "intents": ["order_status"]}
+    classifier={
+        "classify": lambda turn: {"intent": "order_status", "outcome": "resolved"},
+        "intents": ["order_status"],
+    }
 )
 ```
 
