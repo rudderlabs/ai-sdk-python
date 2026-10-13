@@ -138,4 +138,4 @@ With content capture on, every string in these attributes and events is masked l
 
 ## Size limits
 
-RudderStack rejects events over 32 KiB. The exporter measures each event as the RudderStack Python client serialises it and, while it is over `max_event_bytes`, shortens the longest attribute string in `otlp` (appending `...[truncated]`, never below 256 bytes) and sets `truncated: true`. A span that still does not fit is dropped with a warning.
+The exporter keeps each event within `max_event_bytes` (default 32,000 bytes). It measures each event as the RudderStack Python client serialises it and, while it is over `max_event_bytes`, shortens the longest attribute string in `otlp` (appending `...[truncated]`, never below 256 bytes) and sets `truncated: true`. A span that still does not fit is dropped with a warning.

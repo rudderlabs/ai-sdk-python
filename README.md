@@ -15,7 +15,7 @@ your request handler ── ai_interaction ── wrapped client / LangChain han
 - **One event per answer.** However many model calls, agents and tool steps an answer takes, you get one `ai_response_received` with its totals: tokens, cost, latency, models, tool calls, status. The prompt, the answer and later feedback share an `interaction_id`; every event carries `conversation_id`.
 - **Product analytics, not debugging.** The events land next to your other product events, keyed to the same `userId`, so you can build funnels, retention and audiences ("users whose refund questions went unresolved"). It complements tracing tools (Langfuse, LangSmith, Braintrust, APM): set `trace_id` to join the two, or use the optional [tracing](#tracing) module to send OpenTelemetry spans through the same pipe.
 - **Private by default.** Events carry IDs and metrics. Prompt, answer and feedback text are sent only when you turn on content capture, and are then masked.
-- **Never in the way.** Clients are wrapped, not patched; tracking errors are logged and swallowed; provider errors reach your code unchanged. Server-side only.
+- **Never in the way.** Clients are wrapped, not patched; the SDK never throws into your LLM call or `flush()` (its own errors are logged), and provider errors reach your code unchanged. Delivery errors from the RudderStack client are handled by that client: pass its `on_error` callback to observe them (an exception raised from the client's own consumer thread is not the SDK's to catch). Server-side only.
 
 ## Install
 
@@ -310,6 +310,7 @@ rudderstack.ai.configure(
 - **Input.** The prompt, the final answer, the tool names (never arguments or results) and the most recent earlier messages, within a fixed 12,000-character budget. The text goes only to your own provider.
 - **Isolation and cost.** One extra small model call per answer, on your key, never tracked as an AI event or counted in the interaction. `classifier_cost_usd` is sent when the classifier model is priced.
 - **Async clients** run on the event loop that ends the interaction. Where no loop runs (a sync route in a thread pool, a worker), the classification is skipped with a warning: use a sync client there.
+- **No text.** An interaction with neither prompt nor answer text is skipped; the first one logs a warning (classification needs prompt or answer text).
 - **Failures and load.** A timeout, unparseable reply or a `classify` that raises sends nothing; the first of each kind logs a warning. 16 classifications run at once and 1,000 wait; beyond that, work is dropped with a warning (at most once a minute). An invalid `classifier` logs a warning and leaves classification off.
 
 `flush()` / `aflush()` wait for pending classifications before flushing.
@@ -381,7 +382,7 @@ OpenAIInstrumentor().instrument(tracer_provider=tracing.tracer_provider)
 ```
 
 - **Existing OpenTelemetry setup** (Langfuse, Traceloop, the distro): add `create_span_processor()` to your `TracerProvider` next to your vendor's processor. `register_tracing()` adds it to an existing global SDK provider and leaves that provider running on `shutdown()`.
-- **What is exported:** AI spans only (`gen_ai.*`, OpenInference or Vercel AI SDK attributes); HTTP and database spans are not, and get no identity attributes. Content attributes and events are removed unless content capture is on, then masked. Events over 32 KB are truncated or dropped.
+- **What is exported:** AI spans only (`gen_ai.*`, OpenInference or Vercel AI SDK attributes); HTTP and database spans are not, and get no identity attributes. Content attributes and events are removed unless content capture is on, then masked. The exporter truncates events over `max_event_bytes` (default 32,000) and drops a span that still does not fit, with a warning.
 - **Product events from spans:** `register_tracing(product_events=True)` records each LLM and tool span that ends inside an open interaction as a call on it, so OpenTelemetry alone produces `ai_response_received`.
 
 Options, the event shape, identity resolution, privacy lists and size limits: [docs/tracing.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/tracing.md).
