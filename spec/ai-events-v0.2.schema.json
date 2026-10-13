@@ -10,7 +10,12 @@
       "properties": {
         "conversation_id": { "type": "string", "minLength": 1 },
         "interaction_id": { "type": "string", "minLength": 1 },
-        "feature": { "type": "string" }
+        "feature": { "type": "string" },
+        "account_id": { "type": "string", "minLength": 1, "description": "Customer, workspace or tenant the work is for." },
+        "on_behalf_of": { "type": "string", "minLength": 1, "description": "The human who requested or owns the work. Not the actor: userId stays unset for system runs." },
+        "trigger_source": { "type": "string", "minLength": 1, "examples": ["schedule", "webhook", "slack", "queue", "agent", "api", "user"], "description": "Why the run started. Other values are allowed." },
+        "task_name": { "type": "string", "minLength": 1, "description": "The job or task being run, e.g. alert-triage." },
+        "parent_interaction_id": { "type": "string", "minLength": 1, "description": "The interaction that started this one (agent hand-offs, sub-tasks)." }
       }
     },
     "ai_user_prompt_created": {

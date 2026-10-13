@@ -53,6 +53,7 @@ with ai_interaction(user_id=user.id, conversation_id=chat.id):
 - [Install](#install)
 - [Quick start](#quick-start)
 - [How it works](#how-it-works)
+- [Background agents](#background-agents)
 - [Configuration](#configuration)
 - [Events](#events)
 - [Privacy and content capture](#privacy-and-content-capture)
@@ -248,6 +249,27 @@ with ai_interaction(user_id=u, conversation_id=c) as interaction:
 
 For frameworks with their own lifecycle hooks, `start_interaction()` creates an interaction without entering it; wrap work in `interaction.activate()` and call `interaction.end()`.
 
+## Background agents
+
+Use `ai_task` for LLM work no user is waiting on: a scheduled job, a webhook or queue worker, a Slack-triggered bot, or a sub-agent another agent hands work to. It is a `system`-triggered interaction: no `ai_user_prompt_created`, one `ai_response_received` per run.
+
+```python
+from rudderstack.ai import ai_context, ai_task
+
+with ai_context(account_id=workspace.id):  # set once for the whole worker
+    with ai_task("alert-triage", on_behalf_of=alert.owner_id, trigger_source="schedule") as run:
+        summary = summarise(alert)  # wrapped clients report into the run
+        run.set_outcome("resolved")
+```
+
+It works as `with`, `async with` or a decorator (`@ai_task("nightly-digest")`, sync or async; each call is its own run).
+
+- **Actor vs beneficiary.** The actor of a background run is the system: `userId` stays unset (`anonymousId` is `ai_system`) and an `ai_context` `user_id`, `anonymous_id` or `conversation_id` is not used, so machine activity never counts as a person's activity. Put the customer in `account_id` and the human the work is for in `on_behalf_of`. Pass `user_id=` only for a service identity of your own.
+- **Chaining.** Inside another interaction or task, a task is chained to it: `parent_interaction_id` is the current interaction's ID, `conversation_id` its conversation and `trigger_source` defaults to `agent`. It also inherits `account_id` and `on_behalf_of`. Pass `parent_interaction_id="..."` to link a run started elsewhere (e.g. from a queue message), or `parent_interaction_id=None` to start a new chain.
+- **Flush.** On exit, success or error, the task ends and then calls the RudderStack client's `flush()` (awaited under `async with`), so a cron job, worker or Lambda delivers its events before it stops. Pass `flush=False` for nested tasks or long-lived workers. A failing flush is logged, never raised; errors from your code propagate unchanged and mark the run `error`, as with `ai_interaction`.
+
+`ai_interaction` and `start_interaction` accept the same fields (`account_id`, `on_behalf_of`, `trigger_source`, `task_name`, `parent_interaction_id`) without the defaults, and `track_action` takes `account_id` and `on_behalf_of` for late feedback on a background run. See [`examples/background-agent`](examples/background-agent).
+
 ## Configuration
 
 ```python
@@ -276,7 +298,7 @@ rudderstack.ai.configure(
 
 **Logging.** The package logs to the `rudderstack.ai` logger: warnings for dropped `ai_user_action` events, debug messages for swallowed tracking errors.
 
-**Serverless.** The RudderStack client sends events from a background queue. In AWS Lambda and similar runtimes, call `rudder_analytics.flush()` before the handler returns.
+**Serverless.** The RudderStack client sends events from a background queue. In AWS Lambda and similar runtimes, call `rudder_analytics.flush()` before the handler returns (`ai_task` does this for you).
 
 ### API reference
 
@@ -285,11 +307,12 @@ rudderstack.ai.configure(
 | `configure` | `configure(*, analytics=..., prices=None, capture_content=..., emit_llm_calls=...)` |
 | `register_price` | `register_price(model, *, input_per_mtok, output_per_mtok, cached_input_per_mtok=None, cache_write_per_mtok=None, provider=None)` |
 | `clear_prices` | `clear_prices()` |
-| `ai_context` | `ai_context(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, analytics=None, context=None)` |
-| `ai_interaction` | `ai_interaction(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, intent=None, trace_id=None, input_method=None, prompt_text=None, interaction_id=None, analytics=None, capture_content=None, context=None)` |
+| `ai_context` | `ai_context(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, analytics=None, context=None, account_id=None, on_behalf_of=None)` |
+| `ai_interaction` | `ai_interaction(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, intent=None, trace_id=None, input_method=None, prompt_text=None, interaction_id=None, analytics=None, capture_content=None, context=None, trigger="user", account_id=None, on_behalf_of=None, trigger_source=None, task_name=None, parent_interaction_id=None)` |
+| `ai_task` | `ai_task(task_name, *, flush=True, parent_interaction_id=<current>, account_id=None, on_behalf_of=None, trigger_source=None, user_id=None, anonymous_id=None, conversation_id=None, interaction_id=None, feature=None, intent=None, trace_id=None, analytics=None, capture_content=None, context=None)`: an `AITask` (`with`, `async with`, decorator) |
 | `start_interaction` | `start_interaction(*, input_method=None, prompt_text=None, emit_prompt=True, trigger="user", **interaction_fields)` |
 | `Interaction` | `.id`, `.set_intent()`, `.set_outcome()`, `.set_trace_id()`, `.set_primary_model()`, `.record_call()`, `.record_tool_call()`, `.bind()`, `.activate()`, `.end()` |
-| `track_action` | `track_action(action_type, *, interaction_id, conversation_id=None, action_details=None, user_id=None, anonymous_id=None, analytics=None, context=None)` |
+| `track_action` | `track_action(action_type, *, interaction_id, conversation_id=None, action_details=None, user_id=None, anonymous_id=None, analytics=None, context=None, account_id=None, on_behalf_of=None)` |
 | `current_context`, `current_interaction` | the active `AIContext` / `Interaction`, or `None` |
 | `unwrap` | `unwrap(client)`: the original client of a wrapped one |
 | `rudderstack.ai.openai.wrap_openai` | `wrap_openai(client, *, analytics=None, provider="openai")` |
@@ -304,6 +327,16 @@ Every public function and class has a docstring with the details; the package sh
 ## Events
 
 All four events are `track` calls. Every event has `conversation_id` and `interaction_id`, plus `feature` when set; the spec version travels in `context.wrapperLibrary.specVersion`. IDs the SDK mints (`interaction_id`, and `conversation_id` when you don't give one) are UUID v4 strings; IDs you pass are used as given. The JSON Schema is in [`spec/ai-events-v0.2.schema.json`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/ai-events-v0.2.schema.json); use it in a tracking plan.
+
+**Run fields** (optional, sent only when set, never `null`). The prompt, per-call and response events of an interaction carry all five; `ai_user_action` carries `account_id` and `on_behalf_of`.
+
+| Property | Notes |
+| --- | --- |
+| `account_id` | Customer, workspace or tenant the work is for. Sent as a property only: no group ID is set. |
+| `on_behalf_of` | The human who requested or owns the work. Not the actor: `userId` stays unset on `ai_task` runs. |
+| `trigger_source` | Why the run started: `schedule`, `webhook`, `slack`, `queue`, `agent`, `api`, `user`, or your own value. |
+| `task_name` | The job or task being run, e.g. `alert-triage`. |
+| `parent_interaction_id` | The interaction that started this one (agent hand-offs, sub-tasks). |
 
 ### `ai_user_prompt_created`
 
@@ -363,7 +396,7 @@ One per answer: an OpenAI tool loop with two model calls, priced with a register
 | --- | --- |
 | `response_status` | `success`, `error`, `timeout` or `cancelled`. The last call decides: a failed call followed by a successful retry is `success`; a last call that failed is `error`, or `timeout` / `cancelled` when it timed out or was cancelled (including a stream closed before it completed). |
 | `error_type` | On non-success: `rate_limit` (every HTTP 429, including OpenAI's `insufficient_quota`), `timeout` (also HTTP 408 and 504), `cancelled`, `auth_error`, `invalid_request`, `connection_error`, `api_error`, or a framework value (e.g. `max_turns`). A failed OpenAI Responses object (`status: failed`) is `api_error`. |
-| `trigger` | `user`, or `system` for calls without identity. |
+| `trigger` | `user`, or `system` for `ai_task` runs and calls without identity. |
 | `primary_model`, `primary_provider` | The model set with `set_primary_model()` (until a later successful call), else the model of the last successful call (the main agent's model for the Claude Agent SDK); when no call succeeded, the model of the last attempted call. Providers use OTel `gen_ai.provider.name` values. |
 | `latency_ms`, `time_to_first_token_ms` | From the start of the interaction. |
 | `llm_call_count`, `tool_call_count` | `tool_call_count` counts every tool the model invoked, provider-hosted ones included: Anthropic `tool_use`, `server_tool_use` and `mcp_tool_use` blocks; OpenAI function calls and Responses built-in tool calls (`web_search_call`, `file_search_call`, `code_interpreter_call`, `mcp_call`...). A tool call reported by both a provider wrapper and the LangChain handler counts once (matched by its tool call ID). |
@@ -373,7 +406,7 @@ One per answer: an OpenAI tool loop with two model calls, priced with a register
 | `usage_breakdown` | One entry per agent, provider and model, with `call_count` and `total_tokens`. Entries sum to the totals. `agent_name` appears for agent frameworks. |
 | `intent`, `outcome`, `trace_id` | Set by your app. |
 | `response_text` | Content capture only. |
-| custom | `interaction.end(extra_properties=...)` adds your own properties; SDK-owned names (every property above, plus `prompt_text` / `input_method`) are ignored. |
+| custom | `interaction.end(extra_properties=...)` adds your own properties; SDK-owned names (every property above, plus `prompt_text` / `input_method` and the run fields) are ignored. |
 
 ### `ai_user_action`
 

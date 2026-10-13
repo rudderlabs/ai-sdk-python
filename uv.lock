@@ -10,6 +10,7 @@ resolution-markers = [
 [manifest]
 members = [
     "example-anthropic-quickstart",
+    "example-background-agent",
     "example-chat-app",
     "example-claude-agent-sdk-quickstart",
     "example-langchain-agent",
@@ -670,6 +671,23 @@ wheels = [
 name = "example-anthropic-quickstart"
 version = "0.0.0"
 source = { virtual = "examples/anthropic-quickstart" }
+dependencies = [
+    { name = "python-dotenv" },
+    { name = "rudder-sdk-python" },
+    { name = "rudderstack-ai", extra = ["anthropic"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "python-dotenv", specifier = "==1.2.4" },
+    { name = "rudder-sdk-python", specifier = "==2.1.9" },
+    { name = "rudderstack-ai", extras = ["anthropic"], editable = "." },
+]
+
+[[package]]
+name = "example-background-agent"
+version = "0.0.0"
+source = { virtual = "examples/background-agent" }
 dependencies = [
     { name = "python-dotenv" },
     { name = "rudder-sdk-python" },
