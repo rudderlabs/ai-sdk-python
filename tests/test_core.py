@@ -1154,3 +1154,22 @@ def test_a_model_call_after_its_interaction_ended_gets_its_own_chained_answer(an
     assert all(e["properties"]["llm_call_count"] == 1 for e in later)
     warnings = [r for r in caplog.records if "after its ai_interaction ended" in r.getMessage()]
     assert len(warnings) == 1 and warnings[0].levelname == "WARNING"
+
+
+def test_record_call_takes_an_end_time_output_text_and_integration(analytics):
+    seen: list[rudderstack.ai.Turn] = []
+    rudderstack.ai.configure(classifier={"classify": lambda turn: seen.append(turn) or {"intent": "x"}})
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(
+            provider="acme",
+            model="m",
+            started_ns=1_000,
+            ended_ns=2_000,
+            output_text="the answer",
+            integration="acme-sdk",
+        )
+    rudderstack.ai.flush(5)
+    assert seen[0].answer == "the answer"
+    event = analytics.one("ai_response_received")
+    assert event["context"]["wrapperLibrary"]["integration"] == "acme-sdk"
+    assert interaction._calls[0].ended_ns == 2_000

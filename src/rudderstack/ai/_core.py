@@ -969,6 +969,9 @@ class Interaction:
         error_type: str | None = None,
         usage_known: bool = True,
         started_ns: int | None = None,
+        ended_ns: int | None = None,
+        output_text: str | None = None,
+        integration: str | None = None,
     ) -> bool:
         """Report one model call, or ``call_count`` calls aggregated.
 
@@ -993,10 +996,16 @@ class Interaction:
             started_ns: When the call started (``time.time_ns()``). With tracing ``product_events``, a
                 span of the same provider overlapping the call is taken as the same call when either
                 lacks a response ID, so it is counted once.
+            ended_ns: When the call ended (``time.time_ns()``); default: now.
+            output_text: The call's answer text, given to a configured classifier (never sent).
+            integration: Your adapter's name for ``context.wrapperLibrary.integration`` (first wins).
 
         Returns:
             ``False`` when the call was already reported or the interaction has ended.
         """
+        self.note_integration(integration)
+        if error_type is None:
+            self._note_answer(output_text)
         return self._record(
             provider=provider,
             model=model,
@@ -1013,6 +1022,7 @@ class Interaction:
             error_type=error_type,
             usage_known=usage_known,
             started_ns=started_ns,
+            ended_ns=ended_ns,
         )
 
     def record_span_call(
