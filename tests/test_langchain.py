@@ -719,3 +719,119 @@ def test_empty_agent_name_and_finish_reason_are_absent(analytics):
 
 
 USAGE = {"input_tokens": 10, "output_tokens": 2, "total_tokens": 12}
+
+
+def test_handler_only_on_the_model_warns_once(analytics, caplog, monkeypatch):
+    import rudderstack.ai.langchain as integration
+
+    monkeypatch.setattr(integration, "_warned_detached", False)
+    graph_module = pytest.importorskip("langgraph.graph")
+    handler = RudderStackCallbackHandler()
+    model = GenericFakeChatModel(
+        messages=iter([ai("a", "gpt-4o-mini", 10, 2), ai("b", "gpt-4o-mini", 10, 2)]), callbacks=[handler]
+    )
+
+    def two_calls(state):
+        model.invoke("one")
+        model.invoke("two")
+        return {}
+
+    graph = graph_module.StateGraph(graph_module.MessagesState)
+    graph.add_node("n", two_calls)
+    graph.add_edge(graph_module.START, "n")
+    graph.add_edge("n", graph_module.END)
+    with caplog.at_level("WARNING", logger="rudderstack.ai"):
+        graph.compile().invoke({"messages": [("user", "q")]})
+    warnings = [r for r in caplog.records if "config" in r.getMessage() and r.levelname == "WARNING"]
+    assert len(warnings) == 1  # once, not per call
+    # Each model call stays its own interaction (the handler never sees the graph run end), as in Node.js.
+    assert len(analytics.named("ai_response_received")) == 2
+
+
+def test_wrapped_client_inside_handler_owned_graph_is_its_own_interaction(analytics, server):
+    """Documented limitation: the handler can't make its interaction current for code inside the run."""
+    graph_module = pytest.importorskip("langgraph.graph")
+    client = wrap_openai(openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0))
+
+    def answer(state):
+        client.chat.completions.create(model="gpt-4o-mini", messages=[{"role": "user", "content": "q"}])
+        return {}
+
+    graph = graph_module.StateGraph(graph_module.MessagesState)
+    graph.add_node("answer", answer)
+    graph.add_edge(graph_module.START, "answer")
+    graph.add_edge("answer", graph_module.END)
+    app = graph.compile()
+    config = {"callbacks": [RudderStackCallbackHandler()], "metadata": {"user_id": "u"}}
+    app.invoke({"messages": [("user", "q")]}, config=config)
+    assert [e["properties"]["llm_call_count"] for e in analytics.named("ai_response_received")] == [1, 0]
+    analytics.server.reset()
+    with ai_interaction(user_id="u"):  # the documented way to join them
+        app.invoke({"messages": [("user", "q")]}, config=config)
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
+
+
+def test_model_and_stop_reason_from_additional_kwargs(analytics):
+    message = AIMessage(
+        content="ok",
+        usage_metadata=USAGE,
+        additional_kwargs={"model": "kw-model", "stop_reason": "max_tokens"},
+    )
+    ModelNamed(messages=iter([message])).invoke(
+        "q", config={"callbacks": [RudderStackCallbackHandler()], "metadata": {"user_id": "u"}}
+    )
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["primary_model"] == "kw-model" and p["finish_reason"] == "max_tokens"
+
+
+def _usage_streaming_model():
+    from langchain_core.messages import AIMessageChunk
+    from langchain_core.outputs import ChatGenerationChunk
+
+    class UsageFirst(GenericFakeChatModel):
+        """Streams its usage with the first chunk, as some providers do."""
+
+        def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+            usage = {
+                "input_tokens": 50,
+                "output_tokens": 1,
+                "total_tokens": 51,
+                "input_token_details": {"cache_read": 20},
+            }
+            for text, chunk_usage in (("Hel", usage), ("lo", None)):
+                chunk = ChatGenerationChunk(message=AIMessageChunk(content=text, usage_metadata=chunk_usage))
+                if run_manager:
+                    run_manager.on_llm_new_token(text, chunk=chunk)
+                yield chunk
+
+    return UsageFirst(messages=iter([]))
+
+
+def test_model_stream_still_open_at_interaction_end_is_cancelled_with_usage_so_far(analytics):
+    model = _usage_streaming_model()
+    with ai_interaction(user_id="u"):
+        stream = model.stream("q", config={"callbacks": [RudderStackCallbackHandler()]})
+        next(stream)  # the app stops reading but keeps the stream open past the interaction
+    stream.close()
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "cancelled" and p["error_type"] == "cancelled"
+    assert p["llm_call_count"] == 1 and p["total_input_tokens"] == 50 and p["total_cached_input_tokens"] == 20
+
+
+def test_model_stream_closed_early_keeps_usage_so_far(analytics):
+    model = _usage_streaming_model()
+    with ai_interaction(user_id="u"):
+        for _ in model.stream("q", config={"callbacks": [RudderStackCallbackHandler()]}):
+            break
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "cancelled" and p["llm_call_count"] == 1
+    assert p["total_input_tokens"] == 50 and p["total_output_tokens"] == 1
+
+
+def test_handler_owned_interactions_are_not_classified(analytics):
+    rudderstack.ai.configure(classify=lambda turn: {"intent": "x", "outcome": "resolved"})
+    GenericFakeChatModel(messages=iter([ai("hi", "gpt-4o-mini", 10, 2)])).invoke(
+        "q", config={"callbacks": [RudderStackCallbackHandler()], "metadata": {"user_id": "u"}}
+    )
+    rudderstack.ai.flush()
+    assert analytics.names() == ["ai_user_prompt_created", "ai_response_received"]
