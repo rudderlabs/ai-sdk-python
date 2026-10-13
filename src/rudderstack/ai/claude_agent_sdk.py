@@ -61,6 +61,7 @@ from ._core import (
     AnalyticsClient,
     Interaction,
     ResponseStatus,
+    current_context,
     current_interaction,
     error_type_for_exception,
     safe_call,
@@ -210,6 +211,16 @@ def _status(result: Any) -> tuple[ResponseStatus, str | None]:
 _FRESH: Any = object()  # no earlier cost known to subtract: the result's total is this run's
 
 
+def _zeroed(result: Any, model_usage: Mapping[str, Any]) -> bool:
+    """A result reporting no usage, no cost and no models: no model call happened."""
+    usage = get(result, "usage") or {}
+    return (
+        not model_usage
+        and not _number(get(result, "total_cost_usd"))
+        and not any(_number(get(usage, key)) for key in _USAGE_KEYS)
+    )
+
+
 class _Recorder:
     """Turns a stream's results into calls on an interaction.
 
@@ -234,7 +245,7 @@ class _Recorder:
         self.unknown_baseline = resumed and baseline is None
         self.baseline_pending = False  # a baseline not yet checked against a result
         # Look up the session's last result in this process (and detect cumulative usage) on the first result.
-        self.remembered = remembered and baseline is None and not resumed
+        self.remembered = remembered and baseline is None
         self.standalone = calls_by_model is None  # a result without its message stream
         self.calls: Counter[str] = Counter(calls_by_model or {})
         self.seen: set[str] = set()
@@ -319,11 +330,14 @@ class _Recorder:
         if self.remembered:
             self.remembered = False
             previous = _previous_result(get(result, "session_id"))
-            if previous is not None:
+            if previous is not None:  # a session already seen here: its last result is the baseline
                 self._load(previous)
-            elif self._looks_cumulative(result, model_usage):
+                self.unknown_baseline = False
+            elif not self.unknown_baseline and self._looks_cumulative(result, model_usage):
                 self.unknown_baseline = True
-        if self.unknown_baseline:
+        if _zeroed(result, model_usage):
+            self.unknown_baseline = False  # nothing ran (e.g. an interrupted or empty turn): no call
+        elif self.unknown_baseline:
             self.unknown_baseline = False
             self._record_from_messages(interaction, result, model_usage)
         else:
@@ -592,7 +606,7 @@ def tracked_messages(
         prompt_text=prompt_text,
         usage_baseline=usage_baseline,
         resumed=resumed,
-        remembered=True,
+        remembered=not resumed,  # resumed=True says no baseline is known
         interaction_kwargs=interaction_kwargs,
     )
 
@@ -707,13 +721,18 @@ async def tracked_query(
         Every message from ``query()``, unchanged.
     """
     stream = query(prompt=prompt, options=options, transport=transport)
+    resume = options.resume if options is not None else None
+    resumed = bool(resume or (options is not None and options.continue_conversation))
+    current = current_context()
+    if resume and not interaction_kwargs.get("conversation_id") and not (current and current.conversation_id):
+        interaction_kwargs["conversation_id"] = resume  # the resumed session is the conversation
     tracked = _track(
         stream,
         analytics=analytics,
         prompt_text=prompt if isinstance(prompt, str) else None,
         usage_baseline=usage_baseline,
-        resumed=bool(options and (options.resume or options.continue_conversation)),
-        remembered=False,  # a query() without resume is a new session
+        resumed=resumed,
+        remembered=resumed,  # a resumed session seen in this process has a known last result
         interaction_kwargs=interaction_kwargs,
     )
     # aclosing: an early `break` by the caller closes the tracker (cancelled) and the CLI stream.

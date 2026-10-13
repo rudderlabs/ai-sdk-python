@@ -964,3 +964,36 @@ async def test_query_turns_are_classified_only_on_request(analytics):
     ]
     assert await rudderstack.ai.aflush(5)
     assert len(analytics.named("ai_interaction_classified")) == 1
+
+
+async def test_resuming_a_session_seen_in_this_process_uses_its_last_result(analytics):
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    first = cumulative_turn(
+        "ra", {"input_tokens": 100, "output_tokens": 10}, row(100, 10, 0.01), 0.01, "sess_r"
+    )
+    second = cumulative_turn(
+        "rb", {"input_tokens": 150, "output_tokens": 20}, row(250, 30, 0.03), 0.03, "sess_r"
+    )
+    _ = [m async for m in tracked_query(prompt="one", transport=ScriptedCLITransport(first))]
+    options = ClaudeAgentOptions(resume="sess_r")
+    _ = [
+        m async for m in tracked_query(prompt="two", options=options, transport=ScriptedCLITransport(second))
+    ]
+    _, turn2 = (e["properties"] for e in analytics.named("ai_response_received"))
+    assert turn2["total_cost_usd"] == pytest.approx(0.02)  # the SDK's own cost, not re-priced
+    assert (turn2["total_input_tokens"], turn2["total_output_tokens"]) == (150, 20)
+    assert turn2["conversation_id"] == "sess_r"  # a resumed session is the conversation
+
+
+async def test_a_zeroed_result_records_no_call(analytics):
+    zero = {
+        **result_frame(),
+        "session_id": "sess_z",
+        "usage": {"input_tokens": 0, "output_tokens": 0},
+        "modelUsage": {},
+        "total_cost_usd": 0,
+    }
+    _ = [m async for m in tracked_query(prompt="hi", transport=ScriptedCLITransport([zero]))]
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["llm_call_count"] == 0 and "usage_breakdown" not in props
