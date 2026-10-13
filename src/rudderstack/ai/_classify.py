@@ -566,8 +566,9 @@ def schedule(
             context.run, _run_thread, classifier, classify, turn, timeout, finish
         )
         pending.futures.add(future)
-        future.add_done_callback(_forget_future)
-        return future
+    # Outside the lock: a future that is already done runs the callback here, and it takes the lock.
+    future.add_done_callback(_forget_future)
+    return future
 
 
 def _forget_task(task: asyncio.Task[Any]) -> None:

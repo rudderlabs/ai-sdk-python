@@ -13,6 +13,7 @@ import openai
 import pytest
 
 import rudderstack.ai
+from conftest import reset
 from rudderstack.ai import Classifier, Turn, _classify, ai_context, ai_interaction, ai_task, register_price
 from rudderstack.ai.anthropic import wrap_anthropic
 from rudderstack.ai.openai import wrap_openai
@@ -242,6 +243,30 @@ async def test_async_classify_runs_on_the_loop(analytics):
     assert analytics.named("ai_interaction_classified") == []  # never blocks the answer
     assert await rudderstack.ai.aflush(5)
     assert analytics.one("ai_interaction_classified")["properties"]["outcome"] == "partial"
+
+
+@pytest.mark.parametrize("classify", [labels(), lambda turn: 1 / 0], ids=["instant", "raising"])
+def test_a_classifier_that_finishes_at_once_never_deadlocks(classify):
+    """A classification done before schedule() registers its callback must not block the app's thread."""
+
+    class Quick:  # an instant client widens the race the real one hides behind its HTTP call
+        def track(self, **kwargs: Any) -> None:
+            pass
+
+    reset()
+    rudderstack.ai.configure(analytics=Quick(), classify=classify)
+
+    def run() -> None:
+        for _ in range(200):
+            with ai_interaction(prompt_text="hi"):
+                pass
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(10)
+    assert not worker.is_alive(), "interactions deadlocked in end()"
+    assert rudderstack.ai.flush(5)
+    reset()
 
 
 def test_concurrency_cap_drops_instead_of_queueing(analytics):
