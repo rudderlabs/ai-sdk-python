@@ -1,5 +1,7 @@
 """LangChain, LangGraph and Deep Agents runs through the real frameworks."""
 
+import json
+
 import openai
 import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
@@ -8,7 +10,7 @@ from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import tool
 
 from conftest import assert_conforms
-from rudderstack.ai import ai_context, ai_interaction
+from rudderstack.ai import ai_context, ai_interaction, register_price
 from rudderstack.ai.langchain import RudderStackCallbackHandler
 from rudderstack.ai.openai import wrap_openai
 
@@ -378,3 +380,141 @@ def test_handler_agent_name_is_the_fallback(analytics):
         e["agent_name"] for e in analytics.one("ai_response_received")["properties"]["usage_breakdown"]
     )
     assert names == ["assistant", "triage"]  # metadata or tags win over the handler default
+
+
+def _anthropic_sse(usage, output_tokens, text="cached answer"):
+    events = [
+        (
+            "message_start",
+            {
+                "type": "message_start",
+                "message": {
+                    "id": "msg_cache1",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "claude-haiku-4-5-20251001",
+                    "content": [],
+                    "stop_reason": None,
+                    "stop_sequence": None,
+                    "usage": {**usage, "output_tokens": 1},
+                },
+            },
+        ),
+        (
+            "content_block_start",
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        ),
+        (
+            "content_block_delta",
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}},
+        ),
+        ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+        (
+            "message_delta",
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                # The API repeats the cumulative usage (without the TTL breakdown) here.
+                "usage": {
+                    **{k: v for k, v in usage.items() if k != "cache_creation"},
+                    "output_tokens": output_tokens,
+                },
+            },
+        ),
+        ("message_stop", {"type": "message_stop"}),
+    ]
+    return "".join(f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events)
+
+
+HAIKU_PRICE = {
+    "input_per_mtok": 1.0,
+    "output_per_mtok": 5.0,
+    "cached_input_per_mtok": 0.1,
+    "cache_write_per_mtok": 1.25,
+}
+CACHE_USAGE = {"input_tokens": 10, "cache_read_input_tokens": 200, "cache_creation_input_tokens": 300}
+CACHE_COST = (10 * 1.0 + 200 * 0.1 + 300 * 1.25 + 20 * 5.0) / 1e6
+
+
+def test_chat_anthropic_stream_prices_cache_reads_and_writes(analytics, server):
+    ChatAnthropic = pytest.importorskip("langchain_anthropic").ChatAnthropic
+    register_price("claude-haiku-4-5", **HAIKU_PRICE)
+    server.script("messages", {"sse": _anthropic_sse(CACHE_USAGE, 20)})
+    model = ChatAnthropic(
+        model="claude-haiku-4-5", api_key="test", base_url=server.url, max_retries=0, streaming=True
+    )
+    chunks = list(
+        model.stream("hi", config={"callbacks": [RudderStackCallbackHandler()], "metadata": {"user_id": "u"}})
+    )
+    assert "".join(c.text for c in chunks) == "cached answer"
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["llm_call_count"] == 1  # usage repeated in message_start and message_delta, counted once
+    assert p["total_input_tokens"] == 510 and p["total_cached_input_tokens"] == 200
+    assert p["total_output_tokens"] == 20
+    assert p["total_cost_usd"] == pytest.approx(CACHE_COST)
+
+
+def test_chat_anthropic_cache_writes_split_by_ttl_are_priced_as_writes(analytics, server):
+    ChatAnthropic = pytest.importorskip("langchain_anthropic").ChatAnthropic
+    register_price("claude-haiku-4-5", **HAIKU_PRICE)
+    # The current API splits cache writes by TTL; langchain-anthropic then reports cache_creation as 0.
+    usage = {
+        **CACHE_USAGE,
+        "output_tokens": 20,
+        "cache_creation": {"ephemeral_5m_input_tokens": 100, "ephemeral_1h_input_tokens": 200},
+    }
+    message = {
+        "id": "msg_ttl1",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-haiku-4-5-20251001",
+        "content": [{"type": "text", "text": "ok"}],
+        "stop_reason": "end_turn",
+        "stop_sequence": None,
+        "usage": usage,
+    }
+    server.script("messages", {"json": message})
+    model = ChatAnthropic(model="claude-haiku-4-5", api_key="test", base_url=server.url, max_retries=0)
+    model.invoke("hi", config={"callbacks": [RudderStackCallbackHandler()], "metadata": {"user_id": "u"}})
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["total_input_tokens"] == 510 and p["total_cached_input_tokens"] == 200
+    assert p["total_cost_usd"] == pytest.approx(CACHE_COST)
+
+
+def test_chat_openai_stream_usage_with_cached_tokens(analytics, server):
+    ChatOpenAI = pytest.importorskip("langchain_openai").ChatOpenAI
+    base = {"id": "chatcmpl-c1", "object": "chat.completion.chunk", "created": 1, "model": "gpt-4o-mini"}
+    chunks = [
+        {
+            **base,
+            "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}],
+        },
+        {**base, "choices": [{"index": 0, "delta": {"content": "hello"}, "finish_reason": None}]},
+        {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        {
+            **base,
+            "choices": [],
+            "usage": {
+                "prompt_tokens": 1200,
+                "completion_tokens": 7,
+                "total_tokens": 1207,
+                "prompt_tokens_details": {"cached_tokens": 1024},
+            },
+        },
+    ]
+    sse = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+    server.script("chat", {"sse": sse})
+    model = ChatOpenAI(
+        model="gpt-4o-mini", api_key="test", base_url=f"{server.url}/v1", max_retries=0, stream_usage=True
+    )
+    text = "".join(
+        c.text
+        for c in model.stream(
+            "hi", config={"callbacks": [RudderStackCallbackHandler()], "metadata": {"user_id": "u"}}
+        )
+    )
+    assert text == "hello"
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["llm_call_count"] == 1
+    assert p["total_input_tokens"] == 1200 and p["total_cached_input_tokens"] == 1024
+    assert p["total_output_tokens"] == 7 and "time_to_first_token_ms" in p

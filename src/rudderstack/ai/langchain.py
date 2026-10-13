@@ -336,6 +336,10 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                     "output_tokens": token_usage.get("completion_tokens", 0),
                 }
         details = (usage or {}).get("input_token_details") or {}
+        # langchain-anthropic zeroes cache_creation when the API splits cache writes by TTL.
+        cache_write = details.get("cache_creation") or sum(
+            details.get(key) or 0 for key in ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
+        )
         info.interaction.record_call(
             provider=info.provider,
             model=metadata.get("model_name") or metadata.get("model") or info.model,
@@ -343,7 +347,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             input_tokens=(usage or {}).get("input_tokens", 0) or 0,
             output_tokens=(usage or {}).get("output_tokens", 0) or 0,
             cached_input_tokens=details.get("cache_read", 0) or 0,
-            cache_write_tokens=details.get("cache_creation", 0) or 0,
+            cache_write_tokens=cache_write,
             agent_name=info.agent_name,
             response_id=metadata.get("id"),  # provider ID: dedupes with the provider wrappers
             finish_reason=metadata.get("finish_reason") or metadata.get("stop_reason"),
