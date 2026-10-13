@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
-from .._core import WRAPPER_NAME, AnalyticsClient, _config
+from .._core import WRAPPER_NAME, AnalyticsClient, _config, note_client
 from .._version import __version__
 from ._event import (
     as_string,
@@ -91,6 +91,7 @@ class RudderStackSpanExporter(SpanExporter):
         if not callable(getattr(analytics, "track", None)):
             raise TypeError("analytics must be a RudderStack client (an object with track and flush)")
         self._analytics = analytics
+        note_client(analytics)  # rudderstack.ai.flush() flushes it too
         self._capture_content = capture_content
         self._export_all_spans = export_all_spans
         self._filter = filter

@@ -307,3 +307,18 @@ def test_custom_identity_without_a_usable_value_falls_back() -> None:
     ).to_message(_readable(attributes={"user.id": "u-1"}))
     assert message is not None
     assert message["userId"] == "u-1"
+
+
+def test_sdk_flush_flushes_the_tracing_client() -> None:
+    import rudderstack.ai
+
+    flushed: list[bool] = []
+
+    class Client(_Recorder):
+        def flush(self) -> None:
+            flushed.append(True)
+
+    client = Client()
+    RudderStackSpanExporter(client)
+    rudderstack.ai.flush()
+    assert flushed
