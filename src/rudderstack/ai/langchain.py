@@ -205,6 +205,7 @@ def _call_fields(info: _RunInfo) -> dict[str, Any]:
         "output_tokens": info.usage.get("output", 0),
         "cached_input_tokens": info.usage.get("cache_read", 0),
         "cache_write_tokens": info.usage.get("cache_write", 0),
+        "cache_write_1h_tokens": info.usage.get("cache_write_1h", 0),
     }
 
 
@@ -429,6 +430,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             ("output", usage.get("output_tokens")),
             ("cache_read", details.get("cache_read")),
             ("cache_write", _cache_write(details)),
+            ("cache_write_1h", details.get("ephemeral_1h_input_tokens")),
         ):
             info.usage[key] = info.usage.get(key, 0) + (value or 0)
 
@@ -454,7 +456,13 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         if not was_recorded(error):  # a wrapped provider client already counted this failure
             fields = _call_fields(info)
             if kind != "cancelled":
-                fields.update(input_tokens=0, output_tokens=0, cached_input_tokens=0, cache_write_tokens=0)
+                fields.update(
+                    input_tokens=0,
+                    output_tokens=0,
+                    cached_input_tokens=0,
+                    cache_write_tokens=0,
+                    cache_write_1h_tokens=0,
+                )
             safe_call(info.interaction.record_call, **fields, error_type=kind)
         if info.owned:
             safe_call(info.interaction.end, status=status_for_exception(error), error_type=kind)
@@ -491,6 +499,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             output_tokens=(usage or {}).get("output_tokens", 0) or 0,
             cached_input_tokens=details.get("cache_read", 0) or 0,
             cache_write_tokens=_cache_write(details),
+            cache_write_1h_tokens=details.get("ephemeral_1h_input_tokens", 0) or 0,
             agent_name=info.agent_name,
             # provider ID: dedupes with the provider wrappers
             response_id=_text(metadata.get("id"))

@@ -482,6 +482,32 @@ def test_chat_anthropic_cache_writes_split_by_ttl_are_priced_as_writes(analytics
     assert p["total_cost_usd"] == pytest.approx(CACHE_COST)
 
 
+def test_chat_anthropic_one_hour_cache_writes_use_their_rate(analytics, server):
+    ChatAnthropic = pytest.importorskip("langchain_anthropic").ChatAnthropic
+    register_price("claude-haiku-4-5", **HAIKU_PRICE, cache_write_1h_per_mtok=2.0)
+    usage = {
+        **CACHE_USAGE,
+        "output_tokens": 20,
+        "cache_creation": {"ephemeral_5m_input_tokens": 100, "ephemeral_1h_input_tokens": 200},
+    }
+    message = {
+        "id": "msg_ttl2",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-haiku-4-5-20251001",
+        "content": [{"type": "text", "text": "ok"}],
+        "stop_reason": "end_turn",
+        "stop_sequence": None,
+        "usage": usage,
+    }
+    server.script("messages", {"json": message})
+    model = ChatAnthropic(model="claude-haiku-4-5", api_key="test", base_url=server.url, max_retries=0)
+    model.invoke("hi", config={"callbacks": [RudderStackCallbackHandler()], "metadata": {"user_id": "u"}})
+    p = analytics.one("ai_response_received")["properties"]
+    expected = (10 * 1.0 + 200 * 0.1 + 100 * 1.25 + 200 * 2.0 + 20 * 5.0) / 1e6
+    assert p["total_cost_usd"] == pytest.approx(expected)
+
+
 def test_chat_openai_stream_usage_with_cached_tokens(analytics, server):
     ChatOpenAI = pytest.importorskip("langchain_openai").ChatOpenAI
     base = {"id": "chatcmpl-c1", "object": "chat.completion.chunk", "created": 1, "model": "gpt-4o-mini"}
@@ -829,7 +855,7 @@ def test_model_stream_closed_early_keeps_usage_so_far(analytics):
 
 
 def test_handler_owned_interactions_are_not_classified(analytics):
-    rudderstack.ai.configure(classify=lambda turn: {"intent": "x", "outcome": "resolved"})
+    rudderstack.ai.configure(classifier={"classify": lambda turn: {"intent": "x", "outcome": "resolved"}})
     GenericFakeChatModel(messages=iter([ai("hi", "gpt-4o-mini", 10, 2)])).invoke(
         "q", config={"callbacks": [RudderStackCallbackHandler()], "metadata": {"user_id": "u"}}
     )
