@@ -451,7 +451,6 @@
             "total_output_tokens": 0,
             "total_tokens": 0,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 0,
             "error_type": "rate_limit",
             "usage_breakdown": [
               {
@@ -461,8 +460,7 @@
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "total_tokens": 0,
-                "cached_input_tokens": 0,
-                "cost_usd": 0
+                "cached_input_tokens": 0
               }
             ]
           },
@@ -554,7 +552,6 @@
             "total_output_tokens": 0,
             "total_tokens": 0,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 0,
             "error_type": "timeout",
             "usage_breakdown": [
               {
@@ -564,8 +561,7 @@
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "total_tokens": 0,
-                "cached_input_tokens": 0,
-                "cost_usd": 0
+                "cached_input_tokens": 0
               }
             ]
           },
@@ -2095,8 +2091,7 @@
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "total_tokens": 0,
-                "cached_input_tokens": 0,
-                "cost_usd": 0
+                "cached_input_tokens": 0
               }
             ],
             "response_text": "Order 1234 ships tomorrow."

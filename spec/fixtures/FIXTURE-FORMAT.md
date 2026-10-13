@@ -94,7 +94,7 @@ Each emitted event must also validate against `spec/ai-events-v0.2.schema.json` 
 - An intent set before the first model call is on the held `ai_user_prompt_created` too.
 - `primary_model` / `primary_provider`: the last successful call; when no call succeeded (an error, timeout or cancelled answer), the last attempted call.
 - A stream closed before it completed (`break`, abort) is a cancelled call: `error_type: cancelled`, tokens seen so far, no `cost_usd`; the answer is `cancelled` when it was the last call.
-- Failed calls cost 0; cancelled calls are unpriced; `total_cost_usd` only when every call is priced.
+- No cost the SDK does not know: failed and cancelled calls carry no `cost_usd` (unless a framework reported one) and add nothing to totals; a priced `0` is sent. `total_cost_usd` (and an entry's `cost_usd`) is the sum of the priced calls, sent only when at least one call is priced and every successful call is.
 - A failed Responses API response keeps its usage; its per-call event has `finish_reason: failed` and `error_type: api_error`.
 - `tool_call_count` counts every tool the model invoked, including Anthropic `server_tool_use` / `mcp_tool_use` and Responses API `*_call` items.
 - Prices: longest prefix wins, a provider-specific price beats a generic one for the same model, `configure(prices)` merges.

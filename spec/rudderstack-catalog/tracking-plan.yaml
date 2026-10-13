@@ -1,0 +1,128 @@
+# AI events spec v0.2 tracking plan (rudder-cli, rudder/v1). Mirrors spec/ai-events-v0.2.schema.json.
+# Custom properties are allowed, as in the schema. The tracking plan validates events; it does not set
+# warehouse column types (see the README's "Warehouse column types").
+version: rudder/v1
+kind: tracking-plan
+metadata:
+  name: ai_events
+spec:
+  id: ai_events_v0_2
+  display_name: AI events v0.2
+  description: Events from the RudderStack AI SDKs (@rudderstack/ai, rudderstack-ai), spec v0.2.
+  rules:
+    - type: event_rule
+      id: ai_user_prompt_created_rule
+      event: '#event:ai_user_prompt_created'
+      properties:
+        - property: '#property:conversation_id'
+          required: true
+        - property: '#property:interaction_id'
+          required: true
+        - property: '#property:feature'
+        - property: '#property:account_id'
+        - property: '#property:on_behalf_of'
+        - property: '#property:trigger_source'
+        - property: '#property:task_name'
+        - property: '#property:parent_interaction_id'
+        - property: '#property:input_method'
+        - property: '#property:intent'
+        - property: '#property:prompt_text'
+
+    - type: event_rule
+      id: ai_response_received_rule
+      event: '#event:ai_response_received'
+      properties:
+        - property: '#property:conversation_id'
+          required: true
+        - property: '#property:interaction_id'
+          required: true
+        - property: '#property:feature'
+        - property: '#property:account_id'
+        - property: '#property:on_behalf_of'
+        - property: '#property:trigger_source'
+        - property: '#property:task_name'
+        - property: '#property:parent_interaction_id'
+        - property: '#property:response_status'
+          required: true
+        - property: '#property:trigger'
+        - property: '#property:primary_model'
+        - property: '#property:primary_provider'
+        - property: '#property:latency_ms'
+        - property: '#property:time_to_first_token_ms'
+        - property: '#property:llm_call_count'
+        - property: '#property:tool_call_count'
+        - property: '#property:total_input_tokens'
+        - property: '#property:total_output_tokens'
+        - property: '#property:total_tokens'
+        - property: '#property:total_cached_input_tokens'
+        - property: '#property:total_cost_usd'
+        - property: '#property:finish_reason'
+        - property: '#property:error_type'
+        - property: '#property:intent'
+        - property: '#property:outcome'
+        - property: '#property:response_text'
+        - property: '#property:trace_id'
+        - property: '#property:usage_breakdown'
+          properties:
+            - property: '#property:agent_name'
+            - property: '#property:provider'
+            - property: '#property:model'
+              required: true
+            - property: '#property:call_count'
+              required: true
+            - property: '#property:input_tokens'
+              required: true
+            - property: '#property:output_tokens'
+              required: true
+            - property: '#property:total_tokens'
+              required: true
+            - property: '#property:cached_input_tokens'
+            - property: '#property:cost_usd'
+
+    - type: event_rule
+      id: ai_llm_response_received_rule
+      event: '#event:ai_llm_response_received'
+      properties:
+        - property: '#property:conversation_id'
+          required: true
+        - property: '#property:interaction_id'
+          required: true
+        - property: '#property:feature'
+        - property: '#property:account_id'
+        - property: '#property:on_behalf_of'
+        - property: '#property:trigger_source'
+        - property: '#property:task_name'
+        - property: '#property:parent_interaction_id'
+        - property: '#property:agent_name'
+        - property: '#property:provider'
+        - property: '#property:model'
+          required: true
+        - property: '#property:input_tokens'
+          required: true
+        - property: '#property:output_tokens'
+          required: true
+        - property: '#property:total_tokens'
+        - property: '#property:cached_input_tokens'
+        - property: '#property:cost_usd'
+        - property: '#property:response_id'
+        - property: '#property:finish_reason'
+        - property: '#property:error_type'
+
+    - type: event_rule
+      id: ai_user_action_rule
+      event: '#event:ai_user_action'
+      properties:
+        - property: '#property:conversation_id'
+          required: true
+        - property: '#property:interaction_id'
+          required: true
+        - property: '#property:feature'
+        - property: '#property:account_id'
+        - property: '#property:on_behalf_of'
+        - property: '#property:action_type'
+          required: true
+        - property: '#property:action_details'
+          properties:
+            - property: '#property:feedback_type'
+            - property: '#property:feedback_value'
+            - property: '#property:feedback_text'

@@ -93,6 +93,8 @@ rudder_analytics.dataPlaneUrl = "<DATA_PLANE_URL>"
 rudderstack.ai.configure(analytics=rudder_analytics)
 ```
 
+If the events load into a warehouse, also set up the [tracking plan and cost column types](#warehouse-column-types).
+
 ### OpenAI
 
 `chat.completions.create` / `parse` / `stream` and `responses.create` / `parse` / `stream`, sync and async, streaming or not.
@@ -419,7 +421,7 @@ One per answer: an OpenAI tool loop with two model calls, priced with a register
 | `llm_call_count`, `tool_call_count` | `tool_call_count` counts every tool the model invoked, provider-hosted ones included: Anthropic `tool_use`, `server_tool_use` and `mcp_tool_use` blocks; OpenAI function calls and Responses built-in tool calls (`web_search_call`, `file_search_call`, `code_interpreter_call`, `mcp_call`...). A tool call reported by both a provider wrapper and the LangChain handler counts once (matched by its tool call ID). |
 | `total_input_tokens` | Includes cached and cache-write tokens, for every provider. |
 | `total_cached_input_tokens` | Cache reads. |
-| `total_cost_usd` | Only when every call was priced. |
+| `total_cost_usd` | Sum of the priced calls; only when every successful call was priced. |
 | `usage_breakdown` | One entry per agent, provider and model, with `call_count` and `total_tokens`. Entries sum to the totals. `agent_name` appears for agent frameworks. |
 | `intent`, `outcome`, `trace_id` | Set by your app. |
 | `response_text` | Content capture only. |
@@ -490,7 +492,23 @@ register_price(
 )
 ```
 
-Cached input defaults to the input rate when `cached_input_per_mtok` is not given; the same goes for cache writes. Failed calls count as $0. A cancelled stream's usage is at best partial, so that call is left unpriced, which leaves `total_cost_usd` out rather than understating it.
+Cached input defaults to the input rate when `cached_input_per_mtok` is not given; the same goes for cache writes.
+
+The SDK never sends a cost it doesn't know: an unpriced, failed or cancelled call keeps its tokens but has no `cost_usd` and adds nothing to totals. `total_cost_usd` is the sum of the priced calls, sent only when every successful call was priced, so a partial total never understates spend. A real priced `0` is sent as `0`.
+
+### Warehouse column types
+
+RudderStack warehouse destinations create a column with the type of the first value they load, and never change it: a whole number such as `0` (or `0.0`, which arrives as the same number) makes an integer column, and later decimal costs in it are truncated to whole numbers. That is why the SDK never sends a placeholder `0` for an unknown cost, but a real cost of `0` (a free model) arriving first still makes an integer column. A tracking plan does not change this: it validates events but does not set column types.
+
+1. **Validate with the tracking plan.** [`spec/rudderstack-catalog/`](https://github.com/rudderlabs/ai-sdk-python/tree/main/spec/rudderstack-catalog) holds the AI events as a RudderStack data catalog and tracking plan, with costs typed as decimal `number`s: `rudder-cli validate -l spec/rudderstack-catalog`, then `rudder-cli apply -l spec/rudderstack-catalog`, and connect the tracking plan to your source.
+2. **Fix a cost column that is already an integer** (`total_cost_usd`, and `cost_usd` on `ai_llm_response_received`), then let RudderStack pick up the schema change (it caches the warehouse schema for up to 12 hours). Costs already loaded into it lost their decimals; replay them from the source if you need them.
+
+| Warehouse | Fix |
+| --- | --- |
+| PostgreSQL | `ALTER TABLE ai_response_received ALTER COLUMN total_cost_usd TYPE double precision;` |
+| BigQuery | `ALTER TABLE ai_response_received ALTER COLUMN total_cost_usd SET DATA TYPE NUMERIC;` |
+| ClickHouse | `ALTER TABLE ai_response_received MODIFY COLUMN total_cost_usd Nullable(Float64);` |
+| Snowflake, Redshift, Databricks | Types cannot change in place: add a `double precision` / `DOUBLE` column, copy the values, drop the old column and rename the new one. |
 
 ## Adoption tag: `context.wrapperLibrary`
 
@@ -619,7 +637,7 @@ Each LLM-call span that ends while its interaction (named by `rudderstack.intera
 | `gen_ai.operation.name` `execute_tool`, `openinference.span.kind` `TOOL` | one tool call, counted once per `gen_ai.tool.call.id` / `tool_call.id` / `tool.id` |
 | anything else (agent, chain, workflow, embedding, HTTP spans) | nothing |
 
-The first convention a span carries decides. A failed span (status `ERROR`) is a failed call; its `error_type` comes from `http.response.status_code`, `error.type` or the exception event (429 is `rate_limit`, 408 / 504 or a timeout error `timeout`, an abort or cancellation `cancelled`). Spans outside an interaction, spans that end after it ended and spans naming an interaction not open in this process produce no product events (implicit mode is not supported).
+The first convention a span carries decides. A failed span (status `ERROR`) is a failed call, with no cost; its `error_type` comes from `http.response.status_code`, `error.type` or the exception event (429 is `rate_limit`, 408 / 504 or a timeout error `timeout`, an abort or cancellation `cancelled`). Spans outside an interaction, spans that end after it ended and spans naming an interaction not open in this process produce no product events (implicit mode is not supported).
 
 **Double reporting.** When a wrapper (or the LangChain handler) and an instrumentation both report the same call, it counts once: by the provider's response id when both have it, otherwise when the two reports come from the same provider and their time windows overlap (each report matches at most one other). Two calls that both have different response ids, or that don't overlap, are two calls. OpenInference spans carry no response id, so they rely on the time window.
 
