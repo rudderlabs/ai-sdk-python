@@ -231,7 +231,17 @@ class _Handler(BaseHTTPRequestHandler):
             self.state.release.wait(60)
             self.close_connection = True
             return True
-        if "sse" in item:
+        if "sse" in item and item.get("hang_after"):
+            # Send the events, then keep the stream open: the client aborts or times out mid-stream.
+            self.send_response(item.get("status", 200))
+            self.send_header("content-type", "text/event-stream")
+            self.send_header("request-id", "req_mock")
+            self.end_headers()
+            self.wfile.write(item["sse"].encode())
+            self.wfile.flush()
+            self.state.release.wait(60)
+            self.close_connection = True
+        elif "sse" in item:
             self._send(item.get("status", 200), sse=item["sse"])
         else:
             self._send(item.get("status", 200), item.get("json"))

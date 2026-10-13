@@ -19,6 +19,7 @@ from typing import Any
 import anthropic
 import openai
 import pytest
+from claude_agent_sdk import Transport
 from rudderstack.analytics.client import Client
 
 import rudderstack.ai
@@ -48,7 +49,7 @@ def to_reply(reply: dict[str, Any]) -> dict[str, Any]:
             + f"data: {e['data'] if isinstance(e['data'], str) else json.dumps(e['data'])}\n\n"
             for e in reply["sse"]
         )
-        return {"status": reply.get("status", 200), "sse": text}
+        return {"status": reply.get("status", 200), "sse": text, "hang_after": reply.get("hang_after", False)}
     return reply
 
 
@@ -108,6 +109,8 @@ class Driver:
     async def op_context(self, step: dict[str, Any]) -> None:
         with ai_context(**step["values"]):
             await self.run(step["steps"])
+        if not self.interactions:  # a top-level context: its calls' classifications land first
+            await rudderstack.ai.aflush()
 
     async def op_call(self, step: dict[str, Any]) -> None:
         coro = self.call(step)
@@ -130,9 +133,13 @@ class Driver:
         first_only = step.get("consume") == "first_chunk"
         if "timeout_ms" in step:
             params["timeout"] = step["timeout_ms"] / 1000
+        during = step.get("during")
         if api == "anthropic.messages.stream":
             async with self.anthropic.messages.stream(**params) as stream:
                 async for _ in stream:
+                    if during:
+                        await self.run(during)
+                        during = None
                     if first_only:
                         return
                 await stream.get_final_message()
@@ -145,6 +152,9 @@ class Driver:
         result = await create(**params)
         if params.get("stream"):
             async for _ in result:
+                if during:  # after the first chunk, before the rest is consumed
+                    await self.run(during)
+                    during = None
                 if first_only:
                     break
             await result.close()
@@ -184,22 +194,61 @@ class Driver:
     async def op_clear_prices(self, step: dict[str, Any]) -> None:
         clear_prices()
 
-    async def op_langchain_invoke(self, step: dict[str, Any]) -> None:
+    def langchain_model(self, step: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
         ChatOpenAI = pytest.importorskip("langchain_openai").ChatOpenAI  # absent in the lowest-versions run
 
         from rudderstack.ai.langchain import RudderStackCallbackHandler
 
-        model = ChatOpenAI(
-            model=step["model"], api_key="sk-test", base_url=f"{self.server.url}/v1", max_retries=0
-        )
-        handler = RudderStackCallbackHandler(**step.get("handler", {}))
-        config: dict[str, Any] = {"callbacks": [handler]}
+        ls_provider = step.get("ls_provider")
+
+        class Model(ChatOpenAI):  # type: ignore[misc, valid-type]
+            def _get_ls_params(self, stop: Any = None, **kwargs: Any) -> Any:
+                params = super()._get_ls_params(stop=stop, **kwargs)
+                if ls_provider is not None:
+                    params["ls_provider"] = ls_provider
+                return params
+
+        model = Model(model=step["model"], api_key="sk-test", base_url=f"{self.server.url}/v1", max_retries=0)
+        config: dict[str, Any] = {"callbacks": [RudderStackCallbackHandler(**step.get("handler", {}))]}
         if "metadata" in step:
             config["metadata"] = step["metadata"]
         if "tags" in step:
             config["tags"] = step["tags"]
-        # Sync invoke: langchain-openai caches its async HTTP client across event loops.
+        return model, config
+
+    async def op_langchain_invoke(self, step: dict[str, Any]) -> None:
+        model, config = self.langchain_model(step)
+        # Sync calls: langchain-openai caches its async HTTP client across event loops.
         model.invoke(step["input"], config=config)
+
+    async def op_langchain_stream(self, step: dict[str, Any]) -> None:
+        model, config = self.langchain_model(step)
+        for _ in model.stream(step["input"], config=config):
+            if step.get("consume") == "first_chunk":
+                break
+
+    async def op_claude_messages(self, step: dict[str, Any]) -> None:
+        from claude_agent_sdk import ClaudeAgentOptions
+
+        from rudderstack.ai.claude_agent_sdk import tracked_query
+
+        options = step.get("options", {})
+        transport = FrameTransport(step["frames"], streaming=step["prompt"] is None)
+        tracking = dict(step.get("tracking", {}))
+        if "usage_baseline" in tracking:
+            baseline = tracking.pop("usage_baseline")
+            tracking["usage_baseline"] = {
+                "model_usage": baseline.get("modelUsage"),
+                "total_cost_usd": baseline.get("total_cost_usd"),
+            }
+        prompt = transport.prompts() if step["prompt"] is None else step["prompt"]
+        query_options = ClaudeAgentOptions(
+            resume=options.get("resume"),
+            continue_conversation=bool(options.get("continue")),
+            fork_session=bool(options.get("fork_session")),
+        )
+        async for _ in tracked_query(prompt=prompt, options=query_options, transport=transport, **tracking):
+            pass
 
     async def op_langchain_tool(self, step: dict[str, Any]) -> None:
         from langchain_core.tools import StructuredTool
@@ -220,6 +269,68 @@ class Driver:
         except Exception:
             if not step.get("fail"):
                 raise
+
+
+class FrameTransport(Transport):
+    """The ``claude`` CLI's stream-JSON side, scripted: answers control requests, then plays ``frames``.
+
+    A ``{"type": "prompt"}`` frame makes the app's prompt iterable yield that text, and the transport waits
+    for the SDK to write it before playing on (streaming input). Otherwise play starts with the prompt.
+    """
+
+    def __init__(self, frames: list[dict[str, Any]], *, streaming: bool) -> None:
+        self.frames = frames
+        self.streaming = streaming
+        self.out: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        self.prompt_queue: asyncio.Queue[str | None] = asyncio.Queue()
+        self.user_written = asyncio.Event()
+        self.player: asyncio.Task[None] | None = None
+        self.ready = False
+
+    async def connect(self) -> None:
+        self.ready = True
+
+    async def prompts(self) -> Any:
+        while (text := await self.prompt_queue.get()) is not None:
+            yield {"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": None}
+
+    async def play(self) -> None:
+        if not self.streaming:
+            await self.user_written.wait()
+        for frame in self.frames:
+            if frame.get("type") == "prompt":
+                self.user_written.clear()
+                await self.prompt_queue.put(frame["text"])
+                await self.user_written.wait()
+                continue
+            await self.out.put(frame)
+        await self.prompt_queue.put(None)
+        await self.out.put(None)
+
+    async def write(self, data: str) -> None:
+        message = json.loads(data)
+        if message.get("type") == "control_request":
+            response = {"subtype": "success", "request_id": message["request_id"], "response": {}}
+            await self.out.put({"type": "control_response", "response": response})
+            if self.player is None:
+                self.player = asyncio.ensure_future(self.play())
+        elif message.get("type") == "user":
+            self.user_written.set()
+
+    async def read_messages(self) -> Any:
+        while (frame := await self.out.get()) is not None:
+            yield frame
+
+    async def close(self) -> None:
+        self.ready = False
+        if self.player is not None:
+            self.player.cancel()
+
+    def is_ready(self) -> bool:
+        return self.ready
+
+    async def end_input(self) -> None:
+        pass
 
 
 def normalise(events: list[dict[str, Any]], *, exact_durations: bool = False) -> list[dict[str, Any]]:
@@ -264,12 +375,12 @@ def normalise(events: list[dict[str, Any]], *, exact_durations: bool = False) ->
     return out
 
 
-def differences(actual: Any, expected: Any, path: str = "$") -> list[str]:
+def differences(actual: Any, expected: Any, path: str = "$", *, exact: bool = False) -> list[str]:
     if isinstance(expected, dict) and isinstance(actual, dict):
         diffs = [f"{path}.{k}: missing" for k in expected.keys() - actual.keys()]
         diffs += [f"{path}.{k}: unexpected {actual[k]!r}" for k in actual.keys() - expected.keys()]
         for key in expected.keys() & actual.keys():
-            diffs += differences(actual[key], expected[key], f"{path}.{key}")
+            diffs += differences(actual[key], expected[key], f"{path}.{key}", exact=exact)
         return diffs
     if isinstance(expected, list) and isinstance(actual, list):
         if len(expected) != len(actual):
@@ -277,11 +388,12 @@ def differences(actual: Any, expected: Any, path: str = "$") -> list[str]:
         return [
             d
             for i, (a, e) in enumerate(zip(actual, expected, strict=True))
-            for d in differences(a, e, f"{path}[{i}]")
+            for d in differences(a, e, f"{path}[{i}]", exact=exact)
         ]
     numbers = (int, float)
     if isinstance(expected, numbers) and isinstance(actual, numbers) and not isinstance(expected, bool):
-        if not isinstance(actual, bool) and math.isclose(actual, expected, rel_tol=1e-9, abs_tol=0.0):
+        tolerance = 0.0 if exact else 1e-9
+        if not isinstance(actual, bool) and math.isclose(actual, expected, rel_tol=tolerance, abs_tol=0.0):
             return []
         return [f"{path}: {actual!r} != {expected!r}"]
     return (
@@ -373,5 +485,5 @@ async def test_conformance(server, scenario):
     emitted = [e for e in server.events if e.get("_write_key") == write_key]
     invalid = [(e["event"], errs) for e in emitted if (errs := conformance_errors(e))]
     assert not invalid, invalid
-    diffs = differences(normalise(emitted), scenario["expected"])
+    diffs = differences(normalise(emitted), scenario["expected"], exact=scenario.get("exact_numbers", False))
     assert not diffs, "\n".join(diffs)
