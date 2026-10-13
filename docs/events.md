@@ -225,11 +225,11 @@ Every event carries `context.wrapperLibrary` next to the RudderStack client's `c
 }
 ```
 
-`integration` is the first integration that reported into the interaction: `openai`, `anthropic`, `langchain`, `claude-agent-sdk`, `tracing` (calls from spans), or `manual` (`track_action`, hand-recorded calls). A library built on top of this one can set its own tag with `context={"wrapperLibrary": {...}}`; it is nested as `wrapperLibrary.wrapperLibrary`. A `context` given to an interaction or `track_action` replaces the `ai_context` one for those events.
+`integration` is the first integration that reported into the interaction: `openai`, `openai-agents`, `anthropic`, `langchain`, `claude-agent-sdk`, `tracing` (calls from spans), or `manual` (`track_action`, hand-recorded calls). A library built on top of this one can set its own tag with `context={"wrapperLibrary": {...}}`; it is nested as `wrapperLibrary.wrapperLibrary`. A `context` given to an interaction or `track_action` replaces the `ai_context` one for those events.
 
 ## Cost
 
-No price table ships with the package. Cost is resolved in this order:
+No price table ships with the package. Customer-supplied token rates are assumed to be standard-tier rates; service tiers, batch discounts, long-context tiers and hosted-tool fees are not inferred. Cost is resolved in this order:
 
 1. **Framework-reported**: the Claude Agent SDK's `total_cost_usd` / per-model `costUSD` (minus the previous turn's usage on a multi-turn session).
 2. **Your prices**: `register_price()`, `register_prices()` or `configure(prices=...)`, in USD per 1M tokens. A name matches a model exactly (case-insensitive) or followed by a version suffix (`-2025-04-14`, `-20251001`, `-0613`, `-v2`, `:0`, `@20241022`, `-latest`): `gpt-4.1-mini` prices `gpt-4.1-mini-2025-04-14`, and `gpt-4o` never prices `gpt-4o-mini`. The longest match wins, and a price registered with `provider=` beats one for any provider.

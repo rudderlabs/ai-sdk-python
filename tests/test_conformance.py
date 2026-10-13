@@ -263,6 +263,43 @@ class Driver:
         async for _ in tracked_query(prompt=prompt, options=query_options, transport=transport, **tracking):
             pass
 
+    async def op_openai_agents_run(self, step: dict[str, Any]) -> None:
+        from agents import Agent, function_tool
+        from agents.models.openai_responses import OpenAIResponsesModel
+
+        from rudderstack.ai.openai_agents import run_agent
+
+        model = OpenAIResponsesModel(
+            model=step["model"],
+            openai_client=openai.AsyncOpenAI(
+                api_key="sk-test", base_url=f"{self.server.url}/v1", max_retries=0
+            ),
+        )
+        tools = []
+        if tool_name := step.get("tool"):
+
+            @function_tool(name_override=tool_name)
+            def fixture_tool(order_id: str) -> str:
+                """Return deterministic order status."""
+                return json.dumps({"orderId": order_id, "status": "shipped"})
+
+            tools.append(fixture_tool)
+        agent = Agent(
+            name=step["agent_name"],
+            model=model,
+            instructions="Help concisely.",
+            tools=tools,
+        )
+        tracking = dict(step.get("tracking", {}))
+        provider = tracking.pop("provider", "openai")
+        try:
+            await run_agent(agent, step["input"], provider=provider, interaction=tracking)
+        except Exception:
+            if not step.get("expect_error"):
+                raise
+        else:
+            assert not step.get("expect_error"), "OpenAI Agents run was expected to raise"
+
     async def op_langchain_tool(self, step: dict[str, Any]) -> None:
         from langchain_core.tools import StructuredTool
 

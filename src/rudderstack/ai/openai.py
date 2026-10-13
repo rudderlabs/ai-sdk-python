@@ -195,57 +195,88 @@ def _record_response_tool_results(interaction: Interaction, kwargs: dict[str, An
             interaction.record_tool_result(get(item, "call_id"), result=parse_arguments(get(item, "output")))
 
 
+def _response_provider_data(response: Any) -> Any:
+    data = get(response, "provider_data")
+    if data is not None:
+        return data
+    for item in get(response, "output", []) or []:
+        data = get(item, "provider_data")
+        if data is not None:
+            return data
+    return None
+
+
+def _record_response_object(
+    interaction: Interaction,
+    response: Any,
+    requested_model: str | None,
+    started_ns: int | None = None,
+    *,
+    provider: str,
+    agent_name: str | None = None,
+    integration: str | None = None,
+) -> None:
+    usage = get(response, "usage")
+    output = get(response, "output") or []
+    data = _response_provider_data(response)
+    # Every tool the model invoked, hosted ones too (web_search_call, mcp_call, ...): output
+    # items of type "*_call". Their results ("*_call_output") and mcp_list_tools don't count.
+    tool_calls = [item for item in output if str(get(item, "type") or "").endswith("_call")]
+    interaction._note_answer(
+        "".join(
+            get(part, "text") or ""
+            for item in output
+            if get(item, "type") == "message"
+            for part in get(item, "content") or []
+            if get(part, "type") == "output_text"
+        )
+    )
+    status = get(response, "status") or get(data, "status")
+    # A failed or cancelled response arrives as a normal object, not an exception. The
+    # provider's failure code (e.g. server_error) is not a spec error_type: it maps to api_error.
+    error_type = {
+        "failed": error_type_for_code(get(get(response, "error") or get(data, "error"), "code")),
+        "cancelled": "cancelled",
+    }.get(status)
+    if status == "completed" or (status is None and any(get(item, "type") == "message" for item in output)):
+        finish_reason = "stop"
+    elif status == "incomplete":
+        finish_reason = (
+            get(get(response, "incomplete_details") or get(data, "incomplete_details"), "reason") or status
+        )
+    else:
+        finish_reason = status
+    interaction.record_call(
+        provider=provider,
+        model=get(response, "model") or get(data, "model") or requested_model,
+        input_tokens=get(usage, "input_tokens", 0) or 0,  # includes cached tokens
+        output_tokens=get(usage, "output_tokens", 0) or 0,
+        cached_input_tokens=get(get(usage, "input_tokens_details"), "cached_tokens", 0) or 0,
+        cache_write_tokens=get(get(usage, "input_tokens_details"), "cache_write_tokens", 0) or 0,
+        response_id=get(response, "id") or get(response, "response_id") or get(data, "response_id"),
+        finish_reason=finish_reason,
+        error_type=error_type,
+        # A cancelled response keeps its tokens but stays unpriced, like any cancelled call.
+        usage_known=usage is not None and status != "cancelled",
+        started_ns=started_ns,
+        agent_name=agent_name,
+        integration=integration,
+    )
+    if tool_calls:
+        ids = [get(item, "call_id") or get(item, "id") for item in tool_calls]
+        interaction.record_tool_call(
+            tool_call_ids=ids,
+            tool_names=[_response_tool_name(item) for item in tool_calls],
+            tool_args=[_response_tool_arguments(item) for item in tool_calls],
+            agent_name=agent_name,
+        )
+
+
 def _record_response(provider: str) -> Any:
     def on_response(
         interaction: Interaction, response: Any, requested_model: str | None, started_ns: int | None = None
     ) -> None:
-        usage = get(response, "usage")
-        output = get(response, "output") or []
-        # Every tool the model invoked, hosted ones too (web_search_call, mcp_call, ...): output
-        # items of type "*_call". Their results ("*_call_output") and mcp_list_tools don't count.
-        tool_calls = [item for item in output if str(get(item, "type") or "").endswith("_call")]
-        interaction._note_answer(
-            "".join(
-                get(part, "text") or ""
-                for item in output
-                if get(item, "type") == "message"
-                for part in get(item, "content") or []
-                if get(part, "type") == "output_text"
-            )
-        )
-        status = get(response, "status")
-        # A failed or cancelled response arrives as a normal object, not an exception. The
-        # provider's failure code (e.g. server_error) is not a spec error_type: it maps to api_error.
-        error_type = {
-            "failed": error_type_for_code(get(get(response, "error"), "code")),
-            "cancelled": "cancelled",
-        }.get(status)
-        if status == "completed":
-            finish_reason = "stop"
-        elif status == "incomplete":
-            finish_reason = get(get(response, "incomplete_details"), "reason") or status
-        else:
-            finish_reason = status
-        interaction.record_call(
-            provider=provider,
-            model=get(response, "model") or requested_model,
-            input_tokens=get(usage, "input_tokens", 0) or 0,  # includes cached tokens
-            output_tokens=get(usage, "output_tokens", 0) or 0,
-            cached_input_tokens=get(get(usage, "input_tokens_details"), "cached_tokens", 0) or 0,
-            response_id=get(response, "id"),
-            finish_reason=finish_reason,
-            error_type=error_type,
-            # A cancelled response keeps its tokens but stays unpriced, like any cancelled call.
-            usage_known=usage is not None and status != "cancelled",
-            started_ns=started_ns,
-        )
-        if tool_calls:
-            ids = [get(item, "call_id") or get(item, "id") for item in tool_calls]
-            interaction.record_tool_call(
-                tool_call_ids=ids,
-                tool_names=[_response_tool_name(item) for item in tool_calls],
-                tool_args=[_response_tool_arguments(item) for item in tool_calls],
-            )
+        _record_response_object(interaction, response, requested_model, started_ns, provider=provider)
 
     return on_response
 

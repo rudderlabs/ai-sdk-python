@@ -47,6 +47,8 @@ def example_env(
         "RUDDERSTACK_WRITE_KEY": write_key,
         "RUDDERSTACK_DATA_PLANE_URL": server.url,
         "PYTHONUNBUFFERED": "1",
+        # The Agents SDK's own OpenAI trace export is unrelated to RudderStack event validation.
+        "OPENAI_AGENTS_DISABLE_TRACING": "1",
     }
     if live:
         key = os.environ.get(f"{needs}_API_KEY")
@@ -126,6 +128,12 @@ SCRIPTS = [
         ["ai_user_prompt_created", "ai_response_received"] * 2 + ["ai_user_action"],
     ),
     (
+        "openai-agents-quickstart",
+        "OPENAI",
+        "openai-agents",
+        ["ai_user_prompt_created", "ai_response_received"],
+    ),
+    (
         "anthropic-quickstart",
         "ANTHROPIC",
         "anthropic",
@@ -155,18 +163,46 @@ def check_script(
     return events
 
 
+def assert_example_fields(events: list[dict[str, Any]], example: str, needs: str, *, live: bool) -> None:
+    assert all(e["anonymousId"] == ANONYMOUS_ID for e in events)
+    answers = [e["properties"] for e in events if e["event"] == "ai_response_received"]
+    assert all(a["response_status"] == "success" for a in answers)
+    for answer in answers:
+        assert answer["llm_call_count"] >= 1
+        assert answer["primary_provider"]
+        assert answer["primary_model"]
+        assert answer["total_input_tokens"] > 0
+        assert answer["total_output_tokens"] > 0
+        assert answer["usage_breakdown"]
+    if example in (
+        "openai-agents-quickstart",
+        "anthropic-quickstart",
+        "langchain-agent",
+        "claude-agent-sdk-quickstart",
+    ):
+        assert answers[0]["tool_call_count"] >= 1
+        assert answers[0]["llm_call_count"] >= 2
+    if example == "openai-agents-quickstart":
+        answer = answers[0]
+        assert answer["primary_provider"] == "openai"
+        expected_model = os.environ.get("OPENAI_MODEL", "gpt-4.1-mini") if live else "gpt-4.1-mini"
+        assert answer["primary_model"] == expected_model
+        if live:
+            assert answer["total_cached_input_tokens"] >= 0
+        else:
+            assert answer["total_input_tokens"] == 60 and answer["total_output_tokens"] == 24
+            assert answer["total_cached_input_tokens"] == 16
+        assert answer["usage_breakdown"][0]["agent_name"] == "weather_agent"
+        assert answer["tool_breakdown"][0]["tool_name"] == "get_weather"
+    if not live and example in ("claude-agent-sdk-quickstart", "anthropic-quickstart"):
+        assert "total_cost_usd" in answers[0]  # SDK-reported / registered price
+
+
 @pytest.mark.e2e
 @pytest.mark.parametrize(("example", "needs", "integration", "names"), SCRIPTS, ids=IDS)
 def test_example_script(data_plane, example, needs, integration, names):
     events = check_script(data_plane, example, needs, integration, names, live=False)
-    assert all(e["anonymousId"] == ANONYMOUS_ID for e in events)
-    answers = [e["properties"] for e in events if e["event"] == "ai_response_received"]
-    assert all(a["response_status"] == "success" for a in answers)
-    if example in ("anthropic-quickstart", "langchain-agent", "claude-agent-sdk-quickstart"):
-        assert answers[0]["tool_call_count"] >= 1  # the mock model always uses the tool once
-        assert answers[0]["llm_call_count"] >= 2
-    if example in ("claude-agent-sdk-quickstart", "anthropic-quickstart"):
-        assert "total_cost_usd" in answers[0]  # SDK-reported / registered price
+    assert_example_fields(events, example, needs, live=False)
 
 
 @pytest.mark.e2e
@@ -192,7 +228,8 @@ def test_example_script_provider_error(data_plane, example, needs, integration, 
 @pytest.mark.live
 @pytest.mark.parametrize(("example", "needs", "integration", "names"), SCRIPTS, ids=IDS)
 def test_example_script_live(data_plane, example, needs, integration, names):
-    check_script(data_plane, example, needs, integration, names, live=True)
+    events = check_script(data_plane, example, needs, integration, names, live=True)
+    assert_example_fields(events, example, needs, live=True)
 
 
 def check_background_agent(server: MockServer, live: bool, model: str | None = None) -> list[dict[str, Any]]:

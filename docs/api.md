@@ -30,6 +30,10 @@ Public names only. Every function and class has a docstring with the details; th
 | Name | Signature |
 | --- | --- |
 | `rudderstack.ai.openai.wrap_openai` | `wrap_openai(client, *, analytics=None, provider="openai", stream_usage=None)` |
+| `rudderstack.ai.openai_agents.run_agent` | `await run_agent(starting_agent, input, *, analytics=None, provider="openai", interaction=None, **runner_options)` |
+| `rudderstack.ai.openai_agents.run_agent_sync` | `run_agent_sync(starting_agent, input, *, analytics=None, provider="openai", interaction=None, **runner_options)` |
+| `rudderstack.ai.openai_agents.run_agent_streamed` | `run_agent_streamed(starting_agent, input, *, analytics=None, provider="openai", interaction=None, **runner_options)` |
+| `rudderstack.ai.openai_agents.RudderStackRunHooks` | `RudderStackRunHooks(*, analytics=None, provider="openai")` |
 | `rudderstack.ai.anthropic.wrap_anthropic` | `wrap_anthropic(client, *, analytics=None, provider="anthropic")` |
 | `rudderstack.ai.langchain.RudderStackCallbackHandler` | `RudderStackCallbackHandler(*, analytics=None, emit_prompt=True, trigger="user", agent_name=None)` |
 | `rudderstack.ai.claude_agent_sdk.tracked_query` | `tracked_query(*, prompt, options=None, transport=None, analytics=None, usage_baseline=None, **interaction_fields)` |

@@ -117,7 +117,7 @@ jobs:
           - resolution: highest
             python-version: '3.12'
             groups: --group test --group frameworks
-            extras: openai,anthropic,langchain,claude-agent-sdk
+            extras: openai,openai-agents,anthropic,langchain,claude-agent-sdk
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
@@ -147,7 +147,7 @@ jobs:
           uv pip install --python .venv-extras --resolution "$RESOLUTION" -e ".[$EXTRAS]" $DEP_GROUPS
 
       - name: Show resolved provider versions
-        run: uv pip list --python .venv-extras | grep -Ei '^(openai|anthropic|langchain-core|claude-agent-sdk|langgraph|deepagents|opentelemetry-(api|sdk|exporter-otlp-proto-common)|protobuf) '
+        run: uv pip list --python .venv-extras | grep -Ei '^(openai|openai-agents|anthropic|langchain-core|claude-agent-sdk|langgraph|deepagents|opentelemetry-(api|sdk|exporter-otlp-proto-common)|protobuf) '
 
       - name: Test
         run: .venv-extras/bin/python -m pytest

@@ -5,6 +5,7 @@ Each folder is a small, runnable app that uses `rudderstack-ai` from this checko
 | Example | Integration | Shows |
 | --- | --- | --- |
 | [`openai-quickstart`](openai-quickstart) | `wrap_openai` | plain and streamed answers, feedback |
+| [`openai-agents-quickstart`](openai-agents-quickstart) | `run_agent_sync` + `wrap_openai` | an OpenAI Agents SDK tool workflow as one answer |
 | [`anthropic-quickstart`](anthropic-quickstart) | `wrap_anthropic` | a tool loop as one answer, `messages.stream()` |
 | [`langchain-agent`](langchain-agent) | `RudderStackCallbackHandler` | a LangChain agent run as one answer (Anthropic or OpenAI) |
 | [`claude-agent-sdk-quickstart`](claude-agent-sdk-quickstart) | `tracked_query` | SDK-reported cost, MCP tool |

@@ -10,6 +10,7 @@ Core API (this module): :func:`configure`, :func:`register_price`, :func:`ai_con
 Integrations (import explicitly; each needs its extra installed):
 
 * ``rudderstack.ai.openai``: :func:`~rudderstack.ai.openai.wrap_openai`
+* ``rudderstack.ai.openai_agents``: :func:`~rudderstack.ai.openai_agents.run_agent`
 * ``rudderstack.ai.anthropic``: :func:`~rudderstack.ai.anthropic.wrap_anthropic`
 * ``rudderstack.ai.langchain``: :class:`~rudderstack.ai.langchain.RudderStackCallbackHandler`
 * ``rudderstack.ai.claude_agent_sdk``: :func:`~rudderstack.ai.claude_agent_sdk.tracked_query`

@@ -3199,7 +3199,7 @@
             "total_output_tokens": 24,
             "total_tokens": 74,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 0.0000584,
+            "total_cost_usd": 5.84e-05,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -3210,7 +3210,7 @@
                 "output_tokens": 12,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
-                "cost_usd": 0.0000292
+                "cost_usd": 2.92e-05
               },
               {
                 "provider": "openai",
@@ -3220,7 +3220,7 @@
                 "output_tokens": 12,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
-                "cost_usd": 0.0000292
+                "cost_usd": 2.92e-05
               }
             ]
           },
@@ -3595,7 +3595,7 @@
             "total_output_tokens": 12,
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 0.0000292,
+            "total_cost_usd": 2.92e-05,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -3606,7 +3606,7 @@
                 "output_tokens": 12,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
-                "cost_usd": 0.0000292
+                "cost_usd": 2.92e-05
               }
             ]
           },
@@ -3891,7 +3891,7 @@
                 "output_tokens": 12,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
-                "cost_usd": 0.0000292
+                "cost_usd": 2.92e-05
               },
               {
                 "provider": "openai",
@@ -4032,7 +4032,7 @@
             "output_tokens": 12,
             "total_tokens": 37,
             "cached_input_tokens": 0,
-            "cost_usd": 0.0000292,
+            "cost_usd": 2.92e-05,
             "response_id": "chatcmpl-1",
             "finish_reason": "stop"
           },
@@ -4083,7 +4083,7 @@
             "total_output_tokens": 12,
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 0.0000292,
+            "total_cost_usd": 2.92e-05,
             "finish_reason": "stop",
             "error_type": "rate_limit",
             "usage_breakdown": [
@@ -4095,7 +4095,7 @@
                 "output_tokens": 12,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
-                "cost_usd": 0.0000292
+                "cost_usd": 2.92e-05
               }
             ]
           },
@@ -8098,7 +8098,7 @@
             "total_output_tokens": 12,
             "total_tokens": 52,
             "total_cached_input_tokens": 30,
-            "total_cost_usd": 0.0000262,
+            "total_cost_usd": 2.62e-05,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -8109,7 +8109,7 @@
                 "output_tokens": 12,
                 "total_tokens": 52,
                 "cached_input_tokens": 30,
-                "cost_usd": 0.0000262
+                "cost_usd": 2.62e-05
               }
             ]
           },
@@ -10650,7 +10650,7 @@
       "expected": [
         {
           "event": "ai_user_prompt_created",
-          "userId": "usér_42 ✓",
+          "userId": "us\u00e9r_42 \u2713",
           "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
           "properties": {
             "conversation_id": "conv_cookies_user_1",
@@ -10665,7 +10665,7 @@
         },
         {
           "event": "ai_response_received",
-          "userId": "usér_42 ✓",
+          "userId": "us\u00e9r_42 \u2713",
           "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
           "properties": {
             "conversation_id": "conv_cookies_user_1",
@@ -10794,7 +10794,7 @@
         },
         {
           "event": "ai_user_prompt_created",
-          "userId": "usér_42 ✓",
+          "userId": "us\u00e9r_42 \u2713",
           "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
           "properties": {
             "conversation_id": "conv_cookies_off_2",
@@ -10810,7 +10810,7 @@
         },
         {
           "event": "ai_response_received",
-          "userId": "usér_42 ✓",
+          "userId": "us\u00e9r_42 \u2713",
           "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
           "properties": {
             "conversation_id": "conv_cookies_off_2",
@@ -10987,7 +10987,7 @@
       "expected": [
         {
           "event": "ai_user_prompt_created",
-          "userId": "usér_42 ✓",
+          "userId": "us\u00e9r_42 \u2713",
           "properties": {
             "conversation_id": "conv_cookies_malformed",
             "interaction_id": "$int1"
@@ -11001,7 +11001,7 @@
         },
         {
           "event": "ai_response_received",
-          "userId": "usér_42 ✓",
+          "userId": "us\u00e9r_42 \u2713",
           "properties": {
             "conversation_id": "conv_cookies_malformed",
             "interaction_id": "$int1",
@@ -13525,7 +13525,7 @@
           "classify": {
             "intent": "order_status",
             "outcome": "resolved",
-            "intent_summary": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+            "intent_summary": "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00"
           }
         }
       },
@@ -13645,7 +13645,7 @@
             "trigger": "user",
             "intent": "order_status",
             "outcome": "resolved",
-            "intent_summary": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "intent_summary": "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00",
             "classifier": "custom",
             "classifier_duration_ms": "<number>"
           },
@@ -14166,7 +14166,7 @@
             "total_output_tokens": 12,
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 0.000049,
+            "total_cost_usd": 4.9e-05,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -14177,7 +14177,7 @@
                 "output_tokens": 12,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
-                "cost_usd": 0.000049
+                "cost_usd": 4.9e-05
               }
             ]
           },
@@ -18145,7 +18145,7 @@
             "output_tokens": 0,
             "total_tokens": 1,
             "cached_input_tokens": 0,
-            "cost_usd": 8e-8,
+            "cost_usd": 8e-08,
             "response_id": "chatcmpl-1",
             "finish_reason": "stop"
           },
@@ -18169,7 +18169,7 @@
             "output_tokens": 0,
             "total_tokens": 21,
             "cached_input_tokens": 0,
-            "cost_usd": 0.00000158,
+            "cost_usd": 1.58e-06,
             "response_id": "chatcmpl-2",
             "finish_reason": "stop"
           },
@@ -18198,7 +18198,7 @@
             "total_output_tokens": 0,
             "total_tokens": 22,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 0.00000166,
+            "total_cost_usd": 1.66e-06,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -18209,7 +18209,7 @@
                 "output_tokens": 0,
                 "total_tokens": 22,
                 "cached_input_tokens": 0,
-                "cost_usd": 0.00000166
+                "cost_usd": 1.66e-06
               }
             ]
           },
@@ -18528,6 +18528,246 @@
             "wrapperLibrary": {
               "specVersion": "0.2.0",
               "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "openai_agents_tool",
+      "description": "OpenAI Agents workflow with a local function tool, agent attribution, identity, usage, content, and provider override.",
+      "config": {
+        "capture_content": true,
+        "tool_breakdown": true
+      },
+      "replies": {
+        "openai.responses": [
+          {
+            "json": {
+              "id": "resp_agents_1",
+              "object": "response",
+              "created_at": 1,
+              "model": "gpt-4.1-mini",
+              "status": "completed",
+              "output": [
+                {
+                  "type": "function_call",
+                  "id": "fc_agents_1",
+                  "call_id": "call_agents_1",
+                  "name": "lookup_order",
+                  "status": "completed",
+                  "arguments": "{\"orderId\":\"1234\"}"
+                }
+              ],
+              "parallel_tool_calls": true,
+              "tool_choice": "auto",
+              "tools": [],
+              "error": null,
+              "usage": {
+                "input_tokens": 20,
+                "output_tokens": 5,
+                "total_tokens": 25,
+                "input_tokens_details": {
+                  "cached_tokens": 2
+                },
+                "output_tokens_details": {
+                  "reasoning_tokens": 0
+                }
+              }
+            }
+          },
+          {
+            "json": {
+              "id": "resp_agents_2",
+              "object": "response",
+              "created_at": 1,
+              "model": "gpt-4.1-mini",
+              "status": "completed",
+              "output": [
+                {
+                  "type": "message",
+                  "id": "msg_agents_2",
+                  "role": "assistant",
+                  "status": "completed",
+                  "content": [
+                    {
+                      "type": "output_text",
+                      "text": "Order 1234 shipped.",
+                      "annotations": []
+                    }
+                  ]
+                }
+              ],
+              "parallel_tool_calls": true,
+              "tool_choice": "auto",
+              "tools": [],
+              "error": null,
+              "usage": {
+                "input_tokens": 30,
+                "output_tokens": 7,
+                "total_tokens": 37,
+                "input_tokens_details": {
+                  "cached_tokens": 2
+                },
+                "output_tokens_details": {
+                  "reasoning_tokens": 0
+                }
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "openai_agents_run",
+          "agent_name": "support_agent",
+          "model": "gpt-4.1-mini",
+          "input": "Where is order 1234?",
+          "tool": "lookup_order",
+          "tracking": {
+            "user_id": "user_1",
+            "conversation_id": "conv_openai_agents",
+            "feature": "parity",
+            "provider": "openai"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_agents",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "prompt_text": "Where is order 1234?"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai-agents"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_agents",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 2,
+            "tool_call_count": 1,
+            "total_input_tokens": 50,
+            "total_output_tokens": 12,
+            "total_tokens": 62,
+            "total_cached_input_tokens": 4,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "agent_name": "support_agent",
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 2,
+                "input_tokens": 50,
+                "output_tokens": 12,
+                "total_tokens": 62,
+                "cached_input_tokens": 4
+              }
+            ],
+            "tool_breakdown": [
+              {
+                "tool_name": "lookup_order",
+                "call_count": 1,
+                "error_count": 0
+              }
+            ],
+            "response_text": "Order 1234 shipped."
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai-agents"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "openai_agents_error",
+      "description": "OpenAI Agents provider error is recorded and rethrown unchanged.",
+      "config": {},
+      "replies": {
+        "openai.responses": [
+          {
+            "status": 429,
+            "json": {
+              "error": {
+                "message": "Rate limit reached",
+                "type": "rate_limit_error",
+                "code": "rate_limit_error"
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "openai_agents_run",
+          "agent_name": "support_agent",
+          "model": "gpt-4.1-mini",
+          "input": "Hello",
+          "tracking": {
+            "user_id": "user_1",
+            "conversation_id": "conv_openai_agents_error",
+            "feature": "parity"
+          },
+          "expect_error": true
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_agents_error",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai-agents"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_agents_error",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "error",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "error_type": "rate_limit"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai-agents"
             }
           }
         }

@@ -39,7 +39,15 @@ jobs:
       - name: Install the package and every example
         run: uv sync --locked --all-packages --all-extras
 
-      - name: Run the examples against the live APIs
+      - name: Summarize missing API keys
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$OPENAI_API_KEY" ]; then echo '### skipped: no OPENAI_API_KEY' >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ -z "$ANTHROPIC_API_KEY" ]; then echo '### skipped: no ANTHROPIC_API_KEY' >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Run the examples against the live APIs and validate events
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

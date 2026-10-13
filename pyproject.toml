@@ -1,7 +1,7 @@
 [project]
 name = "rudderstack-ai"
 version = "0.3.0"
-description = "Automatic RudderStack AI events (spec v0.2) for OpenAI, Anthropic, LangChain and the Claude Agent SDK, plus OpenTelemetry AI tracing."
+description = "Automatic RudderStack AI events (spec v0.2) for OpenAI, Anthropic, LangChain, OpenAI Agents and Claude Agent SDKs, plus OpenTelemetry AI tracing."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE.md"]
@@ -9,7 +9,7 @@ authors = [{ name = "RudderStack", email = "sdk@rudderstack.com" }]
 maintainers = [{ name = "RudderStack", email = "sdk@rudderstack.com" }]
 requires-python = ">=3.12"
 keywords = [
-    "rudderstack", "analytics", "ai", "llm", "openai", "anthropic", "langchain", "claude", "opentelemetry", "tracing",
+    "rudderstack", "analytics", "ai", "llm", "openai", "agents", "anthropic", "langchain", "claude", "opentelemetry", "tracing",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -29,6 +29,7 @@ dependencies = []
 [project.optional-dependencies]
 # Ranges are the tested window: CI runs the lowest and the highest versions they allow.
 openai = ["openai>=2.0.0,<4"]
+openai-agents = ["openai-agents>=0.18.1,<1"]
 anthropic = ["anthropic>=1.0.0,<2"]
 # 1.2.0: on_tool_start receives the tool call ID, used to count each tool call once.
 langchain = ["langchain-core>=1.2.0,<2"]
@@ -39,7 +40,7 @@ tracing = [
     "opentelemetry-sdk>=1.30.0,<2",
     "opentelemetry-exporter-otlp-proto-common>=1.30.0,<2",
 ]
-all = ["rudderstack-ai[openai,anthropic,langchain,claude-agent-sdk,tracing]"]
+all = ["rudderstack-ai[openai,openai-agents,anthropic,langchain,claude-agent-sdk,tracing]"]
 
 [project.urls]
 Homepage = "https://github.com/rudderlabs/ai-sdk-python"

@@ -23,6 +23,7 @@ Python 3.12 or later. Install the extra for each library you use:
 
 ```bash
 pip install "rudderstack-ai[openai]"            # or: uv add "rudderstack-ai[openai]"
+pip install "rudderstack-ai[openai-agents]"
 pip install "rudderstack-ai[anthropic]"
 pip install "rudderstack-ai[langchain]"         # LangChain, LangGraph, Deep Agents
 pip install "rudderstack-ai[claude-agent-sdk]"
@@ -95,6 +96,28 @@ client = wrap_openai(AsyncOpenAI())
 - Streamed chat calls report usage only when the response includes it. The wrapper asks for it (`stream_options.include_usage`) on api.openai.com and hides the extra chunk unless you asked for it. For a compatible endpoint that supports it, pass `stream_usage=True`; otherwise streamed calls there have no tokens or cost.
 - The wrapper is a proxy: `isinstance(client, OpenAI)` is `False`. Pass `rudderstack.ai.unwrap(client)` to code that checks the class.
 
+### OpenAI Agents SDK
+
+`run_agent` / `run_agent_sync` wrap one complete Agents SDK workflow in one interaction and add `agent_name` to each model's usage. `run_agent_streamed` does the same for `Runner.run_streamed` and emits the final event after you consume `stream_events()`. Build `OpenAIResponsesModel` or `OpenAIChatCompletionsModel` with a wrapped client so provider failures are captured too.
+
+```python
+from agents import Agent
+from agents.models.openai_responses import OpenAIResponsesModel
+from openai import AsyncOpenAI
+from rudderstack.ai.openai import wrap_openai
+from rudderstack.ai.openai_agents import run_agent
+
+client = wrap_openai(AsyncOpenAI())
+agent = Agent(name="support_agent", model=OpenAIResponsesModel("gpt-4.1-mini", client))
+result = await run_agent(
+    agent,
+    question,
+    interaction={"user_id": user_id, "conversation_id": chat_id, "feature": "support"},
+)
+```
+
+The helpers own the run's `hooks=` argument. If another integration also needs hooks, compose it with `RudderStackRunHooks` and call the Agents SDK runner inside `ai_interaction`. Local function and MCP tool calls are reconciled with the calls reported by OpenAI Responses or Chat Completions and counted once. By default the helpers pass `RunConfig(tracing_disabled=True)` so the OpenAI Agents SDK does not export prompts, outputs or tool data to OpenAI's trace backend; pass an explicit `run_config` to opt into Agents tracing or to set `trace_include_sensitive_data=False` yourself.
+
 ### Anthropic
 
 Tracked: `messages.create` (including `stream=True`), `messages.parse`, the `messages.stream()` helper, the same under `beta.messages`, and every model call of `beta.messages.tool_runner()`; sync and async.
@@ -155,6 +178,10 @@ async for message in tracked_query(
 - **One interaction per turn.** Outside `ai_interaction`, each result is its own answer, all in one conversation (a resumed session keeps the conversation its first query used). A turn no user message started (a background task notification) is `trigger: system` with no prompt event. These turns are classified only with `classify=True`.
 - **`ClaudeSDKClient`**: `async for message in tracked_messages(client.receive_response()): ...`. For a single result you map yourself: `record_claude_result(result_message)`.
 - `tracked_query` and `tracked_messages` take the interaction fields (`conversation_id`, `feature`, `account_id`, `classify`...) as keyword arguments.
+
+### Platform-specific setup coverage
+
+The Node SDK additionally supports the Vercel AI SDK, which has no Python runtime. Python covers the corresponding provider call formats and its native orchestration frameworks; this is a true platform limit rather than a behavioral difference in shared integrations.
 
 ### OpenTelemetry spans only
 
