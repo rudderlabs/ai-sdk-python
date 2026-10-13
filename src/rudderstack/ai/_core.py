@@ -2350,8 +2350,24 @@ def resolve_interaction_for_call(
 
 def error_type_for_exception(exc: BaseException) -> str:
     """Map an exception to a spec ``error_type`` (same rules as the Node.js package)."""
+    if _error_code(exc) in _RATE_LIMIT_CODES:  # e.g. a streamed Responses API error event
+        return "rate_limit"
     status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
     return error_type_for(type(exc).__name__, status, exc)
+
+
+_RATE_LIMIT_CODES = frozenset({"insufficient_quota", "rate_limit_exceeded"})
+
+
+def _error_code(exc: BaseException) -> Any:
+    """The provider's error code: ``exc.code``, ``exc.error.code`` or ``exc.body["error"]["code"]``."""
+    for holder in (exc, getattr(exc, "error", None), (getattr(exc, "body", None) or {})):
+        error = holder.get("error") if isinstance(holder, dict) else None
+        for source in (holder, error):
+            code = source.get("code") if isinstance(source, dict) else getattr(source, "code", None)
+            if isinstance(code, str):
+                return code
+    return None
 
 
 def error_type_for(name: str, status: Any = None, exc: BaseException | None = None) -> str:

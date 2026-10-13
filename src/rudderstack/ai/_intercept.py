@@ -317,17 +317,23 @@ class BaseStreamObserver(StreamObserver):
     def finish(self, status: str | None, exc: BaseException | None) -> None:
         if status == "error" and exc is not None:
             kind = error_type_for_exception(exc)
-            self.interaction.record_call(
-                provider=self.provider, model=self.model, error_type=kind, started_ns=self.started_ns
-            )
-            mark_recorded(exc)
-            if self.tool_call_ids:  # tools the model invoked before the stream failed
-                self.interaction.record_tool_call(
-                    tool_call_ids=self.tool_call_ids, tool_names=self.tool_names, tool_args=self.tool_args
+            if kind != "cancelled":  # a task cancelled mid-stream is the consumer going away: see below
+                self.interaction.record_call(
+                    provider=self.provider,
+                    model=self.model,
+                    response_id=self.response_id,
+                    error_type=kind,
+                    started_ns=self.started_ns,
                 )
-            if self.ephemeral:
-                self.interaction.end(status=status_for_exception(exc), error_type=kind)
-            return
+                mark_recorded(exc)
+                if self.tool_call_ids:  # tools the model invoked before the stream failed
+                    self.interaction.record_tool_call(
+                        tool_call_ids=self.tool_call_ids, tool_names=self.tool_names, tool_args=self.tool_args
+                    )
+                if self.ephemeral:
+                    self.interaction.end(status=status_for_exception(exc), error_type=kind)
+                return
+            status = "cancelled"
         # Closed or abandoned before the end: a cancelled call. Its usage is at best partial,
         # so it stays unpriced rather than understating the cost.
         usage_known = status != "cancelled" and (

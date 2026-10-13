@@ -169,7 +169,8 @@ class MockServer:
         """Queue exact replies for ``route`` (``chat``, ``responses`` or ``messages``).
 
         Each item is ``{"json": body, "status": 200}``, ``{"sse": text}`` or ``{"hang": True}``
-        (never answer, until :meth:`reset` or :meth:`stop`).
+        (never answer, until :meth:`reset` or :meth:`stop`). ``{"sse": text, "hang_after": True}`` sends
+        the events, then keeps the stream open without ending it.
         """
         with self.state.lock:
             self.state.scripts[route].extend(items)
@@ -220,6 +221,19 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _send_open_stream(self, status: int, sse: str) -> None:
+        """Send ``sse`` as the first chunk of a stream that never ends (until reset or stop)."""
+        data = sse.encode()
+        self.send_response(status)
+        self.send_header("content-type", "text/event-stream")
+        self.send_header("transfer-encoding", "chunked")
+        self.send_header("request-id", "req_mock")
+        self.end_headers()
+        self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
+        self.wfile.flush()
+        self.state.release.wait(60)
+        self.close_connection = True
+
     def _scripted(self, route: str) -> bool:
         with self.state.lock:
             queue = self.state.scripts.get(route)
@@ -232,15 +246,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return True
         if "sse" in item and item.get("hang_after"):
-            # Send the events, then keep the stream open: the client aborts or times out mid-stream.
-            self.send_response(item.get("status", 200))
-            self.send_header("content-type", "text/event-stream")
-            self.send_header("request-id", "req_mock")
-            self.end_headers()
-            self.wfile.write(item["sse"].encode())
-            self.wfile.flush()
-            self.state.release.wait(60)
-            self.close_connection = True
+            self._send_open_stream(item.get("status", 200), item["sse"])
         elif "sse" in item:
             self._send(item.get("status", 200), sse=item["sse"])
         else:
