@@ -48,7 +48,7 @@ rudderstack.ai.configure(analytics=rudder_analytics)  # once, at startup
 client = wrap_openai(OpenAI())
 
 
-def answer(user_id: str, chat_id: str, question: str) -> dict:
+def answer(user_id: str, chat_id: str, question: str) -> dict[str, str | None]:
     with ai_interaction(user_id=user_id, conversation_id=chat_id, feature="support_bot") as interaction:
         reply = client.chat.completions.create(
             model="gpt-4.1-mini", messages=[{"role": "user", "content": question}]
@@ -182,27 +182,7 @@ For frameworks with their own lifecycle hooks, `start_interaction()` creates an 
 
 ### Streaming from a route handler
 
-```python
-from fastapi.responses import StreamingResponse
-
-
-@app.post("/chat")
-async def chat(body: ChatRequest) -> StreamingResponse:
-    with ai_interaction(user_id=body.user_id, conversation_id=body.chat_id) as interaction:
-
-        async def tokens():
-            stream = await client.chat.completions.create(
-                model="gpt-4.1-mini", messages=body.messages, stream=True
-            )
-            async for chunk in stream:
-                if chunk.choices and chunk.choices[0].delta.content:
-                    yield chunk.choices[0].delta.content
-
-        body_stream = interaction.bind(tokens())
-    return StreamingResponse(body_stream, headers={"x-interaction-id": interaction.id})
-```
-
-`bind()` works with sync and async generators, so Django's `StreamingHttpResponse` and Flask's `Response(stream_with_context(...))` take the bound generator the same way. The interaction ends when the stream ends; a client that disconnects ends it as `cancelled`. A bound stream that is never consumed never sends its answer.
+Pass the response generator through `interaction.bind()` before leaving the interaction block. It works with sync and async generators used by FastAPI/Starlette, Django and Flask; the interaction ends when the stream ends, and a disconnect marks it `cancelled`. See the [API reference](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/api.md#streaming-route-lifecycle) for a complete route example.
 
 ## Identity
 
@@ -227,26 +207,7 @@ When the page runs the RudderStack JavaScript SDK (v3), its cookies arrive with 
 | Django (sync and async) | `"rudderstack.ai.middleware.DjangoAIContextMiddleware"` in `MIDDLEWARE`; call `configure()` in an `AppConfig.ready()` |
 | Flask | `init_flask(app)` in the app factory, after `configure()` |
 
-All three are in `rudderstack.ai.middleware`, which imports no framework. Without middleware, pass the request (Starlette, Django, Flask/Werkzeug, an ASGI scope, a WSGI environ or a header mapping) or the cookies (a `Cookie` header or a name-to-value map, e.g. from a queue message) yourself:
-
-```python
-with ai_interaction(request=request, user_id=current_user_id):
-    ...
-with ai_interaction(cookies={"rl_anonymous_id": anonymous_id, "rl_session": session_cookie}):
-    ...
-```
-
-| Cookie | Becomes | Rule |
-| --- | --- | --- |
-| `rl_anonymous_id` | `anonymousId` | unless set explicitly |
-| `rl_session` | `context.sessionId` | while the session is active; never `sessionStart` |
-| `rl_user_id` | `userId` | fallback only: ignored when a `user_id` or `anonymous_id` is set explicitly or in `ai_context` |
-
-**Precedence:** arguments of the interaction (or `track_action`), then `ai_context` values, then cookies. A `context={"sessionId": ...}` you set wins too. Only these three cookies are read; unreadable cookies are skipped. A WebSocket keeps its handshake's cookies for its whole life.
-
-**Stale `rl_user_id` after logout.** The JavaScript SDK keeps `rl_user_id` until the page calls `rudderanalytics.reset()`, so on a shared browser it can name the previous user. Pass the server's own `user_id` (or an `anonymous_id` for a logged-out visitor) whenever you know it, call `reset()` on logout, or turn the fallback off with `configure(identity_from_cookies=False)` (per interaction: `identity_from_cookies=False`).
-
-Legacy v1.1 cookies (`RudderEncrypt:`) are not supported; upgrade the browser SDK to v3.
+All three are in `rudderstack.ai.middleware`, which imports no framework. You can also pass a framework request, ASGI/WSGI data or cookie mapping directly to `ai_interaction`. Explicit arguments take precedence over `ai_context`, then cookies. See the [API reference](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/api.md#request-identity-and-middleware) for supported request shapes, cookie fields and logout guidance.
 
 ## Background agents
 
@@ -313,15 +274,7 @@ rudderstack.ai.configure(
 )
 ```
 
-- **Which interactions.** One label per interaction you open (`ai_interaction`, `start_interaction`) that succeeded; errors and cancelled answers are skipped. Interactions an integration opens on its own are not classified: a wrapped call outside any interaction, a LangChain run outside one, a `tracked_query` turn outside one. To label them, wrap the request in `ai_interaction`, or pass `classify=True` to `tracked_query` / `tracked_messages` / `record_claude_result`. Tasks: `ai_task(..., classify=True)`. Opt one interaction out with `ai_interaction(classify=False)`.
-- **Labels.** `intent` is one of `intents`, else `other`; `outcome` one of `outcomes`, else `unclear`. They share names with the app-set `intent` / `outcome`, so queries can coalesce them.
-- **Input.** The prompt, the final answer, the tool names (never arguments or results) and the most recent earlier messages, within a fixed 12,000-character budget. The text goes only to your own provider.
-- **Isolation and cost.** One extra small model call per answer, on your key, never tracked as an AI event or counted in the interaction. `classifier_cost_usd` is sent when the classifier model is priced.
-- **Async clients** run on the event loop that ends the interaction. Where no loop runs (a sync route in a thread pool, a worker), the classification is skipped with a warning: use a sync client there.
-- **No text.** An interaction with neither prompt nor answer text is skipped; the first one logs a warning (classification needs prompt or answer text).
-- **Failures and load.** A timeout, unparseable reply or a `classify` that raises sends nothing; the first of each kind logs a warning. 16 classifications run at once and 1,000 wait; beyond that, work is dropped with a warning (at most once a minute). An invalid `classifier` logs a warning and leaves classification off.
-
-`flush()` / `aflush()` wait for pending classifications before flushing.
+Classification applies to successful interactions your app opens; integration-owned turns opt in with `classify=True`. It sends prompt, answer and tool names—not tool arguments or results—to your provider, and its call is never tracked as part of the interaction. `flush()` / `aflush()` wait for pending labels. Selection rules, limits, failure behavior and async-client guidance are in the [API reference](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/api.md#intent-classification).
 
 ### Declared tool events
 
@@ -354,19 +307,7 @@ A rule is an event name or a `ToolRule` (or a mapping with `event`, `properties`
 
 **Content capture.** `configure(capture_content=True)` adds `prompt_text`, `response_text` and `action_details.feedback_text`; `ai_interaction(capture_content=True)` turns it on for one interaction. `prompt_text` comes from `ai_interaction(prompt_text=...)` or the `tracked_query` prompt; `response_text` from `interaction.end(response_text=...)` or the Claude Agent SDK result. Treat captured text as personal data.
 
-**Masking** is on by default for all captured text, the classifier's `intent_summary` and captured span content:
-
-| Pattern | Replaced by |
-| --- | --- |
-| Email addresses | `[email]` |
-| Phone numbers (international `+` form, US shapes, `98765 43210`) | `[phone]` |
-| Payment card numbers (Luhn-valid) | `[card]` |
-| IPv4 and IPv6 addresses | `[ip]` |
-| US Social Security numbers | `[ssn]` |
-| IBANs (checksum-valid) | `[iban]` |
-| API keys and tokens (`sk-`, `sk_live_`, `rk_live_`, `AIza`, `xox?-`, `gh?_`, `AKIA`/`ASIA`, JWTs, `Bearer`), passwords in URLs, `api_key=` / `token:` / `password=` values | `[secret]` |
-
-Limits: patterns catch fixed shapes only. Names, postal addresses and free-form IDs are not caught, some phone shapes are missed, and an order number shaped like a phone number is masked. Text over 32,000 characters is not scanned: the field is withheld.
+**Masking** is on by default for all captured text, the classifier's `intent_summary` and captured span content. It replaces common emails, phones, payment cards, IP addresses, SSNs, IBANs, API keys and tokens. Fixed patterns cannot identify every name, address or free-form ID; fields over 32,000 characters are withheld. The full pattern-to-token table and caveats are in the [API reference](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/api.md#masking-reference).
 
 **The `redact` hook** runs after the built-in patterns, for what they cannot catch:
 
@@ -403,7 +344,7 @@ The RudderStack client sends events from a background queue. Before a short-live
 import rudderstack.ai
 
 
-def handler(event, context):  # AWS Lambda
+def handler(event: object, context: object) -> object:  # AWS Lambda
     try:
         return run_agent(event)
     finally:
@@ -488,29 +429,17 @@ logging.getLogger("rudderstack.ai").setLevel(logging.DEBUG)
 | `rudder-sdk-python` | 2.x, or any object with its `track()` signature | 2.1.9 |
 | Web frameworks (middleware) | Starlette/FastAPI, Django, Flask | Starlette 1.7, Django 6.1, Flask 3.1 |
 
-Known limitations:
-
-- Not tracked: OpenAI `with_streaming_response`, a streamed `with_raw_response` call and a non-streamed `responses.create(background=True)` (no outcome yet). Use `record_call` for those.
-- A streamed LangChain `ChatOpenAI` call has no `response_id` (langchain-openai replaces it with a run ID).
-- With claude-agent-sdk versions whose `ResultMessage` lacks `terminal_reason`, an aborted run is reported as a success.
-- The `.stream()` helpers are observed through a private attribute of the SDK; if a future SDK renames it, calls still work but go untracked (CI's latest-versions job catches it).
-- Platform differences from the Node.js SDK: no Vercel AI SDK (JavaScript only); `flush()` is sync with an async `aflush()`; the Claude Agent SDK's Python parser drops `mcp_tool_use` blocks before the SDK sees them.
-
 ## Upgrading from 0.2.0
 
-No API was removed. Behaviour changes:
+No API was removed. Masking now applies to captured content, model-price matching is stricter, costs use cross-SDK half-up rounding, providers use OpenTelemetry names, and tracing/background/streaming defaults are safer. Deprecated compatibility names still work until 1.0. See the [complete migration notes](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/api.md#upgrading-from-020) and [changelog](https://github.com/rudderlabs/ai-sdk-python/blob/main/CHANGELOG.md).
 
-- **Masking is on.** Captured `prompt_text`, `response_text` and `feedback_text` (and captured span content in `ai_otel_span`) arrive masked. `configure(redact=False)` restores the 0.2.0 output.
-- **Price matching is stricter.** A registered name prices only that model and its dated or versioned variants, no longer any model it is a prefix of. Register each model family you use (`gpt-4o-mini` separately from `gpt-4o`).
-- **Cost rounding** is half-up at 8 decimals, like the Node.js SDK (0.2.0 rounded half-to-even): about 1% of values differ by 1e-8.
-- **LangChain providers** use OpenTelemetry names: `amazon_bedrock` → `aws.bedrock`, `google_vertexai` → `gcp.vertex_ai`, `google_genai` → `gcp.gemini`, `azure` → `azure.ai.openai`. Update prices registered with `provider=` and dashboards grouped by provider.
-- **Tracing identity** (`user.id`, `rudderstack.anonymous_id`) is added only to AI spans, and never to spans inside `ai_task`.
-- **OpenAI streamed chat** asks for usage only on api.openai.com; pass `stream_usage=True` for a compatible endpoint that supports it.
-- **`ai_task` chained inside another interaction** no longer flushes by default (`flush=True` restores it).
-- A missing RudderStack client logs a warning (once) instead of a debug message; `end(status=...)` with an invalid status derives the status and warns instead of dropping the event.
-- **Deprecated** (still working, removed in 1.0): `Interaction.adopt_analytics`, `note_integration`, `flush_prompt`, `record_span_call`, `note_outcome`, `mark_first_token`, `track_stream`, `untrack_stream`; `start_interaction(integration=...)`; and from `rudderstack.ai.tracing`: `AnalyticsClient`, `__version__`, the `CONTENT_*` constants, `is_content_attribute`, `is_content_event`.
+## Known limitations
 
-New since 0.2.0: identity from cookies and `rudderstack.ai.middleware`, intent classification, declared tool events, tool breakdown, masking, `flush()` / `aflush()`, `propagate()`, `estimate_cost()`, `register_prices()`, error helpers. See the [changelog](https://github.com/rudderlabs/ai-sdk-python/blob/main/CHANGELOG.md).
+- Not tracked: OpenAI `with_streaming_response`, streamed `with_raw_response` and non-streamed `responses.create(background=True)`; use `record_call` when the result is available.
+- Streamed LangChain `ChatOpenAI` calls have no provider response ID, and older Claude Agent SDK versions can report an aborted run as successful.
+- Python-only platform differences: no Vercel AI SDK, sync `flush()` plus async `aflush()`, and Claude Agent SDK `mcp_tool_use` blocks are dropped before this package sees them.
+
+More provider gaps and compatibility caveats are in the [API reference](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/api.md#known-limitations).
 
 ## Examples
 

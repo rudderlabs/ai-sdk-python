@@ -36,7 +36,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v8.3.2 (newest release on the org allow-list)
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0 (newest release on the org allow-list)
         with:
           version: ${{ env.UV_VERSION }}
           python-version: '3.12'
@@ -76,7 +76,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v8.3.2 (newest release on the org allow-list)
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0 (newest release on the org allow-list)
         with:
           version: ${{ env.UV_VERSION }}
           python-version: ${{ matrix.python-version }}
@@ -130,7 +130,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v8.3.2 (newest release on the org allow-list)
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0 (newest release on the org allow-list)
         with:
           version: ${{ env.UV_VERSION }}
           python-version: ${{ matrix.python-version }}
@@ -167,7 +167,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v8.3.2 (newest release on the org allow-list)
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0 (newest release on the org allow-list)
         with:
           version: ${{ env.UV_VERSION }}
           python-version: '3.12'
@@ -208,7 +208,7 @@ jobs:
             "$OTEL_COLLECTOR_IMAGE"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v8.3.2 (newest release on the org allow-list)
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0 (newest release on the org allow-list)
         with:
           version: ${{ env.UV_VERSION }}
           python-version: '3.12'
@@ -253,7 +253,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v8.3.2 (newest release on the org allow-list)
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0 (newest release on the org allow-list)
         with:
           version: ${{ env.UV_VERSION }}
           python-version: '3.12'
