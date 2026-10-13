@@ -16248,10 +16248,6 @@
             "latency_ms": "<number>",
             "llm_call_count": 0,
             "tool_call_count": 0,
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
-            "total_tokens": 0,
-            "total_cached_input_tokens": 0,
             "error_type": "cancelled"
           },
           "context": {

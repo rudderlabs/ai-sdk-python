@@ -1631,10 +1631,12 @@ class Interaction:
 
         props["llm_call_count"] = sum(c.call_count for c in calls)
         props["tool_call_count"] = len(tool_calls)
-        props["total_input_tokens"] = sum(c.input_tokens for c in calls)
-        props["total_output_tokens"] = sum(c.output_tokens for c in calls)
-        props["total_tokens"] = props["total_input_tokens"] + props["total_output_tokens"]
-        props["total_cached_input_tokens"] = sum(c.cached_input_tokens for c in calls)
+        # A cancelled turn with no recorded call has unknown usage: omit it rather than report a free turn.
+        if status != "cancelled" or calls:
+            props["total_input_tokens"] = sum(c.input_tokens for c in calls)
+            props["total_output_tokens"] = sum(c.output_tokens for c in calls)
+            props["total_tokens"] = props["total_input_tokens"] + props["total_output_tokens"]
+            props["total_cached_input_tokens"] = sum(c.cached_input_tokens for c in calls)
         total_cost = _priced_total(calls)
         if total_cost is not None:
             props["total_cost_usd"] = total_cost
