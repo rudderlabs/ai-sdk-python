@@ -972,13 +972,13 @@ Example (a GenAI chat span inside an interaction; `otlp` shortened):
 
 ### Tracing privacy
 
-Content capture follows `configure(capture_content=...)` (off by default) unless you pass `capture_content=` to the tracing setup. With it off, the exporter removes these attributes from the span and its events, and drops these events entirely, before export. The lists are identical in the Node.js SDK and exported as constants.
+Content capture follows `configure(capture_content=...)` (off by default) unless you pass `capture_content=` to the tracing setup. With it off, the exporter removes these attributes from the span and its events, and drops these events entirely, before export. The lists are identical in the Node.js SDK.
 
 | | Removed |
 | --- | --- |
-| Attribute keys (`CONTENT_ATTRIBUTE_KEYS`) | GenAI: `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`, `gen_ai.retrieval.documents`, `gen_ai.retrieval.query.text`. OpenInference: `input.value`, `output.value`, `llm.prompt_template.template`, `llm.prompt_template.variables`, `reranker.query`. Vercel AI SDK: `ai.response.text`, `ai.response.object`, `ai.response.reasoning`, `ai.response.toolCalls`, `ai.response.files`, `ai.toolCall.args`, `ai.toolCall.result`, `ai.request.text`, `ai.value`, `ai.values`, `ai.embedding`, `ai.embeddings`, `ai.documents`, `ai.ranking`, `ai.decision.state`, `ai.decision.questions`, `ai.decision.answers`, `ai.response.providerMetadata` |
-| Attribute prefixes (`CONTENT_ATTRIBUTE_PREFIXES`) | `gen_ai.prompt`, `gen_ai.completion` (legacy), `llm.input_messages`, `llm.output_messages`, `llm.prompts`, `retrieval.documents`, `embedding.embeddings`, `reranker.input_documents`, `reranker.output_documents`, `ai.prompt` |
-| Events (`CONTENT_EVENT_NAMES`, `CONTENT_EVENT_NAME_PATTERN`) | `gen_ai.choice`, `gen_ai.client.inference.operation.details`, `gen_ai.<role>.message` |
+| Attribute keys | GenAI: `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`, `gen_ai.retrieval.documents`, `gen_ai.retrieval.query.text`. OpenInference: `input.value`, `output.value`, `llm.prompt_template.template`, `llm.prompt_template.variables`, `reranker.query`. Vercel AI SDK: `ai.response.text`, `ai.response.object`, `ai.response.reasoning`, `ai.response.toolCalls`, `ai.response.files`, `ai.toolCall.args`, `ai.toolCall.result`, `ai.request.text`, `ai.value`, `ai.values`, `ai.embedding`, `ai.embeddings`, `ai.documents`, `ai.ranking`, `ai.decision.state`, `ai.decision.questions`, `ai.decision.answers`, `ai.response.providerMetadata` |
+| Attribute prefixes | `gen_ai.prompt`, `gen_ai.completion` (legacy), `llm.input_messages`, `llm.output_messages`, `llm.prompts`, `retrieval.documents`, `embedding.embeddings`, `reranker.input_documents`, `reranker.output_documents`, `ai.prompt` |
+| Events | `gen_ai.choice`, `gen_ai.client.inference.operation.details`, `gen_ai.<role>.message` |
 
 With content capture on, every string these attributes and events carry is [masked](#masking) like `prompt_text`, by the same patterns and `redact` hook; a value the hook withholds removes its attribute. Request headers (`ai.request.headers.*`) are never exported.
 
