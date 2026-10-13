@@ -2,7 +2,8 @@
 
 A small full-stack chat: a static page and a FastAPI backend that streams answers from Anthropic through a client wrapped with `wrap_anthropic`.
 
-- The page loads the RudderStack JavaScript SDK (v3, from the CDN) with the write key and data plane URL from `/config`, and sends the SDK's `anonymousId` and a demo user ID to the backend as `x-anonymous-id` / `x-user-id` headers, so the server's AI events join the browser profile.
+- The page loads the RudderStack JavaScript SDK (v3, from the CDN) with the write key and data plane URL from `/config`, and sends a demo user ID as the `x-user-id` header (a stand-in for your signed-in user).
+- `AIContextMiddleware` (from `rudderstack.ai.middleware`) reads the browser SDK's cookies on every request, so the server's AI events carry the browser's `anonymousId` and `context.sessionId`: the same profile and session as the browser's events.
 - `POST /api/chat` streams the answer and returns `x-interaction-id` / `x-conversation-id` headers; `interaction.bind()` keeps the interaction open until the stream ends.
 - `POST /api/feedback` sends 👍 / 👎 as `ai_user_action` with that interaction ID.
 - The backend registers a price for `claude-haiku-4-5`, so answers carry `total_cost_usd`.
@@ -28,7 +29,7 @@ uv run main.py         # http://localhost:3000, or set PORT
 | Each message | `ai_user_prompt_created` (`prompt_text`), `ai_response_received` (tokens, latency, `time_to_first_token_ms`, `response_text`) |
 | 👍 / 👎 | `ai_user_action` (`feedback_given`, `feedback_value: true/false`) |
 
-All server events carry `userId: demo_user_1` and the browser's `anonymousId`.
+All server events carry `userId: demo_user_1` and the browser's `anonymousId` and `context.sessionId`.
 
 ## Tracing (optional)
 

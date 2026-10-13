@@ -295,6 +295,7 @@ async def test_conformance(server, scenario):
         capture_content=config.get("capture_content", False),
         emit_llm_calls=config.get("emit_llm_calls", False),
         tool_breakdown=config.get("tool_breakdown", False),
+        identity_from_cookies=config.get("identity_from_cookies", True),
     )
     for route, replies in scenario.get("replies", {}).items():
         server.script(ROUTES[route], *(to_reply(r) for r in replies))

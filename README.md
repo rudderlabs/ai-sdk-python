@@ -53,6 +53,7 @@ with ai_interaction(user_id=user.id, conversation_id=chat.id):
 - [Install](#install)
 - [Quick start](#quick-start)
 - [How it works](#how-it-works)
+- [Identity from the browser](#identity-from-the-browser)
 - [Background agents](#background-agents)
 - [Configuration](#configuration)
 - [Events](#events)
@@ -209,7 +210,7 @@ Action types: `feedback_given`, `feedback_retracted`, `copied_response`, `shared
 - **`ai_context`** sets identity once per request: `user_id`, `anonymous_id`, `conversation_id`, `feature`, and optionally a client and extra track `context`. It uses `contextvars`, so concurrent requests and asyncio tasks don't mix. Nested contexts inherit what they don't set.
 - **`ai_interaction`** is one prompt and one answer. Every instrumented model call inside it is aggregated, and `ai_response_received` is sent when the block exits. An exception leaving the block sets the status (`error`, `timeout` or `cancelled`) and is re-raised unchanged.
 - **Adapters** (`wrap_openai`, `wrap_anthropic`, the LangChain handler, `tracked_query`) only report calls into the active interaction. Calls are de-duplicated on the provider response ID, so a wrapped client used by LangChain with the handler attached is counted once.
-- **Calls outside an interaction** still produce a valid event of their own: `trigger: "user"` when identity is in context, otherwise `trigger: "system"` with `anonymousId: "ai_system"` and a minted `conversation_id`. The SDK never invents an `anonymousId` when a `userId` is set: forward the browser SDK's `anonymousId` yourself to stitch profiles. No prompt event is sent for them.
+- **Calls outside an interaction** still produce a valid event of their own: `trigger: "user"` when identity is in context, otherwise `trigger: "system"` with `anonymousId: "ai_system"` and a minted `conversation_id`. The SDK never invents an `anonymousId` when a `userId` is set: read the browser SDK's cookies ([Identity from the browser](#identity-from-the-browser)) to stitch profiles. No prompt event is sent for them.
 - **The prompt event is held** until the first model call starts (or the interaction ends), so it goes through the same client and carries the same integration tag as the answer. It keeps its original timestamp.
 
 ### Streaming to the browser
@@ -267,6 +268,48 @@ with ai_interaction(user_id=u, conversation_id=c) as interaction:
 
 For frameworks with their own lifecycle hooks, `start_interaction()` creates an interaction without entering it; wrap work in `interaction.activate()` and call `interaction.end()`.
 
+## Identity from the browser
+
+When the page runs the RudderStack JavaScript SDK (v3), its cookies arrive with every same-origin request. The SDK reads them so server-side AI events carry the browser's `anonymousId` and session, with no identity plumbing in your app.
+
+**Middleware** (`rudderstack.ai.middleware`; no extra, and importing it imports no framework) covers every interaction, adapter call and `track_action` in the request:
+
+```python
+from rudderstack.ai.middleware import AIContextMiddleware, DjangoAIContextMiddleware, init_flask
+
+app.add_middleware(AIContextMiddleware)  # Starlette / FastAPI (any ASGI app; HTTP and WebSocket)
+
+MIDDLEWARE = [..., "rudderstack.ai.middleware.DjangoAIContextMiddleware"]  # Django settings (sync and async)
+
+init_flask(app)  # Flask: before_request / teardown_request hooks
+```
+
+**`request`**: pass the incoming request (Starlette, Django, Flask or Werkzeug, an ASGI scope, a WSGI environ, or a mapping of headers) to `ai_interaction`, `start_interaction` or `ai_context`:
+
+```python
+with ai_interaction(request=request, user_id=user.id) as interaction:
+    ...
+```
+
+**`cookies`**: a raw `Cookie` header or a name → value map, for queues, WebSockets or apps that read cookies elsewhere:
+
+```python
+with ai_interaction(cookies={"rl_anonymous_id": anonymous_id, "rl_session": session}):
+    ...
+```
+
+| Cookie | Becomes | Rule |
+| --- | --- | --- |
+| `rl_anonymous_id` | `anonymousId` | Unless set explicitly |
+| `rl_session` | `context.sessionId` | The session ID only (a number, as the JavaScript SDK sends it); never `sessionStart` |
+| `rl_user_id` | `userId` | Fallback only: your explicit `user_id` always wins |
+
+- **Precedence:** explicit interaction arguments, then explicit `ai_context` values, then cookies. A `context["sessionId"]` you set yourself wins too.
+- **Unreadable cookies** are skipped silently (debug log on the `rudderstack.ai` logger); tracking never raises.
+- **`ai_task` never reads cookies**, even inside a request that has them: background runs never act as the person.
+- **Opt out** with `configure(identity_from_cookies=False)`, or per interaction with `identity_from_cookies=False` (which also overrides a global `False` with `True`). `request` and `cookies` are then ignored for identity.
+- **Decoding** is a port of `getDecryptedValue` from [`@rudderstack/analytics-js-cookies`](https://www.npmjs.com/package/@rudderstack/analytics-js-cookies), checked against a fixture generated with that package. Legacy v1.1 SDK cookies (`RudderEncrypt:`, AES) are not supported; upgrade the browser SDK to v3.
+
 ## Background agents
 
 Use `ai_task` for LLM work no user is waiting on: a scheduled job, a webhook or queue worker, a Slack-triggered bot, or a sub-agent another agent hands work to. It is a `system`-triggered interaction: no `ai_user_prompt_created`, one `ai_response_received` per run.
@@ -301,6 +344,7 @@ rudderstack.ai.configure(
     capture_content=False,  # prompt_text, response_text, feedback_text
     emit_llm_calls=False,  # also send one ai_llm_response_received per model call
     tool_breakdown=False,  # add calls, failures and duration per tool name to ai_response_received
+    identity_from_cookies=True,  # anonymousId, context.sessionId and a fallback userId from browser cookies
 )
 ```
 
@@ -313,6 +357,7 @@ rudderstack.ai.configure(
 | `capture_content` | `False` | Send prompt, response and feedback text. |
 | `emit_llm_calls` | `False` | Also send `ai_llm_response_received` for each model call. Totals belong on `ai_response_received`; don't sum both. |
 | `tool_breakdown` | `False` | Add [`tool_breakdown`](#tool-breakdown) to `ai_response_received`. `ai_interaction(tool_breakdown=...)` and `ai_task(tool_breakdown=...)` override it per run. |
+| `identity_from_cookies` | `True` | Read the RudderStack JavaScript SDK's cookies on a request (see [Identity from the browser](#identity-from-the-browser)). |
 
 **Which client is used.** `ai_interaction(analytics=...)` > `ai_context(analytics=...)` > the adapter's `analytics=` (`wrap_openai(client, analytics=...)`, `RudderStackCallbackHandler(analytics=...)`, `tracked_query(analytics=...)`) > `configure(analytics=...)`. With no client anywhere, events are dropped with a debug log.
 
@@ -324,16 +369,17 @@ rudderstack.ai.configure(
 
 | Name | Signature |
 | --- | --- |
-| `configure` | `configure(*, analytics=..., prices=None, capture_content=..., emit_llm_calls=..., tool_breakdown=...)` |
+| `configure` | `configure(*, analytics=..., prices=None, capture_content=..., emit_llm_calls=..., tool_breakdown=..., identity_from_cookies=...)` |
 | `register_price` | `register_price(model, *, input_per_mtok, output_per_mtok, cached_input_per_mtok=None, cache_write_per_mtok=None, provider=None)` |
 | `clear_prices` | `clear_prices()` |
-| `ai_context` | `ai_context(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, analytics=None, context=None, account_id=None, on_behalf_of=None)` |
-| `ai_interaction` | `ai_interaction(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, intent=None, trace_id=None, input_method=None, prompt_text=None, interaction_id=None, analytics=None, capture_content=None, context=None, trigger="user", account_id=None, on_behalf_of=None, trigger_source=None, task_name=None, parent_interaction_id=None, tool_breakdown=None)` |
+| `ai_context` | `ai_context(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, analytics=None, context=None, account_id=None, on_behalf_of=None, request=None, cookies=None)` |
+| `ai_interaction` | `ai_interaction(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, intent=None, trace_id=None, input_method=None, prompt_text=None, interaction_id=None, analytics=None, capture_content=None, context=None, trigger="user", account_id=None, on_behalf_of=None, trigger_source=None, task_name=None, parent_interaction_id=None, tool_breakdown=None, request=None, cookies=None, identity_from_cookies=None)` |
 | `ai_task` | `ai_task(task_name, *, flush=True, parent_interaction_id=<current>, account_id=None, on_behalf_of=None, trigger_source=None, user_id=None, anonymous_id=None, conversation_id=None, interaction_id=None, feature=None, intent=None, trace_id=None, analytics=None, capture_content=None, context=None, tool_breakdown=None)`: an `AITask` (`with`, `async with`, decorator) |
 | `start_interaction` | `start_interaction(*, input_method=None, prompt_text=None, emit_prompt=True, trigger="user", **interaction_fields)` |
 | `Interaction` | `.id`, `.set_intent()`, `.set_outcome()`, `.set_trace_id()`, `.set_primary_model()`, `.record_call()`, `.record_tool_call()`, `.record_tool_result()`, `.bind()`, `.activate()`, `.end()` |
 | `track_action` | `track_action(action_type, *, interaction_id, conversation_id=None, action_details=None, user_id=None, anonymous_id=None, analytics=None, context=None, account_id=None, on_behalf_of=None)` |
 | `current_context`, `current_interaction` | the active `AIContext` / `Interaction`, or `None` |
+| `rudderstack.ai.middleware` | `AIContextMiddleware(app)` (ASGI), `DjangoAIContextMiddleware(get_response)`, `init_flask(app)` |
 | `unwrap` | `unwrap(client)`: the original client of a wrapped one |
 | `rudderstack.ai.openai.wrap_openai` | `wrap_openai(client, *, analytics=None, provider="openai")` |
 | `rudderstack.ai.anthropic.wrap_anthropic` | `wrap_anthropic(client, *, analytics=None, provider="anthropic")` |

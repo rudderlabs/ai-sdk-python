@@ -15,11 +15,11 @@ One JSON file, shared by the Node.js (`@rudderstack/ai`) and Python (`rudderstac
 
 ## Per scenario
 
-Start each scenario from a clean state: a fresh in-memory RudderStack client set as the global client, `capture_content`, `emit_llm_calls` and `tool_breakdown` from `config` (all default `false`), an empty price table, and an empty reply queue on the mock LLM server.
+Start each scenario from a clean state: a fresh in-memory RudderStack client set as the global client, `capture_content`, `emit_llm_calls` and `tool_breakdown` from `config` (all default `false`), `identity_from_cookies` from `config` (default `true`), an empty price table, and an empty reply queue on the mock LLM server.
 
 ### `config`
 
-`{ "capture_content"?: boolean, "emit_llm_calls"?: boolean, "tool_breakdown"?: boolean }`, passed to `configure`.
+`{ "capture_content"?: boolean, "emit_llm_calls"?: boolean, "tool_breakdown"?: boolean, "identity_from_cookies"?: boolean }`, passed to `configure`.
 
 ### `replies`
 
@@ -49,9 +49,9 @@ Run in order. Ops:
 
 | `op` | Fields | Meaning |
 | --- | --- | --- |
-| `interaction` | `options`, `steps`, `expect_error`? | Run `steps` inside `aiInteraction(options)` / `ai_interaction(**options)`. Option keys: `user_id`, `anonymous_id`, `conversation_id`, `feature`, `intent`, `trace_id`, `input_method`, `prompt_text`, `trigger`, `account_id`, `on_behalf_of`, `trigger_source`, `task_name`, `parent_interaction_id`, `tool_breakdown`. With `expect_error`, the interaction raises and the driver swallows the error. |
+| `interaction` | `options`, `steps`, `expect_error`? | Run `steps` inside `aiInteraction(options)` / `ai_interaction(**options)`. Option keys: `user_id`, `anonymous_id`, `conversation_id`, `feature`, `intent`, `trace_id`, `input_method`, `prompt_text`, `trigger`, `account_id`, `on_behalf_of`, `trigger_source`, `task_name`, `parent_interaction_id`, `tool_breakdown`, `cookies` (a `Cookie` header string or a name-to-value map, passed as is), `identity_from_cookies`. With `expect_error`, the interaction raises and the driver swallows the error. |
 | `task` | `task_name`, `options`, `steps`, `expect_error`? | Run `steps` inside `aiTask(task_name, options)` / `ai_task(task_name, **options)`. Option keys as for `interaction` minus `trigger`, `task_name` and the prompt keys; `parent_interaction_id` may be `null` (opt out of chaining). Becomes the current interaction, like `interaction`. |
-| `context` | `values`, `steps` | Run `steps` inside `aiContext(values)` / `ai_context(**values)`. Keys: `user_id`, `anonymous_id`, `conversation_id`, `feature`, `account_id`, `on_behalf_of`, `context`. |
+| `context` | `values`, `steps` | Run `steps` inside `aiContext(values)` / `ai_context(**values)`. Keys: `user_id`, `anonymous_id`, `conversation_id`, `feature`, `account_id`, `on_behalf_of`, `context`, `cookies`. |
 | `call` | `api`, `params`, `consume`?, `timeout_ms`?, `abort_after_ms`?, `expect_error`? | One call through the SDK's wrapped client. `params` is the request body as passed to the client. `api`: `openai.chat` (`chat.completions.create`), `openai.responses` (`responses.create`), `anthropic.messages` (`messages.create`), `anthropic.messages.stream` (the `messages.stream()` helper: iterate it, then read the final message). Streams (`params.stream: true`, and the helper) are iterated to the end, or with `consume: "first_chunk"` the driver stops after the first chunk (`break`). `timeout_ms` sets the client request timeout; `abort_after_ms` aborts the request (AbortSignal / task cancellation) after that delay. With `expect_error`, the call raises and the driver swallows the error inside the interaction. |
 | `raise` | `message` | Raise an application error (a plain `Error` / `Exception`) inside the current interaction. |
 | `set_intent` / `set_outcome` | `value` | On the current interaction. |
@@ -105,3 +105,11 @@ Each emitted event must also validate against `spec/ai-events-v0.2.schema.json` 
 - `tool_breakdown` (opt-in: `configure(tool_breakdown)`, overridden per interaction or task) is one entry per tool name, sorted by `tool_name`, built from the same de-duplicated calls as `tool_call_count`, so the `call_count`s sum to it. A call reported without a name is `unknown`. Absent when off or when no tool was called; a custom `tool_breakdown` property is ignored.
 - `error_count` counts calls known to have failed and is present only when the outcome of at least one call of that tool is known. An Anthropic call's outcome comes from the `tool_result` block a later request in the same interaction sends back (`is_error: true` is a failure); a LangChain tool run's from its end or error callback. Chat Completions calls never have a known outcome.
 - `duration_ms` is the sum of measured execution times (LangChain tool runs), rounded to whole milliseconds, present only when every call of that tool was measured.
+- Identity from cookies (RudderStack JavaScript SDK v3): `rl_anonymous_id` → `anonymousId`, `rl_user_id` → `userId` (fallback only), the `rl_session` object's `id` → `context.sessionId` (a number; `sessionStart` is never sent). Explicit interaction options > `aiContext` values > cookies. Unreadable cookies are skipped. `identity_from_cookies: false` (global, or per interaction, which wins) ignores cookies, also for a `track_action` inside that interaction. `aiTask` never reads cookies.
+
+# Cookie fixture format (`cookies-v3.json`)
+
+Generated by `scripts/generate-cookies-fixture.mjs` with `@rudderstack/analytics-js-cookies`; both SDKs must reproduce it exactly.
+
+- `values[]`: `{ name, description, raw, decoded }`. `raw` is a cookie value as it appears in a `Cookie` header. Decoding: URL-decode it (`decodeURIComponent`; invalid percent-encoding or invalid UTF-8 → unreadable, and `+` stays `+`); an empty result is unreadable; with the `RS_ENC_v3_` prefix, base64-decode the rest (Node's `Buffer` rules: missing padding is fine) to UTF-8; then `JSON.parse`. Any failure gives `null`.
+- `identities[]`: `{ name, description, cookies, expected }`. `cookies` is a header string or a name-to-value map. A header splits on `;`; each segment splits on its first `=`, name and value trimmed; segments without `=` or with an empty name are skipped; a repeated name keeps the last value. Map values are decoded the same way. `expected` has `anonymous_id` / `user_id` when the decoded value is a non-empty string, and `session_id` when `rl_session` decodes to an object whose `id` is a positive integer number (a safe integer).

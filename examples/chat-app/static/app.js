@@ -1,9 +1,9 @@
-// Browser side: loads the RudderStack JavaScript SDK and forwards its anonymousId (plus a demo
-// user ID) to the backend, so the server's AI events join the browser profile.
+// Browser side: loads the RudderStack JavaScript SDK. Its cookies (anonymousId, session) reach the
+// backend with every same-origin request, so the server's AI events join the browser profile and session.
 const USER_ID = 'demo_user_1'; // demo: use your signed-in user's ID
 
 const { writeKey, dataPlaneUrl, configUrl } = await (await fetch('/config')).json();
-const anonymousId = await loadRudderStack(writeKey, dataPlaneUrl, configUrl);
+await loadRudderStack(writeKey, dataPlaneUrl, configUrl);
 
 const log = document.querySelector('#log');
 const input = document.querySelector('#message');
@@ -44,7 +44,7 @@ form.addEventListener('submit', async (event) => {
 });
 
 function identityHeaders(headers) {
-  return anonymousId ? { ...headers, 'x-user-id': USER_ID, 'x-anonymous-id': anonymousId } : { ...headers, 'x-user-id': USER_ID };
+  return { ...headers, 'x-user-id': USER_ID };
 }
 
 function addMessage(role, text) {
@@ -77,7 +77,7 @@ function addFeedback(reply, interactionId, conversation) {
 }
 
 // A compact form of the official v3 loading snippet (modern browsers only): queue calls until
-// the SDK loads from the CDN, then resolve with its anonymousId.
+// the SDK loads from the CDN, then resolve once it has set its cookies.
 function loadRudderStack(key, url, configUrl) {
   const methods = ['load', 'ready', 'page', 'track', 'identify', 'alias', 'group', 'reset', 'setAnonymousId'];
   const ra = (window.rudderanalytics = []);
@@ -91,7 +91,7 @@ function loadRudderStack(key, url, configUrl) {
     ra.load(key, url, configUrl ? { configUrl } : {});
     ra.identify(USER_ID);
     ra.page();
-    ra.ready(() => resolve(window.rudderanalytics.getAnonymousId()));
-    setTimeout(() => resolve(null), 5000); // SDK blocked or offline: chat still works, unstitched
+    ra.ready(() => resolve());
+    setTimeout(resolve, 5000); // SDK blocked or offline: chat still works, unstitched
   });
 }

@@ -13,6 +13,9 @@ Integrations (import explicitly; each needs its extra installed):
 * ``rudderstack.ai.anthropic``: :func:`~rudderstack.ai.anthropic.wrap_anthropic`
 * ``rudderstack.ai.langchain``: :class:`~rudderstack.ai.langchain.RudderStackCallbackHandler`
 * ``rudderstack.ai.claude_agent_sdk``: :func:`~rudderstack.ai.claude_agent_sdk.tracked_query`
+
+Request middleware (no extra; imports no framework): ``rudderstack.ai.middleware`` for Starlette/FastAPI,
+Django and Flask, taking the browser's identity from the RudderStack JavaScript SDK's cookies.
 """
 
 from ._core import (

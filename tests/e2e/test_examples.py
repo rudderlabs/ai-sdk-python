@@ -9,6 +9,8 @@ Requires the examples' dependencies: ``uv sync --all-packages --all-extras``.
 
 from __future__ import annotations
 
+import base64
+import json
 import os
 import pathlib
 import socket
@@ -18,6 +20,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -244,7 +247,26 @@ def free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-CHAT_IDENTITY = {"x-user-id": "demo_user_1", "x-anonymous-id": "b7a1f0e2-5c3d-4e8f-9a6b-1c2d3e4f5a6b"}
+def js_sdk_cookie(name: str, value: Any) -> str:
+    """A cookie as the RudderStack JavaScript SDK (v3) sets it: RS_ENC_v3_ + base64 JSON, URL-encoded."""
+    encrypted = "RS_ENC_v3_" + base64.b64encode(json.dumps(value).encode()).decode()
+    return f"{name}={quote(encrypted, safe='')}"
+
+
+CHAT_ANONYMOUS_ID = "b7a1f0e2-5c3d-4e8f-9a6b-1c2d3e4f5a6b"
+CHAT_SESSION_ID = 1760342400123
+# The page sends a demo user ID; the browser SDK's cookies carry the anonymousId and session.
+CHAT_IDENTITY = {
+    "x-user-id": "demo_user_1",
+    "cookie": "; ".join(
+        [
+            js_sdk_cookie("rl_anonymous_id", CHAT_ANONYMOUS_ID),
+            js_sdk_cookie(
+                "rl_session", {"id": CHAT_SESSION_ID, "expiresAt": 1760344200123, "autoTrack": True}
+            ),
+        ]
+    ),
+}
 
 
 class ChatApp:
@@ -334,9 +356,10 @@ def test_chat_app(data_plane):
         "ai_user_action",
     ]
     assert_valid(events, "anthropic")
-    assert all(
-        e["userId"] == "demo_user_1" and e["anonymousId"] == CHAT_IDENTITY["x-anonymous-id"] for e in events
-    )
+    # The browser's identity and session, from its JavaScript SDK cookies (the middleware).
+    for event in events:
+        assert event["userId"] == "demo_user_1" and event["anonymousId"] == CHAT_ANONYMOUS_ID
+        assert event["context"]["sessionId"] == CHAT_SESSION_ID
     first, second = events[1]["properties"], events[3]["properties"]
     assert events[0]["properties"]["prompt_text"] == "Where is my refund for order 7?"
     assert first["response_status"] == "success" and "time_to_first_token_ms" in first
@@ -382,7 +405,7 @@ def check_chat_app_join(events: list[dict[str, Any]], integration: str = "anthro
         validate_event(span)
         assert span["context"]["wrapperLibrary"]["integration"] == "tracing"
         assert span["userId"] == "demo_user_1"
-        assert span["anonymousId"] == CHAT_IDENTITY["x-anonymous-id"]
+        assert span["anonymousId"] == CHAT_ANONYMOUS_ID
     by_interaction = {s["properties"]["interaction_id"]: s["properties"] for s in spans}
     for answer in answers:
         span = by_interaction[answer["interaction_id"]]

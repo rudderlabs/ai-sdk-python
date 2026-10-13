@@ -10338,6 +10338,691 @@
           }
         }
       ]
+    },
+    {
+      "name": "cookies_identity_on_all_events",
+      "description": "RudderStack JavaScript SDK cookies (a Cookie header) give anonymousId and context.sessionId (the rl_session id, a number; never sessionStart) on every event: prompt, per-call, action and response.",
+      "config": {
+        "emit_llm_calls": true
+      },
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-1",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "gpt-4.1-mini",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer: Where is my refund?"
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 25,
+                "completion_tokens": 12,
+                "total_tokens": 37,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "cookies": "_ga=GA1.1.1; rl_anonymous_id=RS_ENC_v3_IjlmN2UxYzJhLTRiM2QtNGU1Zi04YTZiLTdjOGQ5ZTBmMWEyYiI%3D; rl_session=RS_ENC_v3_eyJpZCI6MTc2MDM0MjQwMDEyMywiZXhwaXJlc0F0IjoxNzYwMzQ0MjAwMTIzLCJ0aW1lb3V0IjoxODAwMDAwLCJhdXRvVHJhY2siOnRydWUsInNlc3Npb25TdGFydCI6dHJ1ZX0%3D",
+            "conversation_id": "conv_cookies_all"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            },
+            {
+              "op": "track_action",
+              "options": {
+                "action_type": "copied_response",
+                "interaction_id": "$last"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
+          "properties": {
+            "conversation_id": "conv_cookies_all",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "sessionId": 1760342400123,
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
+          "properties": {
+            "conversation_id": "conv_cookies_all",
+            "interaction_id": "$int1",
+            "provider": "openai",
+            "model": "gpt-4.1-mini",
+            "input_tokens": 25,
+            "output_tokens": 12,
+            "total_tokens": 37,
+            "cached_input_tokens": 0,
+            "response_id": "chatcmpl-1",
+            "finish_reason": "stop"
+          },
+          "context": {
+            "sessionId": 1760342400123,
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_user_action",
+          "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
+          "properties": {
+            "conversation_id": "conv_cookies_all",
+            "interaction_id": "$int1",
+            "action_type": "copied_response"
+          },
+          "context": {
+            "sessionId": 1760342400123,
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
+          "properties": {
+            "conversation_id": "conv_cookies_all",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "cached_input_tokens": 0
+              }
+            ]
+          },
+          "context": {
+            "sessionId": 1760342400123,
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "cookies_explicit_values_win",
+      "description": "Explicit interaction options win over aiContext values, which win over cookies: the context's user_id beats rl_user_id, the interaction's anonymous_id beats rl_anonymous_id; the session still comes from the cookie.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "context",
+          "values": {
+            "user_id": "ctx_user",
+            "cookies": "rl_anonymous_id=RS_ENC_v3_IjlmN2UxYzJhLTRiM2QtNGU1Zi04YTZiLTdjOGQ5ZTBmMWEyYiI%3D; rl_user_id=RS_ENC_v3_InVzw6lyXzQyIOKckyI%3D; rl_session=RS_ENC_v3_eyJpZCI6MTc2MDM0MjQwMDEyMywiZXhwaXJlc0F0IjoxNzYwMzQ0MjAwMTIzLCJ0aW1lb3V0IjoxODAwMDAwLCJhdXRvVHJhY2siOnRydWUsInNlc3Npb25TdGFydCI6dHJ1ZX0%3D"
+          },
+          "steps": [
+            {
+              "op": "interaction",
+              "options": {
+                "anonymous_id": "anon_explicit",
+                "conversation_id": "conv_cookies_explicit_1"
+              },
+              "steps": []
+            },
+            {
+              "op": "interaction",
+              "options": {
+                "conversation_id": "conv_cookies_explicit_2"
+              },
+              "steps": []
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "ctx_user",
+          "anonymousId": "anon_explicit",
+          "properties": {
+            "conversation_id": "conv_cookies_explicit_1",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "sessionId": 1760342400123,
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "ctx_user",
+          "anonymousId": "anon_explicit",
+          "properties": {
+            "conversation_id": "conv_cookies_explicit_1",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "sessionId": 1760342400123,
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "ctx_user",
+          "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
+          "properties": {
+            "conversation_id": "conv_cookies_explicit_2",
+            "interaction_id": "$int2"
+          },
+          "context": {
+            "sessionId": 1760342400123,
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "ctx_user",
+          "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
+          "properties": {
+            "conversation_id": "conv_cookies_explicit_2",
+            "interaction_id": "$int2",
+            "response_status": "success",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "sessionId": 1760342400123,
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "cookies_user_id_fallback_only",
+      "description": "rl_user_id is only a fallback: it is the userId when the app sets none, never over the app's user_id. Cookies may be a name-to-value map.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "cookies": {
+              "rl_anonymous_id": "RS_ENC_v3_IjlmN2UxYzJhLTRiM2QtNGU1Zi04YTZiLTdjOGQ5ZTBmMWEyYiI%3D",
+              "rl_user_id": "RS_ENC_v3_InVzw6lyXzQyIOKckyI%3D"
+            },
+            "conversation_id": "conv_cookies_user_1"
+          },
+          "steps": []
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "cookies": {
+              "rl_anonymous_id": "RS_ENC_v3_IjlmN2UxYzJhLTRiM2QtNGU1Zi04YTZiLTdjOGQ5ZTBmMWEyYiI%3D",
+              "rl_user_id": "RS_ENC_v3_InVzw6lyXzQyIOKckyI%3D"
+            },
+            "user_id": "app_user",
+            "conversation_id": "conv_cookies_user_2"
+          },
+          "steps": []
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "usér_42 ✓",
+          "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
+          "properties": {
+            "conversation_id": "conv_cookies_user_1",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "usér_42 ✓",
+          "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
+          "properties": {
+            "conversation_id": "conv_cookies_user_1",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "app_user",
+          "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
+          "properties": {
+            "conversation_id": "conv_cookies_user_2",
+            "interaction_id": "$int2"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "app_user",
+          "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
+          "properties": {
+            "conversation_id": "conv_cookies_user_2",
+            "interaction_id": "$int2",
+            "response_status": "success",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "cookies_opt_out_global",
+      "description": "configure(identity_from_cookies=false) ignores cookies everywhere; an interaction's identity_from_cookies=true overrides it.",
+      "config": {
+        "identity_from_cookies": false
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "cookies": "rl_anonymous_id=RS_ENC_v3_IjlmN2UxYzJhLTRiM2QtNGU1Zi04YTZiLTdjOGQ5ZTBmMWEyYiI%3D; rl_user_id=RS_ENC_v3_InVzw6lyXzQyIOKckyI%3D; rl_session=RS_ENC_v3_eyJpZCI6MTc2MDM0MjQwMDEyMywiZXhwaXJlc0F0IjoxNzYwMzQ0MjAwMTIzLCJ0aW1lb3V0IjoxODAwMDAwLCJhdXRvVHJhY2siOnRydWUsInNlc3Npb25TdGFydCI6dHJ1ZX0%3D",
+            "conversation_id": "conv_cookies_off_1"
+          },
+          "steps": []
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "cookies": "rl_anonymous_id=RS_ENC_v3_IjlmN2UxYzJhLTRiM2QtNGU1Zi04YTZiLTdjOGQ5ZTBmMWEyYiI%3D; rl_user_id=RS_ENC_v3_InVzw6lyXzQyIOKckyI%3D; rl_session=RS_ENC_v3_eyJpZCI6MTc2MDM0MjQwMDEyMywiZXhwaXJlc0F0IjoxNzYwMzQ0MjAwMTIzLCJ0aW1lb3V0IjoxODAwMDAwLCJhdXRvVHJhY2siOnRydWUsInNlc3Npb25TdGFydCI6dHJ1ZX0%3D",
+            "identity_from_cookies": true,
+            "conversation_id": "conv_cookies_off_2"
+          },
+          "steps": []
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "anonymousId": "ai_system",
+          "properties": {
+            "conversation_id": "conv_cookies_off_1",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "anonymousId": "ai_system",
+          "properties": {
+            "conversation_id": "conv_cookies_off_1",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "usér_42 ✓",
+          "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
+          "properties": {
+            "conversation_id": "conv_cookies_off_2",
+            "interaction_id": "$int2"
+          },
+          "context": {
+            "sessionId": 1760342400123,
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "usér_42 ✓",
+          "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
+          "properties": {
+            "conversation_id": "conv_cookies_off_2",
+            "interaction_id": "$int2",
+            "response_status": "success",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "sessionId": 1760342400123,
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "cookies_opt_out_per_interaction",
+      "description": "An interaction's identity_from_cookies=false ignores the context's cookies, for its events and a track_action inside it.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "context",
+          "values": {
+            "cookies": "rl_anonymous_id=RS_ENC_v3_IjlmN2UxYzJhLTRiM2QtNGU1Zi04YTZiLTdjOGQ5ZTBmMWEyYiI%3D; rl_user_id=RS_ENC_v3_InVzw6lyXzQyIOKckyI%3D; rl_session=RS_ENC_v3_eyJpZCI6MTc2MDM0MjQwMDEyMywiZXhwaXJlc0F0IjoxNzYwMzQ0MjAwMTIzLCJ0aW1lb3V0IjoxODAwMDAwLCJhdXRvVHJhY2siOnRydWUsInNlc3Npb25TdGFydCI6dHJ1ZX0%3D"
+          },
+          "steps": [
+            {
+              "op": "interaction",
+              "options": {
+                "identity_from_cookies": false,
+                "conversation_id": "conv_cookies_opt_out"
+              },
+              "steps": [
+                {
+                  "op": "track_action",
+                  "options": {
+                    "action_type": "shared",
+                    "interaction_id": "$last"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_action",
+          "anonymousId": "ai_system",
+          "properties": {
+            "conversation_id": "conv_cookies_opt_out",
+            "interaction_id": "$int1",
+            "action_type": "shared"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_user_prompt_created",
+          "anonymousId": "ai_system",
+          "properties": {
+            "conversation_id": "conv_cookies_opt_out",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "anonymousId": "ai_system",
+          "properties": {
+            "conversation_id": "conv_cookies_opt_out",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "cookies_task_ignores_cookies",
+      "description": "ai_task never reads cookies, even inside a context that has them: the system acts, with no sessionId.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "context",
+          "values": {
+            "cookies": "rl_anonymous_id=RS_ENC_v3_IjlmN2UxYzJhLTRiM2QtNGU1Zi04YTZiLTdjOGQ5ZTBmMWEyYiI%3D; rl_user_id=RS_ENC_v3_InVzw6lyXzQyIOKckyI%3D; rl_session=RS_ENC_v3_eyJpZCI6MTc2MDM0MjQwMDEyMywiZXhwaXJlc0F0IjoxNzYwMzQ0MjAwMTIzLCJ0aW1lb3V0IjoxODAwMDAwLCJhdXRvVHJhY2siOnRydWUsInNlc3Npb25TdGFydCI6dHJ1ZX0%3D"
+          },
+          "steps": [
+            {
+              "op": "task",
+              "task_name": "nightly-digest",
+              "options": {},
+              "steps": []
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_response_received",
+          "anonymousId": "ai_system",
+          "properties": {
+            "conversation_id": "$conv1",
+            "interaction_id": "$int1",
+            "task_name": "nightly-digest",
+            "response_status": "success",
+            "trigger": "system",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "cookies_malformed_ignored",
+      "description": "An unreadable cookie is skipped silently; readable ones still apply.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "cookies": "rl_anonymous_id=RS_ENC_v3_not*base64!; rl_user_id=RS_ENC_v3_InVzw6lyXzQyIOKckyI%3D; rl_session=garbage",
+            "conversation_id": "conv_cookies_malformed"
+          },
+          "steps": []
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "usér_42 ✓",
+          "properties": {
+            "conversation_id": "conv_cookies_malformed",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "usér_42 ✓",
+          "properties": {
+            "conversation_id": "conv_cookies_malformed",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
     }
   ]
 }

@@ -21,6 +21,7 @@ from rudderstack.analytics.client import Client
 
 from rudderstack.ai import ai_context, ai_interaction, configure, register_price, track_action
 from rudderstack.ai.anthropic import wrap_anthropic
+from rudderstack.ai.middleware import AIContextMiddleware
 
 load_dotenv(Path(__file__).with_name(".env"))
 
@@ -77,12 +78,13 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Chat app", lifespan=lifespan)
+# Reads the RudderStack JavaScript SDK's cookies on every request, so server-side AI events carry the
+# browser's anonymousId and context.sessionId: the same profile and session as the browser's events.
+app.add_middleware(AIContextMiddleware)
 
-# The browser sends the anonymousId of the RudderStack JavaScript SDK, so server-side AI events
-# join the same profile as the browser's events. Demo only: the user ID comes from a header too;
-# in production take it from your authenticated session, never from a client-controlled value.
+# Demo only: the user ID comes from a header; in production take it from your authenticated
+# session, never from a client-controlled value.
 UserId = Annotated[str | None, Header(alias="x-user-id")]
-AnonymousId = Annotated[str | None, Header(alias="x-anonymous-id")]
 
 
 class ChatRequest(BaseModel):
@@ -106,17 +108,13 @@ async def config() -> dict[str, str]:
 
 
 @app.post("/api/chat")
-async def chat(
-    request: ChatRequest, user_id: UserId = None, anonymous_id: AnonymousId = None
-) -> StreamingResponse:
+async def chat(request: ChatRequest, user_id: UserId = None) -> StreamingResponse:
     conversation_id = request.conversation_id or str(uuid.uuid4())
     question = {"role": "user", "content": request.message}
     # A copy: overlapping requests for one conversation don't interleave their turns.
     messages = [*history[conversation_id], question]
     with (
-        ai_context(
-            user_id=user_id, anonymous_id=anonymous_id, conversation_id=conversation_id, feature="chat"
-        ),
+        ai_context(user_id=user_id, conversation_id=conversation_id, feature="chat"),
         ai_interaction(input_method="text", prompt_text=request.message) as turn,
     ):
 
@@ -144,15 +142,12 @@ async def chat(
 
 
 @app.post("/api/feedback", status_code=204)
-async def feedback(
-    request: FeedbackRequest, user_id: UserId = None, anonymous_id: AnonymousId = None
-) -> None:
+async def feedback(request: FeedbackRequest, user_id: UserId = None) -> None:
     track_action(
         "feedback_given",
         interaction_id=request.interaction_id,
         conversation_id=request.conversation_id,
         user_id=user_id,
-        anonymous_id=anonymous_id,
         action_details={"feedback_type": "thumbs", "feedback_value": request.helpful},
     )
 

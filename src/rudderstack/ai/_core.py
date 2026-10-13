@@ -25,6 +25,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_checkable
 
+from ._cookies import CookieIdentity, CookieSource, cookie_header, read_identity
 from ._pricing import Price, estimate_cost, register_prices
 from ._version import __version__
 
@@ -98,6 +99,7 @@ class _Config:
     capture_content: bool = False
     emit_llm_calls: bool = False
     tool_breakdown: bool = False
+    identity_from_cookies: bool = True
 
 
 _config = _Config()
@@ -118,6 +120,7 @@ def configure(
     capture_content: bool = _UNSET,
     emit_llm_calls: bool = _UNSET,
     tool_breakdown: bool = _UNSET,
+    identity_from_cookies: bool = _UNSET,
 ) -> None:
     """Set process-wide defaults. Only the arguments you pass change.
 
@@ -131,6 +134,8 @@ def configure(
         emit_llm_calls: Also send one ``ai_llm_response_received`` per model call. Off by default.
         tool_breakdown: Add ``tool_breakdown`` (calls, errors and duration per tool name) to
             ``ai_response_received``. Off by default.
+        identity_from_cookies: Read ``anonymousId``, ``context.sessionId`` and a fallback ``userId``
+            from the RudderStack JavaScript SDK's cookies on a request. On by default.
     """
     if analytics is not _UNSET:
         _config.analytics = analytics
@@ -142,6 +147,8 @@ def configure(
         _config.emit_llm_calls = bool(emit_llm_calls)
     if tool_breakdown is not _UNSET:
         _config.tool_breakdown = bool(tool_breakdown)
+    if identity_from_cookies is not _UNSET:
+        _config.identity_from_cookies = bool(identity_from_cookies)
 
 
 def _emit(
@@ -192,6 +199,39 @@ class AIContext:
     context: Mapping[str, Any] | None = None
     account_id: str | None = None
     on_behalf_of: str | None = None
+    cookies: CookieSource | None = None
+    """The request's RudderStack cookies, read by each interaction (see ``identity_from_cookies``)."""
+    identity_from_cookies: bool | None = None
+    """Set inside an interaction that overrides the global ``identity_from_cookies``."""
+
+
+def _cookie_source(request: Any, cookies: CookieSource | None) -> CookieSource | None:
+    if cookies is not None:
+        return cookies
+    if request is None:
+        return None
+    try:
+        return cookie_header(request)
+    except Exception:
+        logger.debug("rudderstack.ai: could not read the request's Cookie header", exc_info=True)
+        return None
+
+
+def _cookie_identity(source: CookieSource | None, enabled: bool | None = None) -> CookieIdentity:
+    """Identity from the JavaScript SDK's cookies, unless ``identity_from_cookies`` is off."""
+    if not source:
+        return CookieIdentity()
+    if not (_config.identity_from_cookies if enabled is None else enabled):
+        logger.debug("rudderstack.ai: identity_from_cookies is off; cookies ignored")
+        return CookieIdentity()
+    return read_identity(source) or CookieIdentity()
+
+
+def _with_session(context: Mapping[str, Any] | None, session_id: Any) -> Mapping[str, Any] | None:
+    """``context.sessionId`` from the cookies, unless the app set its own."""
+    if session_id is None or (context and "sessionId" in context):
+        return context
+    return {**(context or {}), "sessionId": session_id}
 
 
 _ctx_var: contextvars.ContextVar[AIContext | None] = contextvars.ContextVar(
@@ -213,6 +253,8 @@ def ai_context(
     context: Mapping[str, Any] | None = None,
     account_id: str | None = None,
     on_behalf_of: str | None = None,
+    request: Any = None,
+    cookies: CookieSource | None = None,
 ) -> Iterator[AIContext]:
     """Set identity and conversation once, at the top of a request handler.
 
@@ -229,6 +271,10 @@ def ai_context(
             ``wrapperLibrary`` set here is nested inside ours.
         account_id: Customer, workspace or tenant the work is for.
         on_behalf_of: The human who requested or owns the work (not the actor: see :func:`ai_task`).
+        request: The incoming request (Starlette, Django, Flask/Werkzeug, an ASGI scope or a header
+            mapping). Interactions take ``anonymousId``, ``context.sessionId`` and a fallback ``userId``
+            from its RudderStack JavaScript SDK cookies; explicit values win.
+        cookies: The same cookies as a raw ``Cookie`` header or a name → value map, instead of ``request``.
 
     Yields:
         The effective :class:`AIContext`.
@@ -245,6 +291,7 @@ def ai_context(
             "context": context,
             "account_id": account_id,
             "on_behalf_of": on_behalf_of,
+            "cookies": _cookie_source(request, cookies),
         }.items()
         if v is not None
     }
@@ -377,6 +424,7 @@ class Interaction:
             because the spec requires it on every event.
         user_id: RudderStack ``userId``.
         anonymous_id: RudderStack ``anonymousId``.
+        session_id: ``context.sessionId`` of every event, from the JavaScript SDK's ``rl_session`` cookie.
         feature: Name of the AI feature.
         intent: App-set intent, e.g. ``refund_request``.
         outcome: App-set outcome, e.g. ``resolved``.
@@ -413,10 +461,19 @@ class Interaction:
         task_name: str | None = None,
         parent_interaction_id: str | None = None,
         tool_breakdown: bool | None = None,
+        request: Any = None,
+        cookies: CookieSource | None = None,
+        identity_from_cookies: bool | None = None,
     ) -> None:
         ctx = _ctx_var.get() or AIContext()
-        self.user_id = user_id or ctx.user_id
-        self.anonymous_id = anonymous_id or ctx.anonymous_id
+        # Explicit values > the context's > JavaScript SDK cookies (the interaction's, else the context's).
+        if identity_from_cookies is None:
+            identity_from_cookies = ctx.identity_from_cookies
+        source = _cookie_source(request, cookies)
+        cookie = _cookie_identity(ctx.cookies if source is None else source, identity_from_cookies)
+        self.user_id = user_id or ctx.user_id or cookie.user_id
+        self.anonymous_id = anonymous_id or ctx.anonymous_id or cookie.anonymous_id
+        self.session_id = cookie.session_id
         self.conversation_id: str = conversation_id or ctx.conversation_id or _new_id()
         self.id: str = interaction_id or _new_id()
         self.feature = feature or ctx.feature
@@ -498,7 +555,7 @@ class Interaction:
             self.anonymous_id,
             props,
             integration=self.integration,
-            context=self._track_context,
+            context=_with_session(self._track_context, self.session_id),
             timestamp=timestamp,
         )
 
@@ -1184,6 +1241,9 @@ def start_interaction(
     task_name: str | None = None,
     parent_interaction_id: str | None = None,
     tool_breakdown: bool | None = None,
+    request: Any = None,
+    cookies: CookieSource | None = None,
+    identity_from_cookies: bool | None = None,
 ) -> Interaction:
     """Create an interaction without activating it, for frameworks with their own lifecycle hooks.
 
@@ -1215,6 +1275,10 @@ def start_interaction(
         task_name: The job or task being run, e.g. ``alert-triage``.
         parent_interaction_id: The interaction that started this one (agent hand-offs, sub-tasks).
         tool_breakdown: Override the global ``tool_breakdown`` setting.
+        request: The incoming request: ``anonymousId``, ``context.sessionId`` and a fallback ``userId``
+            from its RudderStack JavaScript SDK cookies, below explicit and :func:`ai_context` values.
+        cookies: The same cookies as a raw ``Cookie`` header or a name → value map.
+        identity_from_cookies: Override the global ``identity_from_cookies`` setting.
 
     Returns:
         The new :class:`Interaction`.
@@ -1238,6 +1302,9 @@ def start_interaction(
         task_name=task_name,
         parent_interaction_id=parent_interaction_id,
         tool_breakdown=tool_breakdown,
+        request=request,
+        cookies=cookies,
+        identity_from_cookies=identity_from_cookies,
     )
     if emit_prompt and trigger == "user":
         interaction.emit_prompt(input_method=input_method, prompt_text=prompt_text)
@@ -1281,6 +1348,9 @@ def ai_interaction(
     task_name: str | None = None,
     parent_interaction_id: str | None = None,
     tool_breakdown: bool | None = None,
+    request: Any = None,
+    cookies: CookieSource | None = None,
+    identity_from_cookies: bool | None = None,
 ) -> Iterator[Interaction]:
     """Track one prompt and its answer. Every instrumented model call inside is aggregated.
 
@@ -1313,6 +1383,10 @@ def ai_interaction(
         task_name: The job or task being run, e.g. ``alert-triage``.
         parent_interaction_id: The interaction that started this one (agent hand-offs, sub-tasks).
         tool_breakdown: Override the global ``tool_breakdown`` setting.
+        request: The incoming request: ``anonymousId``, ``context.sessionId`` and a fallback ``userId``
+            from its RudderStack JavaScript SDK cookies, below explicit and :func:`ai_context` values.
+        cookies: The same cookies as a raw ``Cookie`` header or a name → value map.
+        identity_from_cookies: Override the global ``identity_from_cookies`` setting.
 
     Yields:
         The active :class:`Interaction`.
@@ -1337,8 +1411,23 @@ def ai_interaction(
         task_name=task_name,
         parent_interaction_id=parent_interaction_id,
         tool_breakdown=tool_breakdown,
+        request=request,
+        cookies=cookies,
+        identity_from_cookies=identity_from_cookies,
     )
-    with _run_context(interaction), interaction.activate():
+    # The body sees the interaction's own values (as the Node.js SDK does), e.g. for track_action inside it.
+    own: dict[str, Any] = {
+        "user_id": user_id,
+        "anonymous_id": anonymous_id,
+        "conversation_id": conversation_id,
+        "feature": feature,
+        "analytics": analytics,
+        "context": context,
+        "cookies": _cookie_source(request, cookies),
+        "identity_from_cookies": identity_from_cookies,
+    }
+    body = replace(_ctx_var.get() or AIContext(), **{k: v for k, v in own.items() if v is not None})
+    with _run_context(interaction, body), interaction.activate():
         try:
             yield interaction
         except BaseException as exc:
@@ -1372,8 +1461,10 @@ class AITask:
                 options["conversation_id"] = current.conversation_id
         if parent_id and not options.get("trigger_source"):
             options["trigger_source"] = "agent"
-        # The actor of a background run is the system: never a person's identity from the context.
-        base = replace(_ctx_var.get() or AIContext(), user_id=None, anonymous_id=None, conversation_id=None)
+        # The actor of a background run is the system: never a person's identity from the context or cookies.
+        base = replace(
+            _ctx_var.get() or AIContext(), user_id=None, anonymous_id=None, conversation_id=None, cookies=None
+        )
         token = _ctx_var.set(base)
         try:
             interaction = start_interaction(
@@ -1552,8 +1643,8 @@ def track_action(
         interaction_id: The ``interaction_id`` of the answer acted on.
         conversation_id: Conversation ID. Falls back to :func:`ai_context`.
         action_details: e.g. ``{"feedback_type": "thumbs", "feedback_value": False}``.
-        user_id: RudderStack ``userId``. Falls back to :func:`ai_context`.
-        anonymous_id: RudderStack ``anonymousId``. Falls back to :func:`ai_context`.
+        user_id: RudderStack ``userId``. Falls back to :func:`ai_context`, then its cookies.
+        anonymous_id: RudderStack ``anonymousId``. Falls back to :func:`ai_context`, then its cookies.
         analytics: RudderStack client. Falls back to :func:`ai_context`, then :func:`configure`.
         context: The event's ``context``, replacing the :func:`ai_context` one. A
             ``wrapperLibrary`` here is nested inside ours.
@@ -1588,14 +1679,15 @@ def track_action(
                     logger.warning("rudderstack.ai: action_details.%s must be a string; dropped", key)
                     details.pop(key)
             props["action_details"] = details
+        cookie = _cookie_identity(ctx.cookies, ctx.identity_from_cookies)
         _emit(
             analytics or ctx.analytics or _config.analytics,
             "ai_user_action",
-            user_id or ctx.user_id,
-            anonymous_id or ctx.anonymous_id,
+            user_id or ctx.user_id or cookie.user_id,
+            anonymous_id or ctx.anonymous_id or cookie.anonymous_id,
             props,
             integration=MANUAL,
-            context=context if context is not None else ctx.context,
+            context=_with_session(context if context is not None else ctx.context, cookie.session_id),
         )
     except Exception:
         logger.debug("rudderstack.ai: failed to track action", exc_info=True)
@@ -1619,9 +1711,9 @@ def resolve_interaction_for_call(
         active.adopt_analytics(analytics)
         active.flush_prompt()  # a model call is starting
         return active, False
-    ctx = _ctx_var.get()
-    trigger: Trigger = "user" if ctx is not None and (ctx.user_id or ctx.anonymous_id) else "system"
-    interaction = Interaction(trigger=trigger, integration=integration)
+    interaction = Interaction(trigger="system", integration=integration)
+    if interaction.user_id or interaction.anonymous_id:  # identity from the context or its cookies
+        interaction.trigger = "user"
     interaction.adopt_analytics(analytics)
     return interaction, True
 

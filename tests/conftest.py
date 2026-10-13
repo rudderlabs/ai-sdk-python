@@ -93,7 +93,11 @@ class Recorder:
 
 def reset() -> None:
     rudderstack.ai.configure(
-        analytics=None, capture_content=False, emit_llm_calls=False, tool_breakdown=False
+        analytics=None,
+        capture_content=False,
+        emit_llm_calls=False,
+        tool_breakdown=False,
+        identity_from_cookies=True,
     )
     _pricing.clear_prices()
 
