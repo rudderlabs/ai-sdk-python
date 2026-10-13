@@ -309,8 +309,8 @@ def _flush_client(analytics: AnalyticsClient | None) -> None:
     if callable(client_flush):
         try:
             client_flush()
-        except Exception:
-            logger.debug("rudderstack.ai: flush failed", exc_info=True)
+        except Exception as exc:
+            logger.debug("rudderstack.ai: flush failed (%s)", type(exc).__name__)
 
 
 _suppressed: contextvars.ContextVar[bool] = contextvars.ContextVar("rudderstack_ai_suppressed", default=False)
@@ -393,10 +393,9 @@ def _emit(
     except Exception as exc:
         _warn_emit(
             "track_failed",
-            "the RudderStack client failed to send %s (%s: %s)",
+            "the RudderStack client failed to send %s (%s)",
             event,
             type(exc).__name__,
-            exc,
         )
 
 

@@ -111,10 +111,6 @@ def _provider(label: Any) -> str:
     return _PROVIDERS.get(label, label or "anthropic")
 
 
-_MODEL_ID_SUFFIX = re.compile(
-    r"^(?:-[0-9]{4}-[0-9]{2}-[0-9]{2}|-[0-9]{8}|-[0-9]{3,4}|-v[0-9]+(?:\.[0-9]+)*|-latest)*"
-    r"(?:[:@][0-9a-z._-]+)?$"
-)
 _MODEL_SUFFIX_PARTS = tuple(
     re.compile(pattern)
     for pattern in (
@@ -153,13 +149,7 @@ def _canonical_model_base(model: str) -> str:
 
 def _model_ids_match(a: str, b: str) -> bool:
     """Whether two provider/deployment-shaped Claude model IDs can name the same API call."""
-    x, y = _canonical_model_id(a), _canonical_model_id(b)
-    if x == y or _canonical_model_base(x) == _canonical_model_base(y):
-        return True
-    return any(
-        long.startswith(short) and _MODEL_ID_SUFFIX.match(long[len(short) :])
-        for short, long in ((x, y), (y, x))
-    )
+    return _canonical_model_base(a) == _canonical_model_base(b)
 
 
 def _matching_model_id(alias: str, seen: set[str]) -> str | None:

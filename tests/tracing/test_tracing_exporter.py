@@ -253,12 +253,14 @@ def test_ok_status(make_harness: Any) -> None:
 
 
 def test_exceptions_in_track_are_reported_not_raised(caplog: pytest.LogCaptureFixture) -> None:
+    secret = "rk_live_SECRET_SHOULD_NOT_APPEAR"
+
     class Exploding:
         def track(self, **kwargs: Any) -> None:
-            raise RuntimeError("queue full")
+            raise RuntimeError(f"Authorization: Basic {secret}")
 
         def flush(self) -> None:
-            raise RuntimeError("flush failed")
+            raise RuntimeError(f"Authorization: Basic {secret}")
 
     from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -275,6 +277,7 @@ def test_exceptions_in_track_are_reported_not_raised(caplog: pytest.LogCaptureFi
         assert exporter.force_flush() is False
     assert "RudderStack track call failed for span 'chat'" in caplog.text
     assert "flushing the RudderStack client failed" in caplog.text
+    assert secret not in caplog.text and "Authorization" not in caplog.text
 
 
 def test_shutdown_flushes_and_stops(make_harness: Any, caplog: pytest.LogCaptureFixture) -> None:
