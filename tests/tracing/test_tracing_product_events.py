@@ -30,7 +30,7 @@ CHAT = {
     "gen_ai.response.id": "msg_1",
     "gen_ai.usage.input_tokens": 120,
     "gen_ai.usage.output_tokens": 30,
-    "gen_ai.usage.cache_read_input_tokens": 100,
+    "gen_ai.usage.cache_read.input_tokens": 100,  # the semconv name current instrumentations use
     "gen_ai.response.finish_reasons": ("stop",),
 }
 
@@ -398,7 +398,12 @@ def test_real_openllmetry_spans_with_and_without_the_wrapper(server: MockServer,
         "model": "claude-haiku-4-5-20251001",
         "content": [{"type": "text", "text": "Hello"}],
         "stop_reason": "end_turn",
-        "usage": {"input_tokens": 10, "output_tokens": 3},
+        "usage": {
+            "input_tokens": 10,
+            "output_tokens": 3,
+            "cache_read_input_tokens": 40,
+            "cache_creation_input_tokens": 0,
+        },
     }
     server.script("messages", {"json": reply}, {"json": {**reply, "id": "msg_real_2"}})
     plain = anthropic.Anthropic(api_key="sk-test", base_url=server.url, max_retries=0)
@@ -415,12 +420,13 @@ def test_real_openllmetry_spans_with_and_without_the_wrapper(server: MockServer,
         instrumentor.uninstrument()
         provider.shutdown()
     spans_only, wrapped = [e["properties"] for e in analytics.named("ai_response_received")]
-    assert (spans_only["llm_call_count"], spans_only["total_tokens"]) == (1, 13)
+    assert (spans_only["llm_call_count"], spans_only["total_tokens"]) == (1, 53)
+    assert spans_only["total_cached_input_tokens"] == wrapped["total_cached_input_tokens"] == 40
     assert (spans_only["primary_provider"], spans_only["primary_model"]) == (
         "anthropic",
         "claude-haiku-4-5-20251001",
     )
-    assert (wrapped["llm_call_count"], wrapped["total_tokens"]) == (1, 13)
+    assert (wrapped["llm_call_count"], wrapped["total_tokens"]) == (1, 53)
     assert [e["properties"]["response_id"] for e in analytics.named("ai_llm_response_received")] == [
         "msg_real",
         "msg_real_2",
