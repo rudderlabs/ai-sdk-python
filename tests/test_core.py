@@ -1135,3 +1135,22 @@ def test_an_unknown_usage_takes_the_twins(analytics):
         span_call(interaction, 1000, 2000)
     p = analytics.one("ai_response_received")["properties"]
     assert (p["llm_call_count"], p["total_input_tokens"]) == (1, 10)
+
+
+def test_a_model_call_after_its_interaction_ended_gets_its_own_chained_answer(analytics, caplog):
+    """I-8: e.g. a streaming response body still calling the model after end(); warned once per process."""
+    rudderstack.ai._core._late_call_warned = False
+    with caplog.at_level("WARNING", logger="rudderstack.ai"):
+        with ai_interaction(user_id="u") as interaction:
+            interaction.end()
+            for _ in range(2):
+                late, ephemeral = resolve_interaction_for_call()
+                assert ephemeral and late is not interaction
+                late.record_call(provider="openai", model="m", input_tokens=1, output_tokens=1)
+                late.end()
+    _, *later = analytics.named("ai_response_received")
+    assert len(later) == 2
+    assert all(e["properties"]["parent_interaction_id"] == interaction.id for e in later)
+    assert all(e["properties"]["llm_call_count"] == 1 for e in later)
+    warnings = [r for r in caplog.records if "after its ai_interaction ended" in r.getMessage()]
+    assert len(warnings) == 1 and warnings[0].levelname == "WARNING"

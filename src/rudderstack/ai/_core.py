@@ -2399,12 +2399,34 @@ def resolve_interaction_for_call(
         active.adopt_analytics(analytics)
         active.flush_prompt()  # a model call is starting
         return active, False
+    parent = None
+    if active is not None:  # still in its context, e.g. a streamed response body calling the model again
+        parent = active.id
+        _warn_late_call(active.id)
     # Never classified: only explicit interactions are (one label per answer, not per model call).
-    interaction = Interaction(trigger="system", integration=integration, classify=False)
+    interaction = Interaction(
+        trigger="system", integration=integration, classify=False, parent_interaction_id=parent
+    )
     if interaction.user_id or interaction.anonymous_id:  # identity from the context or its cookies
         interaction.trigger = "user"
     interaction.adopt_analytics(analytics)
     return interaction, True
+
+
+_late_call_warned = False
+
+
+def _warn_late_call(interaction_id: str) -> None:
+    """Once per process: a call outside its interaction's lifetime gets its own answer event."""
+    global _late_call_warned
+    level = logging.DEBUG if _late_call_warned else logging.WARNING
+    _late_call_warned = True
+    logger.log(
+        level,
+        "rudderstack.ai: model call ran after its ai_interaction ended (%s); reported as its own answer "
+        "with parent_interaction_id. End the interaction after the work, or bind() the stream that makes it",
+        interaction_id,
+    )
 
 
 def error_type_for_exception(exc: BaseException) -> str:
