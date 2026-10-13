@@ -10,7 +10,8 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
 
-from .._core import AIContext, current_context, current_interaction, tracking_suppressed
+from .. import _classify
+from .._core import AIContext, _default_wait, current_context, current_interaction, tracking_suppressed
 from ._event import (
     ANONYMOUS_ID_ATTRIBUTE,
     CONVERSATION_ID_ATTRIBUTE,
@@ -39,8 +40,9 @@ IDENTITY_ATTRIBUTES: tuple[str, ...] = ("user.id", "session.id")
 class RudderStackSpanProcessor(SpanProcessor):
     """Batch (or simple) span processor around a :class:`RudderStackSpanExporter`.
 
-    Unlike the SDK processors on their own, ``force_flush`` also flushes the RudderStack client,
-    so a flush means the events have left the process. With ``propagate_identity`` (default), a
+    Unlike the SDK processors on their own, ``force_flush`` and ``shutdown`` first wait for pending
+    intent classifications and then flush the RudderStack client, so a flush means the events have
+    left the process. With ``propagate_identity`` (default), a
     starting span inherits ``user.id`` / ``session.id`` from its parent when it lacks them, so every
     span of a request resolves to the same user.
 
@@ -103,9 +105,11 @@ class RudderStackSpanProcessor(SpanProcessor):
         self._inner.on_end(span)
 
     def shutdown(self) -> None:
+        _classify.wait(_default_wait())  # their events go out with the final flush
         self._inner.shutdown()
 
     def force_flush(self, timeout_millis: int = 30000) -> bool:
+        _classify.wait(min(timeout_millis / 1000, _default_wait()))
         flushed = self._inner.force_flush(timeout_millis)
         return self.exporter.force_flush(timeout_millis) and flushed
 

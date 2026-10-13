@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -185,4 +186,22 @@ def test_identity_propagates_from_parent_spans(
     else:
         assert by_name["chat"]["userId"] is None
         assert by_name["chat"]["anonymousId"] == by_name["chat"]["properties"]["trace_id"]
+    provider.shutdown()
+
+
+@pytest.mark.parametrize("finish", ["force_flush", "shutdown"])
+def test_flush_waits_for_classifications(server: MockServer, rudder_client: Client, finish: str) -> None:
+    def slow(turn: Any) -> dict[str, str]:
+        time.sleep(0.3)
+        return {"intent": "order_status", "outcome": "resolved"}
+
+    rudderstack.ai.configure(analytics=rudder_client, classifier={"classify": slow})
+    provider = TracerProvider()
+    handle = register_tracing(rudder_client, tracer_provider=provider, product_events=True)
+    with ai_interaction(user_id="u1", prompt_text="where is my order") as interaction:
+        with provider.get_tracer("t").start_as_current_span("chat", attributes=GEN_AI_ATTRS):
+            pass
+        interaction.end(response_text="on its way")
+    getattr(handle, finish)()
+    assert "ai_interaction_classified" in [e["event"] for e in server.events]
     provider.shutdown()
