@@ -122,6 +122,11 @@ class Driver:
                 await task
             else:
                 await coro
+        except asyncio.CancelledError:
+            # An abort mid-stream may raise (a cancelled task) or end quietly (Node.js): either is fine.
+            mid_stream = "abort_after_ms" in step and step["params"].get("stream")
+            if not (step.get("expect_error") or mid_stream):
+                raise
         except BaseException:
             if not step.get("expect_error"):
                 raise
@@ -458,6 +463,7 @@ def classifier_config(config: dict[str, Any]) -> dict[str, Any] | None:
     return {**{k: v for k, v in spec.items() if k in ("intents", "outcomes")}, "classify": classify}
 
 
+@pytest.mark.filterwarnings("ignore:The model .* is deprecated:DeprecationWarning")  # fixture model names
 @pytest.mark.parametrize("scenario", FIXTURE["scenarios"], ids=[s["name"] for s in FIXTURE["scenarios"]])
 async def test_conformance(server, scenario):
     write_key = f"wk_conf_{uuid.uuid4().hex[:8]}"
