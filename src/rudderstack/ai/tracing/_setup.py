@@ -2,16 +2,28 @@
 
 from __future__ import annotations
 
+import copy
 import logging
+import threading
+import weakref
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, Unpack
+from typing import TYPE_CHECKING, Any, Literal, Unpack
 
 from opentelemetry import trace
 from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
 
 from .. import _classify
-from .._core import AIContext, _default_wait, current_context, current_interaction, tracking_suppressed
+from .._cookies import CookieIdentity
+from .._core import (
+    AIContext,
+    Interaction,
+    _cookie_identity,
+    _default_wait,
+    current_context,
+    current_interaction,
+    tracking_suppressed,
+)
 from ._event import (
     ANONYMOUS_ID_ATTRIBUTE,
     CONVERSATION_ID_ATTRIBUTE,
@@ -76,25 +88,44 @@ class RudderStackSpanProcessor(SpanProcessor):
         # Spans started inside suppress_tracking (the classifier's own call), skipped when they end
         # even if that is outside the suppressed block.
         self._suppressed: set[tuple[int, int]] = set()
+        # Identity of each started span, kept in memory so children inherit it from non-AI spans too.
+        self._identities: weakref.WeakKeyDictionary[Any, dict[str, Any]] = weakref.WeakKeyDictionary()
+        # Tags of spans that were not AI spans when they started, applied at the end if they became one.
+        self._pending: dict[tuple[int, int], dict[str, Any]] = {}
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
         if tracking_suppressed():  # the classifier's own call: not exported, not a product event
             self._suppressed.add(_key(span))
             return
         try:
-            _tag_from_ai_context(span)
+            self._tag(span, parent_context)
         except Exception:
             logger.debug("failed to tag span %r from the AI context", span.name, exc_info=True)
-        if self._identity_keys:
-            # Instrumentations usually set identity on the root span only. SDK spans expose their
-            # attributes; other Span implementations yield nothing.
-            inherited = getattr(trace.get_current_span(parent_context), "attributes", None)
-            if inherited:
-                own = span.attributes or {}
-                for key in self._identity_keys:
-                    if key not in own and inherited.get(key) is not None:
-                        span.set_attribute(key, inherited[key])
         self._inner.on_start(span, parent_context=parent_context)
+
+    def _tag(self, span: Span, parent_context: Context | None) -> None:
+        """Identity, conversation and interaction on AI spans; other spans keep theirs for children only."""
+        own = span.attributes or {}
+        interaction = current_interaction()
+        tags = _ai_context_attributes(interaction)
+        if self._identity_keys and not (interaction is not None and interaction.trigger == "system"):
+            # Instrumentations usually set identity on the root span only. A background run (ai_task)
+            # never inherits the requesting person's identity from the span that started it.
+            parent = trace.get_current_span(parent_context)
+            inherited = self._identities.get(parent) or getattr(parent, "attributes", None) or {}
+            for key in self._identity_keys:
+                if key not in tags and inherited.get(key) is not None:
+                    tags[key] = inherited[key]
+        tags = {k: v for k, v in tags.items() if k not in own}
+        if self._identity_keys:
+            self._identities[span] = {k: v for k, v in {**tags, **own}.items() if k in self._identity_keys}
+        # Only AI spans carry them: an HTTP or DB span stays as its instrumentation made it.
+        if tags and is_ai_span(span):
+            span.set_attributes(tags)
+        elif tags:  # it may still become one (e.g. OpenInference sets its span kind after the start)
+            self._pending[_key(span)] = tags
+        if interaction is not None and not interaction.trace_id:
+            interaction.set_trace_id(format(span.get_span_context().trace_id, "032x"))
 
     def _on_ending(self, span: Span) -> None:
         on_ending = getattr(self._inner, "_on_ending", None)
@@ -106,6 +137,9 @@ class RudderStackSpanProcessor(SpanProcessor):
         if key in self._suppressed:
             self._suppressed.discard(key)
             return
+        pending = self._pending.pop(key, None)
+        if pending and is_ai_span(span):
+            span = _with_attributes(span, pending)
         if self._product_events:
             try:
                 record_span(span, self.exporter.analytics)
@@ -128,30 +162,57 @@ def _key(span: ReadableSpan) -> tuple[int, int]:
     return (context.trace_id, context.span_id) if context is not None else (0, 0)
 
 
-def _tag_from_ai_context(span: Span) -> None:
-    """Join the span to the active :func:`~rudderstack.ai.ai_context` and interaction."""
-    interaction = current_interaction()
+def _with_attributes(span: ReadableSpan, tags: dict[str, Any]) -> ReadableSpan:
+    """A copy of an ended span with ``tags`` added (its own attributes win)."""
+    clone = copy.copy(span)
+    clone._attributes = {**tags, **(span.attributes or {})}
+    return clone
+
+
+def _ai_context_attributes(interaction: Interaction | None) -> dict[str, Any]:
+    """Identity and join attributes from the active interaction, else the ``ai_context`` and its cookies."""
     ctx = current_context()
     if interaction is None and ctx is None:
-        return
+        return {}
     ctx = ctx or AIContext()
-    # The interaction's own values first, then the context's (same rule as the Node.js SDK).
-    user_id = (interaction.user_id if interaction else None) or ctx.user_id
-    anonymous_id = (interaction.anonymous_id if interaction else None) or ctx.anonymous_id
-    conversation_id = (interaction.conversation_id if interaction else None) or ctx.conversation_id
-    own = span.attributes or {}
-    if user_id and "user.id" not in own:
-        span.set_attribute("user.id", user_id)
-    if anonymous_id and ANONYMOUS_ID_ATTRIBUTE not in own:
-        span.set_attribute(ANONYMOUS_ID_ATTRIBUTE, anonymous_id)
-    # Only on AI spans: a gen_ai.* key would make any other span (HTTP, DB) pass the default filter.
-    if conversation_id and CONVERSATION_ID_ATTRIBUTE not in own and is_ai_span(span):
-        span.set_attribute(CONVERSATION_ID_ATTRIBUTE, conversation_id)
-    if interaction is not None:
-        if INTERACTION_ID_ATTRIBUTE not in own:
-            span.set_attribute(INTERACTION_ID_ATTRIBUTE, interaction.id)
-        if not interaction.trace_id:
-            interaction.set_trace_id(format(span.get_span_context().trace_id, "032x"))
+    if interaction is not None:  # it already resolved explicit > context > cookies
+        values = {
+            "user.id": interaction.user_id,
+            ANONYMOUS_ID_ATTRIBUTE: interaction.anonymous_id,
+            "session.id": interaction.session_id,
+            CONVERSATION_ID_ATTRIBUTE: interaction.conversation_id,
+            INTERACTION_ID_ATTRIBUTE: interaction.id,
+        }
+    else:
+        cookie = _context_cookies(ctx)
+        # A cookie userId never joins an identity the app set, not even an anonymous one.
+        explicit = ctx.user_id or ctx.anonymous_id
+        values = {
+            "user.id": ctx.user_id or (None if explicit else cookie.user_id),
+            ANONYMOUS_ID_ATTRIBUTE: ctx.anonymous_id or cookie.anonymous_id,
+            "session.id": cookie.session_id,
+            CONVERSATION_ID_ATTRIBUTE: ctx.conversation_id,
+        }
+    return {k: v for k, v in values.items() if v}
+
+
+# Each context's cookies are decoded once, however many spans start in it.
+_cookie_cache: dict[int, tuple[weakref.ref[AIContext], CookieIdentity]] = {}
+_cookie_lock = threading.Lock()
+
+
+def _context_cookies(ctx: AIContext) -> CookieIdentity:
+    if not ctx.cookies:
+        return CookieIdentity()
+    key = id(ctx)
+    with _cookie_lock:
+        cached = _cookie_cache.get(key)
+        if cached is not None and cached[0]() is ctx:
+            return cached[1]
+    identity = _cookie_identity(ctx.cookies, ctx.identity_from_cookies)
+    with _cookie_lock:
+        _cookie_cache[key] = (weakref.ref(ctx, lambda _: _cookie_cache.pop(key, None)), identity)
+    return identity
 
 
 def create_span_processor(

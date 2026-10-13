@@ -181,8 +181,9 @@ def test_identity_propagates_from_parent_spans(
     if propagate:
         assert by_name["chat"]["userId"] == "u-7"
         assert by_name["chat"]["anonymousId"] == "s-7"
+        # A non-AI span gets no identity attributes, inherited or not.
         assert by_name["other"]["userId"] == "own-user"
-        assert by_name["other"]["anonymousId"] == "s-7"
+        assert by_name["other"]["anonymousId"] == by_name["other"]["properties"]["trace_id"]
     else:
         assert by_name["chat"]["userId"] is None
         assert by_name["chat"]["anonymousId"] == by_name["chat"]["properties"]["trace_id"]

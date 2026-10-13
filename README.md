@@ -824,14 +824,17 @@ Anything that emits OpenTelemetry spans works. Tested in [`examples/`](https://g
 
 ### Joined to the product events
 
-A span that starts inside `ai_context` or `ai_interaction` gets, unless it already has them:
+An AI span (see "Which spans are exported" under [Configuration](#configuration-1)) that starts inside `ai_context` or `ai_interaction` gets, unless it already has them:
 
 | Attribute | From |
 | --- | --- |
-| `user.id` | the interaction's or context's `user_id` |
-| `rudderstack.anonymous_id` | the interaction's or context's `anonymous_id` |
-| `gen_ai.conversation.id` | the interaction's or context's `conversation_id`; only on spans that are already AI spans when they start, so HTTP or database spans don't become exportable |
+| `user.id` | the interaction's `user_id`; outside an interaction, the context's, else the `rl_user_id` cookie when the context sets no identity |
+| `rudderstack.anonymous_id` | the interaction's `anonymous_id`; outside an interaction, the context's, else the `rl_anonymous_id` cookie |
+| `session.id` | the `rl_session` cookie's id |
+| `gen_ai.conversation.id` | the interaction's or context's `conversation_id` |
 | `rudderstack.interaction_id` | the active interaction's `id` |
+
+Other spans (HTTP, database) get none of them, so they stay as their instrumentation made them and never become exportable; a span that becomes an AI span after it started (OpenInference sets its kind later) gets them when it ends. Spans inside an `ai_task` never carry the requesting person's identity, not even from a parent span.
 
 The interaction also adopts the span's trace id as its `trace_id` when none was set, so `ai_response_received.trace_id` equals the spans' `trace_id` and every span carries `interaction_id`. A `trace_id` you set yourself is never overwritten. No extra API: it works with the `ai_context` / `ai_interaction` you already have.
 
@@ -863,7 +866,7 @@ The first convention a span carries decides. A failed span (status `ERROR`) is a
 
 ### Configuration
 
-`RudderStackSpanExporter(analytics=None, **options)`, `create_span_processor(analytics=None, processor="batch", propagate_identity=True, product_events=False, **options)` and `register_tracing(analytics=None, tracer_provider=None, resource=None, set_global=True, processor="batch", propagate_identity=True, product_events=False, **options)` take the same options:
+`RudderStackSpanExporter(analytics=None, **options)`, `create_span_processor(analytics=None, processor="batch", propagate_identity=True, product_events=False, batch_config=None, **options)` and `register_tracing(analytics=None, tracer_provider=None, resource=None, set_global=True, processor="batch", propagate_identity=True, product_events=False, batch_config=None, **options)` take the same options:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -876,7 +879,7 @@ The first convention a span carries decides. A failed span (status `ERROR`) is a
 | `event_name` | `"ai_otel_span"` | Track event name. |
 | `extra_properties` | `None` | Extra event properties: a mapping, or `(span) -> mapping`. Never overrides the event's own properties. |
 
-`processor`: `"batch"` (background `BatchSpanProcessor`) or `"simple"` (`SimpleSpanProcessor`). `propagate_identity` (processor and `register_tracing` only, default `True`): a starting span inherits `user.id` / `session.id` from its parent when it lacks them. `product_events` (processor and `register_tracing` only, default `False`): see [Product events from spans](#product-events-from-spans). `register_tracing` returns a `TracingHandle` with `tracer_provider`, `span_processor`, `exporter`, `force_flush()` and `shutdown()`; `shutdown()` shuts the provider down only if `register_tracing` created it. The processor's `force_flush()` and `shutdown()` first wait for pending intent classifications, then flush the RudderStack client. Neither `shutdown()` closes your RudderStack client; call `analytics.shutdown()` yourself at exit.
+`processor`: `"batch"` (background `BatchSpanProcessor`) or `"simple"` (`SimpleSpanProcessor`). `propagate_identity` (processor and `register_tracing` only, default `True`): a starting AI span inherits `user.id` / `session.id` from its nearest parent that has them (an HTTP root span included) when it lacks them; inside an `ai_task` nothing is inherited. `batch_config` (processor and `register_tracing` only): `BatchSpanProcessor` tuning (`max_queue_size`, `schedule_delay_millis`, `max_export_batch_size`, `export_timeout_millis`). `product_events` (processor and `register_tracing` only, default `False`): see [Product events from spans](#product-events-from-spans). `register_tracing` returns a `TracingHandle` with `tracer_provider`, `span_processor`, `exporter`, `force_flush()` and `shutdown()`; `shutdown()` shuts the provider down only if `register_tracing` created it. The processor's `force_flush()` and `shutdown()` first wait for pending intent classifications, then flush the RudderStack client. Neither `shutdown()` closes your RudderStack client; call `analytics.shutdown()` yourself at exit.
 
 **Which spans are exported.** By default (`is_ai_span`), spans with any `gen_ai.*` attribute (OpenTelemetry GenAI semantic conventions), an `openinference.span.kind` attribute (OpenInference), or an `ai.operationId` attribute (Vercel AI SDK). Parents such as HTTP server spans are not exported, but `parent_span_id` still points at them.
 
@@ -887,7 +890,7 @@ The first convention a span carries decides. A failed span (status `ERROR`) is a
 | `userId` | `user.id`, `traceloop.association.properties.user_id` |
 | `anonymousId` | `rudderstack.anonymous_id`, `session.id`, `traceloop.association.properties.session_id`, else the trace id |
 
-The trace-id fallback puts every span of a trace on one anonymous profile. Inside `ai_context` the span processor sets `user.id` and `rudderstack.anonymous_id` for you unless the span has them (see above); it also copies `user.id` and `session.id` from parent to child spans (`propagate_identity`), so setting them on the request's root span is enough. The bare exporter does neither. Outside `ai_context`, the vendors' own APIs work: OpenInference's `using_attributes(user_id=..., session_id=...)` and Langfuse's `propagate_attributes(user_id=..., session_id=...)` set `user.id` / `session.id`; Traceloop's `set_association_properties({"user_id": ..., "session_id": ...})` sets the `traceloop.association.properties.*` keys. Or use baggage plus `BaggageSpanProcessor` (see `tracing-fastapi-chat`).
+The trace-id fallback puts every span of a trace on one anonymous profile. Inside `ai_context` the span processor sets `user.id` and `rudderstack.anonymous_id` for you unless the span has them (see above); it also copies `user.id` and `session.id` from parent to child AI spans (`propagate_identity`), so setting them on the request's root span is enough. The bare exporter does neither. Outside `ai_context`, the vendors' own APIs work: OpenInference's `using_attributes(user_id=..., session_id=...)` and Langfuse's `propagate_attributes(user_id=..., session_id=...)` set `user.id` / `session.id`; Traceloop's `set_association_properties({"user_id": ..., "session_id": ...})` sets the `traceloop.association.properties.*` keys. Or use baggage plus `BaggageSpanProcessor` (see `tracing-fastapi-chat`).
 
 **Errors.** Nothing raises into your app. Failures are logged on the `rudderstack.ai.tracing` logger; a failing `track` call yields a failed export result.
 

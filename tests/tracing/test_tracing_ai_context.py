@@ -174,19 +174,85 @@ def test_non_ai_spans_stay_out_of_the_default_export(make_harness: Any) -> None:
     assert [e["properties"]["span_name"] for e in h.events()] == ["chat"]
 
 
-def test_non_ai_spans_get_identity_but_no_gen_ai_attribute(make_harness: Any) -> None:
+def test_non_ai_spans_get_no_identity(make_harness: Any) -> None:
     h = make_harness(export_all_spans=True)
     with (
         ai_context(user_id="user-4", conversation_id="conv-4"),
-        ai_interaction() as interaction,
+        ai_interaction(),
         h.tracer.start_as_current_span("db query"),
     ):
         pass
     [event] = h.events()
     validate_event(event)
-    assert event["userId"] == "user-4"
-    assert event["properties"]["interaction_id"] == interaction.id
-    assert "conversation_id" not in event["properties"]
+    assert event.get("userId") is None
+    assert not any(k.startswith(("rudderstack.", "user.", "gen_ai.")) for k in _otlp_attributes(event))
+    assert "interaction_id" not in event["properties"]
+
+
+def test_an_ai_span_under_a_non_ai_span_inherits_its_identity(make_harness: Any) -> None:
+    h = make_harness(export_all_spans=True)
+    with h.tracer.start_as_current_span("POST /chat", attributes={"user.id": "u-http", "session.id": "s-1"}):
+        with h.tracer.start_as_current_span("db query"):
+            with h.tracer.start_as_current_span("chat", attributes=CHAT):
+                pass
+    chat = {e["properties"]["span_name"]: e for e in h.events()}["chat"]
+    assert chat["userId"] == "u-http"
+    assert chat["properties"]["session_id"] == "s-1"
+
+
+def test_spans_in_a_task_never_carry_the_requesting_person(make_harness: Any) -> None:
+    from rudderstack.ai import ai_task
+
+    h = make_harness()
+    with ai_context(user_id="u1", anonymous_id="a1"), ai_interaction():
+        with h.tracer.start_as_current_span("agent", attributes={**CHAT, "session.id": "s-1"}):
+            with ai_task("subagent"), h.tracer.start_as_current_span("llm", attributes=CHAT):
+                pass
+    spans = {e["properties"]["span_name"]: e for e in h.events()}
+    assert spans["agent"]["userId"] == "u1"
+    task_span = spans["llm"]
+    assert task_span.get("userId") is None
+    assert task_span["anonymousId"] == task_span["properties"]["trace_id"]
+    assert "session_id" not in task_span["properties"]
+
+
+def test_spans_outside_an_interaction_take_cookie_identity(make_harness: Any) -> None:
+    h = make_harness()
+    with ai_context(cookies={"rl_anonymous_id": '"anon-c"', "rl_session": '{"id":1760000000000}'}):
+        with h.tracer.start_as_current_span("chat", attributes=CHAT):
+            pass
+        with h.tracer.start_as_current_span("chat 2", attributes=CHAT):
+            pass
+    events = h.events()
+    assert [e["anonymousId"] for e in events] == ["anon-c", "anon-c"]
+    assert [e["properties"]["session_id"] for e in events] == ["1760000000000", "1760000000000"]
+    assert all(e.get("userId") is None for e in events)
+
+
+def test_a_cookie_user_id_never_joins_an_explicit_anonymous_visitor(make_harness: Any) -> None:
+    h = make_harness()
+    with (
+        ai_context(anonymous_id="anon-x", cookies={"rl_user_id": '"stale-user"'}),
+        h.tracer.start_as_current_span("chat", attributes=CHAT),
+    ):
+        pass
+    [event] = h.events()
+    assert event.get("userId") is None
+    assert event["anonymousId"] == "anon-x"
+
+
+def test_cookies_are_decoded_once_per_context(make_harness: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from rudderstack.ai import _core
+
+    reads: list[Any] = []
+    real = _core.read_identity
+    monkeypatch.setattr(_core, "read_identity", lambda source: reads.append(source) or real(source))
+    h = make_harness()
+    with ai_context(cookies={"rl_anonymous_id": '"anon-c"'}):
+        for name in ("a", "b", "c"):
+            with h.tracer.start_as_current_span(name, attributes=CHAT):
+                pass
+    assert len(reads) == 1
 
 
 def test_outside_any_context_spans_are_untouched(make_harness: Any) -> None:
