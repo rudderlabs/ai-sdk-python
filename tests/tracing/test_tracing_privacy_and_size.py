@@ -9,6 +9,7 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExportResult
 from opentelemetry.trace import SpanContext, TraceFlags
+from rudderstack.analytics.request import DatetimeSerializer
 
 from rudderstack.ai.tracing import (
     CONTENT_ATTRIBUTE_KEYS,
@@ -172,8 +173,18 @@ class _Recorder:
         pass
 
 
-def test_message_size_is_compact_utf8() -> None:
-    assert message_size({"a": "é", "b": [1, 2]}) == len('{"a":"é","b":[1,2]}'.encode())
+def test_message_size_is_what_the_rudderstack_client_sends() -> None:
+    message = {"a": "é", "b": [1, 2]}
+    assert message_size(message) == len(json.dumps(message, cls=DatetimeSerializer).encode())
+
+
+def test_non_ascii_span_fits_as_the_client_serialises_it() -> None:
+    exporter = RudderStackSpanExporter(_Recorder(), capture_content=True)
+    span = _readable(attributes={**GEN_AI_ATTRS, "gen_ai.output.messages": "\u6f22" * 16_000})
+    message = exporter.to_message(span)
+    assert message is not None
+    assert message["properties"]["truncated"] is True
+    assert len(json.dumps(message, cls=DatetimeSerializer).encode()) <= 32_000
 
 
 def test_unfittable_span_is_dropped_with_a_warning(caplog: pytest.LogCaptureFixture) -> None:

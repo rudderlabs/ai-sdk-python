@@ -984,7 +984,7 @@ The identity attributes `user.id`, `rudderstack.anonymous_id`, `rudderstack.inte
 
 ### Size limits
 
-RudderStack rejects events over 32 KiB. The exporter measures each event as compact JSON in UTF-8 bytes (like the Node.js SDK) and, while it is over `max_event_bytes` (default 32,000, leaving room for the fields the RudderStack client adds), shortens the longest attribute string value in `otlp` (resource, span, events, links) to fit, appending `...[truncated]`, never below 256 bytes. The event then has `truncated: true`. A span that still does not fit is dropped with a warning. The Python RudderStack client serialises with spaces and `\u` escapes, so if your spans carry many attributes or much non-ASCII text, lower `max_event_bytes`.
+RudderStack rejects events over 32 KiB. The exporter measures each event as the RudderStack Python client serialises it (with spaces and `\u` escapes) and, while it is over `max_event_bytes` (default 32,000, leaving room for the fields the RudderStack client adds), shortens the longest attribute string value in `otlp` (resource, span, events, links) to fit, appending `...[truncated]`, never below 256 bytes. The event then has `truncated: true`. A span that still does not fit is dropped with a warning.
 
 ### Forwarding the OTLP payload
 
