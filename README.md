@@ -398,7 +398,7 @@ rudderstack.ai.configure(
 | `LIBRARY_NAME`, `SYSTEM_ANONYMOUS_ID` | `"rudderstack-ai"`, `"ai_system"` (the `anonymousId` of events without identity) |
 | `flush`, `aflush` | `flush(timeout=None) -> bool`, `await aflush(timeout=None) -> bool`: wait for pending [classifications](#intent-classification), then flush every RudderStack client the SDK used |
 | `Classifier`, `Turn` | `Classifier(client=None, model=None, intents=None, outcomes=(...), intent_summary=False, timeout_ms=5000, classify=None)`; `Turn`: what `classify` receives |
-| `rudderstack.ai.openai.wrap_openai` | `wrap_openai(client, *, analytics=None, provider="openai")` |
+| `rudderstack.ai.openai.wrap_openai` | `wrap_openai(client, *, analytics=None, provider="openai", stream_usage=None)`: streamed chat calls ask for usage (`stream_options.include_usage`) when `stream_usage=True`, or when it is unset and the client talks to api.openai.com; set it to `True` for a compatible endpoint that supports it (otherwise streamed calls there stay unpriced), `False` never to ask |
 | `rudderstack.ai.anthropic.wrap_anthropic` | `wrap_anthropic(client, *, analytics=None, provider="anthropic")` |
 | `rudderstack.ai.langchain.RudderStackCallbackHandler` | `RudderStackCallbackHandler(*, analytics=None, emit_prompt=True, trigger="user", agent_name=None)` |
 | `rudderstack.ai.claude_agent_sdk.tracked_query` | `tracked_query(*, prompt, options=None, transport=None, analytics=None, usage_baseline=None, **interaction_fields)` |
@@ -1017,7 +1017,7 @@ CI runs the test suite with the lowest and the highest versions each range allow
 
 ## Limitations
 
-- Not tracked: OpenAI `responses.create(background=True)` (only queued at that point; no outcome or usage yet), OpenAI and Anthropic `with_raw_response` / `with_streaming_response`, and Anthropic's `beta.messages.tool_runner()` (it calls the API through the unwrapped client). Use `ai_interaction` + `record_call` for those.
+- Not tracked: a non-streamed OpenAI `responses.create(background=True)` (only queued at that point; no outcome or usage yet), `with_streaming_response`, and a streamed `with_raw_response` call. Use `ai_interaction` + `record_call` for those. Tracked: non-streamed `with_raw_response` calls, `beta.chat.completions`, `beta.responses.create` and Anthropic's `beta.messages.tool_runner()`.
 - The `.stream()` helpers are observed by swapping the helper's private raw stream. If a future SDK renames it, the call still works but goes untracked; CI's latest-versions job catches this.
 - An async stream abandoned with `break` outside any interaction is reported when it is closed or garbage-collected. Inside an interaction it is closed out as a cancelled call when the interaction ends. Close async streams (`await stream.close()` or `async with`) to release the connection.
 - A stream passed to `interaction.bind()` must be consumed, or the response event is never sent.
