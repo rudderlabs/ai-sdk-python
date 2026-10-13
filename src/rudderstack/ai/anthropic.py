@@ -19,7 +19,13 @@ from __future__ import annotations
 from typing import Any, cast
 
 from ._core import AnalyticsClient, Interaction
-from ._intercept import BaseStreamObserver, build_interceptor, build_stream_helper_interceptor, get
+from ._intercept import (
+    BaseStreamObserver,
+    build_interceptor,
+    build_stream_helper_interceptor,
+    get,
+    parse_arguments,
+)
 from ._proxy import ClientProxy, Interceptor, Path
 
 __all__ = ["wrap_anthropic"]
@@ -61,6 +67,7 @@ def _record_message(provider: str) -> Any:
             interaction.record_tool_call(
                 tool_call_ids=[get(block, "id") for block in tool_uses],
                 tool_names=[get(block, "name") for block in tool_uses],
+                tool_args=[get(block, "input") for block in tool_uses],
             )
 
     return on_response
@@ -76,7 +83,9 @@ def _record_tool_results(interaction: Interaction, kwargs: dict[str, Any]) -> No
             if get(block, "type") == "tool_result" and get(block, "tool_use_id"):
                 # Results of an earlier turn's calls are ignored: no call of this interaction has their ID.
                 interaction.record_tool_result(
-                    get(block, "tool_use_id"), error=get(block, "is_error") is True
+                    get(block, "tool_use_id"),
+                    error=get(block, "is_error") is True,
+                    result=get(block, "content"),
                 )
 
 
@@ -85,6 +94,8 @@ class _MessagesStreamObserver(BaseStreamObserver):
         super().__init__(interaction, ephemeral, model, provider)
         self.uncached_input = 0
         self.stopped = False
+        self.input_json: dict[Any, list[str]] = {}  # content block index -> streamed tool input
+        self.tool_positions: dict[Any, int] = {}  # content block index -> position in tool_call_ids
 
     def _update_usage(self, usage: Any) -> None:
         # message_delta may omit fields or send null: only overwrite what is reported
@@ -115,10 +126,15 @@ class _MessagesStreamObserver(BaseStreamObserver):
         elif kind == "content_block_start":
             block = get(chunk, "content_block")
             if get(block, "type") in _TOOL_BLOCKS:
+                self.tool_positions[get(chunk, "index")] = len(self.tool_call_ids)
                 self.tool_call_ids.append(get(block, "id"))
                 self.tool_names.append(get(block, "name"))
+                self.tool_args.append(get(block, "input"))
         elif kind == "content_block_delta":
             self.interaction.mark_first_token()
+            delta = get(chunk, "delta")
+            if get(delta, "type") == "input_json_delta":
+                self.input_json.setdefault(get(chunk, "index"), []).append(get(delta, "partial_json") or "")
         elif kind == "message_delta":
             usage = get(chunk, "usage")
             if usage is not None:
@@ -129,6 +145,9 @@ class _MessagesStreamObserver(BaseStreamObserver):
         return True
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
+        for index, parts in self.input_json.items():
+            if index in self.tool_positions and "".join(parts):
+                self.tool_args[self.tool_positions[index]] = parse_arguments("".join(parts))
         if status is None and not self.stopped:
             # The stream ended cleanly but without message_stop: a truncated response.
             self.interaction.record_call(
@@ -136,7 +155,7 @@ class _MessagesStreamObserver(BaseStreamObserver):
             )
             if self.tool_call_ids:
                 self.interaction.record_tool_call(
-                    tool_call_ids=self.tool_call_ids, tool_names=self.tool_names
+                    tool_call_ids=self.tool_call_ids, tool_names=self.tool_names, tool_args=self.tool_args
                 )
             if self.ephemeral:
                 self.interaction.end()

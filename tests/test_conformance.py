@@ -233,7 +233,7 @@ def normalise(events: list[dict[str, Any]], *, exact_durations: bool = False) ->
         for key, kind in ALIASED.items():
             if key in props:
                 props[key] = alias(kind, props[key])
-        for key in ("latency_ms", "time_to_first_token_ms"):
+        for key in ("latency_ms", "time_to_first_token_ms", "tool_duration_ms"):
             if isinstance(props.get(key), int | float) and props[key] >= 0:
                 props[key] = "<number>"
         # Measured tool durations vary run to run; span-derived ones are exact.
@@ -284,6 +284,35 @@ def differences(actual: Any, expected: Any, path: str = "$") -> list[str]:
     )
 
 
+def event_rules(spec: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The fixture's tool rules as real ones (see FIXTURE-FORMAT.md)."""
+    if spec is None:
+        return None
+
+    def fail(*_: Any) -> Any:
+        raise RuntimeError("rule failed")
+
+    def picker(keys: list[str]) -> Any:
+        return lambda args, result: {k: args[k] for k in keys if isinstance(args, dict) and k in args}
+
+    tools: dict[str, Any] = {}
+    for name, rule in spec["tools"].items():
+        if isinstance(rule, str):
+            tools[name] = rule
+            continue
+        real: dict[str, Any] = {"event": rule["event"]}
+        if "properties_args" in rule:
+            real["properties"] = picker(rule["properties_args"])
+        if rule.get("properties") == "throw":
+            real["properties"] = fail
+        if rule.get("when") == "never":
+            real["when"] = lambda args, result: False
+        elif rule.get("when") == "throw":
+            real["when"] = fail
+        tools[name] = real
+    return {"tools": tools}
+
+
 @pytest.mark.parametrize("scenario", FIXTURE["scenarios"], ids=[s["name"] for s in FIXTURE["scenarios"]])
 async def test_conformance(server, scenario):
     write_key = f"wk_conf_{uuid.uuid4().hex[:8]}"
@@ -297,6 +326,7 @@ async def test_conformance(server, scenario):
         tool_breakdown=config.get("tool_breakdown", False),
         identity_from_cookies=config.get("identity_from_cookies", True),
         redact=config.get("redact", True),
+        event_rules=event_rules(config.get("event_rules")),
     )
     for route, replies in scenario.get("replies", {}).items():
         server.script(ROUTES[route], *(to_reply(r) for r in replies))

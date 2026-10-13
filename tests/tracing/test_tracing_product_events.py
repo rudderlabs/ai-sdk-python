@@ -499,3 +499,29 @@ def test_wrapper_and_span_of_one_tool_call_count_once(analytics: Recorder, trace
     assert props["tool_breakdown"] == [
         {"tool_name": "weather", "call_count": 1, "error_count": 0, "duration_ms": 20}
     ]
+
+
+def test_tool_spans_fire_declared_tool_events(analytics: Recorder, tracer: Tracer) -> None:
+    rudderstack.ai.configure(
+        event_rules={
+            "tools": {
+                "weather": {
+                    "event": "weather_checked",
+                    "properties": lambda a, r: {"city": a["city"], "r": r},
+                }
+            }
+        }
+    )
+    with ai_interaction():
+        attributes = {
+            **GENAI_TOOL,
+            "gen_ai.tool.name": "weather",
+            "gen_ai.tool.call.arguments": json.dumps({"city": "Paris"}),
+            "gen_ai.tool.call.result": "sunny",
+        }
+        span(tracer, "t", {**attributes, "gen_ai.tool.call.id": "c1"}, end=T0 + 20 * MS)
+        span(tracer, "t", attributes, end=T0 + 5 * MS, error=True)  # no call ID: keyed by the span
+    first, second = (e["properties"] for e in analytics.named("weather_checked"))
+    assert (first["tool_call_id"], first["tool_status"], first["tool_duration_ms"]) == ("c1", "success", 20)
+    assert (first["city"], first["r"]) == ("Paris", "sunny")
+    assert "tool_call_id" not in second and second["tool_status"] == "error"

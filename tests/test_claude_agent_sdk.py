@@ -645,3 +645,38 @@ async def test_tool_breakdown_times_each_call_from_tool_use_to_tool_result(analy
     assert entries["lookup_order"]["error_count"] == 1 and entries["Task"]["error_count"] == 0
     assert entries["lookup_order"]["duration_ms"] >= 0 and entries["Task"]["duration_ms"] >= 0
     assert sum(e["call_count"] for e in p["tool_breakdown"]) == p["tool_call_count"] == 3
+
+
+async def test_declared_tool_events_get_input_result_and_duration(analytics):
+    import rudderstack.ai
+
+    rudderstack.ai.configure(
+        event_rules={
+            "tools": {
+                "lookup_order": {
+                    "event": "order_looked_up",
+                    "properties": lambda args, result: {"r": result},
+                },
+                "web_search": "web_searched",
+            }
+        }
+    )
+    content = [{"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {}}]
+    script = [
+        *SCRIPT[:3],
+        tool_results(
+            {"type": "tool_result", "tool_use_id": "t2", "content": "boom", "is_error": True}, parent="t1"
+        ),
+        tool_results({"type": "tool_result", "tool_use_id": "t1", "content": "done"}),
+        assistant("m4", MAIN, content),
+        *SCRIPT[3:],
+    ]
+    async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
+        pass
+    looked_up = analytics.one("order_looked_up")["properties"]
+    assert (looked_up["tool_call_id"], looked_up["tool_status"], looked_up["r"]) == ("t2", "error", "boom")
+    assert looked_up["tool_duration_ms"] >= 0
+    searched = analytics.one("web_searched")["properties"]
+    assert searched["tool_status"] == "unknown" and "tool_duration_ms" not in searched
+    names = analytics.names()
+    assert names.index("web_searched") < names.index("ai_response_received")

@@ -375,7 +375,9 @@ class _Observer:
             if isinstance(block, ToolUseBlock) or type(block).__name__ == "ServerToolUseBlock":
                 tool_call_id = getattr(block, "id", None)
                 self.interaction.record_tool_call(
-                    tool_call_ids=[tool_call_id], tool_names=[getattr(block, "name", None)]
+                    tool_call_ids=[tool_call_id],
+                    tool_names=[getattr(block, "name", None)],
+                    tool_args=[getattr(block, "input", None)],
                 )
                 if tool_call_id:
                     self.tool_started.setdefault(tool_call_id, time.monotonic_ns())
@@ -387,7 +389,10 @@ class _Observer:
         if started is None:  # not a call of this run
             return
         self.interaction.record_tool_result(
-            block.tool_use_id, error=block.is_error is True, duration_ms=(time.monotonic_ns() - started) / 1e6
+            block.tool_use_id,
+            error=block.is_error is True,
+            duration_ms=(time.monotonic_ns() - started) / 1e6,
+            result=block.content,
         )
 
 

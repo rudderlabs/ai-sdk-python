@@ -346,6 +346,7 @@ rudderstack.ai.configure(
     tool_breakdown=False,  # add calls, failures and duration per tool name to ai_response_received
     identity_from_cookies=True,  # anonymousId, context.sessionId and a fallback userId from browser cookies
     redact=None,  # extra masking hook for opt-in text, after the built-in patterns; False turns masking off
+    event_rules=None,  # {"tools": {...}}: declared tool events
 )
 ```
 
@@ -359,6 +360,7 @@ rudderstack.ai.configure(
 | `emit_llm_calls` | `False` | Also send `ai_llm_response_received` for each model call. Totals belong on `ai_response_received`; don't sum both. |
 | `tool_breakdown` | `False` | Add [`tool_breakdown`](#tool-breakdown) to `ai_response_received`. `ai_interaction(tool_breakdown=...)` and `ai_task(tool_breakdown=...)` override it per run. |
 | `identity_from_cookies` | `True` | Read the RudderStack JavaScript SDK's cookies on a request (see [Identity from the browser](#identity-from-the-browser)). |
+| `event_rules` | `None` | `{"tools": {tool_name: rule}}`: [declared tool events](#declared-tool-events). |
 | `redact` | built-in patterns | A `(text) -> str` hook run after the built-in [masking](#masking), or `False` to send opt-in text unmasked. `None` restores the default. |
 
 **Which client is used.** `ai_interaction(analytics=...)` > `ai_context(analytics=...)` > the adapter's `analytics=` (`wrap_openai(client, analytics=...)`, `RudderStackCallbackHandler(analytics=...)`, `tracked_query(analytics=...)`) > `configure(analytics=...)`. With no client anywhere, events are dropped with a debug log.
@@ -371,7 +373,8 @@ rudderstack.ai.configure(
 
 | Name | Signature |
 | --- | --- |
-| `configure` | `configure(*, analytics=..., prices=None, capture_content=..., emit_llm_calls=..., tool_breakdown=..., identity_from_cookies=..., redact=...)` |
+| `configure` | `configure(*, analytics=..., prices=None, capture_content=..., emit_llm_calls=..., tool_breakdown=..., identity_from_cookies=..., redact=..., event_rules=...)` |
+| `ToolRule` | `ToolRule(event, properties=None, when=None)`: one [declared tool event](#declared-tool-events) rule |
 | `register_price` | `register_price(model, *, input_per_mtok, output_per_mtok, cached_input_per_mtok=None, cache_write_per_mtok=None, provider=None)` |
 | `clear_prices` | `clear_prices()` |
 | `ai_context` | `ai_context(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, analytics=None, context=None, account_id=None, on_behalf_of=None, request=None, cookies=None)` |
@@ -510,6 +513,42 @@ The same tool call seen by two sources (a provider wrapper and the LangChain han
 
 Tool names only: inputs, arguments and outputs are never sent, with or without content capture.
 
+### Declared tool events
+
+Rules in code turn tool calls into your own product events: `save_memory` becomes `memory_captured`, `open_pr` becomes `pr_opened`. Nothing else in the app changes, and the standard events are sent as before.
+
+```python
+rudderstack.ai.configure(
+    analytics=rudder_analytics,
+    event_rules={
+        "tools": {
+            "save_memory": "memory_captured",
+            "create_ticket": {
+                "event": "ticket_created",
+                "properties": lambda args, result: {"priority": args["priority"]},
+                "when": lambda args, result: not (isinstance(result, dict) and result.get("is_error")),
+            },
+        }
+    },
+)
+```
+
+A rule is an event name, or a mapping (or `rudderstack.ai.ToolRule`) with `event` and optional `properties(args, result)` and `when(args, result)` callables. `args` is what the model passed to the tool (decoded JSON), `result` what your app sent back to the model (or the tool returned, for LangChain, the Claude Agent SDK and tool spans), `None` when unseen.
+
+Every call of a named tool sends its event once (per tool call ID, from the same de-duplicated calls as `tool_call_count`): as soon as its result or outcome is known, else when the interaction ends, with `tool_status: "unknown"`.
+
+| Property | Value |
+| --- | --- |
+| `tool_name` | The tool's name. |
+| `tool_call_id` | The provider's tool call ID; absent when the call has none. |
+| `tool_status` | `success`, `error` or `unknown`; what each integration observes is in the table under [Tool breakdown](#tool-breakdown). |
+| `tool_duration_ms` | Measured execution time, rounded; only when measured, never `0` for unknown. |
+| `agent_name` | The agent that made the call, when the integration knows it (the LangChain handler's agent name, or `record_tool_call(agent_name=...)`). |
+| envelope | `conversation_id`, `interaction_id`, `feature`, `trigger` and the run fields, plus the interaction's identity and `context`, like the standard events. |
+| custom | Only what `properties()` returns, minus SDK-owned names (every name above and every `ai_response_received` property). Tool arguments and results are never copied otherwise. |
+
+`when()` filters calls at the source. A `properties()` or `when()` that raises still sends the event, without custom properties (debug log). Event names starting with `ai_` are reserved for the spec, and `configure()` raises `ValueError` for them and for malformed rules. `event_rules=None` clears the rules. Works with every integration that reports tool calls: the provider wrappers, LangChain, the Claude Agent SDK and tracing `product_events`; hand-instrumented tools pass `tool_args=[...]` to `record_tool_call` and `result=` to `record_tool_result`.
+
 ### `ai_user_action`
 
 ```json
@@ -548,7 +587,7 @@ The Claude Agent SDK reports usage per model, not per call, so there it sends on
 
 ## Privacy and content capture
 
-By default no free text leaves your server: `prompt_text`, `response_text` and `action_details.feedback_text` are stripped. `configure(capture_content=True)` turns all three on; `ai_interaction(capture_content=True)` turns on prompt and response text for that interaction only (`track_action` follows the active interaction's setting when it runs inside one, else the global one). Treat captured text as personal data. (The examples turn it on so you can see the fields.) The opt-in `tool_breakdown` carries tool names and counts only, never tool inputs or outputs.
+By default no free text leaves your server: `prompt_text`, `response_text` and `action_details.feedback_text` are stripped. `configure(capture_content=True)` turns all three on; `ai_interaction(capture_content=True)` turns on prompt and response text for that interaction only (`track_action` follows the active interaction's setting when it runs inside one, else the global one). Treat captured text as personal data. (The examples turn it on so you can see the fields.) The opt-in `tool_breakdown` carries tool names and counts only, never tool inputs or outputs; a declared tool event carries only what its `properties()` returns.
 
 Where the text comes from: `prompt_text` from `ai_interaction(prompt_text=...)` or the `tracked_query` prompt; `response_text` from `interaction.end(response_text=...)` or the Claude Agent SDK result (successful runs only); `feedback_text` from `track_action(action_details=...)`.
 

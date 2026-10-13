@@ -11222,6 +11222,1129 @@
           }
         }
       ]
+    },
+    {
+      "name": "tool_events_result_known",
+      "description": "Declared tool events fire once per tool call when its outcome is known: Anthropic tool_result blocks in the next request (is_error true is error). properties() output (here: args.amount) is added; tool args/results are never copied otherwise. Events carry the interaction envelope; no tool_duration_ms when not measured.",
+      "config": {
+        "event_rules": {
+          "tools": {
+            "lookup_order": "order_looked_up",
+            "refund": {
+              "event": "refund_issued",
+              "properties_args": [
+                "amount"
+              ]
+            }
+          }
+        }
+      },
+      "replies": {
+        "anthropic.messages": [
+          {
+            "json": {
+              "id": "msg_1",
+              "type": "message",
+              "role": "assistant",
+              "model": "claude-haiku-4-5",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_a",
+                  "name": "lookup_order",
+                  "input": {
+                    "order_id": 7
+                  }
+                },
+                {
+                  "type": "tool_use",
+                  "id": "toolu_b",
+                  "name": "refund",
+                  "input": {
+                    "amount": 20,
+                    "card": "4111"
+                  }
+                }
+              ],
+              "stop_reason": "tool_use",
+              "stop_sequence": null,
+              "usage": {
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0
+              }
+            }
+          },
+          {
+            "json": {
+              "id": "msg_2",
+              "type": "message",
+              "role": "assistant",
+              "model": "claude-haiku-4-5",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Done."
+                }
+              ],
+              "stop_reason": "end_turn",
+              "stop_sequence": null,
+              "usage": {
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_te_known",
+            "feature": "parity",
+            "account_id": "acct_1"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "anthropic.messages",
+              "params": {
+                "model": "claude-haiku-4-5",
+                "max_tokens": 100,
+                "tools": [
+                  {
+                    "name": "lookup_order",
+                    "description": "Look up",
+                    "input_schema": {
+                      "type": "object",
+                      "properties": {}
+                    }
+                  },
+                  {
+                    "name": "refund",
+                    "description": "Refund",
+                    "input_schema": {
+                      "type": "object",
+                      "properties": {}
+                    }
+                  }
+                ],
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            },
+            {
+              "op": "call",
+              "api": "anthropic.messages",
+              "params": {
+                "model": "claude-haiku-4-5",
+                "max_tokens": 100,
+                "tools": [
+                  {
+                    "name": "lookup_order",
+                    "description": "Look up",
+                    "input_schema": {
+                      "type": "object",
+                      "properties": {}
+                    }
+                  },
+                  {
+                    "name": "refund",
+                    "description": "Refund",
+                    "input_schema": {
+                      "type": "object",
+                      "properties": {}
+                    }
+                  }
+                ],
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": [
+                      {
+                        "type": "tool_use",
+                        "id": "toolu_a",
+                        "name": "lookup_order",
+                        "input": {
+                          "order_id": 7
+                        }
+                      },
+                      {
+                        "type": "tool_use",
+                        "id": "toolu_b",
+                        "name": "refund",
+                        "input": {
+                          "amount": 20,
+                          "card": "4111"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "role": "user",
+                    "content": [
+                      {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_a",
+                        "content": "ok",
+                        "is_error": false
+                      },
+                      {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_b",
+                        "content": "declined",
+                        "is_error": true
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_te_known",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "account_id": "acct_1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        },
+        {
+          "event": "order_looked_up",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_te_known",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "account_id": "acct_1",
+            "trigger": "user",
+            "tool_name": "lookup_order",
+            "tool_call_id": "toolu_a",
+            "tool_status": "success"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        },
+        {
+          "event": "refund_issued",
+          "userId": "user_1",
+          "properties": {
+            "amount": 20,
+            "conversation_id": "conv_te_known",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "account_id": "acct_1",
+            "trigger": "user",
+            "tool_name": "refund",
+            "tool_call_id": "toolu_b",
+            "tool_status": "error"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_te_known",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "account_id": "acct_1",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "claude-haiku-4-5",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "llm_call_count": 2,
+            "tool_call_count": 2,
+            "total_input_tokens": 50,
+            "total_output_tokens": 24,
+            "total_tokens": 74,
+            "total_cached_input_tokens": 0,
+            "finish_reason": "end_turn",
+            "usage_breakdown": [
+              {
+                "provider": "anthropic",
+                "model": "claude-haiku-4-5",
+                "call_count": 2,
+                "input_tokens": 50,
+                "output_tokens": 24,
+                "total_tokens": 74,
+                "cached_input_tokens": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "tool_events_unknown_outcome",
+      "description": "OpenAI chat tool results carry no error flag: a call whose output the next request sends back fires then, as unknown; a call never answered fires at the end of the interaction, as unknown. Tools without a rule send nothing.",
+      "config": {
+        "event_rules": {
+          "tools": {
+            "lookup_order": "order_looked_up",
+            "refund": {
+              "event": "refund_issued",
+              "properties_args": [
+                "amount"
+              ]
+            }
+          }
+        }
+      },
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-1",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "gpt-4.1-mini",
+              "choices": [
+                {
+                  "index": 0,
+                  "finish_reason": "tool_calls",
+                  "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [
+                      {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                          "name": "lookup_order",
+                          "arguments": "{\"order_id\":7}"
+                        }
+                      },
+                      {
+                        "id": "call_2",
+                        "type": "function",
+                        "function": {
+                          "name": "search_kb",
+                          "arguments": "{}"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 25,
+                "completion_tokens": 12,
+                "total_tokens": 37,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              }
+            }
+          },
+          {
+            "json": {
+              "id": "chatcmpl-2",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "gpt-4.1-mini",
+              "choices": [
+                {
+                  "index": 0,
+                  "finish_reason": "tool_calls",
+                  "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [
+                      {
+                        "id": "call_3",
+                        "type": "function",
+                        "function": {
+                          "name": "refund",
+                          "arguments": "{\"amount\":5}"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 25,
+                "completion_tokens": 12,
+                "total_tokens": 37,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_te_unknown",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            },
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [
+                      {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                          "name": "lookup_order",
+                          "arguments": "{\"order_id\":7}"
+                        }
+                      },
+                      {
+                        "id": "call_2",
+                        "type": "function",
+                        "function": {
+                          "name": "search_kb",
+                          "arguments": "{}"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "role": "tool",
+                    "tool_call_id": "call_1",
+                    "content": "{\"status\":\"shipped\"}"
+                  },
+                  {
+                    "role": "tool",
+                    "tool_call_id": "call_2",
+                    "content": "nothing"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_te_unknown",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "order_looked_up",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_te_unknown",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "trigger": "user",
+            "tool_name": "lookup_order",
+            "tool_call_id": "call_1",
+            "tool_status": "unknown"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "refund_issued",
+          "userId": "user_1",
+          "properties": {
+            "amount": 5,
+            "conversation_id": "conv_te_unknown",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "trigger": "user",
+            "tool_name": "refund",
+            "tool_call_id": "call_3",
+            "tool_status": "unknown"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_te_unknown",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 2,
+            "tool_call_count": 3,
+            "total_input_tokens": 50,
+            "total_output_tokens": 24,
+            "total_tokens": 74,
+            "total_cached_input_tokens": 0,
+            "finish_reason": "tool_calls",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 2,
+                "input_tokens": 50,
+                "output_tokens": 24,
+                "total_tokens": 74,
+                "cached_input_tokens": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "tool_events_dedupe_and_duration",
+      "description": "A call the Anthropic wrapper counted and LangChain then ran under the same tool-call id fires one event, when LangChain reports its outcome, with the measured tool_duration_ms. A LangChain run without a provider id has no tool_call_id.",
+      "config": {
+        "event_rules": {
+          "tools": {
+            "lookup_order": "order_looked_up",
+            "refund": {
+              "event": "refund_issued",
+              "properties_args": [
+                "amount"
+              ]
+            }
+          }
+        }
+      },
+      "replies": {
+        "anthropic.messages": [
+          {
+            "json": {
+              "id": "msg_1",
+              "type": "message",
+              "role": "assistant",
+              "model": "claude-haiku-4-5",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_1",
+                  "name": "lookup_order",
+                  "input": {
+                    "order_id": 7
+                  }
+                }
+              ],
+              "stop_reason": "tool_use",
+              "stop_sequence": null,
+              "usage": {
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_te_dedupe",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "anthropic.messages",
+              "params": {
+                "model": "claude-haiku-4-5",
+                "max_tokens": 100,
+                "tools": [
+                  {
+                    "name": "lookup_order",
+                    "description": "Look up",
+                    "input_schema": {
+                      "type": "object",
+                      "properties": {}
+                    }
+                  },
+                  {
+                    "name": "refund",
+                    "description": "Refund",
+                    "input_schema": {
+                      "type": "object",
+                      "properties": {}
+                    }
+                  }
+                ],
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            },
+            {
+              "op": "langchain_tool",
+              "name": "lookup_order",
+              "tool_call_id": "toolu_1"
+            },
+            {
+              "op": "langchain_tool",
+              "name": "refund",
+              "fail": true
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_te_dedupe",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        },
+        {
+          "event": "order_looked_up",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_te_dedupe",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "trigger": "user",
+            "tool_name": "lookup_order",
+            "tool_call_id": "toolu_1",
+            "tool_status": "success",
+            "tool_duration_ms": "<number>"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        },
+        {
+          "event": "refund_issued",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_te_dedupe",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "trigger": "user",
+            "tool_name": "refund",
+            "tool_status": "error",
+            "tool_duration_ms": "<number>"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_te_dedupe",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "claude-haiku-4-5",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 2,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "finish_reason": "tool_use",
+            "usage_breakdown": [
+              {
+                "provider": "anthropic",
+                "model": "claude-haiku-4-5",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "cached_input_tokens": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "tool_events_rule_filters_and_failures",
+      "description": "when() false sends nothing; a when() or properties() that throws still sends the event, without custom properties.",
+      "config": {
+        "event_rules": {
+          "tools": {
+            "lookup_order": {
+              "event": "order_looked_up",
+              "when": "never"
+            },
+            "refund": {
+              "event": "refund_issued",
+              "properties": "throw",
+              "properties_args": [
+                "amount"
+              ]
+            },
+            "search_kb": {
+              "event": "kb_searched",
+              "when": "throw",
+              "properties_args": [
+                "query"
+              ]
+            }
+          }
+        }
+      },
+      "replies": {
+        "anthropic.messages": [
+          {
+            "json": {
+              "id": "msg_1",
+              "type": "message",
+              "role": "assistant",
+              "model": "claude-haiku-4-5",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_1",
+                  "name": "lookup_order",
+                  "input": {
+                    "order_id": 7
+                  }
+                },
+                {
+                  "type": "tool_use",
+                  "id": "toolu_2",
+                  "name": "refund",
+                  "input": {
+                    "amount": 20
+                  }
+                },
+                {
+                  "type": "tool_use",
+                  "id": "toolu_3",
+                  "name": "search_kb",
+                  "input": {
+                    "query": "refund"
+                  }
+                }
+              ],
+              "stop_reason": "tool_use",
+              "stop_sequence": null,
+              "usage": {
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_te_rules",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "anthropic.messages",
+              "params": {
+                "model": "claude-haiku-4-5",
+                "max_tokens": 100,
+                "tools": [
+                  {
+                    "name": "lookup_order",
+                    "description": "Look up",
+                    "input_schema": {
+                      "type": "object",
+                      "properties": {}
+                    }
+                  },
+                  {
+                    "name": "refund",
+                    "description": "Refund",
+                    "input_schema": {
+                      "type": "object",
+                      "properties": {}
+                    }
+                  }
+                ],
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_te_rules",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        },
+        {
+          "event": "refund_issued",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_te_rules",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "trigger": "user",
+            "tool_name": "refund",
+            "tool_call_id": "toolu_2",
+            "tool_status": "unknown"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        },
+        {
+          "event": "kb_searched",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_te_rules",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "trigger": "user",
+            "tool_name": "search_kb",
+            "tool_call_id": "toolu_3",
+            "tool_status": "unknown"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_te_rules",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "claude-haiku-4-5",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 3,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "finish_reason": "tool_use",
+            "usage_breakdown": [
+              {
+                "provider": "anthropic",
+                "model": "claude-haiku-4-5",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "cached_input_tokens": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "tool_events_in_task",
+      "description": "Inside aiTask a tool event carries the task envelope: system identity, trigger system, account_id, on_behalf_of, task_name, trigger_source and parent_interaction_id.",
+      "config": {
+        "event_rules": {
+          "tools": {
+            "lookup_order": "order_looked_up",
+            "refund": {
+              "event": "refund_issued",
+              "properties_args": [
+                "amount"
+              ]
+            }
+          }
+        }
+      },
+      "replies": {
+        "anthropic.messages": [
+          {
+            "json": {
+              "id": "msg_1",
+              "type": "message",
+              "role": "assistant",
+              "model": "claude-haiku-4-5",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_1",
+                  "name": "refund",
+                  "input": {
+                    "amount": 9
+                  }
+                }
+              ],
+              "stop_reason": "tool_use",
+              "stop_sequence": null,
+              "usage": {
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "task",
+          "task_name": "refund-sweep",
+          "options": {
+            "account_id": "acct_1",
+            "on_behalf_of": "owner_1",
+            "parent_interaction_id": "upstream_run_1"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "anthropic.messages",
+              "params": {
+                "model": "claude-haiku-4-5",
+                "max_tokens": 100,
+                "tools": [
+                  {
+                    "name": "lookup_order",
+                    "description": "Look up",
+                    "input_schema": {
+                      "type": "object",
+                      "properties": {}
+                    }
+                  },
+                  {
+                    "name": "refund",
+                    "description": "Refund",
+                    "input_schema": {
+                      "type": "object",
+                      "properties": {}
+                    }
+                  }
+                ],
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "refund_issued",
+          "anonymousId": "ai_system",
+          "properties": {
+            "amount": 9,
+            "conversation_id": "$conv1",
+            "interaction_id": "$int1",
+            "account_id": "acct_1",
+            "on_behalf_of": "owner_1",
+            "trigger_source": "agent",
+            "task_name": "refund-sweep",
+            "parent_interaction_id": "upstream_run_1",
+            "trigger": "system",
+            "tool_name": "refund",
+            "tool_call_id": "toolu_1",
+            "tool_status": "unknown"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "anonymousId": "ai_system",
+          "properties": {
+            "conversation_id": "$conv1",
+            "interaction_id": "$int1",
+            "account_id": "acct_1",
+            "on_behalf_of": "owner_1",
+            "trigger_source": "agent",
+            "task_name": "refund-sweep",
+            "parent_interaction_id": "upstream_run_1",
+            "response_status": "success",
+            "trigger": "system",
+            "primary_model": "claude-haiku-4-5",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 1,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "finish_reason": "tool_use",
+            "usage_breakdown": [
+              {
+                "provider": "anthropic",
+                "model": "claude-haiku-4-5",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "cached_input_tokens": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        }
+      ]
     }
   ]
 }

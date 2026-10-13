@@ -102,6 +102,49 @@ class _Config:
     tool_breakdown: bool = False
     identity_from_cookies: bool = True
     redact: Callable[[str], str] | bool = True
+    tool_rules: dict[str, ToolRule] | None = None
+
+
+@dataclass(frozen=True)
+class ToolRule:
+    """A declared tool event: calls of one tool become ``event`` (see ``configure(event_rules=...)``)."""
+
+    event: str
+    properties: Callable[[Any, Any], Mapping[str, Any] | None] | None = None
+    when: Callable[[Any, Any], Any] | None = None
+
+
+_RULE_KEYS = frozenset({"event", "properties", "when"})
+
+
+def _tool_rules(event_rules: Mapping[str, Any] | None) -> dict[str, ToolRule] | None:
+    """Validate ``event_rules``; a bad rule raises here, at configure time, not at the first tool call."""
+    if event_rules is None:
+        return None
+    if not isinstance(event_rules, Mapping) or set(event_rules) - {"tools"}:
+        raise ValueError('event_rules takes {"tools": {tool_name: rule}}')
+    tools = event_rules.get("tools") or {}
+    if not isinstance(tools, Mapping):
+        raise TypeError("event_rules['tools'] must be a mapping of tool name to rule")
+    out: dict[str, ToolRule] = {}
+    for name, rule in tools.items():
+        if isinstance(rule, str):
+            rule = ToolRule(rule)
+        elif isinstance(rule, Mapping):
+            if set(rule) - _RULE_KEYS:
+                raise ValueError(f"tool rule {name!r}: unknown keys {sorted(set(rule) - _RULE_KEYS)}")
+            rule = ToolRule(rule.get("event"), rule.get("properties"), rule.get("when"))  # type: ignore[arg-type]
+        elif not isinstance(rule, ToolRule):
+            raise TypeError(f"tool rule {name!r} must be an event name, a mapping or a ToolRule")
+        if not isinstance(rule.event, str) or not rule.event.strip():
+            raise ValueError(f"tool rule {name!r} needs an event name")
+        if rule.event.startswith("ai_"):
+            raise ValueError(f"tool rule {name!r}: event names starting with ai_ are reserved for the spec")
+        for key in ("properties", "when"):
+            if getattr(rule, key) is not None and not callable(getattr(rule, key)):
+                raise TypeError(f"tool rule {name!r}: {key} must be callable")
+        out[str(name)] = rule
+    return out or None
 
 
 _config = _Config()
@@ -124,6 +167,7 @@ def configure(
     tool_breakdown: bool = _UNSET,
     identity_from_cookies: bool = _UNSET,
     redact: Callable[[str], str] | bool | None = _UNSET,
+    event_rules: Mapping[str, Any] | None = _UNSET,
 ) -> None:
     """Set process-wide defaults. Only the arguments you pass change.
 
@@ -144,10 +188,17 @@ def configure(
             with ``[email]``, ``[phone]``, ``[card]``, ``[ip]`` and ``[secret]``. A callable
             ``(text) -> str`` runs after them (e.g. NER-based masking of names); when it raises,
             the field is dropped. ``False`` turns masking off; ``None`` restores the default.
+        event_rules: Declared tool events, ``{"tools": {tool_name: rule}}``. A rule is an event name
+            (``"memory_captured"``) or ``{"event": ..., "properties": fn, "when": fn}``, where
+            ``properties(args, result)`` returns the event's custom properties and ``when(args, result)``
+            filters calls. Every call of the tool sends the event once, when its result is known or
+            when the interaction ends. Names starting with ``ai_`` are reserved. ``None`` clears them.
 
     Raises:
-        TypeError: ``redact`` has the wrong type.
+        TypeError: ``redact`` or a tool rule has the wrong type.
+        ValueError: A tool rule is invalid, e.g. its event name starts with ``ai_``.
     """
+    rules = _tool_rules(event_rules) if event_rules is not _UNSET else None
     if redact is not _UNSET and not (redact is None or isinstance(redact, bool) or callable(redact)):
         raise TypeError("redact must be a callable, a bool or None")
     if analytics is not _UNSET:
@@ -164,6 +215,8 @@ def configure(
         _config.identity_from_cookies = bool(identity_from_cookies)
     if redact is not _UNSET:
         _config.redact = True if redact is None else redact
+    if event_rules is not _UNSET:
+        _config.tool_rules = rules
 
 
 def mask_text(text: str) -> str | None:
@@ -375,6 +428,12 @@ class _ToolCall:
     name: str | None = None
     error: bool | None = None  # None: outcome unknown
     duration_ms: float | None = None  # None: not measured
+    call_id: str | None = None
+    args: Any = None  # only read by a declared tool event's callbacks, never sent
+    result: Any = None
+    agent_name: str | None = None
+    resolved: bool = False  # its outcome or result was reported
+    fired: bool = False  # its declared tool event was sent
 
 
 # SDK-owned property names: custom properties never override them, so they can't bypass the
@@ -415,6 +474,16 @@ _RESERVED_PROPERTIES = frozenset(
         "parent_interaction_id",
     }
 )
+
+
+# Customer properties on a declared tool event never override these either.
+_TOOL_EVENT_RESERVED = _RESERVED_PROPERTIES | {
+    "agent_name",
+    "tool_name",
+    "tool_call_id",
+    "tool_status",
+    "tool_duration_ms",
+}
 
 
 def _count(value: Any) -> int:
@@ -542,6 +611,7 @@ class Interaction:
         self._prompt_time: datetime | None = None
         self._prompt_sent = False
         self._open_streams: list[_OpenStream] = []
+        self._tool_events_closed = False  # set once end() has sent the remaining tool events
         self._deferred = False
         self._ending = False
         self._ended = False
@@ -889,6 +959,8 @@ class Interaction:
         *,
         tool_call_ids: Iterable[str | None] | None = None,
         tool_names: Iterable[str | None] | None = None,
+        tool_args: Iterable[Any] | None = None,
+        agent_name: str | None = None,
     ) -> None:
         """Count tool calls made while producing the answer.
 
@@ -898,34 +970,58 @@ class Interaction:
                 by a provider wrapper and then by a framework callback) is not counted again;
                 ``None`` entries always count.
             tool_names: Name of each tool called, in the order of ``tool_call_ids`` (or one per
-                call without IDs). Used by ``tool_breakdown``.
+                call without IDs). Used by ``tool_breakdown`` and declared tool events.
+            tool_args: Arguments of each call, in the same order. Only passed to the declared tool
+                events' ``properties`` and ``when`` callbacks; never sent.
+            agent_name: Agent or subagent that made the calls, sent on their declared tool events.
         """
+        resolved: list[_ToolCall] = []
         with self._lock:
             names = list(tool_names) if tool_names is not None else []
+            args = list(tool_args) if tool_args is not None else []
             if tool_call_ids is None:
                 ids: list[str | None] = [None] * (len(names) if tool_names is not None else _count(count))
             else:
                 ids = list(tool_call_ids)
             for i, tool_call_id in enumerate(ids):
                 name = names[i] if i < len(names) and names[i] else None
+                arg = args[i] if i < len(args) else None
                 seen = self._tool_calls_by_id.get(tool_call_id) if tool_call_id else None
-                if seen is not None:  # already counted: a later source may know the name
+                if seen is not None:  # already counted: a later source may know the name or args
                     seen.name = seen.name or name
+                    seen.args = arg if seen.args is None else seen.args
+                    seen.agent_name = seen.agent_name or agent_name or None
+                    if seen.resolved:  # its event may have waited for the name
+                        resolved.append(seen)
                     continue
-                call = _ToolCall(name)
+                provider_id = (
+                    tool_call_id if tool_call_id and not tool_call_id.startswith(_KEY_PREFIXES) else None
+                )
+                call = _ToolCall(name, call_id=provider_id, args=arg, agent_name=agent_name or None)
                 self._tool_calls.append(call)
                 if tool_call_id:  # no (or an empty) ID: always counted
                     self._tool_calls_by_id[tool_call_id] = call
+        for call in resolved:
+            self._fire_tool_event(call)
 
     def record_tool_result(
-        self, tool_call_id: str, *, error: bool | None = None, duration_ms: float | None = None
+        self,
+        tool_call_id: str,
+        *,
+        error: bool | None = None,
+        duration_ms: float | None = None,
+        result: Any = _UNSET,
     ) -> bool:
-        """Add the outcome or measured duration of a tool call counted under ``tool_call_id``.
+        """Add the outcome, measured duration or result of a tool call counted under ``tool_call_id``.
+
+        A known outcome or result sends the call's declared tool event, if a rule names its tool.
 
         Args:
             tool_call_id: The ID the call was counted under (:meth:`record_tool_call`).
             error: Whether the call failed; ``None`` when unknown.
             duration_ms: Measured execution time; ``None`` when not measured.
+            result: What the tool returned. Only passed to the declared tool events' ``properties``
+                and ``when`` callbacks; never sent.
 
         Returns:
             ``False`` when no call of this interaction has that ID (e.g. a result from an earlier turn).
@@ -944,7 +1040,66 @@ class Interaction:
                 and duration_ms >= 0
             ):
                 call.duration_ms = duration_ms
-            return True
+            if result is not _UNSET and result is not None and call.result is None:
+                call.result = result
+                call.resolved = True
+            if error is not None:
+                call.resolved = True
+        if call.resolved:
+            self._fire_tool_event(call)
+        return True
+
+    def _fire_tool_event(self, call: _ToolCall) -> None:
+        """Send the declared tool event of one call, at most once. Never raises."""
+        rules = _config.tool_rules
+        rule = rules.get(call.name) if rules and call.name else None
+        if rule is None:
+            return
+        with self._lock:
+            if call.fired or self._tool_events_closed:
+                return
+            call.fired = True
+        try:
+            props = self._tool_event_properties(rule, call)
+        except Exception:
+            logger.debug("rudderstack.ai: failed to build tool event %s", rule.event, exc_info=True)
+            return
+        if props is not None:
+            self.flush_prompt()  # the prompt came first
+            self._send(rule.event, props)
+
+    def _tool_event_properties(self, rule: ToolRule, call: _ToolCall) -> dict[str, Any] | None:
+        custom: Mapping[str, Any] = {}
+        failed = False
+        if rule.when is not None:
+            try:
+                if not rule.when(call.args, call.result):
+                    return None
+            except Exception:  # a broken filter still sends, without custom properties: the call happened
+                failed = True
+                logger.debug("rudderstack.ai: tool rule when() failed for %s", call.name, exc_info=True)
+        if rule.properties is not None and not failed:
+            try:
+                returned: Any = rule.properties(call.args, call.result)
+                if isinstance(returned, Mapping):
+                    custom = returned
+                elif returned is not None:
+                    logger.debug("rudderstack.ai: tool rule properties() must return a mapping")
+            except Exception:
+                logger.debug("rudderstack.ai: tool rule properties() failed for %s", call.name, exc_info=True)
+        props = {str(k): v for k, v in custom.items() if k not in _TOOL_EVENT_RESERVED}
+        props.update(self._base_properties())
+        props["trigger"] = self.trigger
+        if call.agent_name:
+            props["agent_name"] = call.agent_name
+        props["tool_name"] = call.name
+        if call.call_id:
+            props["tool_call_id"] = call.call_id
+        props["tool_status"] = "unknown" if call.error is None else "error" if call.error else "success"
+        # An unknown outcome never reports a 0 duration.
+        if call.duration_ms is not None and not (call.error is None and call.duration_ms == 0):
+            props["tool_duration_ms"] = math.floor(call.duration_ms + 0.5)  # Math.round
+        return props
 
     def mark_first_token(self) -> None:
         """Record time to first token. Only the first call counts."""
@@ -1096,6 +1251,11 @@ class Interaction:
         if response_text is None:
             response_text = self._span_response_text  # only ever set with tracing product_events
         self.flush_prompt()
+        with self._lock:
+            unfired = [c for c in self._tool_calls if not c.fired]
+        for call in unfired:  # results never reported: sent with tool_status unknown
+            self._fire_tool_event(call)
+        self._tool_events_closed = True
         try:
             computed = self._build_response_properties(status, error_type, response_text)
             extras = {k: v for k, v in (extra_properties or {}).items() if k not in _RESERVED_PROPERTIES}
@@ -1226,6 +1386,9 @@ def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:
         out.append(entry)
     return out
 
+
+# Keys adapters mint for calls without a provider ID (LangChain runs, spans): never sent as tool_call_id.
+_KEY_PREFIXES = ("langchain:", "span:")
 
 UNKNOWN_TOOL = "unknown"
 """``tool_name`` of calls whose tool name was not observed."""

@@ -8,6 +8,7 @@ async client; ``stream=True`` means a stream to wrap).
 from __future__ import annotations
 
 import inspect
+import json
 import time
 from collections.abc import Callable
 from typing import Any
@@ -41,6 +42,16 @@ def get(obj: Any, name: str, default: Any = None) -> Any:
     if isinstance(obj, dict):
         return obj.get(name, default)
     return getattr(obj, name, default)
+
+
+def parse_arguments(raw: Any) -> Any:
+    """Tool call arguments as sent by the model: a JSON string is decoded, anything else kept."""
+    if not isinstance(raw, str):
+        return raw
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return raw
 
 
 def build_interceptor(
@@ -291,6 +302,7 @@ class BaseStreamObserver(StreamObserver):
         self.finish_reason: str | None = None
         self.tool_call_ids: list[str | None] = []
         self.tool_names: list[str | None] = []  # aligned with tool_call_ids
+        self.tool_args: list[Any] = []  # aligned with tool_call_ids
         self.started_ns: int | None = None  # set by the interceptor
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
@@ -302,7 +314,7 @@ class BaseStreamObserver(StreamObserver):
             mark_recorded(exc)
             if self.tool_call_ids:  # tools the model invoked before the stream failed
                 self.interaction.record_tool_call(
-                    tool_call_ids=self.tool_call_ids, tool_names=self.tool_names
+                    tool_call_ids=self.tool_call_ids, tool_names=self.tool_names, tool_args=self.tool_args
                 )
             if self.ephemeral:
                 self.interaction.end(status=status_for_exception(exc), error_type=kind)
@@ -326,6 +338,8 @@ class BaseStreamObserver(StreamObserver):
             started_ns=self.started_ns,
         )
         if self.tool_call_ids:
-            self.interaction.record_tool_call(tool_call_ids=self.tool_call_ids, tool_names=self.tool_names)
+            self.interaction.record_tool_call(
+                tool_call_ids=self.tool_call_ids, tool_names=self.tool_names, tool_args=self.tool_args
+            )
         if self.ephemeral:
             self.interaction.end()  # status derived from the recorded call

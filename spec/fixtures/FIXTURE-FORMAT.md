@@ -19,7 +19,9 @@ Start each scenario from a clean state: a fresh in-memory RudderStack client set
 
 ### `config`
 
-`{ "capture_content"?: boolean, "emit_llm_calls"?: boolean, "tool_breakdown"?: boolean, "identity_from_cookies"?: boolean, "redact"?: boolean }`, passed to `configure`.
+`{ "capture_content"?: boolean, "emit_llm_calls"?: boolean, "tool_breakdown"?: boolean, "identity_from_cookies"?: boolean, "redact"?: boolean, "event_rules"?: { "tools": { <tool name>: <rule> } } }`, passed to `configure`.
+
+A tool rule is an event name (string) or `{ "event", "properties_args"?, "properties"?, "when"? }`, mapped to a real rule as follows: `properties_args: [keys]` is `properties(args, result) = { key: args[key] for each key }` (a missing key is sent as absent, not null); `properties: "throw"` raises instead; `when: "never"` returns false; `when: "throw"` raises. Without `event_rules` there are no rules.
 
 ### `replies`
 
@@ -74,7 +76,7 @@ Run in order. Ops:
 - Keep only `event`, `userId`, `anonymousId` (omit when unset or null), `properties` and `context`. Drop every other envelope field (`messageId`, `timestamp`, `originalTimestamp`, `sentAt`, `type`, `integrations`, ...).
 - `context`: drop `library`; in `context.wrapperLibrary` drop the top-level `name` and `version` (each SDK sends its own) and keep `specVersion` and `integration`; a nested outer `wrapperLibrary` is kept as is.
 - IDs minted by the SDK are UUID v4 strings. An `interaction_id` or `parent_interaction_id` that is a UUID v4 becomes `$int1`, `$int2`, ... (one shared map; within an event `interaction_id` is mapped first) and a `conversation_id` that is one becomes `$conv1`, ..., numbered in order of first appearance within the scenario. Other (caller-supplied) IDs are compared literally.
-- `latency_ms` and `time_to_first_token_ms`, when present with a number >= 0, become `"<number>"`; so does `duration_ms` in each `tool_breakdown` entry. Present vs absent still matters.
+- `latency_ms`, `time_to_first_token_ms` and `tool_duration_ms`, when present with a number >= 0, become `"<number>"`; so does `duration_ms` in each `tool_breakdown` entry. Present vs absent still matters.
 
 Then compare:
 
@@ -83,7 +85,7 @@ Then compare:
 - Numbers by value with a relative tolerance of 1e-9 (`0` equals `0.0`).
 - Everything else strictly.
 
-Each emitted event must also validate against `spec/ai-events-v0.2.schema.json` (the drivers' usual schema check).
+Each emitted event must also validate against `spec/ai-events-v0.2.schema.json` (the drivers' usual schema check); a declared tool event (a name not starting with `ai_`, carrying `tool_status`) against `$defs/declared_tool_event`.
 
 ## Rules the expected events encode
 
@@ -107,6 +109,7 @@ Each emitted event must also validate against `spec/ai-events-v0.2.schema.json` 
 - `duration_ms` is the sum of measured execution times (LangChain tool runs), rounded to whole milliseconds, present only when every call of that tool was measured.
 - Identity from cookies (RudderStack JavaScript SDK v3): `rl_anonymous_id` → `anonymousId`, `rl_user_id` → `userId` (fallback only), the `rl_session` object's `id` → `context.sessionId` (a number; `sessionStart` is never sent). Explicit interaction options > `aiContext` values > cookies. Unreadable cookies are skipped. `identity_from_cookies: false` (global, or per interaction, which wins) ignores cookies, also for a `track_action` inside that interaction. `aiTask` never reads cookies.
 - Opt-in text (`prompt_text`, `response_text`, `action_details.feedback_text`) is masked by the built-in patterns by default, exactly as `spec/fixtures/redaction-v0.1.json` specifies (`[email]`, `[phone]`, `[card]`, `[ip]`, `[secret]`). `redact: false` sends it unmasked.
+- Declared tool events: one track event per tool call of a tool with a rule, named by the rule, at most once per call (the same de-duplicated calls as `tool_call_count`). It is sent as soon as the call is settled (its outcome, or an output without an outcome, is seen: an Anthropic `tool_result`, an OpenAI `role: tool` message or Responses `*_call_output` item in a later request of the interaction, a LangChain tool end/error), otherwise when the interaction ends, just before `ai_response_received`. Properties: the rule's `properties()` output first, then the interaction's IDs and background fields, `trigger`, `agent_name` (when the call has one), `tool_name`, `tool_call_id` (the provider's ID; absent for calls without one, such as a LangChain tool run without a tool call), `tool_status` (`success` / `error` from the outcome, else `unknown`) and `tool_duration_ms` (measured only, rounded; never `0` with `unknown`). SDK-owned names in `properties()` output are dropped. `when()` false sends nothing; `when()` or `properties()` raising sends the event without custom properties. Arguments and results are never sent otherwise.
 
 # Cookie fixture format (`cookies-v3.json`)
 

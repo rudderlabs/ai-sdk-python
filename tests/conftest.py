@@ -45,7 +45,13 @@ def schema_errors(event_name: str, properties: dict[str, Any]) -> list[str]:
 
 def conformance_errors(event: dict[str, Any]) -> list[str]:
     """Schema errors plus the identity rule, for one RudderStack message."""
-    errors = schema_errors(event["event"], event["properties"]) if event.get("event") in SPEC_EVENTS else []
+    name = event.get("event") or ""
+    if name in SPEC_EVENTS:
+        errors = schema_errors(name, event["properties"])
+    elif not name.startswith("ai_") and "tool_status" in event["properties"]:
+        errors = schema_errors("declared_tool_event", event["properties"])
+    else:
+        errors = []
     if not (event.get("userId") or event.get("anonymousId")):
         errors.append("no identity")
     return errors
@@ -99,6 +105,7 @@ def reset() -> None:
         tool_breakdown=False,
         identity_from_cookies=True,
         redact=None,
+        event_rules=None,
     )
     _pricing.clear_prices()
 

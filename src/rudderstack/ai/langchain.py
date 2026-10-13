@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.messages import ToolMessage
 
 from ._core import (
     AnalyticsClient,
@@ -45,6 +46,7 @@ from ._core import (
     status_for_exception,
     was_recorded,
 )
+from ._intercept import parse_arguments
 
 if TYPE_CHECKING:
     from langchain_core.messages import BaseMessage
@@ -358,7 +360,13 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             info.tool_call_id = kwargs.get("tool_call_id") or f"langchain:{run_id}"
             info.tool_started = time.monotonic_ns()
             name = kwargs.get("name") or (serialized or {}).get("name")  # the run name, else the tool's
-            info.interaction.record_tool_call(tool_call_ids=[info.tool_call_id], tool_names=[name])
+            args = kwargs.get("inputs")
+            info.interaction.record_tool_call(
+                tool_call_ids=[info.tool_call_id],
+                tool_names=[name],
+                tool_args=[parse_arguments(input_str) if args is None else args],
+                agent_name=info.agent_name,
+            )
 
         safe_call(start)
 
@@ -367,7 +375,9 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
     ) -> None:
         """Record the tool call's outcome and duration."""
         # A tool that handles its own error returns a ToolMessage with status "error".
-        self._finish_tool(run_id, error=getattr(output, "status", None) == "error")
+        # A ToolMessage wraps what the tool returned.
+        result = output.content if isinstance(output, ToolMessage) else output
+        self._finish_tool(run_id, error=getattr(output, "status", None) == "error", result=result)
         self._end_owned(run_id)
 
     def on_tool_error(
@@ -377,13 +387,17 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         self._finish_tool(run_id, error=True)
         self._end_owned(run_id, error)
 
-    def _finish_tool(self, run_id: UUID, *, error: bool) -> None:
+    def _finish_tool(self, run_id: UUID, *, error: bool, **result: Any) -> None:
         info = self._runs.get(run_id)
         if info is None or info.tool_call_id is None or info.tool_started is None:
             return
         duration_ms = (time.monotonic_ns() - info.tool_started) / 1e6
         safe_call(
-            info.interaction.record_tool_result, info.tool_call_id, error=error, duration_ms=duration_ms
+            info.interaction.record_tool_result,
+            info.tool_call_id,
+            error=error,
+            duration_ms=duration_ms,
+            **result,
         )
 
     # ------------------------------------------------------------ retrievers (keep the run tree intact)

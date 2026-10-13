@@ -16,7 +16,13 @@ from __future__ import annotations
 from typing import Any, cast
 
 from ._core import AnalyticsClient, Interaction
-from ._intercept import BaseStreamObserver, build_interceptor, build_stream_helper_interceptor, get
+from ._intercept import (
+    BaseStreamObserver,
+    build_interceptor,
+    build_stream_helper_interceptor,
+    get,
+    parse_arguments,
+)
 from ._proxy import ClientProxy, Interceptor, Path
 
 __all__ = ["wrap_openai"]
@@ -31,6 +37,26 @@ def _chat_tool_name(tool_call: Any) -> str | None:
     """A function tool's name, or a custom tool's."""
     name: str | None = get(get(tool_call, "function"), "name") or get(get(tool_call, "custom"), "name")
     return name
+
+
+def _chat_tool_arguments(tool_call: Any) -> Any:
+    """A function tool's decoded arguments, or a custom tool's input."""
+    function = get(tool_call, "function")
+    if function is not None:
+        return parse_arguments(get(function, "arguments"))
+    return get(get(tool_call, "custom"), "input")
+
+
+def _record_chat_tool_results(interaction: Interaction, kwargs: dict[str, Any]) -> None:
+    """Results of this interaction's tool calls, from the ``tool`` messages the next request sends back.
+
+    They carry no error flag, so the outcome stays unknown.
+    """
+    for message in kwargs.get("messages") or []:
+        if get(message, "role") == "tool" and get(message, "tool_call_id"):
+            interaction.record_tool_result(
+                get(message, "tool_call_id"), result=parse_arguments(get(message, "content"))
+            )
 
 
 def _record_chat_completion(provider: str) -> Any:
@@ -56,6 +82,7 @@ def _record_chat_completion(provider: str) -> Any:
             interaction.record_tool_call(
                 tool_call_ids=[get(call, "id") for call in tool_calls],
                 tool_names=[_chat_tool_name(call) for call in tool_calls],
+                tool_args=[_chat_tool_arguments(call) for call in tool_calls],
             )
 
     return on_response
@@ -80,6 +107,7 @@ class _ChatStreamObserver(BaseStreamObserver):
         # (choice index, tool call index) -> ID, sent with the tool call's first delta
         self.tool_ids: dict[tuple[Any, Any], str | None] = {}
         self.tool_names_by_key: dict[tuple[Any, Any], str | None] = {}
+        self.arguments_by_key: dict[tuple[Any, Any], list[str]] = {}
 
     def on_chunk(self, chunk: Any) -> bool:
         self.model = get(chunk, "model") or self.model
@@ -98,10 +126,17 @@ class _ChatStreamObserver(BaseStreamObserver):
                 key = (get(choice, "index"), get(tool_call, "index"))
                 self.tool_ids[key] = self.tool_ids.get(key) or get(tool_call, "id")
                 self.tool_names_by_key[key] = self.tool_names_by_key.get(key) or _chat_tool_name(tool_call)
+                arguments = get(get(tool_call, "function"), "arguments")
+                if arguments:
+                    self.arguments_by_key.setdefault(key, []).append(arguments)
             if get(choice, "finish_reason") and get(choice, "index", 0) == 0:  # the primary choice
                 self.finish_reason = get(choice, "finish_reason")
         self.tool_call_ids = list(self.tool_ids.values())
         self.tool_names = [self.tool_names_by_key.get(key) for key in self.tool_ids]
+        self.tool_args = [
+            parse_arguments("".join(self.arguments_by_key[key])) if key in self.arguments_by_key else None
+            for key in self.tool_ids
+        ]
         # Hide the usage-only chunk we asked for, so the caller sees no difference.
         return not (self.injected and not choices and usage is not None)
 
@@ -122,6 +157,21 @@ def _response_tool_name(item: Any) -> str | None:
     """A function, custom or MCP tool's name; a hosted tool's type without ``_call`` (``web_search``)."""
     kind = str(get(item, "type") or "")
     return get(item, "name") or (kind.removesuffix("_call") or None)
+
+
+def _response_tool_arguments(item: Any) -> Any:
+    """A function or MCP tool's decoded arguments, or a custom tool's input."""
+    return parse_arguments(get(item, "arguments") or get(item, "input"))
+
+
+def _record_response_tool_results(interaction: Interaction, kwargs: dict[str, Any]) -> None:
+    """Results of this interaction's tool calls, from the ``*_call_output`` input items sent back."""
+    items = kwargs.get("input")
+    if not isinstance(items, list):
+        return
+    for item in items:
+        if str(get(item, "type") or "").endswith("_call_output") and get(item, "call_id"):
+            interaction.record_tool_result(get(item, "call_id"), result=parse_arguments(get(item, "output")))
 
 
 def _record_response(provider: str) -> Any:
@@ -159,7 +209,9 @@ def _record_response(provider: str) -> Any:
         if tool_calls:
             ids = [get(item, "call_id") or get(item, "id") for item in tool_calls]
             interaction.record_tool_call(
-                tool_call_ids=ids, tool_names=[_response_tool_name(item) for item in tool_calls]
+                tool_call_ids=ids,
+                tool_names=[_response_tool_name(item) for item in tool_calls],
+                tool_args=[_response_tool_arguments(item) for item in tool_calls],
             )
 
     return on_response
@@ -183,6 +235,12 @@ class _ResponsesStreamObserver(BaseStreamObserver):
             if str(get(item, "type") or "").endswith("_call"):
                 self.tool_call_ids.append(get(item, "call_id") or get(item, "id"))
                 self.tool_names.append(_response_tool_name(item))
+                self.tool_args.append(_response_tool_arguments(item))
+        elif kind == "response.output_item.done":  # the item with its full arguments
+            item = get(chunk, "item")
+            item_id = get(item, "call_id") or get(item, "id")
+            if item_id in self.tool_call_ids:
+                self.tool_args[self.tool_call_ids.index(item_id)] = _response_tool_arguments(item)
         return True
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
@@ -198,7 +256,7 @@ class _ResponsesStreamObserver(BaseStreamObserver):
             )
             if self.tool_call_ids:
                 self.interaction.record_tool_call(
-                    tool_call_ids=self.tool_call_ids, tool_names=self.tool_names
+                    tool_call_ids=self.tool_call_ids, tool_names=self.tool_names, tool_args=self.tool_args
                 )
             if self.ephemeral:
                 self.interaction.end()
@@ -249,6 +307,7 @@ def wrap_openai[ClientT](
             on_response=_record_chat_completion(provider),
             make_observer=_chat_observer(provider),
             prepare_stream=_inject_usage,
+            on_request=_record_chat_tool_results,
         ),
         ("chat", "completions", "parse"): build_interceptor(
             provider=provider,
@@ -256,6 +315,7 @@ def wrap_openai[ClientT](
             analytics=analytics,
             on_response=_record_chat_completion(provider),
             make_observer=_chat_observer(provider),
+            on_request=_record_chat_tool_results,
         ),
         ("chat", "completions", "stream"): build_stream_helper_interceptor(
             provider=provider,
@@ -263,6 +323,7 @@ def wrap_openai[ClientT](
             analytics=analytics,
             make_observer=_chat_observer(provider),
             prepare_stream=_inject_usage,
+            on_request=_record_chat_tool_results,
         ),
         ("responses", "create"): build_interceptor(
             provider=provider,
@@ -272,6 +333,7 @@ def wrap_openai[ClientT](
             untracked=_is_background,
             on_response=_record_response(provider),
             make_observer=_responses_observer(provider),
+            on_request=_record_response_tool_results,
         ),
         ("responses", "parse"): build_interceptor(
             provider=provider,
@@ -279,12 +341,14 @@ def wrap_openai[ClientT](
             analytics=analytics,
             on_response=_record_response(provider),
             make_observer=_responses_observer(provider),
+            on_request=_record_response_tool_results,
         ),
         ("responses", "stream"): build_stream_helper_interceptor(
             provider=provider,
             integration=INTEGRATION,
             analytics=analytics,
             make_observer=_responses_observer(provider),
+            on_request=_record_response_tool_results,
         ),
     }
     return cast(ClientT, ClientProxy(client, interceptors))

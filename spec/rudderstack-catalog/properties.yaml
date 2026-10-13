@@ -229,6 +229,26 @@ spec:
       config:
         minimum: 0
 
+    # Declared tool events (customer-named events, one per tool call)
+    - id: tool_call_id
+      name: tool_call_id
+      type: string
+      description: The provider's tool-call ID, when known.
+      config:
+        min_length: 1
+    - id: tool_status
+      name: tool_status
+      type: string
+      description: How the tool call went; unknown when the integration never saw its outcome.
+      config:
+        enum: [success, error, unknown]
+    - id: tool_duration_ms
+      name: tool_duration_ms
+      type: number
+      description: Measured tool execution time. Absent unless measured; never 0 for unknown.
+      config:
+        minimum: 0
+
     # User actions
     - id: action_type
       name: action_type
