@@ -243,7 +243,9 @@ def test_a_function_response_error_key_is_a_failed_tool_call(analytics, server):
         )
     p = analytics.one("ai_response_received")["properties"]
     assert p["llm_call_count"] == 2
-    assert p["tool_breakdown"] == [{"tool_name": "get_weather", "call_count": 1, "error_count": 1}]
+    assert p["tool_breakdown"] == [
+        {"tool_name": "get_weather", "call_count": 1, "error_count": 1, "error_types": {"api_error": 1}}
+    ]
 
 
 def test_streamed_partial_arguments_assemble_into_one_call(analytics, server):

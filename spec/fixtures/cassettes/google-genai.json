@@ -1,6 +1,6 @@
 {
-  "synthetic": true,
-  "description": "Gemini API replies for the google-genai example: a chat turn that calls get_weather (with thinking tokens), then the streamed answer to the function response. Written from Google's documented response shapes; replace with a recorded, scrubbed cassette once a GEMINI_API_KEY exists. totalTokenCount = promptTokenCount + candidatesTokenCount + thoughtsTokenCount (+ toolUsePromptTokenCount); streamed usageMetadata is a running total.",
+  "synthetic": false,
+  "description": "Gemini API replies for the google-genai example, recorded from the real API (gemini-3.5-flash-lite, 2026-10-14): a chat turn that calls get_weather, then the streamed answer to the function response. Scrubbed: no API key or request headers were recorded, and thoughtSignature values are replaced. Streamed usageMetadata is a running total.",
   "sources": [
     "https://ai.google.dev/api/generate-content",
     "https://ai.google.dev/gemini-api/docs/function-calling",
@@ -10,7 +10,7 @@
     {
       "request": {
         "method": "POST",
-        "path": "/v1beta/models/gemini-2.5-flash:generateContent"
+        "path": "/v1beta/models/gemini-3.5-flash-lite:generateContent"
       },
       "response": {
         "status": 200,
@@ -21,44 +21,46 @@
           "candidates": [
             {
               "content": {
-                "role": "model",
                 "parts": [
                   {
                     "functionCall": {
                       "name": "get_weather",
                       "args": {
                         "city": "Paris"
-                      }
+                      },
+                      "id": "call_705688"
                     },
-                    "thoughtSignature": "c3ludGhldGljLXNpZ25hdHVyZQ=="
+                    "thoughtSignature": "cmVjb3JkZWQtc2lnbmF0dXJlLXNjcnViYmVk"
                   }
-                ]
+                ],
+                "role": "model"
               },
               "finishReason": "STOP",
-              "index": 0
+              "index": 0,
+              "finishMessage": "Model generated function call(s)."
             }
           ],
           "usageMetadata": {
-            "promptTokenCount": 62,
-            "candidatesTokenCount": 15,
-            "totalTokenCount": 125,
+            "promptTokenCount": 55,
+            "candidatesTokenCount": 16,
+            "totalTokenCount": 71,
             "promptTokensDetails": [
               {
                 "modality": "TEXT",
-                "tokenCount": 62
+                "tokenCount": 55
               }
             ],
-            "thoughtsTokenCount": 48
+            "serviceTier": "standard"
           },
-          "modelVersion": "gemini-2.5-flash",
-          "responseId": "synthetic-response-1"
+          "modelVersion": "gemini-3.5-flash-lite",
+          "responseId": "TRPPauPkL6Dag8UPrf7I8A0"
         }
       }
     },
     {
       "request": {
         "method": "POST",
-        "path": "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
+        "path": "/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse"
       },
       "response": {
         "status": 200,
@@ -71,29 +73,30 @@
               "candidates": [
                 {
                   "content": {
-                    "role": "model",
                     "parts": [
                       {
-                        "text": "It is sunny"
+                        "text": "The weather"
                       }
-                    ]
+                    ],
+                    "role": "model"
                   },
                   "index": 0
                 }
               ],
               "usageMetadata": {
-                "promptTokenCount": 105,
-                "candidatesTokenCount": 3,
-                "totalTokenCount": 108,
+                "promptTokenCount": 99,
+                "candidatesTokenCount": 2,
+                "totalTokenCount": 101,
                 "promptTokensDetails": [
                   {
                     "modality": "TEXT",
-                    "tokenCount": 105
+                    "tokenCount": 99
                   }
-                ]
+                ],
+                "serviceTier": "standard"
               },
-              "modelVersion": "gemini-2.5-flash",
-              "responseId": "synthetic-response-2"
+              "modelVersion": "gemini-3.5-flash-lite",
+              "responseId": "VRPPapSEBpOvg8UPhaS0kQU"
             }
           },
           {
@@ -101,30 +104,63 @@
               "candidates": [
                 {
                   "content": {
-                    "role": "model",
                     "parts": [
                       {
-                        "text": " and 20 degrees in Paris right now."
+                        "text": " in Paris is sunny with a temperature of 20°C."
                       }
-                    ]
+                    ],
+                    "role": "model"
+                  },
+                  "index": 0
+                }
+              ],
+              "usageMetadata": {
+                "promptTokenCount": 99,
+                "candidatesTokenCount": 16,
+                "totalTokenCount": 115,
+                "promptTokensDetails": [
+                  {
+                    "modality": "TEXT",
+                    "tokenCount": 99
+                  }
+                ],
+                "serviceTier": "standard"
+              },
+              "modelVersion": "gemini-3.5-flash-lite",
+              "responseId": "VRPPapSEBpOvg8UPhaS0kQU"
+            }
+          },
+          {
+            "payload": {
+              "candidates": [
+                {
+                  "content": {
+                    "parts": [
+                      {
+                        "text": "",
+                        "thoughtSignature": "cmVjb3JkZWQtc2lnbmF0dXJlLXNjcnViYmVk"
+                      }
+                    ],
+                    "role": "model"
                   },
                   "finishReason": "STOP",
                   "index": 0
                 }
               ],
               "usageMetadata": {
-                "promptTokenCount": 105,
-                "candidatesTokenCount": 12,
-                "totalTokenCount": 117,
+                "promptTokenCount": 99,
+                "candidatesTokenCount": 16,
+                "totalTokenCount": 115,
                 "promptTokensDetails": [
                   {
                     "modality": "TEXT",
-                    "tokenCount": 105
+                    "tokenCount": 99
                   }
-                ]
+                ],
+                "serviceTier": "standard"
               },
-              "modelVersion": "gemini-2.5-flash",
-              "responseId": "synthetic-response-2"
+              "modelVersion": "gemini-3.5-flash-lite",
+              "responseId": "VRPPapSEBpOvg8UPhaS0kQU"
             }
           }
         ]

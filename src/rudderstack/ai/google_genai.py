@@ -122,6 +122,14 @@ def _finish_reason(response: Any, called_tool: bool) -> str | None:
     return _FINISH_REASONS.get(raw, raw)
 
 
+# Gemini's hosted code execution tool: each ``executable_code`` part is one call it ran.
+CODE_EXECUTION = "code_execution"
+
+
+def _executable_code(part: Any) -> Any:
+    return _field(part, "executable_code", "executableCode")
+
+
 def _has_call(parts: Iterable[Any]) -> bool:
     return any(_function_call(part) is not None for part in parts)
 
@@ -220,15 +228,17 @@ def _record_response(
         if not recorded:
             return
         calls = [
-            call
-            for part in [*(p for call, _ in turns for p in _parts(call)), *parts]
+            (get(call, "id"), get(call, "name"), get(call, "args"))
             if (call := _function_call(part)) is not None
+            else (None, CODE_EXECUTION, None)
+            for part in [*(p for call, _ in turns for p in _parts(call)), *parts]
+            if _function_call(part) is not None or _executable_code(part) is not None
         ]
         if calls:
             interaction.record_tool_call(
-                tool_call_ids=[get(c, "id") for c in calls],
-                tool_names=[get(c, "name") for c in calls],
-                tool_args=[get(c, "args") for c in calls],
+                tool_call_ids=[c[0] for c in calls],
+                tool_names=[c[1] for c in calls],
+                tool_args=[c[2] for c in calls],
             )
         for _, result in turns:
             _record_function_responses(interaction, _parts(result))
@@ -302,6 +312,10 @@ class _GoogleStreamObserver(BaseStreamObserver):
                 self.text_parts.append(text)
             if call is not None:
                 self._note_call(call)
+            elif _executable_code(part) is not None:
+                self.tool_call_ids.append(None)
+                self.tool_names.append(CODE_EXECUTION)
+                self.tool_args.append(None)
         if _has_call(parts):
             self._request_called_tool = True
         reason = _finish_reason(chunk, self._request_called_tool)

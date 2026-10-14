@@ -1,6 +1,6 @@
 # Google Gen AI quickstart
 
-Wraps a `google.genai.Client` with `wrap_google_genai`. A Gemini chat calls a `get_weather` function, gets the result back and streams the answer, all in one `ai_interaction`. The example registers a price for `gemini-2.5-flash` (replace it with your rates), so the event carries `total_cost_usd`.
+Wraps a `google.genai.Client` with `wrap_google_genai`. A Gemini chat calls a `get_weather` function, gets the result back and streams the answer, all in one `ai_interaction`. The example registers a price for `gemini-3.5-flash-lite` (replace it with your rates), so the event carries `total_cost_usd`.
 
 ## Run
 
@@ -9,7 +9,7 @@ cp .env.example .env   # then fill in the real values
 uv run main.py
 ```
 
-Set `GEMINI_MODEL` to use another model (default `gemini-2.5-flash`). For Vertex AI, create the client with `genai.Client(vertexai=True, project=..., location=...)`; its calls report provider `google.vertex`.
+Set `GEMINI_MODEL` to use another model (default `gemini-3.5-flash-lite`). For Vertex AI, create the client with `genai.Client(vertexai=True, project=..., location=...)`; its calls report provider `google.vertex`.
 
 ## Events sent
 
@@ -20,4 +20,4 @@ Set `GEMINI_MODEL` to use another model (default `gemini-2.5-flash`). For Vertex
 
 ## Test without keys
 
-`uv run pytest -m e2e` runs this example with the real `google-genai` client against the local mock server, which replays [`spec/fixtures/cassettes/google-genai.json`](../../spec/fixtures/cassettes/google-genai.json), and checks every event field against that cassette. The cassette is synthetic (written from Google's documented response shapes) until one is recorded with a real key.
+`uv run pytest -m e2e` runs this example with the real `google-genai` client against the local mock server, which replays [`spec/fixtures/cassettes/google-genai.json`](../../spec/fixtures/cassettes/google-genai.json), and checks every event field against that cassette. The cassette was recorded from the real Gemini API (`gemini-3.5-flash-lite`) and scrubbed.

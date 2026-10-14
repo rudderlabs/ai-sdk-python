@@ -189,47 +189,48 @@ def test_example_script(data_plane, example, needs, integration, names):
 
 @pytest.mark.e2e
 def test_google_genai_example_matches_the_cassette(data_plane):
-    """Every field against spec/fixtures/cassettes/google-genai.json (synthetic until recorded)."""
+    """Every field against spec/fixtures/cassettes/google-genai.json (recorded from the real API)."""
     data_plane.reset()  # replay the cassette from its first interaction
     write_key = f"wk_google_{uuid.uuid4().hex[:6]}"
     result = run_script("google-genai-quickstart", example_env(data_plane, write_key, False, "GEMINI"))
     assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
     assert [r["_path"] for r in data_plane.requests] == [
-        "/v1beta/models/gemini-2.5-flash:generateContent",
-        "/v1beta/models/gemini-2.5-flash:streamGenerateContent",
+        "/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent",
     ]
     events = events_for(data_plane, write_key, 2)
     assert [e["event"] for e in events] == ["ai_user_prompt_created", "ai_response_received"]
     assert_valid(events, "google-genai")
     p = events[1]["properties"]
-    # Cassette: call 1 = 62 prompt, 15 candidates + 48 thoughts; call 2 = 105 prompt, 12 candidates.
+    # Cassette: call 1 = 55 prompt, 16 candidates; call 2 = 99 prompt, 16 candidates. No thinking tokens.
     assert (p["response_status"], p["primary_provider"], p["primary_model"]) == (
         "success",
         "google",
-        "gemini-2.5-flash",
+        "gemini-3.5-flash-lite",
     )
     assert (p["finish_reason"], p["llm_call_count"], p["tool_call_count"]) == ("stop", 2, 1)
-    assert (p["total_input_tokens"], p["total_output_tokens"], p["total_tokens"]) == (167, 75, 242)
-    assert (p["total_reasoning_tokens"], p["total_cached_input_tokens"]) == (48, 0)
+    assert (p["total_input_tokens"], p["total_output_tokens"], p["total_tokens"]) == (154, 32, 186)
+    assert p["total_cached_input_tokens"] == 0
+    assert "total_reasoning_tokens" not in p
     assert p["usage_breakdown"] == [
         {
             "provider": "google",
-            "model": "gemini-2.5-flash",
+            "model": "gemini-3.5-flash-lite",
             "call_count": 2,
-            "input_tokens": 167,
-            "output_tokens": 75,
-            "reasoning_tokens": 48,
-            "total_tokens": 242,
+            "input_tokens": 154,
+            "output_tokens": 32,
+            "total_tokens": 186,
             "cached_input_tokens": 0,
-            "cost_usd": pytest.approx((167 * 0.3 + 75 * 2.5) / 1e6),
+            "cache_write_tokens": 0,
+            "error_count": 0,
+            "cost_usd": pytest.approx((154 * 0.3 + 32 * 2.5) / 1e6),
         }
     ]
-    # The Gemini API sends no function call id, so the function response can't be tied to its call:
-    # the outcome (error_count) stays unknown.
-    assert p["tool_breakdown"] == [{"tool_name": "get_weather", "call_count": 1}]
-    assert p["response_text"] == "It is sunny and 20 degrees in Paris right now."
+    # Gemini 3 models send a function call id, so the function response is tied to its call.
+    assert p["tool_breakdown"] == [{"tool_name": "get_weather", "call_count": 1, "error_count": 0}]
+    assert p["response_text"] == "The weather in Paris is sunny with a temperature of 20°C."
     assert "time_to_first_token_ms" in p
-    assert p["total_cost_usd"] == pytest.approx((167 * 0.3 + 75 * 2.5) / 1e6)
+    assert p["total_cost_usd"] == pytest.approx((154 * 0.3 + 32 * 2.5) / 1e6)
 
 
 @pytest.mark.e2e

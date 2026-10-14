@@ -23,7 +23,7 @@ configure(analytics=rudder_analytics, capture_content=True, tool_breakdown=True)
 
 # No prices ship with rudderstack-ai. Register yours (USD per 1M tokens; Gemini bills thinking
 # tokens as output). A ``google`` price also applies to Vertex AI (``google.vertex``) calls.
-register_price("gemini-2.5-flash", input_per_mtok=0.3, output_per_mtok=2.5, provider="google")
+register_price("gemini-3.5-flash-lite", input_per_mtok=0.3, output_per_mtok=2.5, provider="google")
 
 base_url = os.getenv("GEMINI_BASE_URL")
 client = wrap_google_genai(
@@ -33,7 +33,7 @@ client = wrap_google_genai(
         http_options=types.HttpOptions(base_url=base_url) if base_url else None,
     )
 )
-MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 ANONYMOUS_ID = "3f2b8c1e-7a4d-4e9b-b6c5-0d1e2f3a4b5c"  # placeholder: forward your browser SDK's anonymousId
 USER_ID = "user_42"
 GET_WEATHER = types.FunctionDeclaration(

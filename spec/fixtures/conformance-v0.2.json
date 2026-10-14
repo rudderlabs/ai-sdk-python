@@ -22625,6 +22625,333 @@
           }
         }
       ]
+    },
+    {
+      "name": "google_code_execution",
+      "description": "Each executableCode part is a call of Gemini's hosted code execution tool: tool_call_count counts it as code_execution; finishReason STOP stays stop (no function call).",
+      "config": {
+        "emit_llm_calls": true
+      },
+      "replies": {
+        "google.generate": [
+          {
+            "json": {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [
+                      {
+                        "executableCode": {
+                          "language": "PYTHON",
+                          "code": "print(sum([2, 3, 5, 7, 11]))"
+                        }
+                      },
+                      {
+                        "codeExecutionResult": {
+                          "outcome": "OUTCOME_OK",
+                          "output": "28\n"
+                        }
+                      },
+                      {
+                        "text": "The sum is 28."
+                      }
+                    ]
+                  },
+                  "index": 0,
+                  "finishReason": "STOP"
+                }
+              ],
+              "usageMetadata": {
+                "promptTokenCount": 17,
+                "candidatesTokenCount": 44,
+                "toolUsePromptTokenCount": 38,
+                "totalTokenCount": 99
+              },
+              "modelVersion": "gemini-2.5-flash",
+              "responseId": "google-code-execution"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_google_code_execution",
+            "feature": "parity",
+            "tool_breakdown": true
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "google.generate",
+              "params": {
+                "model": "gemini-2.5-flash",
+                "contents": "Sum the first five primes with code."
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_code_execution",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_code_execution",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "google",
+            "model": "gemini-2.5-flash",
+            "input_tokens": 55,
+            "output_tokens": 44,
+            "total_tokens": 99,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "response_id": "google-code-execution",
+            "finish_reason": "stop"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_code_execution",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gemini-2.5-flash",
+            "primary_provider": "google",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 1,
+            "total_input_tokens": 55,
+            "total_output_tokens": 44,
+            "total_tokens": 99,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "google",
+                "model": "gemini-2.5-flash",
+                "call_count": 1,
+                "input_tokens": 55,
+                "output_tokens": 44,
+                "total_tokens": 99,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ],
+            "tool_breakdown": [
+              {
+                "tool_name": "code_execution",
+                "call_count": 1
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "google_stream_code_execution",
+      "description": "A streamed executableCode part counts as one code_execution tool call.",
+      "config": {},
+      "replies": {
+        "google.stream": [
+          {
+            "sse": [
+              {
+                "data": {
+                  "candidates": [
+                    {
+                      "content": {
+                        "role": "model",
+                        "parts": [
+                          {
+                            "executableCode": {
+                              "language": "PYTHON",
+                              "code": "print(sum([2, 3, 5, 7, 11]))"
+                            }
+                          }
+                        ]
+                      },
+                      "index": 0
+                    }
+                  ],
+                  "modelVersion": "gemini-2.5-flash",
+                  "responseId": "google-stream-code"
+                }
+              },
+              {
+                "data": {
+                  "candidates": [
+                    {
+                      "content": {
+                        "role": "model",
+                        "parts": [
+                          {
+                            "codeExecutionResult": {
+                              "outcome": "OUTCOME_OK",
+                              "output": "28\n"
+                            }
+                          }
+                        ]
+                      },
+                      "index": 0
+                    }
+                  ],
+                  "modelVersion": "gemini-2.5-flash",
+                  "responseId": "google-stream-code"
+                }
+              },
+              {
+                "data": {
+                  "candidates": [
+                    {
+                      "content": {
+                        "role": "model",
+                        "parts": [
+                          {
+                            "text": "The sum is 28."
+                          }
+                        ]
+                      },
+                      "index": 0,
+                      "finishReason": "STOP"
+                    }
+                  ],
+                  "usageMetadata": {
+                    "promptTokenCount": 17,
+                    "candidatesTokenCount": 44,
+                    "toolUsePromptTokenCount": 38,
+                    "totalTokenCount": 99
+                  },
+                  "modelVersion": "gemini-2.5-flash",
+                  "responseId": "google-stream-code"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_google_stream_code_execution",
+            "feature": "parity",
+            "tool_breakdown": true
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "google.stream",
+              "params": {
+                "model": "gemini-2.5-flash",
+                "contents": "Sum the first five primes with code."
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_stream_code_execution",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_stream_code_execution",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gemini-2.5-flash",
+            "primary_provider": "google",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 1,
+            "total_input_tokens": 55,
+            "total_output_tokens": 44,
+            "total_tokens": 99,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "google",
+                "model": "gemini-2.5-flash",
+                "call_count": 1,
+                "input_tokens": 55,
+                "output_tokens": 44,
+                "total_tokens": 99,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ],
+            "tool_breakdown": [
+              {
+                "tool_name": "code_execution",
+                "call_count": 1
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        }
+      ]
     }
   ]
 }

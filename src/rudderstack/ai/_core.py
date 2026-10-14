@@ -49,7 +49,9 @@ Trigger = Literal["user", "system"]
 ActionType = Literal[
     "feedback_given", "feedback_retracted", "copied_response", "shared", "reported", "regenerated"
 ]
-Integration = Literal["openai", "anthropic", "google-genai", "langchain", "claude-agent-sdk", "manual", "tracing"]
+Integration = Literal[
+    "openai", "anthropic", "google-genai", "langchain", "claude-agent-sdk", "manual", "tracing"
+]
 
 _RESPONSE_STATUSES = frozenset({"success", "error", "timeout", "cancelled"})
 MANUAL: Integration = "manual"  # integration tag when no adapter recorded anything
