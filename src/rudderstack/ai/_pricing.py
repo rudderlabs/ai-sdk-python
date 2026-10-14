@@ -54,7 +54,45 @@ _VERSION_SUFFIX = re.compile(
 
 # (provider or None for any provider, model) -> Price
 _PRICES: dict[tuple[str | None, str], Price] = {}
+# Azure deployment name -> registered model name, for price lookup only (configure(azure_deployment_models)).
+_AZURE_DEPLOYMENT_MODELS: dict[str, str] = {}
+_BEDROCK_PROFILE_PREFIXES = ("us.", "us-gov.", "eu.", "apac.", "jp.", "au.", "global.")
 _lock = threading.Lock()
+
+
+def validate_azure_deployment_models(mapping: Mapping[str, str] | None) -> dict[str, str]:
+    """``mapping`` lowercased, or ``TypeError`` unless every entry is a non-empty string -> string."""
+    if mapping is None:
+        return {}
+    if not isinstance(mapping, Mapping):
+        raise TypeError("azure_deployment_models must be a mapping of deployment name to model name")
+    for name, model in mapping.items():
+        if not (isinstance(name, str) and name and isinstance(model, str) and model):
+            raise TypeError("azure_deployment_models: names and models must be non-empty strings")
+    return {name.lower(): model.lower() for name, model in mapping.items()}
+
+
+def set_azure_deployment_models(mapping: dict[str, str]) -> None:
+    """Replace the Azure deployment mapping with an already validated one."""
+    with _lock:
+        _AZURE_DEPLOYMENT_MODELS.clear()
+        _AZURE_DEPLOYMENT_MODELS.update(mapping)
+
+
+def _model_candidates(provider: str, model: str) -> list[str]:
+    """Price lookup forms, from most literal to cloud-normalised."""
+    if provider == "azure.ai.openai":
+        model = _AZURE_DEPLOYMENT_MODELS.get(model, model)
+    candidates = [model]
+    if provider == "aws.bedrock":
+        for prefix in _BEDROCK_PROFILE_PREFIXES:  # cross-region inference profiles
+            if model.startswith(prefix):
+                model = model[len(prefix) :]
+                candidates.append(model)
+                break
+        if "." in model:  # vendor prefix: anthropic., amazon., meta.
+            candidates.append(model.split(".", 1)[1])
+    return candidates
 
 
 def register_price(
@@ -119,7 +157,7 @@ def register_prices(prices: Mapping[str, Mapping[str, Any] | Price]) -> None:
 
 
 def clear_prices() -> None:
-    """Remove every registered price."""
+    """Remove every registered price (the Azure deployment mapping stays)."""
     with _lock:
         _PRICES.clear()
 
@@ -145,13 +183,18 @@ def lookup_price(provider: str | None, model: str | None) -> Price | None:
     model = model.lower()
     provider = (provider or "").lower()
     with _lock:
+        models = _model_candidates(provider, model)
         candidates = [
-            ((len(key_model), score), price)
+            ((len(key_model), score, -position), price)
             for (key_provider, key_model), price in _PRICES.items()
+            for position, candidate_model in enumerate(models)
             if (score := _provider_rank(key_provider, provider)) is not None
             and (
-                model == key_model
-                or (model.startswith(key_model) and _VERSION_SUFFIX.match(model[len(key_model) :]))
+                candidate_model == key_model
+                or (
+                    candidate_model.startswith(key_model)
+                    and _VERSION_SUFFIX.match(candidate_model[len(key_model) :])
+                )
             )
         ]
     if not candidates:

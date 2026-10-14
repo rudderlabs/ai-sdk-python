@@ -11,6 +11,7 @@ Integrations (import explicitly; each needs its extra installed):
 
 * ``rudderstack.ai.openai``: :func:`~rudderstack.ai.openai.wrap_openai`
 * ``rudderstack.ai.anthropic``: :func:`~rudderstack.ai.anthropic.wrap_anthropic`
+* ``rudderstack.ai.bedrock``: :func:`~rudderstack.ai.bedrock.wrap_bedrock`
 * ``rudderstack.ai.google_genai``: :func:`~rudderstack.ai.google_genai.wrap_google_genai`
 * ``rudderstack.ai.langchain``: :class:`~rudderstack.ai.langchain.RudderStackCallbackHandler`
 * ``rudderstack.ai.claude_agent_sdk``: :func:`~rudderstack.ai.claude_agent_sdk.tracked_query`

@@ -2,15 +2,18 @@ import math
 
 import pytest
 
+import rudderstack.ai
 from rudderstack.ai._pricing import clear_prices, estimate_cost, lookup_price, register_price
 
 
 def setup_function():
     clear_prices()
+    rudderstack.ai.configure(azure_deployment_models=None)
 
 
 def teardown_function():
     clear_prices()
+    rudderstack.ai.configure(azure_deployment_models=None, capture_content=False)
 
 
 def test_exact_and_versioned_names_match_case_insensitively():
@@ -109,6 +112,66 @@ def test_the_longest_matching_name_wins():
     register_price("gpt-4o", input_per_mtok=1, output_per_mtok=1)
     register_price("gpt-4o-2024-08-06", input_per_mtok=2, output_per_mtok=2)
     assert lookup_price(None, "gpt-4o-2024-08-06-v1").input_per_mtok == 2
+
+
+@pytest.mark.parametrize("prefix", ["", "us.", "us-gov.", "eu.", "apac.", "jp.", "au.", "global."])
+def test_bedrock_ids_match_the_base_model(prefix):
+    register_price("claude-sonnet-4-5", input_per_mtok=3, output_per_mtok=15)
+    model = f"{prefix}anthropic.claude-sonnet-4-5-20250929-v2:0"
+    assert lookup_price("aws.bedrock", model).input_per_mtok == 3
+
+
+def test_vertex_revision_matches_the_base_model_without_overmatching():
+    register_price("claude-sonnet-4", input_per_mtok=3, output_per_mtok=15)
+    assert lookup_price("gcp.vertex_ai", "claude-sonnet-4@20250929").input_per_mtok == 3
+    assert lookup_price("gcp.vertex_ai", "claude-sonnet-4-5@20250929") is None
+
+
+def test_cloud_normalisation_preserves_provider_specific_precedence():
+    register_price("claude-sonnet-4-5", input_per_mtok=1, output_per_mtok=1)
+    register_price("claude-sonnet-4-5", input_per_mtok=2, output_per_mtok=2, provider="aws.bedrock")
+    price = lookup_price("aws.bedrock", "us.anthropic.claude-sonnet-4-5-20250929-v2:0")
+    assert price.input_per_mtok == 2
+
+
+def test_azure_deployment_mapping_prices_only_azure_calls():
+    register_price("gpt-4o", input_per_mtok=2, output_per_mtok=8)
+    rudderstack.ai.configure(azure_deployment_models={"Support-Prod": "GPT-4o"})
+    assert lookup_price("Azure.AI.OpenAI", "support-prod").input_per_mtok == 2
+    assert lookup_price("openai", "support-prod") is None
+
+
+def test_azure_deployment_mapping_replaces_and_clears():
+    register_price("gpt-4o", input_per_mtok=2, output_per_mtok=8)
+    register_price("gpt-4.1", input_per_mtok=3, output_per_mtok=8)
+    rudderstack.ai.configure(azure_deployment_models={"a": "gpt-4o"})
+    rudderstack.ai.configure(azure_deployment_models={"b": "gpt-4.1"})
+    assert lookup_price("azure.ai.openai", "a") is None
+    assert lookup_price("azure.ai.openai", "b").input_per_mtok == 3
+    rudderstack.ai.configure(capture_content=False)  # not passed: unchanged
+    assert lookup_price("azure.ai.openai", "b") is not None
+    rudderstack.ai.configure(azure_deployment_models={})
+    assert lookup_price("azure.ai.openai", "b") is None
+    rudderstack.ai.configure(azure_deployment_models={"b": "gpt-4.1"})
+    rudderstack.ai.configure(azure_deployment_models=None)
+    assert lookup_price("azure.ai.openai", "b") is None
+
+
+def test_clear_prices_keeps_the_azure_deployment_mapping():
+    rudderstack.ai.configure(azure_deployment_models={"support-prod": "gpt-4o"})
+    clear_prices()
+    register_price("gpt-4o", input_per_mtok=2, output_per_mtok=8)
+    assert lookup_price("azure.ai.openai", "support-prod") is not None
+
+
+@pytest.mark.parametrize("mapping", [{"": "gpt-4o"}, {"d": ""}, {"d": 4}, {1: "gpt-4o"}, ["d"]])
+def test_invalid_azure_deployment_mapping_changes_nothing(mapping):
+    rudderstack.ai.configure(azure_deployment_models={"keep": "gpt-4o"}, capture_content=False)
+    with pytest.raises(TypeError):
+        rudderstack.ai.configure(azure_deployment_models=mapping, capture_content=True)
+    assert rudderstack.ai._core._config.capture_content is False  # validated before any change
+    register_price("gpt-4o", input_per_mtok=2, output_per_mtok=8)
+    assert lookup_price("azure.ai.openai", "keep") is not None
 
 
 def test_one_hour_cache_writes_have_their_own_rate():

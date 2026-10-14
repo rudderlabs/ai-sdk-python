@@ -6,7 +6,7 @@ Public names only. Every function and class has a docstring with the details; th
 
 | Name | Signature |
 | --- | --- |
-| `configure` | `configure(*, analytics=..., prices=None, capture_content=..., emit_llm_calls=..., tool_breakdown=..., identity_from_cookies=..., redact=..., event_rules=..., classifier=...)` |
+| `configure` | `configure(*, analytics=..., prices=None, capture_content=..., emit_llm_calls=..., tool_breakdown=..., identity_from_cookies=..., redact=..., event_rules=..., classifier=..., azure_deployment_models=...)`; `azure_deployment_models={deployment: model}` prices Azure OpenAI deployments (provider `azure.ai.openai`) as that model, replaces the previous mapping (`None` / `{}` clears it), raises `TypeError` unless every entry is a non-empty string pair, and is kept by `clear_prices()` |
 | `ai_context` | `ai_context(*, user_id=None, anonymous_id=None, conversation_id=None, feature=None, analytics=None, context=None, account_id=None, on_behalf_of=None, request=None, cookies=None)` |
 | `ai_interaction` | `with` / `async with ai_interaction(*, user_id, anonymous_id, conversation_id, feature, intent, trace_id, input_method, prompt_text, interaction_id, analytics, capture_content, context, trigger="user", account_id, on_behalf_of, trigger_source, task_name, parent_interaction_id, tool_breakdown, request, cookies, identity_from_cookies, classify)`; every argument defaults to `None` unless shown |
 | `start_interaction` | `start_interaction(*, input_method=None, prompt_text=None, emit_prompt=True, trigger="user", **interaction_fields)`: an `Interaction` that is not active; use `activate()` and `end()` |
@@ -31,6 +31,7 @@ Public names only. Every function and class has a docstring with the details; th
 | --- | --- |
 | `rudderstack.ai.openai.wrap_openai` | `wrap_openai(client, *, analytics=None, provider="openai", stream_usage=None)` |
 | `rudderstack.ai.anthropic.wrap_anthropic` | `wrap_anthropic(client, *, analytics=None, provider="anthropic")` |
+| `rudderstack.ai.bedrock.wrap_bedrock` | `wrap_bedrock(client, *, analytics=None)`: tracks a boto3 `bedrock-runtime` client's `converse` and `converse_stream`; `.unwrapped` is the original client |
 | `rudderstack.ai.langchain.RudderStackCallbackHandler` | `RudderStackCallbackHandler(*, analytics=None, emit_prompt=True, trigger="user", agent_name=None)` |
 | `rudderstack.ai.openai_agents.tracked_run` | `async tracked_run(starting_agent, input, *, tracking=None, **run_kwargs)`: `Runner.run` as one interaction |
 | `rudderstack.ai.openai_agents.tracked_run_sync` | `tracked_run_sync(starting_agent, input, *, tracking=None, **run_kwargs)`: `Runner.run_sync` |

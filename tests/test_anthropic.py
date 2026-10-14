@@ -310,16 +310,26 @@ def test_stream_broken_midway_is_an_error(analytics, client, messages):
     assert p["response_status"] == "error"
 
 
-def test_adapter_level_client_and_provider_label(local_analytics, server):
+@pytest.mark.parametrize(
+    ("provider", "model"),
+    [
+        ("aws.bedrock", "us.anthropic.claude-sonnet-4-5-20250929-v2:0"),
+        ("gcp.vertex_ai", "claude-sonnet-4-5@20250929"),
+    ],
+)
+def test_adapter_level_cloud_provider_label_and_pricing(local_analytics, server, messages, provider, model):
+    rudderstack.ai.register_price("claude-sonnet-4-5", input_per_mtok=3, output_per_mtok=15)
+    messages({"json": {**MESSAGE, "model": model}})
     client = wrap_anthropic(
         anthropic.Anthropic(api_key="test", base_url=server.url, max_retries=0),
         analytics=local_analytics.client,
-        provider="aws.bedrock",
+        provider=provider,
     )
     with ai_interaction(user_id="u", conversation_id="c"):
-        client.messages.create(model="claude-test", max_tokens=100, messages=[])
+        client.messages.create(model=model, max_tokens=100, messages=[])
     assert local_analytics.names() == ["ai_user_prompt_created", "ai_response_received"]
-    assert local_analytics.events[1]["properties"]["primary_provider"] == "aws.bedrock"
+    props = local_analytics.events[1]["properties"]
+    assert props["primary_provider"] == provider and props["total_cost_usd"] > 0
 
 
 def test_with_options_and_passthrough(analytics, client):

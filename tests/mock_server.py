@@ -1,13 +1,16 @@
-"""Local stand-in for the OpenAI, Anthropic, Google Gen AI and RudderStack data plane HTTP APIs.
+"""Local stand-in for the OpenAI, Anthropic, Google Gen AI, Bedrock Runtime and RudderStack data plane APIs.
 
 Tests and the example apps point the real SDK clients at this server (``OPENAI_BASE_URL``,
-``ANTHROPIC_BASE_URL``, the RudderStack data plane URL), so everything above the socket is
-the real code path. Standard library only, so it runs before any dependency is installed.
+``ANTHROPIC_BASE_URL``, ``AWS_ENDPOINT_URL_BEDROCK_RUNTIME``, the RudderStack data plane URL), so
+everything above the socket is the real code path. Standard library only, so it runs before any
+dependency is installed.
 
 By default it answers like a tiny model: it calls the first tool offered when no tool result
 is in the conversation yet, otherwise it answers in text. Gemini requests replay
 ``spec/fixtures/cassettes/google-genai.json`` in order (``mock-rate-limited`` gets a 429). Tests that
 need exact payloads queue them with :meth:`MockServer.script`.
+Bedrock Converse replays the recorded (or synthetic) cassette
+``spec/fixtures/cassettes/bedrock-converse.json``.
 
 Run it standalone to try the examples without API keys::
 
@@ -22,12 +25,15 @@ import contextlib
 import gzip
 import itertools
 import json
+import pathlib
+import struct
 import threading
+import zlib
 from collections import defaultdict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 RATE_LIMITED = "mock-rate-limited"
 INSUFFICIENT_QUOTA = "mock-insufficient-quota"  # OpenAI's 429 for an account out of credit
@@ -40,6 +46,10 @@ GOOGLE_CASSETTE = json.loads(
     (
         Path(__file__).resolve().parents[1] / "spec" / "fixtures" / "cassettes" / "google-genai.json"
     ).read_text()
+)
+
+BEDROCK_CASSETTE = (
+    pathlib.Path(__file__).resolve().parents[1] / "spec/fixtures/cassettes/bedrock-converse.json"
 )
 
 
@@ -77,6 +87,27 @@ def _write_key(authorization: str | None) -> str | None:
         return base64.b64decode(authorization[6:]).decode().split(":", 1)[0]
     except ValueError:
         return None
+
+
+def _event_stream_header(name: str, value: str) -> bytes:
+    raw_name, raw_value = name.encode(), value.encode()
+    return struct.pack(">B", len(raw_name)) + raw_name + struct.pack(">BH", 7, len(raw_value)) + raw_value
+
+
+def event_stream_frame(event_type: str, payload: Any) -> bytes:
+    """One AWS event-stream message (``application/vnd.amazon.eventstream``) carrying a JSON event."""
+    headers = b"".join(
+        _event_stream_header(name, value)
+        for name, value in (
+            (":event-type", event_type),
+            (":content-type", "application/json"),
+            (":message-type", "event"),
+        )
+    )
+    body = json.dumps(payload).encode()
+    prelude = struct.pack(">II", 16 + len(headers) + len(body), len(headers))
+    message = prelude + struct.pack(">I", zlib.crc32(prelude)) + headers + body
+    return message + struct.pack(">I", zlib.crc32(message))
 
 
 def responses_sse(final: dict[str, Any]) -> str:
@@ -140,6 +171,7 @@ class _State:
         self.requests: list[dict[str, Any]] = []
         self.events: list[dict[str, Any]] = []
         self.ids = itertools.count(1)
+        self.bedrock_turns: dict[str, int] = defaultdict(int)  # cassette position per Converse route
         self.release = threading.Event()
         self.cassette_turns: dict[str, int] = defaultdict(int)
 
@@ -213,6 +245,7 @@ class MockServer:
             self.state.events.clear()
             self.state.scripts.clear()
             self.state.cassette_turns.clear()
+            self.state.bedrock_turns.clear()
             self.state.release.set()  # free hanging requests
             self.state.release = threading.Event()
 
@@ -312,7 +345,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         with self.state.lock:
             self.state.requests.append({**body, "_path": path})
-        if path.endswith("/chat/completions"):
+        if path.startswith("/model/") and path.endswith(("/converse", "/converse-stream")):
+            self._bedrock(path)
+        elif path.endswith("/chat/completions"):
             self._chat(body)
         elif path.endswith("/responses"):
             self._responses(body)
@@ -620,6 +655,39 @@ class _Handler(BaseHTTPRequestHandler):
         ]
         self._send(200, sse=_sse(list(events)))
 
+    # ------------------------------------------------------------------ Bedrock Converse
+
+    def _bedrock(self, path: str) -> None:
+        model_id = unquote(path.split("/")[2])
+        if model_id == RATE_LIMITED:
+            data = json.dumps({"message": "Too many requests, please wait before trying again."}).encode()
+            self.send_response(429)
+            self.send_header("content-type", "application/json")
+            self.send_header("x-amzn-ErrorType", "ThrottlingException")
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        route = path.rsplit("/", 1)[1]
+        turns = [
+            i["response"]
+            for i in json.loads(BEDROCK_CASSETTE.read_text())["interactions"]
+            if i["request"]["path"].endswith(f"/{route}")
+        ]
+        with self.state.lock:
+            response = turns[self.state.bedrock_turns[route] % len(turns)]
+            self.state.bedrock_turns[route] += 1
+        if "events" in response:
+            data = b"".join(event_stream_frame(e["event"], e["payload"]) for e in response["events"])
+        else:
+            data = json.dumps(response["body"]).encode()
+        self.send_response(response["status"])
+        for name, value in response["headers"].items():
+            self.send_header(name, value)
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
 
 def main() -> None:
     """Serve until interrupted."""
@@ -631,6 +699,7 @@ def main() -> None:
     print(f"Mock LLM + data plane on {server.url}", flush=True)
     print(f"  OPENAI_BASE_URL={server.openai_base_url}", flush=True)
     print(f"  ANTHROPIC_BASE_URL={server.url}", flush=True)
+    print(f"  AWS_ENDPOINT_URL_BEDROCK_RUNTIME={server.url}", flush=True)
     print(f"  RUDDERSTACK_DATA_PLANE_URL={server.url}", flush=True)
     with contextlib.suppress(KeyboardInterrupt):
         server._httpd.serve_forever()
