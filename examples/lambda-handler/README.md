@@ -1,17 +1,18 @@
 # Lambda handler
 
-Two AWS Lambda-style entry points using the OpenAI Responses API:
+Two AWS Lambda-style entry points on the OpenAI Responses API, with a classifier:
 
 - `handler` calls `flush()` before returning from a synchronous invocation.
 - `async_handler` awaits `aflush()` before returning from an asynchronous invocation.
 
-Serverless runtimes may freeze the process as soon as a handler returns. Keep the flush at the invocation boundary so response and classification events are not left in background queues.
+A serverless runtime may freeze the process as soon as the handler returns. Flushing at the invocation boundary delivers `ai_user_prompt_created`, `ai_response_received` and `ai_interaction_classified` first. A failed provider call still delivers its `response_status: error` event before the exception propagates.
 
 ```bash
 cp .env.example .env
-uv run python main.py
+uv run python main.py          # async_handler
+uv run python main.py sync     # handler
 ```
 
-For deployment, configure the variables from `.env.example` in the function environment and select `main.handler` or `main.async_handler` as the entry point. Real Lambda environments do not read `.env` files; configure those variables on the function.
+To deploy, set the variables from `.env.example` on the function (Lambda does not read `.env`) and select `main.handler` or `main.async_handler` as the entry point.
 
-Content capture is off by default. Set `RUDDERSTACK_CAPTURE_CONTENT=1` only after reviewing whether prompts and model responses can contain personal data, secrets, or other sensitive content.
+Content capture is on, so events carry prompt and answer text. The library default is off: review for PII before enabling it in production.
