@@ -39,7 +39,7 @@ google-genai = ["google-genai>=2.0.0,<3"]
 # 0.8.4: the lowest release whose agents-as-tools trace their model calls under the tool's span.
 openai-agents = ["openai-agents>=0.8.4,<0.24"]
 # 1.80.0: Anthropic prompt_tokens include cache-creation tokens (since 1.78) and usage/cost fields match the tests.
-litellm = ["litellm>=1.80.0,<2"]
+litellm = ["litellm>=1.88.6,<2"]
 # rudderstack.ai.tracing only; the rest of the package never imports OpenTelemetry.
 tracing = [
     "opentelemetry-api>=1.30.0,<2",
@@ -61,7 +61,7 @@ dev = [
     { include-group = "frameworks" },
     # Usage, cache and cost fields are checked against this version: the newest LiteLLM without its
     # openai<3 cap (1.83.1+), so it co-installs with the openai 3 the workspace examples use.
-    "litellm==1.83.0",
+    "litellm==1.88.6",
 ]
 lint = [
     "ruff==0.16.10",
