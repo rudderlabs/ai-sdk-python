@@ -1,11 +1,21 @@
-# LiteLLM fallback quickstart
+# LiteLLM quickstart
 
-Instruments Python's global `litellm.completion` and exercises a real LiteLLM fallback. The first local model is expected to fail and `LITELLM_FALLBACK_MODEL` serves the answer; telemetry records the logical completion once.
+Instruments the LiteLLM SDK with `instrument_litellm()` and makes one `litellm.completion` call with `fallbacks=`: the first model fails, the fallback answers. The answer is one call, from the model that served it, with `requested_model` naming the one asked for.
+
+## Run
 
 ```bash
-cp .env.example .env
-set -a; source .env; set +a
-uv run --project examples/litellm-quickstart python examples/litellm-quickstart/main.py
+cp .env.example .env   # then fill in the real values
+uv run main.py
 ```
 
-Point `LITELLM_PROXY_URL` at the OpenAI-compatible endpoint used by the configured models (for example a LiteLLM proxy backed by Ollama), and set the RudderStack variables. The tier-1 repository E2E test uses its deterministic local model server and verifies both fallback requests, the served model, and one recorded LLM call.
+By default it calls a LiteLLM proxy on `http://127.0.0.1:4000` in front of Ollama (`tests/litellm/config.yaml`, as CI runs it).
+
+## Events sent
+
+| Event | Count | Notes |
+| --- | --- | --- |
+| `ai_user_prompt_created` | 1 | |
+| `ai_response_received` | 1 | `llm_call_count: 1` although LiteLLM sent two requests; `usage_breakdown[0].requested_model` is the failed model |
+
+Cost is LiteLLM's `response_cost` when it prices the model, else a registered price, else omitted.

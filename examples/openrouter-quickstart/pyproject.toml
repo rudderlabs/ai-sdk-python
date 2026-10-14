@@ -1,8 +1,16 @@
 [project]
-name = "openrouter-quickstart"
-version = "0.1.0"
+name = "example-openrouter-quickstart"
+version = "0.0.0"
+description = "rudderstack-ai example: OpenRouter through the OpenAI client"
 requires-python = ">=3.12"
-dependencies = ["rudderstack-ai[openai]", "rudder-sdk-python==2.1.9"]
+dependencies = [
+    "rudderstack-ai[openai]",
+    "rudder-sdk-python==2.1.9",
+    "python-dotenv==1.2.4",
+]
+
+[tool.uv]
+package = false
 
 [tool.uv.sources]
 rudderstack-ai = { workspace = true }

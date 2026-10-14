@@ -33,7 +33,7 @@ import pytest
 from assert_events import assert_cassette_events
 from cassettes import CASSETTES, RecordingProxy, read_cassette, replay_cassette
 from conftest import conformance_errors
-from mock_server import INSUFFICIENT_QUOTA, RATE_LIMITED, MockServer
+from mock_server import INSUFFICIENT_QUOTA, OVERLOADED, RATE_LIMITED, MockServer
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "examples"
@@ -55,7 +55,17 @@ def example_env(
         for k, v in os.environ.items()
         # GOOGLE_*: the google-genai client also reads GOOGLE_API_KEY and GOOGLE_GENAI_USE_VERTEXAI.
         if not k.startswith(
-            ("OPENAI_", "ANTHROPIC_", "GEMINI_", "GOOGLE_", "RUDDERSTACK_", "AWS_", "BEDROCK_")
+            (
+                "OPENAI_",
+                "ANTHROPIC_",
+                "GEMINI_",
+                "GOOGLE_",
+                "RUDDERSTACK_",
+                "AWS_",
+                "BEDROCK_",
+                "OPENROUTER_",
+                "LITELLM_",
+            )
         )
     }
     env |= {
@@ -64,6 +74,8 @@ def example_env(
         "PYTHONUNBUFFERED": "1",
     }
     if live:
+        if needs == "LITELLM":
+            pytest.skip("runs against the LiteLLM proxy tier (-m litellm)")
         if needs == "BEDROCK":
             missing = [
                 n
@@ -96,6 +108,13 @@ def example_env(
             "AWS_CONFIG_FILE": os.devnull,
             "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
             "AWS_MAX_ATTEMPTS": "1",
+            "OPENROUTER_API_KEY": "sk-or-mock",
+            "OPENROUTER_BASE_URL": server.openai_base_url,
+            # LiteLLM's OpenAI provider against the mock: the first model fails, the fallback answers.
+            "LITELLM_BASE_URL": server.openai_base_url,
+            "LITELLM_API_KEY": "sk-mock",
+            "LITELLM_MODEL": f"openai/{OVERLOADED}",
+            "LITELLM_FALLBACK_MODEL": "openai/gpt-4o-mini",
         }
     if model:  # e.g. a mock model that always fails
         env["BEDROCK_MODEL_ID" if needs == "BEDROCK" else f"{needs}_MODEL"] = model
@@ -195,11 +214,18 @@ CASSETTE_EXAMPLES = {
     "python-openai-quickstart": ("openai-quickstart", "OPENAI"),
     "python-anthropic-quickstart": ("anthropic-quickstart", "ANTHROPIC"),
     "python-langchain-agent-openai": ("langchain-agent", "OPENAI"),
+    "python-openrouter-quickstart": ("openrouter-quickstart", "OPENROUTER"),
 }
+# primary_provider per key when it is not the key's name: a router reports the served model's vendor.
+PROVIDERS = {"OPENROUTER": "openai", "LITELLM": "openai"}
 
 
 def event_names(example: str, needs: str) -> list[str]:
     return next(s[3] for s in SCRIPTS if s[:2] == (example, needs))
+
+
+# The API path under the upstream's host, so recordings keep the provider's real paths.
+BASE_PATHS = {"OPENAI": "/v1", "OPENROUTER": "/api/v1"}
 
 
 def check_recorded_example(
@@ -214,7 +240,7 @@ def check_recorded_example(
     """Run an example through a recording proxy to ``upstream``; check its events against the recording."""
     write_key = f"wk_{example}_rec_{uuid.uuid4().hex[:6]}"
     with RecordingProxy(upstream, override) as proxy:
-        base_url = f"{proxy.url}/v1" if needs == "OPENAI" else proxy.url
+        base_url = proxy.url + BASE_PATHS.get(needs, "")
         run_env = example_env(server, write_key, False, needs) | {f"{needs}_BASE_URL": base_url} | env
         result = run_script(example, run_env)
         cassette = proxy.cassette(run_env)
@@ -228,7 +254,7 @@ def check_recorded_example(
     assert [e["event"] for e in events] == names
     for event in events:
         assert not conformance_errors(event), (event["event"], conformance_errors(event))
-    assert_cassette_events(events, cassette, needs.lower())
+    assert_cassette_events(events, cassette, PROVIDERS.get(needs, needs.lower()))
 
 
 def check_script(
@@ -262,6 +288,15 @@ def test_example_script(data_plane, example, needs, integration, names):
         assert "total_cost_usd" in answers[0]  # SDK-reported / registered price
     if example == "bedrock-converse-tools-streaming":
         check_bedrock_answer(answers[0])
+    if example == "litellm-quickstart":
+        check_litellm_fallback(data_plane, answers[0])
+
+
+def check_litellm_fallback(server: MockServer, answer: dict[str, Any]) -> None:
+    """Two requests (the failed model, then the fallback), one call, from the model that served it."""
+    assert [r["model"] for r in server.requests[-2:]] == [OVERLOADED, "gpt-4o-mini"]
+    assert (answer["llm_call_count"], answer["primary_provider"]) == (1, "openai")
+    assert answer["usage_breakdown"][0]["requested_model"] == f"openai/{OVERLOADED}"
 
 
 def check_bedrock_answer(answer: dict[str, Any]) -> None:
@@ -345,15 +380,17 @@ def test_example_cassette(data_plane, name):
         data_plane.reset()  # drop unserved replies
     assert [e["event"] for e in events] == names
     assert_valid(events, events[0]["context"]["wrapperLibrary"]["integration"])
-    assert_cassette_events(events, cassette, needs.lower())
+    assert_cassette_events(events, cassette, PROVIDERS.get(needs, needs.lower()))
+    if name == "python-openrouter-quickstart":  # OpenRouter's own usage.cost (0) wins over the price
+        assert events[1]["properties"]["total_cost_usd"] == 0
 
 
 @pytest.mark.e2e
 @pytest.mark.parametrize(("example", "needs", "integration", "names"), SCRIPTS, ids=IDS)
 def test_example_script_provider_error(data_plane, example, needs, integration, names):
     """A provider 429 ends the run with exit code 1 and one line, after the error event is delivered."""
-    if needs in ("OPENROUTER", "LITELLM"):
-        pytest.skip("gateway examples have dedicated success/fallback assertions")
+    if needs == "LITELLM":
+        pytest.skip("the failing model falls back: no error reaches the app")
     model = INSUFFICIENT_QUOTA if needs == "OPENAI" else RATE_LIMITED
     write_key = f"wk_{example}_err_{uuid.uuid4().hex[:6]}"
     result = run_script(example, example_env(data_plane, write_key, False, needs, model=model))
@@ -383,7 +420,11 @@ def test_example_script_live(data_plane, example, needs, integration, names):
     check_script(data_plane, example, needs, integration, names, live=True)
 
 
-LIVE_UPSTREAMS = {"OPENAI": "https://api.openai.com", "ANTHROPIC": "https://api.anthropic.com"}
+LIVE_UPSTREAMS = {
+    "OPENAI": "https://api.openai.com",
+    "ANTHROPIC": "https://api.anthropic.com",
+    "OPENROUTER": "https://openrouter.ai",
+}
 
 
 @pytest.mark.live

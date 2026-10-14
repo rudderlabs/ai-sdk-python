@@ -17,13 +17,13 @@ members = [
     "example-deep-agents-dogfood",
     "example-google-genai-quickstart",
     "example-langchain-agent",
+    "example-litellm-quickstart",
     "example-openai-agents",
     "example-openai-quickstart",
+    "example-openrouter-quickstart",
     "example-tracing-fastapi-chat",
     "example-tracing-langchain-openinference",
     "example-tracing-openai",
-    "litellm-quickstart",
-    "openrouter-quickstart",
     "rudderstack-ai",
 ]
 
@@ -1039,6 +1039,23 @@ requires-dist = [
 ]
 
 [[package]]
+name = "example-litellm-quickstart"
+version = "0.0.0"
+source = { virtual = "examples/litellm-quickstart" }
+dependencies = [
+    { name = "python-dotenv" },
+    { name = "rudder-sdk-python" },
+    { name = "rudderstack-ai", extra = ["litellm"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "python-dotenv", specifier = "==1.2.4" },
+    { name = "rudder-sdk-python", specifier = "==2.1.9" },
+    { name = "rudderstack-ai", extras = ["litellm"], editable = "." },
+]
+
+[[package]]
 name = "example-openai-agents"
 version = "0.0.0"
 source = { virtual = "examples/openai-agents" }
@@ -1059,6 +1076,23 @@ requires-dist = [
 name = "example-openai-quickstart"
 version = "0.0.0"
 source = { virtual = "examples/openai-quickstart" }
+dependencies = [
+    { name = "python-dotenv" },
+    { name = "rudder-sdk-python" },
+    { name = "rudderstack-ai", extra = ["openai"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "python-dotenv", specifier = "==1.2.4" },
+    { name = "rudder-sdk-python", specifier = "==2.1.9" },
+    { name = "rudderstack-ai", extras = ["openai"], editable = "." },
+]
+
+[[package]]
+name = "example-openrouter-quickstart"
+version = "0.0.0"
+source = { virtual = "examples/openrouter-quickstart" }
 dependencies = [
     { name = "python-dotenv" },
     { name = "rudder-sdk-python" },
@@ -2084,21 +2118,6 @@ wheels = [
 ]
 
 [[package]]
-name = "litellm-quickstart"
-version = "0.1.0"
-source = { virtual = "examples/litellm-quickstart" }
-dependencies = [
-    { name = "rudder-sdk-python" },
-    { name = "rudderstack-ai", extra = ["litellm"] },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "rudder-sdk-python", specifier = "==2.1.9" },
-    { name = "rudderstack-ai", extras = ["litellm"], editable = "." },
-]
-
-[[package]]
 name = "markdown-it-py"
 version = "4.2.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2593,21 +2612,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/53/be/e1fe52e3ae242695101144e058edfdd8e412a58ce04e2e2b410268683b05/openinference_semantic_conventions-0.1.41.tar.gz", hash = "sha256:78d4ffd9d1f2f89cb4bd58a0afe5a460475ce3d76a4d993f50fb0ce8bf4129a3", size = 15789, upload-time = "2026-10-01T18:22:33.408Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/74/fa/a5197690b860f8a5b43e56aba4a34e0b42db6548b45dd6ceda9ab8980c63/openinference_semantic_conventions-0.1.41-py3-none-any.whl", hash = "sha256:4c55f59427436da842c7aae871965399ef92b8909b41e02c076e1092b4c12e51", size = 12678, upload-time = "2026-10-01T18:22:32.275Z" },
-]
-
-[[package]]
-name = "openrouter-quickstart"
-version = "0.1.0"
-source = { virtual = "examples/openrouter-quickstart" }
-dependencies = [
-    { name = "rudder-sdk-python" },
-    { name = "rudderstack-ai", extra = ["openai"] },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "rudder-sdk-python", specifier = "==2.1.9" },
-    { name = "rudderstack-ai", extras = ["openai"], editable = "." },
 ]
 
 [[package]]

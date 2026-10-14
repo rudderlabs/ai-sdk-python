@@ -19,7 +19,7 @@ your request handler ── ai_interaction ── wrapped client / LangChain han
 
 ## Install
 
-Python 3.12 or later. Install the extra for each library you use: `openai`, `anthropic`, `google-genai` (Gemini API or Vertex AI), `bedrock` (boto3 Bedrock Runtime), `langchain` (LangChain, LangGraph, Deep Agents), `openai-agents` (OpenAI Agents SDK), `claude-agent-sdk`, and `tracing` for OpenTelemetry spans (`rudderstack.ai.tracing`).
+Python 3.12 or later. Install the extra for each library you use: `openai`, `anthropic`, `google-genai` (Gemini API or Vertex AI), `bedrock` (boto3 Bedrock Runtime), `langchain` (LangChain, LangGraph, Deep Agents), `openai-agents` (OpenAI Agents SDK), `claude-agent-sdk`, `litellm` (LiteLLM SDK), and `tracing` for OpenTelemetry spans (`rudderstack.ai.tracing`).
 
 ```bash
 pip install "rudderstack-ai[openai]"  # or: uv add "rudderstack-ai[openai]"
@@ -121,21 +121,21 @@ async for event in stream.stream_events():
 - **Streaming:** the interaction ends when `stream_events()` finishes or fails, or when you stop consuming it or call `cancel()` (`cancelled`).
 - **Classification:** interactions these helpers open are not classified unless you pass `classify=True` in `tracking`.
 
-OpenRouter and LiteLLM proxy calls use their reported cost (`usage.cost` or `x-litellm-response-cost`) before a registered model price. Vendor-prefixed models such as `openai/gpt-4o` still match a price registered for `gpt-4o`; events retain the full served model and add `requested_model` when routing or fallback selected a different model. See the [OpenRouter example](examples/openrouter-quickstart).
+Gateways and routers (OpenRouter, a LiteLLM proxy) go through the same wrapper: `wrap_openai(OpenAI(base_url=...), provider="openrouter")`. Their own cost wins over a registered price (`usage.cost`, LiteLLM's `x-litellm-response-cost`); a vendor-prefixed model (`openai/gpt-4o`) is priced by a price registered for `gpt-4o` and reported under its vendor (`openai`), with the full name in `model`; `requested_model` names the model you asked for when a router or fallback served another one. Details: [docs/integrations.md](docs/integrations.md#openai). See the [OpenRouter example](examples/openrouter-quickstart).
 
 ### LiteLLM
 
 ```python
-from rudderstack.ai.litellm import instrument_litellm, uninstrument_litellm
+import litellm
+from rudderstack.ai.litellm import instrument_litellm
 
-instrument_litellm()  # once at application startup
-result = litellm.completion(model="openai/gpt-4o", messages=messages)
-uninstrument_litellm()  # optional, useful for tests or controlled shutdown
+instrument_litellm()  # once at startup
+reply = litellm.completion(
+    model="anthropic/claude-haiku-4-5", messages=messages, fallbacks=["gemini/gemini-3.5-flash-lite"]
+)
 ```
 
-Python directly instruments LiteLLM's sync/async `completion` functions, including streams, cache usage, fallbacks, served models, and `_hidden_params["response_cost"]`. Installation is idempotent and uninstallation restores the exact original functions without overwriting later application monkeypatches. One public completion is one recorded call even when LiteLLM recursively tries fallbacks. This path also covers frameworks such as CrewAI, DSPy, and smolagents that call the global LiteLLM functions. See the [fallback example](examples/litellm-quickstart).
-
-The Node SDK instead observes LiteLLM through its OpenAI-compatible proxy. Vercel AI Gateway is JavaScript-only and is supported by the Node SDK, not this Python package.
+Tracks `litellm.completion` / `acompletion` (sync, async, streamed), and so the frameworks built on LiteLLM (CrewAI, DSPy, smolagents). A call with `fallbacks=` is one call, from the model that answered. Cost is LiteLLM's `response_cost`, then a registered price. See [docs/integrations.md](docs/integrations.md#litellm) and the [fallback example](examples/litellm-quickstart). The Node.js SDK tracks LiteLLM through its proxy (`wrapOpenAI`), not an SDK integration; the Vercel AI Gateway is JavaScript-only (Node.js SDK).
 
 ### Anthropic
 

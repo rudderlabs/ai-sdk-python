@@ -438,8 +438,6 @@ class _Handler(BaseHTTPRequestHandler):
             "prompt_tokens_details": {"cached_tokens": 8},
             "completion_tokens_details": {"reasoning_tokens": 4},
         }
-        if str(model).startswith("openrouter/"):
-            usage["cost"] = 0.0
         tools = body.get("tools") or []
         wants_tool = bool(tools) and not any(m.get("role") == "tool" for m in messages)
         if wants_tool:

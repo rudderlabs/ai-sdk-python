@@ -1,11 +1,19 @@
 # OpenRouter quickstart
 
-Runs OpenRouter through the OpenAI-compatible client. The emitted answer uses OpenRouter's `usage.cost` ahead of a registered model price and retains requested/served routing metadata.
+Wraps an `openai.OpenAI` client pointed at OpenRouter with `wrap_openai(provider="openrouter")` and streams one answer.
+
+## Run
 
 ```bash
-cp .env.example .env
-set -a; source .env; set +a
-uv run --project examples/openrouter-quickstart python examples/openrouter-quickstart/main.py
+cp .env.example .env   # then fill in the real values
+uv run main.py
 ```
 
-Set `OPENROUTER_API_KEY`, `RUDDERSTACK_WRITE_KEY`, and `RUDDERSTACK_DATA_PLANE_URL`. `OPENROUTER_MODEL` defaults to a free model. Repository E2E tests point this example at the local mock API; the optional live workflow runs it when the key exists.
+## Events sent
+
+| Event | Count | Notes |
+| --- | --- | --- |
+| `ai_user_prompt_created` | 1 | |
+| `ai_response_received` | 1 | `primary_provider` is the served model's vendor (`openai/gpt-oss-20b` -> `openai`), `primary_model` the full name; cost is OpenRouter's `usage.cost` (`0` on `:free` models), ahead of any registered price |
+
+OpenRouter sends usage on every stream: its final chunk carries `usage` and one choice with an empty delta repeating `finish_reason`, counted once. CI replays `spec/fixtures/cassettes/examples/python-openrouter-quickstart.json`; the live workflow runs it when `OPENROUTER_API_KEY` is set.

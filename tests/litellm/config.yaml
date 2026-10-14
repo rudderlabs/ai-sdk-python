@@ -6,6 +6,15 @@ model_list:
       api_key: ollama
       extra_body:
         reasoning_effort: none
+  # A model Ollama does not have: every call fails over to qwen3:1.7b (the fallback examples).
+  - model_name: unavailable-model
+    litellm_params:
+      model: openai/not-pulled
+      api_base: http://host.docker.internal:11434/v1
+      api_key: ollama
 
 litellm_settings:
   drop_params: true
+  num_retries: 0
+  fallbacks:
+    - unavailable-model: [qwen3:1.7b]
