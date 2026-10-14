@@ -38,8 +38,8 @@ def sse(chunks):
     return "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
 
 
-def stream_chunks(cost=None):
-    base = {"id": "chatcmpl-ls", "object": "chat.completion.chunk", "created": 1, "model": "gpt-4o-mini"}
+def stream_chunks(cost=None, model="gpt-4o-mini"):
+    base = {"id": "chatcmpl-ls", "object": "chat.completion.chunk", "created": 1, "model": model}
     usage = {"prompt_tokens": 25, "completion_tokens": 2, "total_tokens": 27}
     if cost is not None:
         usage["cost"] = cost
@@ -129,25 +129,25 @@ def test_a_failure_is_recorded_once_and_reraised(analytics, server, lite):
 
 
 def test_a_stream_asks_for_usage_and_hides_the_extra_chunk(analytics, server, lite):
-    server.script("chat", {"sse": sse(stream_chunks())})
-    rudderstack.ai.register_price("gpt-4o-mini", input_per_mtok=1, output_per_mtok=1)
+    server.script("chat", {"sse": sse(stream_chunks(model="mock-unpriced"))})
+    rudderstack.ai.register_price("mock-unpriced", input_per_mtok=1, output_per_mtok=1)
     with ai_interaction(user_id="u"):
-        chunks = list(litellm.completion(model="openai/gpt-4o-mini", messages=[], stream=True, **lite))
+        chunks = list(litellm.completion(model="openai/mock-unpriced", messages=[], stream=True, **lite))
     assert server.requests[-1]["stream_options"] == {"include_usage": True}
     assert all(c.choices for c in chunks)  # the usage-only chunk we asked for is hidden
     assert "".join(c.choices[0].delta.content or "" for c in chunks) == "Hello"
     p = analytics.one("ai_response_received")["properties"]
     assert (p["total_input_tokens"], p["total_output_tokens"]) == (25, 2)
-    # LiteLLM reports no response_cost on streams: the registered price applies.
+    # A model LiteLLM cannot price (newer LiteLLM prices known models' streams): the registered price applies.
     assert (p["finish_reason"], p["total_cost_usd"]) == ("stop", 27 / 1e6)
 
 
 async def test_an_async_stream_without_reported_cost_uses_the_registered_price(analytics, server, lite):
-    server.script("chat", {"sse": sse(stream_chunks())})
-    rudderstack.ai.register_price("gpt-4o-mini", input_per_mtok=1, output_per_mtok=1)
+    server.script("chat", {"sse": sse(stream_chunks(model="mock-unpriced"))})
+    rudderstack.ai.register_price("mock-unpriced", input_per_mtok=1, output_per_mtok=1)
     with ai_interaction(user_id="u"):
         stream = await litellm.acompletion(
-            model="openai/gpt-4o-mini",
+            model="openai/mock-unpriced",
             messages=[],
             stream=True,
             stream_options={"include_usage": True},

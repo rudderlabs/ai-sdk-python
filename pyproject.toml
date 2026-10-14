@@ -170,6 +170,8 @@ filterwarnings = [
     "ignore:Inheritance class AiohttpClientSession from ClientSession is discouraged:DeprecationWarning",
     # google-genai's types module touches typing._UnionGenericAlias, deprecated in 3.14.
     "ignore:'_UnionGenericAlias' is deprecated:DeprecationWarning:google.genai.*",
+    # Newer LiteLLM builds pydantic models from ReadOnly TypedDicts; pydantic warns, which `error` would raise.
+    "ignore:Item .* is using the `ReadOnly` qualifier:UserWarning",
 ]
 
 [tool.coverage.run]
