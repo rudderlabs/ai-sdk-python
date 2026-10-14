@@ -5,13 +5,14 @@ Each folder is a small, runnable app that uses `rudderstack-ai` from this checko
 | Example | Integration | Shows |
 | --- | --- | --- |
 | [`openai-quickstart`](openai-quickstart) | `wrap_openai` | plain and streamed answers, feedback |
-| [`openai-responses`](openai-responses) | `wrap_openai` | Responses API: a streamed function call, `previous_response_id`, reasoning usage and an `incomplete` continuation |
-| [`azure-openai`](azure-openai) | `wrap_openai(provider="azure.ai.openai")` | an Azure deployment: streamed usage, the deployment kept as the model and priced through `azure_deployment_models` |
-| [`openai-retry`](openai-retry) | `wrap_openai` | the OpenAI SDK retries a 429: one call, counted and priced once |
+| [`openai-responses`](openai-responses) | `wrap_openai` | Responses API with a reasoning model: a streamed function call, `previous_response_id`, reasoning tokens, an `incomplete` answer |
+| [`azure-openai`](azure-openai) | `wrap_openai(provider="azure.ai.openai")` | `AzureOpenAI`: a deployment, streamed usage, the base model Azure reports |
 | [`openrouter-quickstart`](openrouter-quickstart) | `wrap_openai(provider="openrouter")` | a streamed answer through OpenRouter: its `usage.cost`, the served model's vendor |
 | [`litellm-quickstart`](litellm-quickstart) | `instrument_litellm` | the LiteLLM SDK with `fallbacks=`: one call from the model that answered, `requested_model` |
 | [`anthropic-quickstart`](anthropic-quickstart) | `wrap_anthropic` | a tool loop as one answer, `messages.stream()` |
-| [`anthropic-advanced`](anthropic-advanced) | `wrap_anthropic` | extended thinking and one-hour prompt caching; the Anthropic SDK's Bedrock and Vertex clients as `aws.bedrock` / `gcp.vertex_ai` with one shared price |
+| [`anthropic-thinking-cache`](anthropic-thinking-cache) | `wrap_anthropic` | extended thinking (reasoning tokens) and a one-hour prompt cache: a write, then a read, priced at their own rates |
+| [`anthropic-cloud`](anthropic-cloud) | `wrap_anthropic` | `AnthropicBedrock` and `AnthropicVertex`: `aws.bedrock` / `gcp.vertex_ai`, one price for their model IDs |
+| [`provider-retries`](provider-retries) | `wrap_anthropic` | the Anthropic client retrying a 429: one call, priced once; an error once the retries are used up |
 | [`google-genai-quickstart`](google-genai-quickstart) | `wrap_google_genai` | Gemini function calling and streaming as one answer |
 | [`bedrock-converse-tools-streaming`](bedrock-converse-tools-streaming) | `wrap_bedrock` | Bedrock Converse tool use followed by a streamed answer |
 | [`langchain-agent`](langchain-agent) | `RudderStackCallbackHandler` | a LangChain agent run as one answer (Anthropic or OpenAI) |
@@ -42,12 +43,11 @@ Every user-facing product-events example sends both identities (`user_id` and th
 | --- | --- |
 | `RUDDERSTACK_WRITE_KEY` | all |
 | `RUDDERSTACK_DATA_PLANE_URL` | all |
-| `ANTHROPIC_API_KEY` | Anthropic, LangChain, Deep Agents, Claude Agent SDK, background agent, chat app |
+| `ANTHROPIC_API_KEY` | Anthropic (quickstart, thinking cache, provider retries), LangChain, Deep Agents, Claude Agent SDK, background agent, chat app |
 | `AWS_REGION`, `BEDROCK_MODEL_ID` | Bedrock Converse (credentials use boto3's standard AWS credential chain) |
-| `ANTHROPIC_BEDROCK_MODEL` | Anthropic advanced, `bedrock` mode (with `AWS_REGION` and the standard AWS credential chain) |
-| `ANTHROPIC_VERTEX_PROJECT_ID`, `CLOUD_ML_REGION`, `ANTHROPIC_VERTEX_MODEL` | Anthropic advanced, `vertex` mode (Google Application Default Credentials) |
-| `OPENAI_API_KEY` | OpenAI, OpenAI Responses and retry, Lambda handler, LangChain (with `LLM_PROVIDER=openai`), tracing examples |
-| `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT` | Azure OpenAI (`AZURE_OPENAI_MODEL`: the deployment's base model, for its price) |
+| `OPENAI_API_KEY` | OpenAI, OpenAI Responses, Lambda handler, LangChain (with `LLM_PROVIDER=openai`), tracing examples |
+| `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT` | Azure OpenAI (optional `AZURE_OPENAI_DEPLOYMENT`, `AZURE_OPENAI_BASE_MODEL`, `AZURE_OPENAI_API_VERSION`) |
+| `ANTHROPIC_CLOUD` | Anthropic cloud: `bedrock` (`AWS_BEARER_TOKEN_BEDROCK`, `AWS_REGION`) or `vertex` (`ANTHROPIC_VERTEX_ACCESS_TOKEN` or Application Default Credentials, `ANTHROPIC_VERTEX_PROJECT_ID`, `CLOUD_ML_REGION`) |
 | `GEMINI_API_KEY` | Google Gen AI quickstart |
 | `GOOGLE_API_KEY` | Deep Agents (the Gemini researcher; `langchain-google-genai` falls back to `GEMINI_API_KEY`) |
 | `OPENROUTER_API_KEY` | OpenRouter quickstart |

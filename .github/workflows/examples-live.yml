@@ -1,6 +1,6 @@
 name: Examples against live APIs
 
-# Optional: runs every example against the real OpenAI, Azure OpenAI, Anthropic, Gemini, Bedrock and Vertex APIs
+# Optional: runs every example against the real OpenAI, Azure OpenAI, Anthropic (direct, Bedrock and Vertex AI), Gemini and Bedrock APIs
 # when the corresponding credentials exist (examples without credentials are skipped).
 # Events go to the local mock data plane so they can be validated; the examples with a
 # cassette are recorded and checked against the recording (artifact: provider-cassettes).
@@ -42,17 +42,6 @@ jobs:
         # LiteLLM requires openai<3; its example has no live run (it needs the LiteLLM proxy tier).
         run: uv sync --locked --all-packages --all-extras --no-extra litellm --no-extra all
 
-      # anthropic-advanced's Vertex mode uses Application Default Credentials from this file.
-      - name: Write the Google service account key
-        env:
-          GOOGLE_APPLICATION_CREDENTIALS_JSON: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS_JSON }}
-        run: |
-          if [ -z "$GOOGLE_APPLICATION_CREDENTIALS_JSON" ]; then exit 0; fi
-          key="$RUNNER_TEMP/google-application-credentials.json"
-          printf '%s' "$GOOGLE_APPLICATION_CREDENTIALS_JSON" > "$key"
-          chmod 600 "$key"
-          echo "GOOGLE_APPLICATION_CREDENTIALS=$key" >> "$GITHUB_ENV"
-
       - name: Run the examples against the live APIs
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -73,11 +62,12 @@ jobs:
           AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
           AZURE_OPENAI_ENDPOINT: ${{ secrets.AZURE_OPENAI_ENDPOINT }}
           AZURE_OPENAI_DEPLOYMENT: ${{ secrets.AZURE_OPENAI_DEPLOYMENT }}
-          AZURE_OPENAI_MODEL: ${{ vars.AZURE_OPENAI_MODEL }}
-          ANTHROPIC_BEDROCK_MODEL: ${{ vars.ANTHROPIC_BEDROCK_MODEL }}
+          AZURE_OPENAI_BASE_MODEL: ${{ secrets.AZURE_OPENAI_BASE_MODEL }}
+          # anthropic-cloud: a Bedrock API key and a Vertex AI access token, no SigV4 or ADC.
+          AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
+          ANTHROPIC_VERTEX_ACCESS_TOKEN: ${{ secrets.ANTHROPIC_VERTEX_ACCESS_TOKEN }}
           ANTHROPIC_VERTEX_PROJECT_ID: ${{ secrets.ANTHROPIC_VERTEX_PROJECT_ID }}
-          ANTHROPIC_VERTEX_MODEL: ${{ vars.ANTHROPIC_VERTEX_MODEL }}
-          CLOUD_ML_REGION: ${{ vars.CLOUD_ML_REGION }}
+          CLOUD_ML_REGION: ${{ secrets.CLOUD_ML_REGION }}
         run: uv run --no-sync pytest -m live -v -rs
 
       # Scrubbed recordings, named as spec/fixtures/cassettes: promoting one is a copy.
