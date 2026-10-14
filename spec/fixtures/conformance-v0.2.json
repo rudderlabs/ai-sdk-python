@@ -19331,6 +19331,272 @@
       ]
     },
     {
+      "name": "anthropic_thinking_tokens",
+      "description": "Extended thinking: usage.output_tokens_details.thinking_tokens (in the body, or the stream's message_delta) is the call's reasoning tokens, a part of its output tokens.",
+      "config": {},
+      "replies": {
+        "anthropic.messages": [
+          {
+            "json": {
+              "id": "msg_1",
+              "type": "message",
+              "role": "assistant",
+              "model": "claude-haiku-4-5",
+              "content": [
+                {
+                  "type": "thinking",
+                  "thinking": "The refund policy says three working days.",
+                  "signature": "sig_1"
+                },
+                {
+                  "type": "text",
+                  "text": "Within three working days."
+                }
+              ],
+              "stop_reason": "end_turn",
+              "stop_sequence": null,
+              "usage": {
+                "input_tokens": 30,
+                "output_tokens": 50,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0,
+                "output_tokens_details": {
+                  "thinking_tokens": 30
+                }
+              }
+            }
+          },
+          {
+            "sse": [
+              {
+                "event": "message_start",
+                "data": {
+                  "type": "message_start",
+                  "message": {
+                    "id": "msg_2",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "claude-haiku-4-5",
+                    "content": [],
+                    "stop_reason": null,
+                    "stop_sequence": null,
+                    "usage": {
+                      "input_tokens": 40,
+                      "output_tokens": 1,
+                      "cache_read_input_tokens": 0,
+                      "cache_creation_input_tokens": 0
+                    }
+                  }
+                }
+              },
+              {
+                "event": "content_block_start",
+                "data": {
+                  "type": "content_block_start",
+                  "index": 0,
+                  "content_block": {
+                    "type": "thinking",
+                    "thinking": "",
+                    "signature": ""
+                  }
+                }
+              },
+              {
+                "event": "content_block_delta",
+                "data": {
+                  "type": "content_block_delta",
+                  "index": 0,
+                  "delta": {
+                    "type": "thinking_delta",
+                    "thinking": "PayPal refunds take a day."
+                  }
+                }
+              },
+              {
+                "event": "content_block_delta",
+                "data": {
+                  "type": "content_block_delta",
+                  "index": 0,
+                  "delta": {
+                    "type": "signature_delta",
+                    "signature": "sig_2"
+                  }
+                }
+              },
+              {
+                "event": "content_block_stop",
+                "data": {
+                  "type": "content_block_stop",
+                  "index": 0
+                }
+              },
+              {
+                "event": "content_block_start",
+                "data": {
+                  "type": "content_block_start",
+                  "index": 1,
+                  "content_block": {
+                    "type": "text",
+                    "text": ""
+                  }
+                }
+              },
+              {
+                "event": "content_block_delta",
+                "data": {
+                  "type": "content_block_delta",
+                  "index": 1,
+                  "delta": {
+                    "type": "text_delta",
+                    "text": "Up to one day."
+                  }
+                }
+              },
+              {
+                "event": "content_block_stop",
+                "data": {
+                  "type": "content_block_stop",
+                  "index": 1
+                }
+              },
+              {
+                "event": "message_delta",
+                "data": {
+                  "type": "message_delta",
+                  "delta": {
+                    "stop_reason": "end_turn",
+                    "stop_sequence": null
+                  },
+                  "usage": {
+                    "output_tokens": 40,
+                    "output_tokens_details": {
+                      "thinking_tokens": 25
+                    }
+                  }
+                }
+              },
+              {
+                "event": "message_stop",
+                "data": {
+                  "type": "message_stop"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_anthropic_thinking_tokens",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "anthropic.messages",
+              "params": {
+                "model": "claude-haiku-4-5",
+                "max_tokens": 2048,
+                "thinking": {
+                  "type": "enabled",
+                  "budget_tokens": 1024
+                },
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "When is my refund paid?"
+                  }
+                ]
+              }
+            },
+            {
+              "op": "call",
+              "api": "anthropic.messages",
+              "params": {
+                "model": "claude-haiku-4-5",
+                "max_tokens": 2048,
+                "thinking": {
+                  "type": "enabled",
+                  "budget_tokens": 1024
+                },
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "When is my refund paid?"
+                  }
+                ],
+                "stream": true
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_anthropic_thinking_tokens",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_anthropic_thinking_tokens",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "claude-haiku-4-5",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 2,
+            "tool_call_count": 0,
+            "total_input_tokens": 70,
+            "total_output_tokens": 90,
+            "total_tokens": 160,
+            "total_reasoning_tokens": 55,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "finish_reason": "end_turn",
+            "usage_breakdown": [
+              {
+                "provider": "anthropic",
+                "model": "claude-haiku-4-5",
+                "call_count": 2,
+                "input_tokens": 70,
+                "output_tokens": 90,
+                "total_tokens": 160,
+                "reasoning_tokens": 55,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "openai_chat_stream_refusal",
       "description": "A chat stream that only refuses: the first refusal delta is the first token.",
       "config": {},

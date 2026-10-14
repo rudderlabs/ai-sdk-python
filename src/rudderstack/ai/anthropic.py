@@ -52,6 +52,12 @@ def _write_1h(usage: Any) -> int:
     return get(get(usage, "cache_creation"), "ephemeral_1h_input_tokens", 0) or 0
 
 
+def _thinking_tokens(usage: Any) -> int | None:
+    """Extended thinking: the thinking part of ``output_tokens``."""
+    value = get(get(usage, "output_tokens_details"), "thinking_tokens")
+    return value if isinstance(value, int) else None
+
+
 def _mcp_server(block: Any) -> str | None:
     """An MCP server label when Anthropic exposes one separately from the tool name."""
     if get(block, "type") != "mcp_tool_use":
@@ -78,6 +84,7 @@ def _record_message(provider: str) -> Any:
             model=get(message, "model") or requested_model,
             input_tokens=total_in,
             output_tokens=get(usage, "output_tokens", 0) or 0,
+            reasoning_tokens=_thinking_tokens(usage),
             cached_input_tokens=cache_read,
             cache_write_tokens=cache_write,
             cache_write_1h_tokens=_write_1h(usage),
@@ -139,6 +146,9 @@ class _MessagesStreamObserver(BaseStreamObserver):
             self.output_tokens = value
         if get(usage, "cache_creation") is not None:
             self.cache_write_1h = _write_1h(usage)
+        thinking = _thinking_tokens(usage)
+        if thinking is not None:
+            self.reasoning_tokens = thinking
         self.input_tokens = self.uncached_input + self.cached_input_tokens + self.cache_write_tokens
 
     def on_chunk(self, chunk: Any) -> bool:
