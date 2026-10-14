@@ -8,7 +8,7 @@ import pathlib
 import re
 import threading
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import urlsplit
@@ -50,13 +50,23 @@ SECRET_ENV = (
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",
+    "GOOGLE_API_KEY",
+    "GEMINI_API_KEY",
 )
 ROUTES = {
     "/chat/completions": "openai.chat",
     "/responses": "openai.responses",
     "/messages": "anthropic.messages",
+    ":generateContent": "google.generate",
+    ":streamGenerateContent": "google.stream",
 }
-MOCK_ROUTES = {"openai.chat": "chat", "openai.responses": "responses", "anthropic.messages": "messages"}
+MOCK_ROUTES = {
+    "openai.chat": "chat",
+    "openai.responses": "responses",
+    "anthropic.messages": "messages",
+    "google.generate": "google.generate",
+    "google.stream": "google.stream",
+}
 
 
 # --------------------------------------------------------------------------- scrubbing
@@ -188,8 +198,39 @@ def _anthropic_usage(usage: Any) -> dict[str, int]:
         _n(_get(usage, "cache_creation_input_tokens")),
     )
     return _usage(
-        _n(_get(usage, "input_tokens")) + cached + written, _get(usage, "output_tokens"), cached, written
+        _n(_get(usage, "input_tokens")) + cached + written,
+        _get(usage, "output_tokens"),
+        cached,
+        written,
+        _get(usage, "output_tokens_details", "thinking_tokens"),
     )
+
+
+def _gemini_fact(fact: dict[str, Any], payloads: list[Any]) -> None:
+    """Fold Gemini payloads (one body, or a stream's chunks) into ``fact``."""
+    for payload in payloads:
+        if not isinstance(payload, dict):
+            continue
+        if isinstance(payload.get("error"), dict):
+            fact["status"] = "error"
+            break
+        if fact["model"] is None:
+            fact["model"] = payload.get("modelVersion")
+        if (finish := _get(payload, "candidates", 0, "finishReason")) is not None:
+            fact["finish_reason"] = finish
+        # A stream's usageMetadata is a running total: the last one is the call's.
+        if (usage := payload.get("usageMetadata")) is not None:
+            thoughts = _n(_get(usage, "thoughtsTokenCount"))
+            fact["usage"] = _usage(
+                _get(usage, "promptTokenCount"),
+                _n(_get(usage, "candidatesTokenCount")) + thoughts,
+                _get(usage, "cachedContentTokenCount"),
+                0,
+                thoughts,
+            )
+        for part in _get(payload, "candidates", 0, "content", "parts") or []:
+            if isinstance(name := _get(part, "functionCall", "name"), str):
+                fact["tools"].append(name)
 
 
 def _fact(api: str, response: dict[str, Any]) -> dict[str, Any]:
@@ -206,7 +247,9 @@ def _fact(api: str, response: dict[str, Any]) -> dict[str, Any]:
         return fact
     events = response.get("events")
     body = response.get("body")
-    if api == "openai.chat" and events is None:
+    if api.startswith("google."):
+        _gemini_fact(fact, [e["payload"] for e in events] if events is not None else [body])
+    elif api == "openai.chat" and events is None:
         fact |= {
             "model": _get(body, "model"),
             "finish_reason": _get(body, "choices", 0, "finish_reason"),
@@ -383,11 +426,15 @@ _HOP_HEADERS = frozenset(
 class RecordingProxy:
     """Forwards to ``upstream`` unchanged, streams each response back as it arrives and records it.
 
+    ``upstream`` is a base URL, or a function of the request path for an app that calls several providers.
+
     ``override`` is ``(path_suffix, json_fields)``: merged into the JSON body of requests whose path ends
     with the suffix, before forwarding only.
     """
 
-    def __init__(self, upstream: str, override: tuple[str, dict[str, Any]] | None = None) -> None:
+    def __init__(
+        self, upstream: str | Callable[[str], str], override: tuple[str, dict[str, Any]] | None = None
+    ) -> None:
         self.interactions: list[dict[str, Any]] = []
         self._condition = threading.Condition()
         self._active_requests = 0
@@ -410,7 +457,11 @@ class RecordingProxy:
                     headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP_HEADERS}
                     headers["accept-encoding"] = "identity"
                     request = http.build_request(
-                        self.command, upstream.rstrip("/") + self.path, headers=headers, content=body
+                        self.command,
+                        (upstream if isinstance(upstream, str) else upstream(self.path)).rstrip("/")
+                        + self.path,
+                        headers=headers,
+                        content=body,
                     )
                     response = http.send(request, stream=True)
                     try:
@@ -421,12 +472,14 @@ class RecordingProxy:
                         self.send_header("transfer-encoding", "chunked")
                         self.end_headers()
                         chunks = []
+                        client_gone = False
                         for chunk in response.iter_raw():
                             chunks.append(chunk)
-                            self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
-                            self.wfile.flush()
-                        self.wfile.write(b"0\r\n\r\n")
-                        self.wfile.flush()
+                            # A client that went away (an aborted stream) does not cut the recording.
+                            if not client_gone:
+                                client_gone = not self._send_chunk(chunk)
+                        if not client_gone:
+                            self._send_chunk(b"")
                     finally:
                         response.close()
                     text = b"".join(chunks).decode("utf-8", errors="replace")
@@ -450,6 +503,15 @@ class RecordingProxy:
                     with proxy._condition:
                         proxy._active_requests -= 1
                         proxy._condition.notify_all()
+
+            def _send_chunk(self, chunk: bytes) -> bool:
+                """Write one chunk (``b""`` ends the body); ``False`` once the client is gone."""
+                try:
+                    self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+                    self.wfile.flush()
+                except OSError:
+                    return False
+                return True
 
             do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = _forward
 

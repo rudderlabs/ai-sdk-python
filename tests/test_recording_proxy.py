@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
 import anthropic
 import httpx
 import openai
@@ -83,3 +87,34 @@ def test_streams_without_buffering(server):
             first = next(response.iter_lines())  # arrives while the upstream stream is still open
             server.reset()  # ends the upstream stream
     assert first == 'data: {"first": true}'
+
+
+def test_records_a_stream_the_client_aborted_to_its_end():
+    names = ["one", "two", "three"]
+
+    class SlowStream(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            for name in names:
+                self.wfile.write(f'event: {name}\ndata: {{"type": "{name}"}}\n\n'.encode())
+                self.wfile.flush()
+                time.sleep(0.05)
+
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), SlowStream)
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    try:
+        with RecordingProxy(f"http://127.0.0.1:{upstream.server_address[1]}") as proxy:
+            with httpx.stream("POST", f"{proxy.url}/v1/messages", timeout=10) as response:
+                next(response.iter_raw())  # the client leaves after the first event
+            cassette = proxy.cassette({})
+    finally:
+        upstream.shutdown()
+        upstream.server_close()
+    assert cassette["interactions"][0]["response"]["events"] == [
+        {"event": name, "payload": {"type": name}} for name in names
+    ]

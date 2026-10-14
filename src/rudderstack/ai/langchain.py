@@ -127,6 +127,13 @@ def _text(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _is_interrupt(error: BaseException) -> bool:
+    """The error a LangGraph node raises at ``interrupt()`` (the graph run itself then ends normally)."""
+    return type(error).__name__ in ("GraphInterrupt", "NodeInterrupt") and type(error).__module__.startswith(
+        "langgraph"
+    )
+
+
 def _is_resume(inputs: Any) -> bool:
     """A LangGraph ``Command`` (e.g. ``Command(resume=...)`` after an interrupt): no new prompt."""
     return type(inputs).__name__ == "Command" and type(inputs).__module__.startswith("langgraph")
@@ -147,10 +154,12 @@ class _RunInfo:
         "model",
         "open_call",
         "owned",
+        "parent_tool",
         "provider",
         "seen",
         "started_ns",
         "tool_call_id",
+        "tool_name",
         "tool_started",
         "usage",
     )
@@ -164,6 +173,8 @@ class _RunInfo:
         self.started_ns: int | None = None  # when the model call started
         self.tool_call_id: str | None = None  # the ID a tool run was counted under
         self.tool_started: int | None = None  # time.monotonic_ns() at the tool run's start
+        self.tool_name: str | None = None  # a tool run's tool
+        self.parent_tool: str | None = None  # the nearest enclosing tool run's (a Deep Agents task)
         self.usage: dict[str, int] = {}  # a model run's usage streamed so far
         self.open_call: _OpenModelCall | None = None
         self.seen = _clock()  # the last callback for this run
@@ -327,6 +338,8 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                 or self.agent_name
                 or (str(run_name) if run_name else None)
             )
+            if parent is not None:
+                info.parent_tool = parent.tool_name or parent.parent_tool
             self._runs[run_id] = info
             return info
 
@@ -362,7 +375,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         info = self._detach(run_id)
         if info is None or not info.owned:
             return
-        if error is None:
+        if error is None or _is_interrupt(error):
             safe_call(info.interaction.end)
         else:
             safe_call(
@@ -405,6 +418,11 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
         """End the interaction with an error status if this run opened it."""
+        if _is_interrupt(error):
+            # The graph waits for a human: the answer is paused unless a later call answers it.
+            info = self._runs.get(run_id)
+            if info is not None:
+                safe_call(info.interaction.note_outcome, "paused")
         self._end_owned(run_id, error)
 
     # ------------------------------------------------------------ model calls
@@ -627,12 +645,17 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             info.tool_call_id = kwargs.get("tool_call_id") or f"langchain:{run_id}"
             info.tool_started = time.monotonic_ns()
             name = kwargs.get("name") or (serialized or {}).get("name")  # the run name, else the tool's
+            info.tool_name = str(name) if name else None
             args = kwargs.get("inputs")
+            meta = metadata or {}
             info.interaction.record_tool_call(
                 tool_call_ids=[info.tool_call_id],
                 tool_names=[name],
                 tool_args=[parse_arguments(input_str) if args is None else args],
                 agent_name=info.agent_name,
+                parent_tool=_text(meta.get("parent_tool"))
+                or _text(meta.get("parent_tool_name"))
+                or info.parent_tool,
             )
 
         safe_call(start)

@@ -174,6 +174,7 @@ class _Group:
     cache_read: int = 0
     cache_write: int = 0
     calls: int = 0
+    exact: bool = False  # tokens known exactly (the main loop's, from result.usage)
 
 
 def _price_weight(group: _Group) -> float:
@@ -212,6 +213,14 @@ def _split_model_totals(groups: list[_Group], delta: Mapping[str, Any]) -> list[
     fields = ("input", "output", "cache_read", "cache_write")
     if all(sum(getattr(g, f) for g in groups) == delta[f] for f in fields):
         return [replace(g) for g in groups]
+    # The main loop's tokens are exact: the other groups (subagents) share the rest.
+    exact = [g for g in groups if g.exact]
+    rest = [g for g in groups if not g.exact]
+    if exact and rest:
+        left = dict(delta) | {f: delta[f] - sum(getattr(g, f) for g in exact) for f in fields}
+        if all(left[f] >= 0 for f in fields):
+            split_rest = iter(_split_model_totals(rest, left))
+            return [replace(g) if g.exact else next(split_rest) for g in groups]
     calls = [g.calls for g in groups]
     split = {f: _allocate(delta[f], [getattr(g, f) for g in groups], calls) for f in fields}
     return [
@@ -394,6 +403,7 @@ class _Recorder:
         self.subagent_launches: set[str] = set()
         self.subagents_resolved: set[str] = set()
         self.subagent_models: set[str] = set()
+        self.last_subagent_message: dict[str, str] = {}  # subagent tool-use ID -> its last streamed message
         # Tool-use ID -> tool name, and subagent tool-use ID -> its subagent_type: a subagent's messages
         # name their launching call. Kept for the stream, as background subagents outlive turns.
         self.tool_names: dict[str, str] = {}
@@ -424,6 +434,7 @@ class _Recorder:
                     if isinstance(block, ToolResultBlock):
                         if isinstance(resolved, str) and resolved:
                             self.subagents_resolved.add(block.tool_use_id)
+                            self._subagent_answer(block.tool_use_id, resolved, detail)
                         self._tool_result(interaction, block)
             return
         if isinstance(message, StreamEvent):  # include_partial_messages
@@ -460,6 +471,8 @@ class _Recorder:
             seen["outputTokens"] = max(seen["outputTokens"], _int(get(message.usage, "output_tokens")))
         if message.parent_tool_use_id is not None:
             self.subagents_resolved.add(message.parent_tool_use_id)
+            if message_id:
+                self.last_subagent_message[message.parent_tool_use_id] = message_id
         for block in message.content:
             # Client tools and server tools (web search, web fetch...) are both tool calls.
             if isinstance(block, ToolUseBlock) or type(block).__name__ == "ServerToolUseBlock":
@@ -491,6 +504,26 @@ class _Recorder:
                         self.task_agents[tool_call_id] = subagent
             elif isinstance(block, TextBlock) and block.text:
                 interaction.mark_first_token()
+
+    def _subagent_answer(self, tool_use_id: str, resolved_model: str, detail: Mapping[str, Any]) -> None:
+        """A finished subagent's last call (its answer) is not streamed; its tool result has its usage.
+
+        Recorded as one more call of the subagent, unless it was streamed after all.
+        """
+        usage = detail.get("usage")
+        if tool_use_id not in self.subagent_launches or not isinstance(usage, Mapping):
+            return
+        call = {field: _int(usage.get(key)) for key, field in _USAGE_KEYS.items()}
+        last = self.turn_calls.get(self.last_subagent_message.get(tool_use_id, ""))
+        input_side = ("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
+        # The same call: a request's input side is known from its first streamed message.
+        if last is not None and all(last[2][k] == call[k] for k in input_side):
+            last[2]["outputTokens"] = max(last[2]["outputTokens"], call["outputTokens"])
+            return
+        model = self._api_model(resolved_model)
+        agent_name = self.task_agents.get(tool_use_id) or _string(detail.get("agentType"))
+        self.turn_calls[f"result:{tool_use_id}"] = (model, False, call, agent_name)
+        self.calls[model] += 1
 
     def _tool_result(self, interaction: Interaction, block: ToolResultBlock) -> None:
         started = self.tool_started.pop(block.tool_use_id, None)
@@ -555,6 +588,7 @@ class _Recorder:
         self.subagent_launches.clear()
         self.subagents_resolved.clear()
         self.subagent_models.clear()
+        self.last_subagent_message.clear()
         self.main_model = None
         _remember(result, interaction.conversation_id)
 
@@ -760,6 +794,7 @@ class _Recorder:
             main_group.output = _int(get(usage, "output_tokens"))
             main_group.cache_read = _int(get(usage, "cache_read_input_tokens"))
             main_group.cache_write = _int(get(usage, "cache_creation_input_tokens"))
+            main_group.exact = True
         return list(groups.values()), main_group
 
 

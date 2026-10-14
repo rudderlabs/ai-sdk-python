@@ -159,9 +159,9 @@ def assert_valid(events: list[dict[str, Any]], integration: str) -> None:
     assert prompts <= answers, "every prompt is joined to an answer by interaction_id"
 
 
-def run_script(example: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def run_script(example: str, env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "main.py"],
+        [sys.executable, "main.py", *args],
         cwd=EXAMPLES / example,
         env=env,
         capture_output=True,
@@ -359,7 +359,11 @@ def test_google_genai_example_matches_the_cassette(data_plane):
 
 
 def test_every_python_cassette_has_an_example():
-    assert {p.stem for p in (CASSETTES / "examples").glob("python-*.json")} == set(CASSETTE_EXAMPLES)
+    from test_examples_agents import AGENT_CASSETTES
+    from test_examples_runtime import RUNTIME_CASSETTES
+
+    stems = {p.stem for p in (CASSETTES / "examples").glob("python-*.json")}
+    assert stems == set(CASSETTE_EXAMPLES) | AGENT_CASSETTES | RUNTIME_CASSETTES
 
 
 @pytest.mark.e2e

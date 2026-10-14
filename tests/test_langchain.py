@@ -311,6 +311,23 @@ def test_deep_agents_subagent_usage_is_attributed(analytics):
     assert by_agent["researcher"]["input_tokens"] == 650
 
 
+def test_tools_a_subagent_runs_inside_a_tool_name_it_as_parent_tool(analytics):
+    rudderstack.ai.configure(tool_breakdown=True)
+
+    @tool
+    def task() -> str:
+        """Delegate to a subagent (a Deep Agents task): its tool runs are this run's children."""
+        return lookup_order.invoke({"order_id": "7"}, config={"metadata": {"lc_agent_name": "researcher"}})
+
+    with ai_interaction(user_id="u"):
+        task.invoke({}, config={"callbacks": [RudderStackCallbackHandler(agent_name="root")]})
+    rows = analytics.one("ai_response_received")["properties"]["tool_breakdown"]
+    by_name = {r["tool_name"]: r for r in rows}
+    assert by_name["lookup_order"]["agent_name"] == "researcher"
+    assert by_name["lookup_order"]["parent_tool"] == "task"
+    assert "parent_tool" not in by_name["task"]
+
+
 def test_chain_error_marks_interaction_failed(analytics):
     def boom(_):
         raise TimeoutError("upstream timed out")
@@ -662,7 +679,114 @@ def test_resuming_an_interrupted_graph_sends_no_second_prompt(analytics):
     app.invoke({"messages": [("user", "refund?")]}, config=config)
     app.invoke(Command(resume="yes"), config=config)
     assert analytics.names() == ["ai_user_prompt_created", "ai_response_received", "ai_response_received"]
-    assert analytics.named("ai_response_received")[1]["properties"]["llm_call_count"] == 1
+    paused, answered = (e["properties"] for e in analytics.named("ai_response_received"))
+    # the interrupted run is paused, not a success; the resume answers
+    assert (paused["response_status"], paused["llm_call_count"]) == ("paused", 0)
+    assert "error_type" not in paused
+    assert (answered["response_status"], answered["llm_call_count"]) == ("success", 1)
+
+
+def test_interrupt_after_send_branches_and_a_subgraph_pauses_and_resumes_one_interaction(analytics):
+    graph_module = pytest.importorskip("langgraph.graph")
+    from typing import Annotated, TypedDict
+
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.types import Command, Send, interrupt
+
+    model = GenericFakeChatModel(
+        messages=iter(
+            [ai("a", "gpt-4o-mini", 10, 2), ai("b", "gpt-4o-mini", 10, 2), ai("ab", "gpt-4o-mini", 20, 3)]
+        )
+    )
+
+    class Section(TypedDict):
+        name: str
+        drafts: Annotated[list[str], list.__add__]
+
+    class State(TypedDict):
+        drafts: Annotated[list[str], list.__add__]
+        answer: str
+
+    sub = graph_module.StateGraph(Section)
+    sub.add_node("draft", lambda s: {"drafts": [model.invoke(s["name"]).content]})
+    sub.add_edge(graph_module.START, "draft")
+    sub.add_edge("draft", graph_module.END)
+    section = sub.compile()
+
+    def approve(_state):
+        interrupt("approve?")
+        return {}
+
+    graph = graph_module.StateGraph(State)
+    graph.add_node("section", lambda s: {"drafts": section.invoke({"name": s["name"]})["drafts"]})
+    graph.add_node("approve", approve)
+    graph.add_node("finish", lambda s: {"answer": model.invoke(" ".join(s["drafts"])).content})
+    graph.add_conditional_edges(graph_module.START, lambda _s: [Send("section", {"name": n}) for n in "ab"])
+    graph.add_edge("section", "approve")
+    graph.add_edge("approve", "finish")
+    graph.add_edge("finish", graph_module.END)
+    app = graph.compile(checkpointer=InMemorySaver())
+    config = {
+        "callbacks": [RudderStackCallbackHandler()],
+        "metadata": {"user_id": "u", "interaction_id": "turn-1"},
+        "configurable": {"thread_id": "t-send"},
+    }
+    app.invoke({"drafts": []}, config=config)
+    app.invoke(Command(resume=True), config=config)
+    assert analytics.names() == ["ai_user_prompt_created", "ai_response_received", "ai_response_received"]
+    paused, answered = (e["properties"] for e in analytics.named("ai_response_received"))
+    assert (paused["interaction_id"], paused["response_status"], paused["llm_call_count"]) == (
+        "turn-1",
+        "paused",
+        2,
+    )
+    assert (answered["interaction_id"], answered["response_status"], answered["llm_call_count"]) == (
+        "turn-1",
+        "success",
+        1,
+    )
+
+
+def test_interrupt_inside_ai_interaction_is_paused_and_the_resume_sends_no_prompt(analytics):
+    graph_module = pytest.importorskip("langgraph.graph")
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.types import Command, interrupt
+
+    model = GenericFakeChatModel(
+        messages=iter([ai("plan", "gpt-4o-mini", 10, 2), ai("done", "gpt-4o-mini", 20, 3)])
+    )
+
+    def plan(state):
+        return {"messages": [model.invoke(state["messages"])]}
+
+    def finish(state):
+        interrupt("approve?")
+        return {"messages": [model.invoke(state["messages"])]}
+
+    graph = graph_module.StateGraph(graph_module.MessagesState)
+    graph.add_node("plan", plan)
+    graph.add_node("finish", finish)
+    graph.add_edge(graph_module.START, "plan")
+    graph.add_edge("plan", "finish")
+    graph.add_edge("finish", graph_module.END)
+    app = graph.compile(checkpointer=InMemorySaver())
+    config = {"callbacks": [RudderStackCallbackHandler()], "configurable": {"thread_id": "t-app"}}
+    with ai_interaction(user_id="u", conversation_id="t-app", interaction_id="turn-1", prompt_text="hi"):
+        app.invoke({"messages": [("user", "hi")]}, config=config)
+    with ai_interaction(user_id="u", conversation_id="t-app", interaction_id="turn-1", emit_prompt=False):
+        app.invoke(Command(resume=True), config=config)
+    assert analytics.names() == ["ai_user_prompt_created", "ai_response_received", "ai_response_received"]
+    paused, answered = (e["properties"] for e in analytics.named("ai_response_received"))
+    assert (paused["interaction_id"], paused["response_status"], paused["llm_call_count"]) == (
+        "turn-1",
+        "paused",
+        1,
+    )
+    assert (answered["interaction_id"], answered["response_status"], answered["llm_call_count"]) == (
+        "turn-1",
+        "success",
+        1,
+    )
 
 
 def test_streamed_tool_call_marks_first_token(analytics, server):
