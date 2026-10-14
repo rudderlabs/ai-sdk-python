@@ -43,7 +43,7 @@ import re
 import threading
 import time
 from collections import Counter, OrderedDict
-from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Callable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -531,7 +531,11 @@ class _Recorder:
             if previous is not None:  # a session already seen here: its last result is the baseline
                 self._load(previous)
                 self.unknown_baseline = False
-            elif not self.unknown_baseline and self._looks_cumulative(result, model_usage):
+            elif (
+                not self.unknown_baseline
+                and not self.standalone
+                and self._looks_cumulative(result, model_usage)
+            ):
                 self.unknown_baseline = True
         if _zeroed(result, model_usage):
             self.unknown_baseline = False  # nothing ran (e.g. an interrupted or empty turn): no call
@@ -871,7 +875,7 @@ async def _track(
     resumed: bool,
     remembered: bool,
     interaction_kwargs: dict[str, Any],
-    user_messages: Callable[[], int] | None = None,
+    prompt_watch: _PromptWatch | None = None,
 ) -> AsyncGenerator[Message]:
     outer = current_interaction()
     owned = outer is None or outer.ended
@@ -880,24 +884,27 @@ async def _track(
     options.setdefault("classify", False)  # an integration-opened turn is classified only on request
     turns = 0
 
-    def start() -> Interaction:
+    def start(sent: _SentPrompt | None = None) -> Interaction:
         nonlocal turns
         turns += 1
         # A turn no user message started (a background task's notification) is a system answer.
-        asked = user_messages is None or turns == 1 or user_messages() >= turns
-        # Only the first turn's prompt is known; later turns of a streaming-input session send no text.
+        asked = sent is not None or (prompt_watch is None and turns == 1)
         started = start_interaction(
-            prompt_text=prompt_text if turns == 1 else None,
+            prompt_text=sent.text if sent is not None else (prompt_text if turns == 1 else None),
             analytics=analytics,
             integration=INTEGRATION,
             **{**options, "trigger": options.get("trigger", "user") if asked else "system"},
         )
+        if sent is not None:
+            # The input iterator yields before the CLI writes the prompt. Measure this turn from that point.
+            started._started_ns = sent.started_ns
+            started._started = time.monotonic() - max((time.time_ns() - sent.started_ns) / 1e9, 0)
         options["conversation_id"] = started.conversation_id
         return started
 
     interaction: Interaction | None
     if owned:
-        interaction = start()
+        interaction = None if prompt_watch is not None else start()
     else:
         assert outer is not None
         interaction = outer
@@ -906,7 +913,10 @@ async def _track(
     saw_result = False
     try:
         async for message in messages:
-            # A new turn of a streaming-input session starts with its first reply.
+            # Prompt messages are observed as the SDK reads the input iterator. Start those turns before
+            # attributing the reply, preserving each prompt's text and start time.
+            if owned and interaction is None and prompt_watch is not None:
+                interaction = safe_call(start, prompt_watch.pop())
             if owned and interaction is None and isinstance(message, AssistantMessage | StreamEvent):
                 interaction = safe_call(start)
             if interaction is not None:
@@ -945,12 +955,31 @@ def _finish(
         safe_call(interaction.note_outcome, status, error_type)
 
 
-async def _counted(prompt: AsyncIterable[dict[str, Any]], sent: list[int]) -> AsyncIterator[dict[str, Any]]:
-    """The app's streaming-input prompt, counting the user messages it yields."""
-    async for message in prompt:
-        if get(message, "type") == "user":
-            sent[0] += 1
-        yield message
+@dataclass
+class _SentPrompt:
+    """A user message yielded by a streaming-input prompt."""
+
+    text: str | None
+    started_ns: int
+
+
+class _PromptWatch:
+    """Observe streaming-input user messages as the Claude SDK reads them."""
+
+    def __init__(self) -> None:
+        self.pending: list[_SentPrompt] = []
+
+    async def wrap(self, prompt: AsyncIterable[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
+        async for message in prompt:
+            if get(message, "type") == "user":
+                content = get(get(message, "message"), "content")
+                self.pending.append(
+                    _SentPrompt(content if isinstance(content, str) else None, time.time_ns())
+                )
+            yield message
+
+    def pop(self) -> _SentPrompt | None:
+        return self.pending.pop(0) if self.pending else None
 
 
 async def tracked_query(
@@ -982,10 +1011,10 @@ async def tracked_query(
     Yields:
         Every message from ``query()``, unchanged.
     """
-    sent = [1]  # user messages written so far: a string prompt is one
+    prompt_watch: _PromptWatch | None = None
     if not isinstance(prompt, str):
-        sent[0] = 0
-        prompt = _counted(prompt, sent)
+        prompt_watch = _PromptWatch()
+        prompt = prompt_watch.wrap(prompt)
     stream = query(prompt=prompt, options=options, transport=transport)
     resume = options.resume if options is not None else None
     resumed = bool(resume or (options is not None and options.continue_conversation))
@@ -999,9 +1028,9 @@ async def tracked_query(
         prompt_text=prompt if isinstance(prompt, str) else None,
         usage_baseline=usage_baseline,
         resumed=resumed,
-        remembered=resumed,  # a resumed session seen in this process has a known last result
+        remembered=resumed,  # a new query session cannot include usage from earlier turns
         interaction_kwargs=interaction_kwargs,
-        user_messages=lambda: sent[0],
+        prompt_watch=prompt_watch,
     )
     # aclosing: an early `break` by the caller closes the tracker (cancelled) and the CLI stream.
     async with contextlib.aclosing(tracked) as messages:

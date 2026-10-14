@@ -926,6 +926,9 @@ def test_record_claude_result_uses_the_sessions_previous_result(analytics):
 
 
 async def test_streaming_input_owned_reports_one_answer_per_turn(analytics):
+    import rudderstack.ai
+
+    rudderstack.ai.configure(capture_content=True)
     transport = MultiTurnTransport([TURN_A, TURN_B])
     async for _ in tracked_query(prompt=user_messages("one", "two"), transport=transport, user_id="u"):
         pass
@@ -934,7 +937,9 @@ async def test_streaming_input_owned_reports_one_answer_per_turn(analytics):
     assert [a["total_cost_usd"] for a in answers] == [pytest.approx(0.01), 0.02]
     assert answers[0]["interaction_id"] != answers[1]["interaction_id"]
     assert answers[0]["conversation_id"] == answers[1]["conversation_id"]
-    assert analytics.names().count("ai_user_prompt_created") == 2
+    prompts = [e["properties"] for e in analytics.named("ai_user_prompt_created")]
+    assert [p["prompt_text"] for p in prompts] == ["one", "two"]
+    assert all("time_to_first_token_ms" in answer for answer in answers)
 
 
 async def test_streaming_input_inside_an_interaction_sums_per_turn_deltas(analytics):

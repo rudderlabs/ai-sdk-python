@@ -473,8 +473,6 @@ Turn on the package's logs with `logging.basicConfig()` and `logging.getLogger("
 | `rudder-sdk-python` | 2.x, or any object with its `track()` signature | 2.1.9 |
 | Web frameworks (middleware) | Starlette/FastAPI, Django, Flask | Starlette 1.7, Django 6.1, Flask 3.1 |
 
-<<<<<<< HEAD
-=======
 Known limitations:
 
 - Not tracked: OpenAI `with_streaming_response`, a streamed `with_raw_response` call and a non-streamed `responses.create(background=True)` (only queued; polling is not intercepted). Use `record_call` for those.
@@ -484,7 +482,6 @@ Known limitations:
 - The `.stream()` helpers are observed through a private attribute of the SDK; if a future SDK renames it, calls still work but go untracked (CI's latest-versions job catches it).
 - Platform differences from the Node.js SDK: no Vercel AI SDK (JavaScript only); `flush()` is sync with an async `aflush()`; the Claude Agent SDK's Python parser drops `mcp_tool_use` blocks before the SDK sees them.
 
->>>>>>> a355bcf (fix: align core recording and LangChain usage across SDKs (SDK-5584 part 1))
 ## Upgrading from 0.2.0
 
 No API was removed. Behaviour changes:
