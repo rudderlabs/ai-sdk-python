@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 from test_examples import ROOT, events_for, example_env, run_script
 
-from assert_events import IDENTITY, assert_ai_events, assert_cassette_events, assert_cassette_runs
+from assert_events import IDENTITY, assert_ai_events, assert_cassette_runs
 from cassettes import RecordingProxy, expected_interactions, provider_facts, read_cassette, replay_cassette
 from conftest import conformance_errors
 from mock_server import MockServer
@@ -40,30 +40,78 @@ def data_plane() -> Iterator[MockServer]:
 
 # ---------------------------------------------------------------- Deep Agents (examples/deep-agents)
 
-_DEEP_AGENTS_ROOT = "support_agent"  # the example's create_deep_agent(name=...)
+_DEEP_AGENTS_ROOT = "support"  # the example's create_deep_agent(name=...)
+_DEEP_AGENTS_CONVERSATION = "support-thread-1001"
+_DEEP_AGENTS_QUESTION = "My invoice INV-42 looks wrong and I want to know how refunds work."
+# The prices main.py registers, USD per 1M tokens, by LangChain's provider label.
+_DEEP_AGENTS_PRICES = {
+    "anthropic": {"input": 1, "output": 5, "cached": 0.1, "cache_write": 1.25},
+    "gcp.gemini": {"input": 0.3, "output": 2.5, "cached": 0.3, "cache_write": 0.3},
+}
 
 
-def _deep_agents_shares(cassette: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """The recorded calls split between the root agent and the subagent its ``task`` call started.
+def _task_targets(response: dict[str, Any]) -> list[str]:
+    """``subagent_type`` of every ``task`` call in an Anthropic reply (JSON body or stream)."""
+    if "events" not in response:
+        content = (response.get("body") or {}).get("content") or []
+        return [
+            b["input"]["subagent_type"]
+            for b in content
+            if b.get("type") == "tool_use" and b.get("name") == "task"
+        ]
+    blocks: dict[int, str] = {}  # streamed: a task block's input arrives as input_json_delta fragments
+    for entry in response["events"]:
+        p = entry["payload"]
+        if not isinstance(p, dict):
+            continue
+        block = p.get("content_block") or {}
+        if (
+            p.get("type") == "content_block_start"
+            and block.get("type") == "tool_use"
+            and block.get("name") == "task"
+        ):
+            blocks[p["index"]] = ""
+        elif p.get("type") == "content_block_delta" and p.get("index") in blocks:
+            blocks[p["index"]] += (p.get("delta") or {}).get("partial_json", "")
+    return [json.loads(raw)["subagent_type"] for raw in blocks.values()]
 
-    The subagent makes the calls after ``task`` up to and including its own final answer (a call
-    without tool calls); its name is the ``subagent_type`` the model asked for.
+
+def _deep_agents_calls(cassette: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each recorded call with the agent that made it, its provider label, cost and ``task`` targets.
+
+    Gemini calls are the researcher's (the only agent on Gemini). Anthropic calls are the root's, except
+    that after the root asks for ``billing``, the calls up to and including billing's final answer (no
+    tool calls) are billing's.
     """
-    shares: dict[str, dict[str, Any]] = {}
-    agent = _DEEP_AGENTS_ROOT
-    for fact, interaction in zip(provider_facts(cassette), cassette["interactions"], strict=True):
-        share = shares.setdefault(agent, {"calls": 0, "input": 0, "output": 0, "cached": 0, "tools": []})
-        share["calls"] += 1
-        for key in ("input", "output", "cached"):
-            share[key] += fact["usage"][key]
-        share["tools"] += fact["tools"]
-        content = interaction["response"].get("body", {}).get("content", [])
-        task = next((b for b in content if b.get("type") == "tool_use" and b.get("name") == "task"), None)
-        if task is not None:
-            agent = task["input"]["subagent_type"]
-        elif not fact["tools"]:
-            agent = _DEEP_AGENTS_ROOT
-    return shares
+    calls = []
+    billing = 0
+    for interaction in cassette["interactions"]:
+        facts = provider_facts({"interactions": [interaction]})
+        if not facts:
+            continue
+        (fact,) = facts
+        provider = "gcp.gemini" if fact["api"].startswith("google.") else "anthropic"
+        tasks = _task_targets(interaction["response"]) if provider == "anthropic" else []
+        agent = "researcher"
+        if provider == "anthropic":
+            agent = "billing" if billing else _DEEP_AGENTS_ROOT
+            if agent == _DEEP_AGENTS_ROOT:
+                billing += tasks.count("billing")
+            elif not fact["tools"]:
+                billing -= 1
+        price, u = _DEEP_AGENTS_PRICES[provider], fact["usage"]
+        cost = round(
+            (
+                max(u["input"] - u["cached"] - u["cache_write"], 0) * price["input"]
+                + u["cached"] * price["cached"]
+                + u["cache_write"] * price["cache_write"]
+                + u["output"] * price["output"]
+            )
+            / 1e6,
+            8,
+        )
+        calls.append({"agent": agent, "provider": provider, "fact": fact, "cost": cost, "tasks": tasks})
+    return calls
 
 
 def _deep_agents_check(events: list[dict[str, Any]], cassette: dict[str, Any]) -> None:
@@ -71,38 +119,86 @@ def _deep_agents_check(events: list[dict[str, Any]], cassette: dict[str, Any]) -
     for event in events:
         assert not conformance_errors(event), (event["event"], conformance_errors(event))
         assert event["context"]["wrapperLibrary"]["integration"] == "langchain"
-    assert_cassette_events(events, cassette, "anthropic")
+    calls = _deep_agents_calls(cassette)
+    (expected,) = expected_interactions(provider_facts(cassette), events[1:])
+    assert_ai_events(
+        events,
+        expected
+        | {
+            "identity": IDENTITY,
+            "conversation_id": _DEEP_AGENTS_CONVERSATION,
+            "provider": "anthropic",
+            "cost_usd": round(sum(c["cost"] for c in calls), 8),
+            "prompt": _DEEP_AGENTS_QUESTION,
+        },
+    )
+
+    # The root delegated to both subagents through ``task``.
+    delegated = {t for c in calls if c["agent"] == _DEEP_AGENTS_ROOT for t in c["tasks"]}
+    assert delegated == {"billing", "researcher"}
 
     props = events[1]["properties"]
-    shares = _deep_agents_shares(cassette)
-    assert len(shares) == 2, "the recording delegates to a subagent"
-    assert {"write_todos", "task", "write_file"} <= {t for s in shares.values() for t in s["tools"]}
-
-    # One usage row per agent, with that agent's calls and tokens.
     rows = props["usage_breakdown"]
-    assert len(rows) == len(shares)
-    for agent, share in shares.items():
+    agents = list(dict.fromkeys(c["agent"] for c in calls))
+    assert sorted(r.get("agent_name") for r in rows) == sorted(agents)
+    for agent in agents:
+        own = [c for c in calls if c["agent"] == agent]
+        total = {
+            k: sum(c["fact"]["usage"][k] for c in own) for k in ("input", "output", "cached", "reasoning")
+        }
         (row,) = [r for r in rows if r.get("agent_name") == agent]
-        assert (row["call_count"], row["input_tokens"], row["output_tokens"], row["cached_input_tokens"]) == (
-            share["calls"],
-            share["input"],
-            share["output"],
-            share["cached"],
-        ), agent
+        assert {
+            "provider": row["provider"],
+            "model": row["model"],
+            "call_count": row["call_count"],
+            "input_tokens": row["input_tokens"],
+            "output_tokens": row["output_tokens"],
+            "cached_input_tokens": row["cached_input_tokens"],
+            "reasoning_tokens": row.get("reasoning_tokens", 0),
+            "cost_usd": row["cost_usd"],
+        } == {
+            "provider": own[0]["provider"],
+            "model": own[-1]["fact"]["model"],
+            "call_count": len(own),
+            "input_tokens": total["input"],
+            "output_tokens": total["output"],
+            "cached_input_tokens": total["cached"],
+            "reasoning_tokens": total["reasoning"],
+            "cost_usd": pytest.approx(sum(c["cost"] for c in own), abs=1e-9),
+        }, agent
 
-    # Tool rows by agent; the subagent's tools name the root's ``task`` call as their parent.
+    # Tool rows by agent; a subagent's tools name the root's ``task`` call as their parent.
     tool_rows = {(r.get("agent_name"), r["tool_name"]): r for r in props["tool_breakdown"]}
-    for agent, share in shares.items():
-        for name, count in Counter(share["tools"]).items():
-            row = tool_rows[(agent, name)]
-            assert row["call_count"] == count, (agent, name)
-            assert row.get("parent_tool") == (None if agent == _DEEP_AGENTS_ROOT else "task"), (agent, name)
+    wanted = Counter((c["agent"], name) for c in calls for name in c["fact"]["tools"])
+    assert len(props["tool_breakdown"]) == len(wanted)
+    for (agent, name), count in wanted.items():
+        row = tool_rows[(agent, name)]
+        assert row["call_count"] == count, (agent, name)
+        assert row.get("parent_tool") == (None if agent == _DEEP_AGENTS_ROOT else "task"), (agent, name)
+
+    # Totals are the sums of the breakdown rows.
+    def rows_sum(key: str) -> float:
+        return sum(r.get(key, 0) for r in rows)
+
+    assert props["llm_call_count"] == rows_sum("call_count")
+    assert props["total_input_tokens"] == rows_sum("input_tokens")
+    assert props["total_output_tokens"] == rows_sum("output_tokens")
+    assert props["total_cached_input_tokens"] == rows_sum("cached_input_tokens")
+    assert props.get("total_reasoning_tokens", 0) == rows_sum("reasoning_tokens")
+    assert props["total_cost_usd"] == pytest.approx(rows_sum("cost_usd"), abs=1e-9)
+    assert props["tool_call_count"] == sum(r["call_count"] for r in props["tool_breakdown"])
 
 
 @pytest.mark.e2e
 def test_deep_agents_matches_its_recording(data_plane: MockServer) -> None:
-    """examples/deep-agents against python-deep-agents.json, recorded from the real Anthropic API."""
+    """examples/deep-agents against python-deep-agents.json, a real Anthropic and Gemini recording."""
     cassette = read_cassette("examples/python-deep-agents.json")
+    # The recording covers every agent on both providers.
+    assert {(c["agent"], c["provider"]) for c in _deep_agents_calls(cassette)} == {
+        ("support", "anthropic"),
+        ("billing", "anthropic"),
+        ("researcher", "gcp.gemini"),
+    }
     write_key = f"wk_deep_agents_{uuid.uuid4().hex[:6]}"
     replay_cassette(data_plane, cassette)
     try:
@@ -117,22 +213,33 @@ def test_deep_agents_matches_its_recording(data_plane: MockServer) -> None:
 
 @pytest.mark.live
 def test_deep_agents_live(data_plane: MockServer) -> None:
-    """examples/deep-agents against the live API, recorded to artifacts/cassettes/examples/."""
-    key = os.environ.get("ANTHROPIC_API_KEY")
-    if not key:
+    """examples/deep-agents against the live Anthropic and Gemini APIs, recorded to artifacts/cassettes."""
+    keys = {name: os.environ.get(name) for name in ("ANTHROPIC_API_KEY", "GOOGLE_API_KEY")}
+    if missing := [name for name, value in keys.items() if not value]:
         if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(summary, "a", encoding="utf-8") as out:
-                out.write("- deep-agents skipped: no key (ANTHROPIC_API_KEY)\n")
-        pytest.skip("skipped: no key (ANTHROPIC_API_KEY)")
+                out.write(f"- deep-agents skipped: no key ({', '.join(missing)})\n")
+        pytest.skip(f"skipped: no key ({', '.join(missing)})")
     write_key = f"wk_deep_agents_live_{uuid.uuid4().hex[:6]}"
-    with RecordingProxy("https://api.anthropic.com") as proxy:
-        env = example_env(data_plane, write_key, False, "ANTHROPIC") | {
-            "ANTHROPIC_API_KEY": key,
+
+    def upstream(path: str) -> str:  # each provider's model route to its own API
+        google = path.split("?", 1)[0].endswith((":generateContent", ":streamGenerateContent"))
+        return "https://generativelanguage.googleapis.com" if google else "https://api.anthropic.com"
+
+    with RecordingProxy(upstream) as proxy:
+        env = example_env(data_plane, write_key, False, "ANTHROPIC")
+        env.pop("GEMINI_API_KEY", None)
+        env |= {
+            "ANTHROPIC_API_KEY": str(keys["ANTHROPIC_API_KEY"]),
             "ANTHROPIC_BASE_URL": proxy.url,
+            "GOOGLE_API_KEY": str(keys["GOOGLE_API_KEY"]),
+            "GEMINI_BASE_URL": proxy.url,
         }
-        if os.environ.get("ANTHROPIC_MODEL"):
-            env["ANTHROPIC_MODEL"] = os.environ["ANTHROPIC_MODEL"]
+        for name in ("ANTHROPIC_MODEL", "GEMINI_MODEL"):
+            if os.environ.get(name):
+                env[name] = os.environ[name]
         result = run_script("deep-agents", env)
+        print(result.stdout)
         cassette = proxy.cassette(env)
     path = ROOT / "artifacts" / "cassettes" / "examples" / "python-deep-agents.json"
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -12,7 +12,7 @@ Each folder is a small, runnable app that uses `rudderstack-ai` from this checko
 | [`bedrock-converse-tools-streaming`](bedrock-converse-tools-streaming) | `wrap_bedrock` | Bedrock Converse tool use followed by a streamed answer |
 | [`langchain-agent`](langchain-agent) | `RudderStackCallbackHandler` | a LangChain agent run as one answer (Anthropic or OpenAI) |
 | [`langgraph-checkpoint`](langgraph-checkpoint) | `RudderStackCallbackHandler` | subgraph + `Send` fan-out, SQLite `interrupt()` and resume in a new process |
-| [`deep-agents`](deep-agents) | `RudderStackCallbackHandler` | a Deep Agents agent delegates to a subagent: per-agent usage, plan/file tools under `parent_tool: task` |
+| [`deep-agents`](deep-agents) | `RudderStackCallbackHandler` | Deep Agents across providers: a Claude `support` agent delegates through `task` to a Gemini `researcher` and a Claude `billing` subagent; per-agent usage and cost, `parent_tool` |
 | [`deep_agents_dogfood`](deep_agents_dogfood) | `RudderStackCallbackHandler` | deterministic and opt-in live multi-agent/Deep Agents attribution checks |
 | [`openai-agents`](openai-agents) | `tracked_run` | a triage agent hands off to one of two specialists with tools; session as conversation; Responses or Chat Completions |
 | [`claude-agent-sdk-quickstart`](claude-agent-sdk-quickstart) | `tracked_query` | SDK-reported cost, MCP tool |
@@ -35,10 +35,11 @@ Every user-facing product-events example sends both identities (`user_id` and th
 | --- | --- |
 | `RUDDERSTACK_WRITE_KEY` | all |
 | `RUDDERSTACK_DATA_PLANE_URL` | all |
-| `ANTHROPIC_API_KEY` | Anthropic, LangChain, Claude Agent SDK, background agent, chat app |
+| `ANTHROPIC_API_KEY` | Anthropic, LangChain, Deep Agents, Claude Agent SDK, background agent, chat app |
 | `AWS_REGION`, `BEDROCK_MODEL_ID` | Bedrock Converse (credentials use boto3's standard AWS credential chain) |
 | `OPENAI_API_KEY` | OpenAI, LangChain (with `LLM_PROVIDER=openai`), tracing examples |
 | `GEMINI_API_KEY` | Google Gen AI quickstart |
+| `GOOGLE_API_KEY` | Deep Agents (the Gemini researcher; `langchain-google-genai` falls back to `GEMINI_API_KEY`) |
 | `OPENROUTER_API_KEY` | OpenRouter quickstart |
 | `LITELLM_BASE_URL`, `LITELLM_MODEL`, `LITELLM_FALLBACK_MODEL` | LiteLLM quickstart (default: a LiteLLM proxy on 127.0.0.1:4000) |
 | `LLM_PROVIDER` | LangChain: `anthropic` or `openai`; defaults to `anthropic` when `ANTHROPIC_API_KEY` is set |

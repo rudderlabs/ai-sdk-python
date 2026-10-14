@@ -309,14 +309,15 @@
       ]
     },
     {
-      "name": "node-deep-agents: plan, task delegation to a subagent, its tool calls and file write",
+      "name": "node-deep-agents: a Claude root asks a Claude and a Gemini subagent through task, each calls its tool, then the root answers",
       "cassette": "examples/node-deep-agents.json",
       "calls": [
-        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 6507, "output": 202, "cached": 0, "cache_write": 6504, "reasoning": 0 }, "tools": ["write_todos", "task"] },
-        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 2577, "output": 56, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": ["lookup_order"] },
-        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 2664, "output": 20, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] },
-        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 6820, "output": 179, "cached": 6504, "cache_write": 309, "reasoning": 0 }, "tools": ["write_file", "write_todos"] },
-        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 7106, "output": 21, "cached": 6813, "cache_write": 286, "reasoning": 0 }, "tools": [] }
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 3329, "output": 201, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": ["task", "task"] },
+        { "api": "google.generate", "status": "success", "model": "gemini-3.5-flash-lite", "finish_reason": "STOP", "usage": { "input": 80, "output": 21, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": ["search_docs"] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 2592, "output": 59, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": ["lookup_invoice"] },
+        { "api": "google.generate", "status": "success", "model": "gemini-3.5-flash-lite", "finish_reason": "STOP", "usage": { "input": 167, "output": 58, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 2730, "output": 206, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 3854, "output": 107, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] }
       ]
     },
     {
@@ -362,14 +363,15 @@
       ]
     },
     {
-      "name": "python-deep-agents: plan, task delegation to a subagent, its tool calls and file write",
+      "name": "python-deep-agents: a Claude root asks a Claude and a Gemini subagent through task, each calls its tool, then the root answers",
       "cassette": "examples/python-deep-agents.json",
       "calls": [
-        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 4994, "output": 198, "cached": 0, "cache_write": 4991, "reasoning": 0 }, "tools": ["write_todos", "task"] },
-        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 3162, "output": 57, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": ["lookup_order"] },
-        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 3256, "output": 22, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] },
-        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 5318, "output": 179, "cached": 4991, "cache_write": 320, "reasoning": 0 }, "tools": ["write_file", "write_todos"] },
-        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 5615, "output": 22, "cached": 5311, "cache_write": 297, "reasoning": 0 }, "tools": [] }
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 3626, "output": 204, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": ["task", "task"] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 3177, "output": 59, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": ["lookup_invoice"] },
+        { "api": "google.generate", "status": "success", "model": "gemini-3.5-flash-lite", "finish_reason": "STOP", "usage": { "input": 81, "output": 20, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": ["search_docs"] },
+        { "api": "google.generate", "status": "success", "model": "gemini-3.5-flash-lite", "finish_reason": "STOP", "usage": { "input": 167, "output": 59, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 3328, "output": 155, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 4102, "output": 109, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] }
       ]
     },
     {
