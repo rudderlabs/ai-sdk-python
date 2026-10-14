@@ -39,14 +39,28 @@ Prepare = Callable[[dict[str, Any]], Any]
 class Prepared:
     """What ``prepare_stream`` returns when it added params a host may reject.
 
-    A request rejected with HTTP 400 or 422 is sent once more with ``fallback_kwargs`` (the caller's own),
-    observed with ``fallback_state``; ``accepted()`` runs when that works.
+    A request the host refuses (see ``refusal``) is sent once more with ``fallback_kwargs`` (the caller's
+    own), observed with ``fallback_state``; ``accepted()`` runs when that works and the error named one of
+    ``names``.
     """
 
     state: Any
     fallback_kwargs: dict[str, Any]
     fallback_state: Any
     accepted: Callable[[], None]
+    names: tuple[str, ...] = ()
+
+    def refusal(self, exc: BaseException) -> str | None:
+        """How the host refused the request, if it may be over a param we added.
+
+        ``named``: an HTTP 400/422 naming one. ``unclear``: one with no error code, so possibly ours.
+        ``None`` otherwise (a coded error such as a content filter is never sent twice).
+        """
+        if getattr(exc, "status_code", None) not in (400, 422):
+            return None
+        if any(name in str(exc) for name in self.names):  # the SDKs' message includes the body
+            return "named"
+        return "unclear" if getattr(exc, "code", None) is None else None
 
 
 def _prepared(prepare: Prepare | None, kwargs: dict[str, Any]) -> tuple[Any, Prepared | None]:
@@ -55,9 +69,8 @@ def _prepared(prepare: Prepare | None, kwargs: dict[str, Any]) -> tuple[Any, Pre
     return (result.state, result) if isinstance(result, Prepared) else (result, None)
 
 
-def _rejected(exc: BaseException) -> bool:
-    """The host refused the request as invalid (the SDKs' errors carry the HTTP status)."""
-    return getattr(exc, "status_code", None) in (400, 422)
+def _refusal(fallback: Prepared | None, exc: BaseException) -> str | None:
+    return safe_call(fallback.refusal, exc) if fallback is not None else None
 
 
 # on_request(interaction, kwargs): reads the request, e.g. tool results the app sends back
@@ -130,32 +143,32 @@ def build_interceptor(
             model = kwargs.get("model")
             started = time.time_ns()
             call = _Call(interaction, ephemeral, provider, model, kwargs, on_response, started)
-            resend = False
+            refusal: str | None = None
             try:
                 result = original(*args, **kwargs)
             except BaseException as exc:
                 # A host that rejects a parameter we added gets the request again as the caller wrote it.
-                if fallback is None or not _rejected(exc):
+                refusal = _refusal(fallback, exc)
+                if refusal is None:
                     call.failed(exc)
                     raise
-                resend = True
-            if resend and fallback is not None:
+            if refusal is not None and fallback is not None:
                 state, call.kwargs = fallback.fallback_state, fallback.fallback_kwargs
                 try:
                     result = original(*args, **fallback.fallback_kwargs)
                 except BaseException as exc:
                     call.failed(exc)
                     raise
-                if not inspect.isawaitable(result):
+                if not inspect.isawaitable(result) and refusal == "named":
                     safe_call(fallback.accepted)
             if inspect.isawaitable(result):
                 resend_async = (
                     (lambda: original(*args, **fallback.fallback_kwargs))
-                    if fallback is not None and not resend
+                    if fallback is not None and refusal is None
                     else None
                 )
                 return _finish_async(
-                    result, call, is_stream, state, make_observer, fallback, resend_async, resend
+                    result, call, is_stream, state, make_observer, fallback, resend_async, refusal
                 )
             return _handle(result, call, is_stream, state, make_observer)
 
@@ -208,13 +221,13 @@ async def _finish_async(
     make_observer: MakeObserver,
     fallback: Prepared | None,
     resend: Callable[[], Any] | None,
-    resent: bool,
+    refusal: str | None,
 ) -> Any:
     retry = False
     try:
         result = await awaitable
     except BaseException as exc:
-        if resend is None or not _rejected(exc):
+        if resend is None or (refusal := _refusal(fallback, exc)) is None:
             call.failed(exc)
             raise
         retry = True
@@ -225,7 +238,7 @@ async def _finish_async(
         except BaseException as exc:
             call.failed(exc)
             raise
-    if (retry or resent) and fallback is not None:
+    if refusal == "named" and fallback is not None:
         safe_call(fallback.accepted)
     return _handle(result, call, is_stream, state, make_observer)
 
@@ -337,13 +350,14 @@ class _StreamManagerProxy:
         self._reopen = reopen
         self._started = time.time_ns()
 
-    def _reopened(self, exc: BaseException) -> bool:
-        """After a rejected request: swap in the manager of the caller's own request (``True``)."""
-        if self._fallback is None or self._reopen is None or not _rejected(exc):
-            return False
+    def _reopened(self, exc: BaseException) -> str | None:
+        """After a refused request: swap in the manager of the caller's own request (the refusal)."""
+        refusal = _refusal(self._fallback, exc) if self._reopen is not None else None
+        if refusal is None or self._fallback is None or self._reopen is None:
+            return None
         self._manager = self._reopen()
         self._state, self._kwargs = self._fallback.fallback_state, self._fallback.fallback_kwargs
-        return True
+        return refusal
 
     def _observe(self, stream: Any) -> Any:
         raw = getattr(stream, "_raw_stream", None)
@@ -374,20 +388,24 @@ class _StreamManagerProxy:
         try:
             return self._manager.__enter__()
         except BaseException as exc:
-            if not self._reopened(exc):
+            refusal = self._reopened(exc)
+            if refusal is None:
                 raise
         stream = self._manager.__enter__()
-        safe_call(self._fallback.accepted)  # type: ignore[union-attr]
+        if refusal == "named":
+            safe_call(self._fallback.accepted)  # type: ignore[union-attr]
         return stream
 
     async def _aenter(self) -> Any:
         try:
             return await self._manager.__aenter__()
         except BaseException as exc:
-            if not self._reopened(exc):
+            refusal = self._reopened(exc)
+            if refusal is None:
                 raise
         stream = await self._manager.__aenter__()
-        safe_call(self._fallback.accepted)  # type: ignore[union-attr]
+        if refusal == "named":
+            safe_call(self._fallback.accepted)  # type: ignore[union-attr]
         return stream
 
     def __exit__(self, *exc_info: Any) -> Any:
