@@ -1,6 +1,6 @@
 {
   "fixture_version": 1,
-  "description": "Provider names, shared by the Node.js and Python SDKs. A provider label from a framework (LangChain ls_provider, Claude Agent SDK, AI SDK provider ID, LiteLLM custom_llm_provider, Vercel AI Gateway routing.finalProvider) or a router model's vendor prefix is trimmed and lower-cased, then looked up in aliases: a known alias becomes its canonical name, anything else is sent unchanged (not lower-cased). Only aliases are listed, so a name the SDKs already send (mistral, aws.bedrock, google, google.vertex...) is never renamed. Labels passed to recordCall / record_call, wrapper provider options and tracing spans are not looked up. A call whose provider is one of routers and whose model has a vendor prefix (openai/gpt-4o) is reported under that vendor, looked up the same way. Both SDKs embed this table and their tests check it equals this file.",
+  "description": "Provider names, shared by the Node.js and Python SDKs. A provider label from a framework (LangChain ls_provider, Claude Agent SDK, AI SDK provider ID, LiteLLM custom_llm_provider, Vercel AI Gateway routing.finalProvider) or a router model's vendor prefix is trimmed and lower-cased, then looked up in aliases: a known alias becomes its canonical name, anything else is sent unchanged (not lower-cased). Only aliases are listed, so a name the SDKs already send (mistral, aws.bedrock, gcp.gemini...) is never renamed. Labels passed to recordCall / record_call, wrapper provider options, tracing spans and the Google Gen AI integration (google, google.vertex) are not looked up; google.vertex here is the AI SDK's provider ID. A call whose provider is one of routers and whose model has a vendor prefix (openai/gpt-4o) is reported under that vendor, looked up the same way. Both SDKs embed this table and their tests check it equals this file.",
   "aliases": {
     "amazon_bedrock": "aws.bedrock",
     "amazon-bedrock": "aws.bedrock",
@@ -40,6 +40,7 @@
   ],
   "router_cases": [
     { "provider": "openrouter", "model": "openai/gpt-4o", "expected": "openai" },
+    { "provider": "OpenRouter", "model": "openai/gpt-4o", "expected": "openai" },
     { "provider": "openrouter", "model": "mistralai/mistral-large", "expected": "mistral" },
     { "provider": "litellm", "model": "gemini/gemini-2.5-flash", "expected": "gcp.gemini" },
     { "provider": "litellm", "model": "fast", "expected": "litellm" },

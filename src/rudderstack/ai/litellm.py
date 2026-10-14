@@ -30,7 +30,7 @@ from typing import Any, Protocol, cast
 
 from ._core import AnalyticsClient, Interaction, resolve_interaction_for_call, safe_call
 from ._intercept import BaseStreamObserver, get, record_error, request_messages
-from ._providers import normalize_provider, reported_cost
+from ._providers import normalize_provider, reported_cost, router_vendor
 from ._proxy import AsyncStreamProxy, SyncStreamProxy
 
 __all__ = ["instrument_litellm", "uninstrument_litellm"]
@@ -81,10 +81,14 @@ def _cache_usage(usage: Any) -> tuple[int, int]:
     return cached, created
 
 
-def _provider(response: Any) -> str:
+def _provider(response: Any, requested_model: str | None) -> str:
+    """LiteLLM's provider for the call; without one, the vendor prefix of the model it routed."""
     hidden = get(response, "_hidden_params") or {}
     label = get(hidden, "custom_llm_provider")
-    return normalize_provider(label) or INTEGRATION if isinstance(label, str) else INTEGRATION
+    if isinstance(label, str) and label:
+        return normalize_provider(label) or INTEGRATION
+    routed = get(hidden, "litellm_model_name") or requested_model
+    return router_vendor(INTEGRATION, routed if isinstance(routed, str) else None) or INTEGRATION
 
 
 def _record(interaction: Interaction, response: Any, requested_model: str | None, started: int) -> None:
@@ -96,8 +100,11 @@ def _record(interaction: Interaction, response: Any, requested_model: str | None
         interaction._note_answer(get(get(choices[0], "message"), "content"))
     cost = reported_cost(get(hidden, "response_cost"))
     interaction.record_call(
-        provider=_provider(response),
-        model=get(response, "model") or requested_model,
+        provider=_provider(response, requested_model),
+        # Behind a LiteLLM proxy the body names the requested alias; the proxy's header the served deployment.
+        model=get(get(hidden, "additional_headers"), "llm_provider-x-litellm-model-name")
+        or get(response, "model")
+        or requested_model,
         requested_model=requested_model,
         input_tokens=get(usage, "prompt_tokens", 0) or 0,  # includes cache reads and writes
         output_tokens=get(usage, "completion_tokens", 0) or 0,
@@ -129,14 +136,14 @@ class _StreamObserver(BaseStreamObserver):
     def __init__(
         self, interaction: Interaction, ephemeral: bool, model: str | None, started: int, injected: bool
     ) -> None:
-        super().__init__(interaction, ephemeral, model, INTEGRATION)
+        super().__init__(interaction, ephemeral, model, router_vendor(INTEGRATION, model) or INTEGRATION)
         self.requested_model = model
         self.started_ns = started
         self.injected = injected
 
     def on_chunk(self, chunk: Any) -> bool:
         self.model = get(chunk, "model") or self.model
-        self.provider = _provider(chunk) if get(chunk, "_hidden_params") else self.provider
+        self.provider = _provider(chunk, self.requested_model)
         self.response_id = get(chunk, "id") or self.response_id
         usage = get(chunk, "usage")
         if usage is not None:

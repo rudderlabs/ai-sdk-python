@@ -132,6 +132,10 @@ ignore = [
 "src/rudderstack/ai/tracing/_*.py" = ["D102"]
 "src/rudderstack/ai/openai_agents.py" = ["D102"]
 
+[tool.ruff.lint.isort]
+# tests/litellm/ (the LiteLLM proxy's CI config) would otherwise make the litellm package first-party.
+known-third-party = ["litellm"]
+
 [tool.ruff.lint.pydocstyle]
 convention = "google"
 

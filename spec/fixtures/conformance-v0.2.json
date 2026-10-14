@@ -3269,7 +3269,7 @@
             "total_tokens": 74,
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
-            "total_cost_usd": 0.0000584,
+            "total_cost_usd": 5.84e-05,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -3282,7 +3282,7 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0000292
+                "cost_usd": 2.92e-05
               },
               {
                 "provider": "openai",
@@ -3294,7 +3294,7 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0000292
+                "cost_usd": 2.92e-05
               }
             ]
           },
@@ -3676,7 +3676,7 @@
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
-            "total_cost_usd": 0.0000292,
+            "total_cost_usd": 2.92e-05,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -3689,7 +3689,7 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0000292
+                "cost_usd": 2.92e-05
               }
             ]
           },
@@ -3980,7 +3980,7 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0000292
+                "cost_usd": 2.92e-05
               },
               {
                 "provider": "openai",
@@ -4124,7 +4124,7 @@
             "total_tokens": 37,
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
-            "cost_usd": 0.0000292,
+            "cost_usd": 2.92e-05,
             "response_id": "chatcmpl-1",
             "finish_reason": "stop"
           },
@@ -4177,7 +4177,7 @@
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
-            "total_cost_usd": 0.0000292,
+            "total_cost_usd": 2.92e-05,
             "finish_reason": "stop",
             "error_type": "rate_limit",
             "usage_breakdown": [
@@ -4191,7 +4191,7 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 1,
-                "cost_usd": 0.0000292
+                "cost_usd": 2.92e-05
               }
             ]
           },
@@ -8285,7 +8285,7 @@
             "total_tokens": 52,
             "total_cached_input_tokens": 30,
             "total_cache_write_tokens": 0,
-            "total_cost_usd": 0.0000262,
+            "total_cost_usd": 2.62e-05,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -8298,7 +8298,7 @@
                 "cached_input_tokens": 30,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0000262
+                "cost_usd": 2.62e-05
               }
             ]
           },
@@ -10905,7 +10905,7 @@
       "expected": [
         {
           "event": "ai_user_prompt_created",
-          "userId": "usér_42 ✓",
+          "userId": "us\u00e9r_42 \u2713",
           "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
           "properties": {
             "conversation_id": "conv_cookies_user_1",
@@ -10920,7 +10920,7 @@
         },
         {
           "event": "ai_response_received",
-          "userId": "usér_42 ✓",
+          "userId": "us\u00e9r_42 \u2713",
           "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
           "properties": {
             "conversation_id": "conv_cookies_user_1",
@@ -11052,7 +11052,7 @@
         },
         {
           "event": "ai_user_prompt_created",
-          "userId": "usér_42 ✓",
+          "userId": "us\u00e9r_42 \u2713",
           "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
           "properties": {
             "conversation_id": "conv_cookies_off_2",
@@ -11068,7 +11068,7 @@
         },
         {
           "event": "ai_response_received",
-          "userId": "usér_42 ✓",
+          "userId": "us\u00e9r_42 \u2713",
           "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
           "properties": {
             "conversation_id": "conv_cookies_off_2",
@@ -11248,7 +11248,7 @@
       "expected": [
         {
           "event": "ai_user_prompt_created",
-          "userId": "usér_42 ✓",
+          "userId": "us\u00e9r_42 \u2713",
           "properties": {
             "conversation_id": "conv_cookies_malformed",
             "interaction_id": "$int1"
@@ -11262,7 +11262,7 @@
         },
         {
           "event": "ai_response_received",
-          "userId": "usér_42 ✓",
+          "userId": "us\u00e9r_42 \u2713",
           "properties": {
             "conversation_id": "conv_cookies_malformed",
             "interaction_id": "$int1",
@@ -13826,7 +13826,7 @@
           "classify": {
             "intent": "order_status",
             "outcome": "resolved",
-            "intent_summary": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+            "intent_summary": "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00"
           }
         }
       },
@@ -13949,7 +13949,7 @@
             "trigger": "user",
             "intent": "order_status",
             "outcome": "resolved",
-            "intent_summary": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "intent_summary": "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00",
             "classifier": "custom",
             "classifier_duration_ms": "<number>"
           },
@@ -14481,7 +14481,7 @@
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
-            "total_cost_usd": 0.000049,
+            "total_cost_usd": 4.9e-05,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -14494,7 +14494,7 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.000049
+                "cost_usd": 4.9e-05
               }
             ]
           },
@@ -19803,7 +19803,7 @@
             "total_tokens": 1,
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
-            "cost_usd": 8e-8,
+            "cost_usd": 8e-08,
             "response_id": "chatcmpl-1",
             "finish_reason": "stop"
           },
@@ -19828,7 +19828,7 @@
             "total_tokens": 21,
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
-            "cost_usd": 0.00000158,
+            "cost_usd": 1.58e-06,
             "response_id": "chatcmpl-2",
             "finish_reason": "stop"
           },
@@ -19858,7 +19858,7 @@
             "total_tokens": 22,
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
-            "total_cost_usd": 0.00000166,
+            "total_cost_usd": 1.66e-06,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -19871,7 +19871,7 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00000166
+                "cost_usd": 1.66e-06
               }
             ]
           },
@@ -21724,7 +21724,7 @@
             "total_output_tokens": 12,
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 0.0000292,
+            "total_cost_usd": 2.92e-05,
             "finish_reason": "length",
             "usage_breakdown": [
               {
@@ -21735,7 +21735,7 @@
                 "output_tokens": 12,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
-                "cost_usd": 0.0000292,
+                "cost_usd": 2.92e-05,
                 "cache_write_tokens": 0,
                 "error_count": 0
               }
@@ -21870,7 +21870,7 @@
             "total_output_tokens": 12,
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 0.0000292,
+            "total_cost_usd": 2.92e-05,
             "finish_reason": "refusal",
             "usage_breakdown": [
               {
@@ -21881,7 +21881,7 @@
                 "output_tokens": 12,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
-                "cost_usd": 0.0000292,
+                "cost_usd": 2.92e-05,
                 "cache_write_tokens": 0,
                 "error_count": 0
               }
@@ -21996,7 +21996,7 @@
             "total_output_tokens": 12,
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 0.0000292,
+            "total_cost_usd": 2.92e-05,
             "finish_reason": "content_filter",
             "usage_breakdown": [
               {
@@ -22007,7 +22007,7 @@
                 "output_tokens": 12,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
-                "cost_usd": 0.0000292,
+                "cost_usd": 2.92e-05,
                 "cache_write_tokens": 0,
                 "error_count": 0
               }
@@ -22291,7 +22291,7 @@
             "total_output_tokens": 12,
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 0.0000292,
+            "total_cost_usd": 2.92e-05,
             "finish_reason": "length",
             "usage_breakdown": [
               {
@@ -22302,7 +22302,7 @@
                 "output_tokens": 12,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
-                "cost_usd": 0.0000292,
+                "cost_usd": 2.92e-05,
                 "reasoning_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0
@@ -23856,7 +23856,7 @@
             "total_tokens": 37,
             "cached_input_tokens": 8,
             "cache_write_tokens": 0,
-            "cost_usd": 0.00003534,
+            "cost_usd": 3.534e-05,
             "response_id": "google-plain",
             "finish_reason": "stop"
           },
@@ -23887,7 +23887,7 @@
             "total_tokens": 37,
             "total_cached_input_tokens": 8,
             "total_cache_write_tokens": 0,
-            "total_cost_usd": 0.00003534,
+            "total_cost_usd": 3.534e-05,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -23901,7 +23901,7 @@
                 "cached_input_tokens": 8,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00003534
+                "cost_usd": 3.534e-05
               }
             ]
           },
@@ -24013,7 +24013,7 @@
             "total_tokens": 37,
             "total_cached_input_tokens": 8,
             "total_cache_write_tokens": 0,
-            "total_cost_usd": 0.00003534,
+            "total_cost_usd": 3.534e-05,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -24027,7 +24027,7 @@
                 "cached_input_tokens": 8,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00003534
+                "cost_usd": 3.534e-05
               }
             ]
           },
@@ -24651,7 +24651,7 @@
             "total_tokens": 30,
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
-            "total_cost_usd": 0.0000354,
+            "total_cost_usd": 3.54e-05,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -24665,7 +24665,7 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0000354
+                "cost_usd": 3.54e-05
               }
             ]
           },
@@ -24775,7 +24775,7 @@
             "total_tokens": 36,
             "total_cached_input_tokens": 12,
             "total_cache_write_tokens": 0,
-            "total_cost_usd": 0.00002076,
+            "total_cost_usd": 2.076e-05,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -24788,7 +24788,7 @@
                 "cached_input_tokens": 12,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00002076
+                "cost_usd": 2.076e-05
               }
             ]
           },
@@ -29942,7 +29942,7 @@
             "total_tokens": 40,
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
-            "cost_usd": 0.000015,
+            "cost_usd": 1.5e-05,
             "response_id": "chatcmpl-6",
             "finish_reason": "stop"
           },
@@ -29972,7 +29972,7 @@
             "total_tokens": 40,
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
-            "total_cost_usd": 0.000015,
+            "total_cost_usd": 1.5e-05,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -29986,7 +29986,7 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.000015
+                "cost_usd": 1.5e-05
               }
             ]
           },
@@ -30638,6 +30638,202 @@
             "wrapperLibrary": {
               "specVersion": "0.2.0",
               "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "gateway_cancelled_stream_unpriced",
+      "description": "A LiteLLM proxy stream the app stops after its first chunk is a cancelled call: unpriced, although the proxy sent x-litellm-response-cost.",
+      "config": {
+        "emit_llm_calls": true
+      },
+      "replies": {
+        "openai.chat": [
+          {
+            "headers": {
+              "x-litellm-response-cost": "0.0004"
+            },
+            "sse": [
+              {
+                "data": {
+                  "id": "chatcmpl-10",
+                  "object": "chat.completion.chunk",
+                  "created": 1,
+                  "model": "fast",
+                  "choices": [
+                    {
+                      "index": 0,
+                      "delta": {
+                        "role": "assistant",
+                        "content": "Hi"
+                      },
+                      "finish_reason": null
+                    }
+                  ]
+                }
+              },
+              {
+                "data": {
+                  "id": "chatcmpl-10",
+                  "object": "chat.completion.chunk",
+                  "created": 1,
+                  "model": "fast",
+                  "choices": [
+                    {
+                      "index": 0,
+                      "delta": {
+                        "content": " there"
+                      },
+                      "finish_reason": null
+                    }
+                  ]
+                }
+              },
+              {
+                "data": {
+                  "id": "chatcmpl-10",
+                  "object": "chat.completion.chunk",
+                  "created": 1,
+                  "model": "fast",
+                  "choices": [
+                    {
+                      "index": 0,
+                      "delta": {},
+                      "finish_reason": "stop"
+                    }
+                  ]
+                }
+              },
+              {
+                "data": {
+                  "id": "chatcmpl-10",
+                  "object": "chat.completion.chunk",
+                  "created": 1,
+                  "model": "fast",
+                  "choices": [],
+                  "usage": {
+                    "prompt_tokens": 20,
+                    "completion_tokens": 5,
+                    "total_tokens": 25
+                  }
+                }
+              },
+              {
+                "data": "[DONE]"
+              }
+            ]
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_gateway_cancelled",
+            "feature": "gateways"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "provider": "litellm",
+              "params": {
+                "model": "fast",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ],
+                "stream": true
+              },
+              "consume": "first_chunk"
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_gateway_cancelled",
+            "interaction_id": "$int1",
+            "feature": "gateways"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_gateway_cancelled",
+            "interaction_id": "$int1",
+            "feature": "gateways",
+            "provider": "litellm",
+            "model": "fast",
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "response_id": "chatcmpl-10",
+            "error_type": "cancelled"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_gateway_cancelled",
+            "interaction_id": "$int1",
+            "feature": "gateways",
+            "response_status": "cancelled",
+            "trigger": "user",
+            "primary_model": "fast",
+            "primary_provider": "litellm",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "error_type": "cancelled",
+            "usage_breakdown": [
+              {
+                "provider": "litellm",
+                "model": "fast",
+                "call_count": 1,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 1
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
             }
           }
         }

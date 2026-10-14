@@ -3,9 +3,9 @@
 import json
 import types
 
+import litellm
 import pytest
 
-import litellm
 import rudderstack.ai
 from mock_server import OVERLOADED
 from rudderstack.ai import ai_interaction
@@ -74,6 +74,16 @@ def test_completion_records_tokens_and_litellms_own_cost(analytics, server, lite
     assert p["total_cost_usd"] == pytest.approx(result._hidden_params["response_cost"])  # not the 999 price
     assert p["finish_reason"] == "stop"
     assert "requested_model" not in p["usage_breakdown"][0]  # a dated version of the same model
+
+
+def test_behind_a_litellm_proxy_the_served_deployment_is_the_model(analytics, server, lite):
+    reply = {**CHAT, "model": "fast"}  # the proxy rewrites the body's model to the requested alias
+    server.script("chat", {"json": reply, "headers": {"x-litellm-model-name": "openai/qwen3:1.7b"}})
+    with ai_interaction(user_id="u"):
+        litellm.completion(model="openai/fast", messages=[], **lite)
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["primary_provider"], p["primary_model"]) == ("openai", "openai/qwen3:1.7b")
+    assert p["usage_breakdown"][0]["requested_model"] == "openai/fast"
 
 
 async def test_acompletion_positional_arguments(analytics, server, lite):
