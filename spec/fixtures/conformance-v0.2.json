@@ -16021,6 +16021,273 @@
       ]
     },
     {
+      "name": "claude_subagent_answer_from_task_result",
+      "description": "A foreground subagent on the main model: its last call (its answer) is not streamed but its tool result carries that call's usage, so it counts as a subagent call; the main loop keeps result.usage exactly and the subagent takes the rest of the model's totals (streamed subagent messages carry only their message_start output).",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "claude_messages",
+          "prompt": "Ask the researcher for order 1234.",
+          "frames": [
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg-launch",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-haiku-4-5-20251001",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_agent",
+                    "name": "Agent",
+                    "input": {
+                      "subagent_type": "researcher",
+                      "prompt": "Look up order 1234"
+                    }
+                  }
+                ],
+                "stop_reason": null,
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 3452,
+                  "output_tokens": 4,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0
+                }
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-claude_subagent_answer_from_task_result",
+              "uuid": "sess-claude_subagent_answer_from_task_result-msg-launch"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg-sub-1",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-haiku-4-5-20251001",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_lookup",
+                    "name": "mcp__orders__lookup_order",
+                    "input": {
+                      "orderId": "1234"
+                    }
+                  }
+                ],
+                "stop_reason": null,
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 1947,
+                  "output_tokens": 4,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0
+                }
+              },
+              "parent_tool_use_id": "toolu_agent",
+              "session_id": "sess-claude_subagent_answer_from_task_result",
+              "uuid": "sess-claude_subagent_answer_from_task_result-msg-sub-1"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_lookup",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "shipped"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "parent_tool_use_id": "toolu_agent",
+              "session_id": "sess-claude_subagent_answer_from_task_result",
+              "uuid": "sess-claude_subagent_answer_from_task_result-lookup-result"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_agent",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Order 1234 shipped."
+                      }
+                    ]
+                  }
+                ]
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-claude_subagent_answer_from_task_result",
+              "uuid": "sess-claude_subagent_answer_from_task_result-agent-result",
+              "tool_use_result": {
+                "status": "completed",
+                "agentType": "researcher",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Order 1234 shipped."
+                  }
+                ],
+                "resolvedModel": "claude-haiku-4-5",
+                "totalToolUseCount": 1,
+                "usage": {
+                  "input_tokens": 2145,
+                  "output_tokens": 74,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0
+                }
+              }
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg-answer",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-haiku-4-5-20251001",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Order 1234 has shipped."
+                  }
+                ],
+                "stop_reason": null,
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 3852,
+                  "output_tokens": 1,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0
+                }
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-claude_subagent_answer_from_task_result",
+              "uuid": "sess-claude_subagent_answer_from_task_result-msg-answer"
+            },
+            {
+              "type": "result",
+              "subtype": "success",
+              "is_error": false,
+              "duration_ms": 900,
+              "duration_api_ms": 800,
+              "num_turns": 2,
+              "result": "Order 1234 has shipped.",
+              "stop_reason": "end_turn",
+              "session_id": "sess-claude_subagent_answer_from_task_result",
+              "total_cost_usd": 0.013666,
+              "usage": {
+                "input_tokens": 7304,
+                "output_tokens": 248,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0
+              },
+              "modelUsage": {
+                "claude-haiku-4-5": {
+                  "inputTokens": 11396,
+                  "outputTokens": 454,
+                  "cacheReadInputTokens": 0,
+                  "cacheCreationInputTokens": 0,
+                  "costUSD": 0.013666,
+                  "provider": "firstParty"
+                }
+              },
+              "permission_denials": [],
+              "uuid": "sess-claude_subagent_answer_from_task_result-result"
+            }
+          ],
+          "tracking": {
+            "user_id": "user_1",
+            "conversation_id": "conv_claude_subagent_answer_from_task_result"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_claude_subagent_answer_from_task_result",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_claude_subagent_answer_from_task_result",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "claude-haiku-4-5-20251001",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 4,
+            "tool_call_count": 2,
+            "total_input_tokens": 11396,
+            "total_output_tokens": 454,
+            "total_tokens": 11850,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.013666,
+            "finish_reason": "end_turn",
+            "usage_breakdown": [
+              {
+                "agent_name": "researcher",
+                "provider": "anthropic",
+                "model": "claude-haiku-4-5-20251001",
+                "call_count": 2,
+                "input_tokens": 4092,
+                "output_tokens": 206,
+                "total_tokens": 4298,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.005122
+              },
+              {
+                "provider": "anthropic",
+                "model": "claude-haiku-4-5-20251001",
+                "call_count": 2,
+                "input_tokens": 7304,
+                "output_tokens": 248,
+                "total_tokens": 7552,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.008544
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "claude_streaming_input_owned",
       "description": "Streaming input outside an interaction: each user message starts a turn, one answer per result, each the growth of the cumulative modelUsage and cost, all in the first turn's conversation.",
       "config": {},
@@ -22904,7 +23171,7 @@
     },
     {
       "name": "claude_multi_agent_attribution",
-      "description": "A fresh query whose main loop calls an MCP tool and launches two Agent subagents (one on its own model): subagent usage and tools take the launching call's subagent_type, nested tools name their parent tool, flat MCP names split, each model's tokens and cost add up to modelUsage (tokens in proportion when the streamed messages fall short, cost by Claude price ratios), and the SDK totals are kept although the same-model subagent's unforwarded replies make the turn look cumulative.",
+      "description": "A fresh query whose main loop calls an MCP tool and launches two Agent subagents (one on its own model): subagent usage and tools take the launching call's subagent_type, nested tools name their parent tool, flat MCP names split, each model's tokens and cost add up to modelUsage (the main loop keeps result.usage and a same-model subagent takes the rest of its model row when the streamed messages fall short, cost by Claude price ratios), and the SDK totals are kept although the same-model subagent's unforwarded replies make the turn look cumulative.",
       "config": {
         "tool_breakdown": true
       },
@@ -23311,25 +23578,25 @@
                 "provider": "anthropic",
                 "model": "claude-haiku-4-5-20251001",
                 "call_count": 1,
-                "input_tokens": 593,
-                "output_tokens": 2,
-                "total_tokens": 595,
+                "input_tokens": 620,
+                "output_tokens": 19,
+                "total_tokens": 639,
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00182681
+                "cost_usd": 0.00216612
               },
               {
                 "provider": "anthropic",
                 "model": "claude-haiku-4-5-20251001",
                 "call_count": 3,
-                "input_tokens": 3905,
-                "output_tokens": 107,
-                "total_tokens": 4012,
+                "input_tokens": 3878,
+                "output_tokens": 90,
+                "total_tokens": 3968,
                 "cached_input_tokens": 3500,
                 "cache_write_tokens": 350,
                 "error_count": 0,
-                "cost_usd": 0.00417319
+                "cost_usd": 0.00383388
               }
             ],
             "tool_breakdown": [
