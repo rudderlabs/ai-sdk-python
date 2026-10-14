@@ -4,7 +4,7 @@
 
 Product analytics for the AI features of a Python backend. `rudderstack-ai` observes your OpenAI, Anthropic, LangChain / LangGraph or Claude Agent SDK calls and sends the standard [AI events (spec v0.2)](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/ai-events-v0.2.schema.json) through the RudderStack client your app already uses. The Node.js package is [`@rudderstack/ai`](https://github.com/rudderlabs/ai-sdk-node); both send the same events, pinned by the shared fixtures in [`spec/fixtures`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/fixtures).
 
-## Where it fits
+## How it fits
 
 ```text
 your request handler ── ai_interaction ── wrapped client / LangChain handler / tracked_query
@@ -19,14 +19,10 @@ your request handler ── ai_interaction ── wrapped client / LangChain han
 
 ## Install
 
-Python 3.12 or later. Install the extra for each library you use:
+Python 3.12 or later. Install the extra for each library you use: `openai`, `anthropic`, `langchain` (LangChain, LangGraph, Deep Agents), `claude-agent-sdk`, and `tracing` for OpenTelemetry spans (`rudderstack.ai.tracing`).
 
 ```bash
-pip install "rudderstack-ai[openai]"            # or: uv add "rudderstack-ai[openai]"
-pip install "rudderstack-ai[anthropic]"
-pip install "rudderstack-ai[langchain]"         # LangChain, LangGraph, Deep Agents
-pip install "rudderstack-ai[claude-agent-sdk]"
-pip install "rudderstack-ai[tracing]"           # OpenTelemetry spans (rudderstack.ai.tracing)
+pip install "rudderstack-ai[openai]"  # or: uv add "rudderstack-ai[openai]"
 ```
 
 The package has no dependencies of its own. It sends events through your [`rudder-sdk-python`](https://github.com/rudderlabs/rudder-sdk-python) client (`rudderstack.analytics`) and never creates one.
@@ -48,7 +44,7 @@ rudderstack.ai.configure(analytics=rudder_analytics)  # once, at startup
 client = wrap_openai(OpenAI())
 
 
-def answer(user_id: str, chat_id: str, question: str) -> dict:
+def answer(user_id: str, chat_id: str, question: str) -> dict[str, str | None]:
     with ai_interaction(user_id=user_id, conversation_id=chat_id, feature="support_bot") as interaction:
         reply = client.chat.completions.create(
             model="gpt-4.1-mini", messages=[{"role": "user", "content": question}]
@@ -67,7 +63,7 @@ def feedback(user_id: str, chat_id: str, interaction_id: str, thumbs_up: bool) -
     )
 ```
 
-This sends `ai_user_prompt_created` and `ai_response_received` for the answer and `ai_user_action` for the feedback. In a script, worker or serverless handler, call `rudderstack.ai.flush()` before exiting ([Serverless and workers](#serverless-and-workers)).
+This sends `ai_user_prompt_created` and `ai_response_received` for the answer and `ai_user_action` for the feedback. In a script, worker or serverless handler, call `rudderstack.ai.flush()` before exiting ([Serverless and workers](#serverless-and-workers)). [`examples/`](https://github.com/rudderlabs/ai-sdk-python/blob/main/examples) has a runnable app per integration, a background agent, three tracing apps and a full-stack chat app (FastAPI, Anthropic and the RudderStack JavaScript SDK). Each runs against the real APIs with your keys, or offline against the bundled mock server.
 
 ## Choose your integration
 
@@ -76,13 +72,13 @@ Use one integration per call path. Everything inside one `ai_interaction` become
 Rules that apply to every chat app:
 
 - **One `ai_interaction` per user turn**, not per conversation. Pass your chat thread's ID as `conversation_id`. Resending the history on every turn is fine: usage is counted per model call, not from the history.
-- **Streaming responses**: a route that returns a stream must keep the interaction open until the stream ends. Pass the generator through `interaction.bind()` ([example](#streaming-from-a-route-handler)).
+- **Streaming responses**: a route that returns a stream must keep the interaction open until the stream ends. Pass the generator through `interaction.bind()` ([example](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/integrations.md#streaming-from-a-route-handler)).
 - **Thread pools**: `ThreadPoolExecutor` and `loop.run_in_executor` do not copy context; wrap the function with `rudderstack.ai.propagate(fn)` (`asyncio.to_thread` copies it).
 - **A call outside any interaction** still sends its own `ai_response_received` (`trigger: user` when identity is in context, else `system`), but no prompt event and no classification.
 
-### OpenAI
+What each integration tracks and its edge cases: [docs/integrations.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/integrations.md).
 
-Tracked: `chat.completions.create` / `parse` / `stream` (also under `beta.chat`), `responses.create` / `parse` / `stream`, `beta.responses.create`, their non-streamed `with_raw_response` forms; sync and async, streaming or not.
+### OpenAI
 
 ```python
 from openai import AsyncOpenAI
@@ -92,12 +88,9 @@ from rudderstack.ai.openai import wrap_openai
 client = wrap_openai(AsyncOpenAI())
 ```
 
-- Streamed chat calls report usage only when the response includes it. The wrapper asks for it (`stream_options.include_usage`) on api.openai.com and hides the extra chunk unless you asked for it. For a compatible endpoint that supports it, pass `stream_usage=True`; otherwise streamed calls there have no tokens or cost.
-- The wrapper is a proxy: `isinstance(client, OpenAI)` is `False`. Pass `rudderstack.ai.unwrap(client)` to code that checks the class.
+Streamed chat calls report usage only when the response includes it. The wrapper asks for it (`stream_options.include_usage`) on api.openai.com and hides the extra chunk unless you asked for it. For a compatible endpoint that supports it, pass `stream_usage=True`; otherwise streamed calls there have no tokens or cost.
 
 ### Anthropic
-
-Tracked: `messages.create` (including `stream=True`), `messages.parse`, the `messages.stream()` helper, the same under `beta.messages`, and every model call of `beta.messages.tool_runner()`; sync and async.
 
 ```python
 from anthropic import Anthropic
@@ -106,8 +99,6 @@ from rudderstack.ai.anthropic import wrap_anthropic
 # AnthropicBedrock: provider="aws.bedrock"; AnthropicVertex: "gcp.vertex_ai"
 client = wrap_anthropic(Anthropic())
 ```
-
-`input_tokens` includes cache reads and writes, so totals mean the same for every provider; cache reads are also in `cached_input_tokens`.
 
 ### LangChain and LangGraph
 
@@ -128,10 +119,7 @@ result = graph.invoke(
 )
 ```
 
-- Outside `ai_interaction`, the handler opens one interaction per root run (`invoke` / `stream`) with identity from `metadata` (`user_id`, `anonymous_id`, `conversation_id`, `interaction_id`, `feature`, `intent`, `trace_id`). Without `conversation_id`, LangGraph's `thread_id` is the conversation.
-- With a checkpointer, each `invoke` is one turn; resuming an interrupted graph (`Command(resume=...)`) opens a new interaction without a prompt event.
-- A wrapped OpenAI or Anthropic client called directly from a graph node cannot see the handler's interaction. Wrap the run in `ai_interaction` to join them (that also turns on classification, which handler-opened interactions skip).
-- `usage_breakdown[].agent_name` comes from the `agent_name` / `lc_agent_name` metadata (LangChain agents and Deep Agents subagents set it) or an `agent:<name>` tag. Providers are reported with their OpenTelemetry names (`aws.bedrock`, `gcp.vertex_ai`, `azure.ai.openai`...).
+Outside `ai_interaction`, the handler opens one interaction per root run (`invoke` / `stream`) with identity from `metadata` (`user_id`, `anonymous_id`, `conversation_id`, `interaction_id`, `feature`, `intent`, `trace_id`). Without `conversation_id`, LangGraph's `thread_id` is the conversation.
 
 ### Claude Agent SDK
 
@@ -151,16 +139,13 @@ async for message in tracked_query(
         session.usage = usage_snapshot(message)  # JSON-serialisable: store it with the session
 ```
 
-- **Resumed and continued sessions.** On `resume` / `continue_conversation`, on later turns of a `ClaudeSDKClient` and on later results of a streaming-input `query()`, the SDK reports usage and cost for the whole session so far. The SDK subtracts the previous result it saw in this process; across processes, store `usage_snapshot()` and pass it as the next turn's `usage_baseline`. Without either, a resumed turn counts its own tokens and prices them with your registered prices (no cost when none is registered).
-- **One interaction per turn.** Outside `ai_interaction`, each result is its own answer, all in one conversation (a resumed session keeps the conversation its first query used). A turn no user message started (a background task notification) is `trigger: system` with no prompt event. These turns are classified only with `classify=True`.
-- **`ClaudeSDKClient`**: `async for message in tracked_messages(client.receive_response()): ...`. For a single result you map yourself: `record_claude_result(result_message)`.
-- `tracked_query` and `tracked_messages` take the interaction fields (`conversation_id`, `feature`, `account_id`, `classify`...) as keyword arguments.
+**Resumed and continued sessions.** On `resume` / `continue_conversation`, on later turns of a `ClaudeSDKClient` and on later results of a streaming-input `query()`, the SDK reports usage and cost for the whole session so far. The SDK subtracts the previous result it saw in this process; across processes, store `usage_snapshot()` and pass it as the next turn's `usage_baseline`. Without either, a resumed turn counts its own tokens and prices them with your registered prices (no cost when none is registered). Turns it opens are classified only with `classify=True`.
 
-### OpenTelemetry spans only
+### Tracing only
 
 If your model calls are already instrumented with OpenTelemetry (OpenLLMetry, OpenInference, the official GenAI instrumentations), `register_tracing(product_events=True)` builds the same product events from the spans, without a provider wrapper. You still open the interaction. See [Tracing](#tracing).
 
-### Your own calls
+### Other frameworks
 
 For a client without an integration, report each call:
 
@@ -180,42 +165,9 @@ with ai_interaction(user_id=user_id, conversation_id=chat_id) as interaction:
 
 For frameworks with their own lifecycle hooks, `start_interaction()` creates an interaction without entering it: run the work in `with interaction.activate():` and call `interaction.end()`.
 
-### Streaming from a route handler
-
-```python
-from fastapi.responses import StreamingResponse
-
-
-@app.post("/chat")
-async def chat(body: ChatRequest) -> StreamingResponse:
-    with ai_interaction(user_id=body.user_id, conversation_id=body.chat_id) as interaction:
-
-        async def tokens():
-            stream = await client.chat.completions.create(
-                model="gpt-4.1-mini", messages=body.messages, stream=True
-            )
-            async for chunk in stream:
-                if chunk.choices and chunk.choices[0].delta.content:
-                    yield chunk.choices[0].delta.content
-
-        body_stream = interaction.bind(tokens())
-    return StreamingResponse(body_stream, headers={"x-interaction-id": interaction.id})
-```
-
-`bind()` works with sync and async generators, so Django's `StreamingHttpResponse` and Flask's `Response(stream_with_context(...))` take the bound generator the same way. The interaction ends when the stream ends; a client that disconnects ends it as `cancelled`. A bound stream that is never consumed never sends its answer.
-
 ## Identity
 
-Events need a `userId` or an `anonymousId`. Pass them explicitly, set them once per request with `ai_context`, or let the request middleware read them from the RudderStack JavaScript SDK's cookies.
-
-```python
-from rudderstack.ai import ai_context
-
-with ai_context(user_id=user.id, conversation_id=chat.id, feature="support_bot"):
-    ...  # every interaction, wrapped call and track_action in here uses these
-```
-
-`ai_context` uses `contextvars`, so concurrent requests and asyncio tasks never mix. Nested contexts inherit what they do not set.
+Events need a `userId` or an `anonymousId`. Pass them explicitly, set them once per request with `with ai_context(user_id=..., conversation_id=..., feature=...):` (every interaction, wrapped call and `track_action` inside uses them), or let the request middleware read them from the RudderStack JavaScript SDK's cookies. `ai_context` uses `contextvars`, so concurrent requests and asyncio tasks never mix. Nested contexts inherit what they do not set.
 
 ### Request middleware
 
@@ -227,14 +179,7 @@ When the page runs the RudderStack JavaScript SDK (v3), its cookies arrive with 
 | Django (sync and async) | `"rudderstack.ai.middleware.DjangoAIContextMiddleware"` in `MIDDLEWARE`; call `configure()` in an `AppConfig.ready()` |
 | Flask | `init_flask(app)` in the app factory, after `configure()` |
 
-All three are in `rudderstack.ai.middleware`, which imports no framework. Without middleware, pass the request (Starlette, Django, Flask/Werkzeug, an ASGI scope, a WSGI environ or a header mapping) or the cookies (a `Cookie` header or a name-to-value map, e.g. from a queue message) yourself:
-
-```python
-with ai_interaction(request=request, user_id=current_user_id):
-    ...
-with ai_interaction(cookies={"rl_anonymous_id": anonymous_id, "rl_session": session_cookie}):
-    ...
-```
+All three are in `rudderstack.ai.middleware`, which imports no framework. Without middleware, pass the request (Starlette, Django, Flask/Werkzeug, an ASGI scope, a WSGI environ or a header mapping) or the cookies (a `Cookie` header or a name-to-value map, e.g. from a queue message) yourself: `ai_interaction(request=request)` or `ai_interaction(cookies={"rl_anonymous_id": anonymous_id})`.
 
 | Cookie | Becomes | Rule |
 | --- | --- | --- |
@@ -272,19 +217,7 @@ It works as `with`, `async with` or a decorator (`@ai_task("nightly-digest")`, s
 
 ### Feedback
 
-Return `interaction.id` with the answer, then report what the user did with it:
-
-```python
-track_action(
-    "feedback_given",
-    interaction_id=interaction_id,
-    conversation_id=chat_id,
-    user_id=user_id,
-    action_details={"feedback_type": "thumbs", "feedback_value": False, "feedback_text": comment},
-)
-```
-
-Action types: `feedback_given`, `feedback_retracted`, `copied_response`, `shared`, `reported`, `regenerated`. `feedback_retracted` clears the interaction's feedback, so the latest `feedback_given` / `feedback_retracted` per `interaction_id` is the final state. `conversation_id` is required (argument or `ai_context`); without it the event is dropped with a warning. `feedback_text` is sent only with content capture on.
+Return `interaction.id` with the answer, then report what the user did with it through `track_action()` ([quick start](#quick-start)). Action types: `feedback_given`, `feedback_retracted`, `copied_response`, `shared`, `reported`, `regenerated`. `feedback_retracted` clears the interaction's feedback, so the latest `feedback_given` / `feedback_retracted` per `interaction_id` is the final state. `conversation_id` is required (argument or `ai_context`); without it the event is dropped with a warning. `feedback_text` is sent only with content capture on.
 
 ### Intent classification
 
@@ -303,25 +236,10 @@ rudderstack.ai.configure(
         "timeout_ms": 5000,  # optional
     }
 )
-
-# Or your own function (sync or async); it receives a rudderstack.ai.Turn.
-rudderstack.ai.configure(
-    classifier={
-        "classify": lambda turn: {"intent": "order_status", "outcome": "resolved"},
-        "intents": ["order_status"],
-    }
-)
+# Or your own function (sync or async; it receives a rudderstack.ai.Turn): {"classify": fn, ...}
 ```
 
-- **Which interactions.** One label per interaction you open (`ai_interaction`, `start_interaction`) that succeeded; errors and cancelled answers are skipped. Interactions an integration opens on its own are not classified: a wrapped call outside any interaction, a LangChain run outside one, a `tracked_query` turn outside one. To label them, wrap the request in `ai_interaction`, or pass `classify=True` to `tracked_query` / `tracked_messages` / `record_claude_result`. Tasks: `ai_task(..., classify=True)`. Opt one interaction out with `ai_interaction(classify=False)`.
-- **Labels.** `intent` is one of `intents`, else `other`; `outcome` one of `outcomes`, else `unclear`. They share names with the app-set `intent` / `outcome`, so queries can coalesce them.
-- **Input.** The prompt, the final answer, the tool names (never arguments or results) and the most recent earlier messages, within a fixed 12,000-character budget. The text goes only to your own provider.
-- **Isolation and cost.** One extra small model call per answer, on your key, never tracked as an AI event or counted in the interaction. `classifier_cost_usd` is sent when the classifier model is priced.
-- **Async clients** run on the event loop that ends the interaction. Where no loop runs (a sync route in a thread pool, a worker), the classification is skipped with a warning: use a sync client there.
-- **No text.** An interaction with neither prompt nor answer text is skipped; the first one logs a warning (classification needs prompt or answer text).
-- **Failures and load.** A timeout, unparseable reply or a `classify` that raises sends nothing; the first of each kind logs a warning. 16 classifications run at once and 1,000 wait; beyond that, work is dropped with a warning (at most once a minute). An invalid `classifier` logs a warning and leaves classification off.
-
-`flush()` / `aflush()` wait for pending classifications before flushing.
+One label per interaction you open (`ai_interaction`, `start_interaction`) that succeeded; errors and cancelled answers are skipped. Interactions an integration opens on its own are not classified: a wrapped call outside any interaction, a LangChain run outside one, a `tracked_query` turn outside one. To label them, wrap the request in `ai_interaction`, or pass `classify=True` to `tracked_query` / `tracked_messages` / `record_claude_result`. Tasks: `ai_task(..., classify=True)`. Opt one interaction out with `ai_interaction(classify=False)`. `flush()` / `aflush()` wait for pending classifications before flushing. Labels, input, cost, async clients, failures and limits: [docs/events.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/events.md#ai_interaction_classified).
 
 ### Declared tool events
 
@@ -403,7 +321,7 @@ The RudderStack client sends events from a background queue. Before a short-live
 import rudderstack.ai
 
 
-def handler(event, context):  # AWS Lambda
+def handler(event: object, context: object) -> object:  # AWS Lambda
     try:
         return run_agent(event)
     finally:
@@ -428,21 +346,10 @@ Every event carries `conversation_id`, `interaction_id`, `feature` when set, and
 
 ## Configuration
 
-```python
-rudderstack.ai.configure(
-    analytics=rudder_analytics,
-    prices={"gpt-4.1-mini": {"input_per_mtok": 0.40, "output_per_mtok": 1.60, "cached_input_per_mtok": 0.10}},
-    capture_content=False,
-    emit_llm_calls=False,
-    tool_breakdown=False,
-    identity_from_cookies=True,
-)
-```
-
 | Option | Default | |
 | --- | --- | --- |
 | `analytics` | none | Your RudderStack client (the `rudderstack.analytics` module or a `Client`). A client passed to an interaction, `ai_context` or integration wins. |
-| `prices` | none | USD per 1M tokens, merged into the registry. Your rates; none ship with the package. |
+| `prices` | none | USD per 1M tokens (`{"gpt-4.1-mini": {"input_per_mtok": 0.40, "output_per_mtok": 1.60}}`), merged into the registry. Your rates; none ship with the package. |
 | `capture_content` | `False` | Send prompt, response and feedback text (masked). |
 | `emit_llm_calls` | `False` | Also send `ai_llm_response_received` per model call. |
 | `tool_breakdown` | `False` | Add `tool_breakdown` to `ai_response_received`. |
@@ -455,14 +362,7 @@ rudderstack.ai.configure(
 
 ## Troubleshooting
 
-Turn on the package's logs (`rudderstack.ai`, and `rudderstack.ai.tracing` for spans):
-
-```python
-import logging
-
-logging.basicConfig()
-logging.getLogger("rudderstack.ai").setLevel(logging.DEBUG)
-```
+Turn on the package's logs with `logging.basicConfig()` and `logging.getLogger("rudderstack.ai").setLevel(logging.DEBUG)` (`rudderstack.ai.tracing` for spans).
 
 | Symptom | Cause |
 | --- | --- |
@@ -488,14 +388,6 @@ logging.getLogger("rudderstack.ai").setLevel(logging.DEBUG)
 | `rudder-sdk-python` | 2.x, or any object with its `track()` signature | 2.1.9 |
 | Web frameworks (middleware) | Starlette/FastAPI, Django, Flask | Starlette 1.7, Django 6.1, Flask 3.1 |
 
-Known limitations:
-
-- Not tracked: OpenAI `with_streaming_response`, a streamed `with_raw_response` call and a non-streamed `responses.create(background=True)` (no outcome yet). Use `record_call` for those.
-- A streamed LangChain `ChatOpenAI` call has no `response_id` (langchain-openai replaces it with a run ID).
-- With claude-agent-sdk versions whose `ResultMessage` lacks `terminal_reason`, an aborted run is reported as a success.
-- The `.stream()` helpers are observed through a private attribute of the SDK; if a future SDK renames it, calls still work but go untracked (CI's latest-versions job catches it).
-- Platform differences from the Node.js SDK: no Vercel AI SDK (JavaScript only); `flush()` is sync with an async `aflush()`; the Claude Agent SDK's Python parser drops `mcp_tool_use` blocks before the SDK sees them.
-
 ## Upgrading from 0.2.0
 
 No API was removed. Behaviour changes:
@@ -512,10 +404,18 @@ No API was removed. Behaviour changes:
 
 New since 0.2.0: identity from cookies and `rudderstack.ai.middleware`, intent classification, declared tool events, tool breakdown, masking, `flush()` / `aflush()`, `propagate()`, `estimate_cost()`, `register_prices()`, error helpers. See the [changelog](https://github.com/rudderlabs/ai-sdk-python/blob/main/CHANGELOG.md).
 
-## Examples
+## Known limitations
 
-[`examples/`](https://github.com/rudderlabs/ai-sdk-python/blob/main/examples) has a runnable app per integration, a background agent, three tracing apps and a full-stack chat app (FastAPI, Anthropic and the RudderStack JavaScript SDK). Each runs against the real APIs with your keys, or offline against the bundled mock server.
+- Not tracked: OpenAI `with_streaming_response`, a streamed `with_raw_response` call and a non-streamed `responses.create(background=True)` (no outcome yet). Use `record_call` for those.
+- A streamed LangChain `ChatOpenAI` call has no `response_id` (langchain-openai replaces it with a run ID).
+- With claude-agent-sdk versions whose `ResultMessage` lacks `terminal_reason`, an aborted run is reported as a success.
+- The `.stream()` helpers are observed through a private attribute of the SDK; if a future SDK renames it, calls still work but go untracked (CI's latest-versions job catches it).
+- Platform differences from the Node.js SDK: no Vercel AI SDK (JavaScript only); `flush()` is sync with an async `aflush()`; the Claude Agent SDK's Python parser drops `mcp_tool_use` blocks before the SDK sees them.
 
-## Contributing, security, license
+## Contributing
 
-[CONTRIBUTING.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/CONTRIBUTING.md) · [SECURITY.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/SECURITY.md) · [RELEASING.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/RELEASING.md) · [MIT](https://github.com/rudderlabs/ai-sdk-python/blob/main/LICENSE.md)
+See [CONTRIBUTING.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/CONTRIBUTING.md) and [RELEASING.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/RELEASING.md). Report security issues as described in [SECURITY.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/SECURITY.md).
+
+## License
+
+[MIT](https://github.com/rudderlabs/ai-sdk-python/blob/main/LICENSE.md)

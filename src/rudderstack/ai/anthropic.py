@@ -237,22 +237,15 @@ def wrap_anthropic[ClientT](
     make_observer = _observer(provider)
     interceptors: dict[Path, Interceptor] = {}
     for prefix in (("messages",), ("beta", "messages")):
-        interceptors[(*prefix, "create")] = build_interceptor(
-            provider=provider,
-            integration=INTEGRATION,
-            analytics=analytics,
-            on_response=on_response,
-            make_observer=make_observer,
-            on_request=_record_tool_results,
-        )
-        interceptors[(*prefix, "parse")] = build_interceptor(
-            provider=provider,
-            integration=INTEGRATION,
-            analytics=analytics,
-            on_response=on_response,
-            make_observer=make_observer,
-            on_request=_record_tool_results,
-        )
+        for method in ("create", "parse"):
+            interceptors[(*prefix, method)] = build_interceptor(
+                provider=provider,
+                integration=INTEGRATION,
+                analytics=analytics,
+                on_response=on_response,
+                make_observer=make_observer,
+                on_request=_record_tool_results,
+            )
         interceptors[(*prefix, "stream")] = build_stream_helper_interceptor(
             provider=provider,
             integration=INTEGRATION,
