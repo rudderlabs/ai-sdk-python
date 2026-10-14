@@ -127,6 +127,13 @@ def _text(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _is_interrupt(error: BaseException) -> bool:
+    """The error a LangGraph node raises at ``interrupt()`` (the graph run itself then ends normally)."""
+    return type(error).__name__ in ("GraphInterrupt", "NodeInterrupt") and type(error).__module__.startswith(
+        "langgraph"
+    )
+
+
 def _is_resume(inputs: Any) -> bool:
     """A LangGraph ``Command`` (e.g. ``Command(resume=...)`` after an interrupt): no new prompt."""
     return type(inputs).__name__ == "Command" and type(inputs).__module__.startswith("langgraph")
@@ -362,7 +369,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         info = self._detach(run_id)
         if info is None or not info.owned:
             return
-        if error is None:
+        if error is None or _is_interrupt(error):
             safe_call(info.interaction.end)
         else:
             safe_call(
@@ -405,6 +412,11 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
         """End the interaction with an error status if this run opened it."""
+        if _is_interrupt(error):
+            # The graph waits for a human: the answer is paused unless a later call answers it.
+            info = self._runs.get(run_id)
+            if info is not None:
+                safe_call(info.interaction.note_outcome, "paused")
         self._end_owned(run_id, error)
 
     # ------------------------------------------------------------ model calls

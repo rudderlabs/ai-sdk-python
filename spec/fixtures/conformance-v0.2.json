@@ -14229,6 +14229,125 @@
       ]
     },
     {
+      "name": "end_paused_status",
+      "description": "end() with status paused (a run stopped for human input, e.g. a LangGraph interrupt): response_status paused, no error_type, the calls made so far keep their usage.",
+      "config": {},
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-core-9",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "gpt-4.1-mini",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer."
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 4,
+                "total_tokens": 14,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "u1",
+            "conversation_id": "conv_paused"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "where is my order"
+                  }
+                ]
+              }
+            },
+            {
+              "op": "end",
+              "status": "paused"
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "u1",
+          "properties": {
+            "conversation_id": "conv_paused",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "u1",
+          "properties": {
+            "conversation_id": "conv_paused",
+            "interaction_id": "$int1",
+            "response_status": "paused",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 10,
+            "total_output_tokens": 4,
+            "total_tokens": 14,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 10,
+                "output_tokens": 4,
+                "total_tokens": 14,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "cookies_explicit_anonymous_skips_cookie_user",
       "description": "An explicit anonymous_id means the visitor is not identified: a (possibly stale) rl_user_id cookie never becomes the userId.",
       "config": {},

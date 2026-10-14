@@ -662,7 +662,72 @@ def test_resuming_an_interrupted_graph_sends_no_second_prompt(analytics):
     app.invoke({"messages": [("user", "refund?")]}, config=config)
     app.invoke(Command(resume="yes"), config=config)
     assert analytics.names() == ["ai_user_prompt_created", "ai_response_received", "ai_response_received"]
-    assert analytics.named("ai_response_received")[1]["properties"]["llm_call_count"] == 1
+    paused, answered = (e["properties"] for e in analytics.named("ai_response_received"))
+    # the interrupted run is paused, not a success; the resume answers
+    assert (paused["response_status"], paused["llm_call_count"]) == ("paused", 0)
+    assert "error_type" not in paused
+    assert (answered["response_status"], answered["llm_call_count"]) == ("success", 1)
+
+
+def test_interrupt_after_send_branches_and_a_subgraph_pauses_and_resumes_one_interaction(analytics):
+    graph_module = pytest.importorskip("langgraph.graph")
+    from typing import Annotated, TypedDict
+
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.types import Command, Send, interrupt
+
+    model = GenericFakeChatModel(
+        messages=iter(
+            [ai("a", "gpt-4o-mini", 10, 2), ai("b", "gpt-4o-mini", 10, 2), ai("ab", "gpt-4o-mini", 20, 3)]
+        )
+    )
+
+    class Section(TypedDict):
+        name: str
+        drafts: Annotated[list[str], list.__add__]
+
+    class State(TypedDict):
+        drafts: Annotated[list[str], list.__add__]
+        answer: str
+
+    sub = graph_module.StateGraph(Section)
+    sub.add_node("draft", lambda s: {"drafts": [model.invoke(s["name"]).content]})
+    sub.add_edge(graph_module.START, "draft")
+    sub.add_edge("draft", graph_module.END)
+    section = sub.compile()
+
+    def approve(_state):
+        interrupt("approve?")
+        return {}
+
+    graph = graph_module.StateGraph(State)
+    graph.add_node("section", lambda s: {"drafts": section.invoke({"name": s["name"]})["drafts"]})
+    graph.add_node("approve", approve)
+    graph.add_node("finish", lambda s: {"answer": model.invoke(" ".join(s["drafts"])).content})
+    graph.add_conditional_edges(graph_module.START, lambda _s: [Send("section", {"name": n}) for n in "ab"])
+    graph.add_edge("section", "approve")
+    graph.add_edge("approve", "finish")
+    graph.add_edge("finish", graph_module.END)
+    app = graph.compile(checkpointer=InMemorySaver())
+    config = {
+        "callbacks": [RudderStackCallbackHandler()],
+        "metadata": {"user_id": "u", "interaction_id": "turn-1"},
+        "configurable": {"thread_id": "t-send"},
+    }
+    app.invoke({"drafts": []}, config=config)
+    app.invoke(Command(resume=True), config=config)
+    assert analytics.names() == ["ai_user_prompt_created", "ai_response_received", "ai_response_received"]
+    paused, answered = (e["properties"] for e in analytics.named("ai_response_received"))
+    assert (paused["interaction_id"], paused["response_status"], paused["llm_call_count"]) == (
+        "turn-1",
+        "paused",
+        2,
+    )
+    assert (answered["interaction_id"], answered["response_status"], answered["llm_call_count"]) == (
+        "turn-1",
+        "success",
+        1,
+    )
 
 
 def test_streamed_tool_call_marks_first_token(analytics, server):

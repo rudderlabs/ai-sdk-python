@@ -53,7 +53,7 @@ ACTION_TYPES = frozenset(
     {"feedback_given", "feedback_retracted", "copied_response", "shared", "reported", "regenerated"}
 )
 
-ResponseStatus = Literal["success", "error", "timeout", "cancelled"]
+ResponseStatus = Literal["success", "error", "timeout", "cancelled", "paused"]
 Trigger = Literal["user", "system"]
 ActionType = Literal[
     "feedback_given", "feedback_retracted", "copied_response", "shared", "reported", "regenerated"
@@ -70,7 +70,7 @@ Integration = Literal[
     "tracing",
 ]
 
-_RESPONSE_STATUSES = frozenset({"success", "error", "timeout", "cancelled"})
+_RESPONSE_STATUSES = frozenset({"success", "error", "timeout", "cancelled", "paused"})
 MANUAL: Integration = "manual"  # integration tag when no adapter recorded anything
 
 T = TypeVar("T")
@@ -2080,6 +2080,7 @@ def ai_interaction(
     trace_id: str | None = None,
     input_method: str | None = None,
     prompt_text: str | None = None,
+    emit_prompt: bool = True,
     interaction_id: str | None = None,
     analytics: AnalyticsClient | None = None,
     capture_content: bool | None = None,
@@ -2113,6 +2114,8 @@ def ai_interaction(
         trace_id: Tracing tool ID, sent on the response event.
         input_method: How the prompt was entered, e.g. ``text``.
         prompt_text: The prompt. Sent only with content capture on.
+        emit_prompt: Send ``ai_user_prompt_created``; ``False`` when the block continues an earlier
+            answer (e.g. resuming a LangGraph run paused at ``interrupt()``).
         interaction_id: Use your own interaction ID.
         analytics: RudderStack client for this interaction.
         capture_content: Override the global content capture setting.
@@ -2146,6 +2149,7 @@ def ai_interaction(
         trace_id=trace_id,
         input_method=input_method,
         prompt_text=prompt_text,
+        emit_prompt=emit_prompt,
         interaction_id=interaction_id,
         analytics=analytics,
         capture_content=capture_content,
