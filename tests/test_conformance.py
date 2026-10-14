@@ -524,7 +524,7 @@ class Driver:
             usage = {
                 "input_tokens": prompt["input_tokens"],
                 "output_tokens": prompt["output_tokens"],
-                "total_tokens": prompt["input_tokens"] + prompt["output_tokens"],
+                "total_tokens": prompt.get("total_tokens", prompt["input_tokens"] + prompt["output_tokens"]),
             }
             if "reasoning" in prompt:
                 usage["output_token_details"] = {"reasoning": prompt["reasoning"]}
@@ -532,6 +532,36 @@ class Driver:
             return [ChatGeneration(message=message) for _ in range(step.get("candidates", 1))]
 
         handler.on_llm_end(LLMResult(generations=[candidates(p) for p in prompts]), run_id=run_id)
+
+    async def op_langchain_late_callbacks(self, step: dict[str, Any]) -> None:
+        """A root run, then descendants' callbacks after it ended: they must attach to nothing."""
+        from langchain_core.messages import AIMessage
+        from langchain_core.outputs import ChatGeneration, LLMResult
+
+        from rudderstack.ai.langchain import RudderStackCallbackHandler
+
+        handler = RudderStackCallbackHandler()
+        metadata = {"ls_provider": "openai", "ls_model_name": step["model"]}
+
+        def model_run(run_id: uuid.UUID, parent: uuid.UUID, input_tokens: int, output_tokens: int) -> None:
+            handler.on_chat_model_start({}, [[]], run_id=run_id, parent_run_id=parent, metadata=metadata)
+            usage = {
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "total_tokens": input_tokens + output_tokens,
+            }
+            message = AIMessage(content="ok", usage_metadata=usage)  # type: ignore[arg-type]
+            result = LLMResult(generations=[[ChatGeneration(message=message)]])
+            handler.on_llm_end(result, run_id=run_id, parent_run_id=parent)
+
+        root, late_chain = uuid.uuid4(), uuid.uuid4()
+        handler.on_chain_start({}, {}, run_id=root, metadata=step["metadata"])
+        model_run(uuid.uuid4(), root, 10, 2)
+        handler.on_chain_end({}, run_id=root)
+        model_run(uuid.uuid4(), root, 5, 1)
+        handler.on_chain_start({}, {}, run_id=late_chain, parent_run_id=root)
+        model_run(uuid.uuid4(), late_chain, 5, 1)
+        handler.on_chain_end({}, run_id=late_chain, parent_run_id=root)
 
     async def op_claude_messages(self, step: dict[str, Any]) -> None:
         import dataclasses

@@ -1607,7 +1607,6 @@ class Interaction:
         Args:
             status: Override the status. By default the last call decides: a failed retry
                 followed by success is ``success``; a failed final call is ``error`` or ``timeout``.
-                Use ``paused`` when work stopped for external input and may resume later.
             error_type: Error category for a non-success status.
             response_text: The answer. Sent only with content capture on.
             trace_id: Shortcut for :meth:`set_trace_id`.

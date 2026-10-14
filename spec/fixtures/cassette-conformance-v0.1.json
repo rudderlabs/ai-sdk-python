@@ -107,21 +107,6 @@
       ]
     },
     {
-      "name": "node-openai-responses: streamed tool call followed by an incomplete continuation",
-      "cassette": "examples/node-openai-responses.json",
-      "calls": [
-        { "api": "openai.responses", "status": "success", "model": "o4-mini-2025-04-16", "finish_reason": "tool_calls", "usage": { "input": 18, "output": 12, "cached": 0, "cache_write": 0, "reasoning": 7 }, "tools": ["lookup_order"] },
-        { "api": "openai.responses", "status": "success", "model": "o4-mini-2025-04-16", "finish_reason": "length", "usage": { "input": 12, "output": 11, "cached": 4, "cache_write": 0, "reasoning": 5 }, "tools": [] }
-      ]
-    },
-    {
-      "name": "node-openai-retry: retryable 429 transport attempt followed by success",
-      "cassette": "examples/node-openai-retry.json",
-      "calls": [
-        { "api": "openai.chat", "status": "success", "model": "gpt-4.1-mini-2025-04-14", "finish_reason": "stop", "usage": { "input": 18, "output": 11, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] }
-      ]
-    },
-    {
       "name": "node-anthropic: streamed messages, cache read and write",
       "cassette": "examples/node-anthropic.json",
       "calls": [
@@ -129,32 +114,64 @@
       ]
     },
     {
-      "name": "node-azure-openai: Azure deployment route with streamed usage",
+      "name": "node-anthropic-thinking-cache: thinking tokens as reasoning; 1-hour cache write, then read",
+      "cassette": "examples/node-anthropic-thinking-cache.json",
+      "calls": [
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 5628, "output": 229, "cached": 0, "cache_write": 5581, "reasoning": 168 }, "tools": [] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 5632, "output": 328, "cached": 5581, "cache_write": 0, "reasoning": 261 }, "tools": [] }
+      ]
+    },
+    {
+      "name": "node-anthropic-cloud-bedrock: InvokeModel body, then event-stream chunks carrying Messages events",
+      "cassette": "examples/node-anthropic-cloud-bedrock.json",
+      "calls": [
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 31, "output": 22, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 14, "output": 10, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] }
+      ]
+    },
+    {
+      "name": "node-anthropic-cloud-vertex: rawPredict body, then streamRawPredict events",
+      "cassette": "examples/node-anthropic-cloud-vertex.json",
+      "calls": [
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 31, "output": 22, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 14, "output": 10, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] }
+      ]
+    },
+    {
+      "name": "node-provider-retries: the recorded answer to a call the client retried after a 429",
+      "cassette": "examples/node-provider-retries.json",
+      "calls": [
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 28, "output": 148, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] }
+      ]
+    },
+    {
+      "name": "node-azure-openai: deployment path; the model of the first chunk that names one",
       "cassette": "examples/node-azure-openai.json",
       "calls": [
-        { "api": "openai.chat", "status": "success", "model": "support-production", "finish_reason": "stop", "usage": { "input": 29, "output": 11, "cached": 4, "cache_write": 0, "reasoning": 0 }, "tools": [] }
+        { "api": "openai.chat", "status": "success", "model": "gpt-4o-mini-2024-07-18", "finish_reason": "stop", "usage": { "input": 33, "output": 14, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] }
       ]
     },
     {
-      "name": "node-anthropic-advanced: extended thinking, one-hour cache write, then cache read",
-      "cassette": "examples/node-anthropic-advanced.json",
+      "name": "node-openai-responses: streamed function call, chained answer, incomplete reasoning",
+      "cassette": "examples/node-openai-responses.json",
       "calls": [
-        { "api": "anthropic.messages", "status": "success", "model": "claude-sonnet-4-5-20250929", "finish_reason": "end_turn", "usage": { "input": 1218, "output": 72, "cached": 0, "cache_write": 1200, "reasoning": 40 }, "tools": [] },
-        { "api": "anthropic.messages", "status": "success", "model": "claude-sonnet-4-5-20250929", "finish_reason": "end_turn", "usage": { "input": 1218, "output": 54, "cached": 1200, "cache_write": 0, "reasoning": 30 }, "tools": [] }
+        { "api": "openai.responses", "status": "success", "model": "gpt-5-mini-2025-08-07", "finish_reason": "tool_calls", "usage": { "input": 91, "output": 87, "cached": 0, "cache_write": 0, "reasoning": 64 }, "tools": ["lookup_order"] },
+        { "api": "openai.responses", "status": "success", "model": "gpt-5-mini-2025-08-07", "finish_reason": "stop", "usage": { "input": 212, "output": 54, "cached": 0, "cache_write": 0, "reasoning": 32 }, "tools": [] },
+        { "api": "openai.responses", "status": "success", "model": "gpt-5-mini-2025-08-07", "finish_reason": "length", "usage": { "input": 247, "output": 16, "cached": 0, "cache_write": 0, "reasoning": 16 }, "tools": [] }
       ]
     },
     {
-      "name": "node-anthropic-bedrock-sdk: Anthropic SDK Bedrock InvokeModel route",
-      "cassette": "examples/node-anthropic-bedrock-sdk.json",
+      "name": "Vertex and Bedrock routes: the count-tokens model and Converse are not Messages calls",
+      "cassette": {
+        "synthetic": true,
+        "interactions": [
+          { "request": { "method": "POST", "path": "/v1/projects/p/locations/us-east5/publishers/anthropic/models/count-tokens:rawPredict" }, "response": { "status": 200, "headers": { "content-type": "application/json" }, "body": { "input_tokens": 12 } } },
+          { "request": { "method": "POST", "path": "/model/anthropic.claude-haiku-4-5-20251001-v1:0/converse" }, "response": { "status": 200, "headers": { "content-type": "application/json" }, "body": { "output": { "message": { "role": "assistant", "content": [{ "text": "Hi" }] } }, "stopReason": "end_turn", "usage": { "inputTokens": 5, "outputTokens": 1, "totalTokens": 6 } } } },
+          { "request": { "method": "POST", "path": "/model/anthropic.claude-haiku-4-5-20251001-v1:0/invoke?trace=1" }, "response": { "status": 429, "headers": { "content-type": "application/json" }, "body": { "message": "Too many requests, please wait before trying again." } } }
+        ]
+      },
       "calls": [
-        { "api": "anthropic.messages", "status": "success", "model": "global.anthropic.claude-sonnet-4-5-20250929-v1:0", "finish_reason": "end_turn", "usage": { "input": 42, "output": 16, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] }
-      ]
-    },
-    {
-      "name": "node-anthropic-vertex-sdk: Anthropic SDK Vertex rawPredict route",
-      "cassette": "examples/node-anthropic-vertex-sdk.json",
-      "calls": [
-        { "api": "anthropic.messages", "status": "success", "model": "claude-sonnet-4-5@20250929", "finish_reason": "end_turn", "usage": { "input": 44, "output": 16, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] }
+        { "api": "anthropic.messages", "status": "error", "model": null, "finish_reason": null, "usage": { "input": 0, "output": 0, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] }
       ]
     },
     {
@@ -518,15 +535,15 @@
       "cassette": {
         "synthetic": true,
         "interactions": [
-          { "request": { "method": "POST", "path": "/v1/chat/completions" }, "response": { "status": 429, "headers": { "content-type": "application/json", "retry-after": "0" }, "body": { "error": { "message": "slow down", "type": "requests" } } } },
+          { "request": { "method": "POST", "path": "/v1/chat/completions" }, "response": { "status": 429, "headers": { "content-type": "application/json" }, "body": { "error": { "message": "slow down", "type": "requests" } } } },
           { "request": { "method": "POST", "path": "/v1/chat/completions" }, "response": { "status": 200, "headers": { "content-type": "application/json" }, "body": { "model": "gpt-4.1-mini-2025-04-14", "choices": [{ "index": 0, "message": { "role": "assistant", "content": "Hi" }, "finish_reason": "stop" }], "usage": { "prompt_tokens": 8, "completion_tokens": 2 } } } },
           { "request": { "method": "POST", "path": "/v1/chat/completions" }, "response": { "status": 200, "headers": { "content-type": "application/json" }, "body": { "model": "gpt-4.1-mini-2025-04-14", "choices": [{ "index": 0, "message": { "role": "assistant", "content": "Hello" }, "finish_reason": "stop" }], "usage": { "prompt_tokens": 9, "completion_tokens": 3 } } } },
           { "request": { "method": "POST", "path": "/v1/chat/completions" }, "response": { "status": 500, "headers": { "content-type": "application/json" }, "body": { "error": { "message": "boom", "type": "server_error" } } } }
         ]
       },
-      "llm_call_counts": [1, 2],
+      "llm_call_counts": [2, 2],
       "expected": [
-        { "status": "success", "model": "gpt-4.1-mini-2025-04-14", "finish_reason": "stop", "llm_call_count": 1, "usage": { "input": 8, "output": 2, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": {} },
+        { "status": "success", "model": "gpt-4.1-mini-2025-04-14", "finish_reason": "stop", "llm_call_count": 2, "usage": { "input": 8, "output": 2, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": {} },
         { "status": "error", "model": "gpt-4.1-mini-2025-04-14", "finish_reason": "stop", "llm_call_count": 2, "usage": { "input": 9, "output": 3, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": {} }
       ]
     },

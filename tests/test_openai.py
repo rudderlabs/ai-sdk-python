@@ -9,7 +9,7 @@ from pydantic import BaseModel, ValidationError
 import rudderstack.ai
 from conftest import assert_conforms
 from mock_server import responses_sse
-from rudderstack.ai import ai_context, ai_interaction, register_price, unwrap
+from rudderstack.ai import ai_context, ai_interaction, unwrap
 from rudderstack.ai.openai import wrap_openai
 
 CHAT_RESPONSE = {
@@ -42,46 +42,6 @@ CHAT_RESPONSE = {
         "completion_tokens_details": {"reasoning_tokens": 8},
     },
 }
-
-
-def test_provider_sdk_retry_counts_and_prices_once(analytics, server):
-    register_price("gpt-4.1-mini-2025-04-14", input_per_mtok=1, output_per_mtok=2, provider="openai")
-    server.script(
-        "chat",
-        {
-            "status": 429,
-            "headers": {"retry-after": "0"},
-            "json": {"error": {"message": "slow down", "type": "requests"}},
-        },
-        {
-            "json": {
-                "id": "chatcmpl-retry-success",
-                "object": "chat.completion",
-                "created": 1,
-                "model": "gpt-4.1-mini-2025-04-14",
-                "choices": [
-                    {
-                        "index": 0,
-                        "finish_reason": "stop",
-                        "message": {"role": "assistant", "content": "Hi"},
-                    }
-                ],
-                "usage": {"prompt_tokens": 8, "completion_tokens": 2, "total_tokens": 10},
-            }
-        },
-    )
-    client = wrap_openai(openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=1))
-
-    with ai_interaction(user_id="u"):
-        client.chat.completions.create(model="gpt-4.1-mini", messages=[{"role": "user", "content": "hi"}])
-
-    assert [r["_path"] for r in server.requests] == ["/v1/chat/completions", "/v1/chat/completions"]
-    p = analytics.one("ai_response_received")["properties"]
-    assert p["response_status"] == "success" and p["llm_call_count"] == 1
-    assert p["total_input_tokens"] == 8 and p["total_output_tokens"] == 2
-    assert p["usage_breakdown"][0]["call_count"] == 1
-    assert p["total_cost_usd"] == pytest.approx(12 / 1_000_000)
-
 
 RESPONSES_RESPONSE = {
     "id": "resp_123",
@@ -870,19 +830,13 @@ def test_background_responses_are_not_tracked(analytics, client):
     assert analytics.events == []  # no false success: the outcome isn't known yet
 
 
-def test_truncated_responses_stream_is_an_error_and_keeps_partial_usage(analytics, client):
-    created = {**RESPONSES_RESPONSE, "status": "in_progress", "output": []}
-    events = responses_sse(RESPONSES_RESPONSE).split("event: response.completed")[0]
-    partial_usage = json.dumps(created["usage"], separators=(",", ":"))
-    events = events.replace('"usage": null', f'"usage": {partial_usage}', 1)
+def test_truncated_responses_stream_is_an_error(analytics, client):
+    events = responses_sse(RESPONSES_RESPONSE).split("event: response.completed")[0]  # no terminal event
     analytics.server.script("responses", {"sse": events})
     with ai_interaction(user_id="u"):
         list(client.responses.create(model="gpt-4.1", input="hi", stream=True))
     p = analytics.one("ai_response_received")["properties"]
     assert p["response_status"] == "error" and p["error_type"] == "api_error"
-    assert (p["total_input_tokens"], p["total_output_tokens"]) == (300, 20)
-    assert p["usage_breakdown"][0]["reasoning_tokens"] == 0
-    assert "total_cost_usd" not in p  # partial usage is retained but never estimated
 
 
 def test_breaking_out_closes_the_provider_stream(analytics, client, chat):

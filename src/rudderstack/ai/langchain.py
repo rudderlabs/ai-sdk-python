@@ -222,6 +222,30 @@ def _reasoning_tokens(usage: dict[str, Any]) -> Any:
     return None
 
 
+_GEMINI = frozenset({"gcp.gemini", "gcp.vertex_ai"})
+
+
+def _with_thinking(usage: Any, provider: str | None) -> Any:
+    """Gemini usage whose output_tokens leave out thinking (LangChain JS does) gets the gap back.
+
+    total_tokens still counts the thinking, which is billed as output; langchain-google-genai
+    already includes it, so its gap is 0.
+    """
+    if provider not in _GEMINI or not usage:
+        return usage
+    gap = (
+        (usage.get("total_tokens") or 0)
+        - (usage.get("input_tokens") or 0)
+        - (usage.get("output_tokens") or 0)
+    )
+    if gap <= 0:
+        return usage
+    adjusted = {**usage, "output_tokens": (usage.get("output_tokens") or 0) + gap}
+    if _reasoning_tokens(usage) is None:
+        adjusted["output_token_details"] = {**(usage.get("output_token_details") or {}), "reasoning": gap}
+    return adjusted
+
+
 def _sum_usage(usages: list[Any]) -> dict[str, Any]:
     """``usage_metadata`` of several prompts added up (the fields this handler reads)."""
     details = [u.get("input_token_details") or {} for u in usages]
@@ -538,6 +562,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         """Chunk usage adds up (as LangChain merges chunks), so a cut-off stream keeps what it saw."""
         if not usage:
             return
+        usage = _with_thinking(usage, info.provider)
         details = usage.get("input_token_details") or {}
         for key, value in (
             ("input", usage.get("input_tokens")),
@@ -599,7 +624,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             info.interaction._note_answer(getattr(generations[0], "text", None))
         # One generation list per prompt; each candidate of a prompt (n > 1) repeats its usage.
         usages = [
-            u
+            _with_thinking(u, info.provider)
             for prompt in response.generations or []
             if prompt and (u := getattr(getattr(prompt[0], "message", None), "usage_metadata", None))
         ]

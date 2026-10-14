@@ -405,15 +405,6 @@ class _ResponsesStreamObserver(BaseStreamObserver):
         if response is not None:
             self.model = get(response, "model") or self.model
             self.response_id = get(response, "id") or self.response_id
-            usage = get(response, "usage")
-            if usage is not None:
-                self.input_tokens = get(usage, "input_tokens", 0) or 0
-                self.output_tokens = get(usage, "output_tokens", 0) or 0
-                self.reasoning_tokens = get(get(usage, "output_tokens_details"), "reasoning_tokens")
-                self.cached_input_tokens = get(get(usage, "input_tokens_details"), "cached_tokens", 0) or 0
-                cost = reported_cost(get(usage, "cost"))
-                if cost is not None:
-                    self.cost_usd = cost
         if kind in ("response.completed", "response.incomplete", "response.failed", "response.cancelled"):
             self.final_response = get(chunk, "response")
         elif kind == "response.output_item.added":
@@ -449,16 +440,8 @@ class _ResponsesStreamObserver(BaseStreamObserver):
             self.interaction.record_call(
                 provider=self.provider,
                 model=self.model,
-                requested_model=self.requested_model,
-                input_tokens=self.input_tokens or 0,
-                output_tokens=self.output_tokens or 0,
-                reasoning_tokens=self.reasoning_tokens,
-                cached_input_tokens=self.cached_input_tokens,
-                cost_usd=self.cost_usd,
                 response_id=self.response_id,
-                finish_reason=self.finish_reason,
                 error_type="api_error",
-                usage_known=False,
                 started_ns=self.started_ns,
             )
             if self.tool_call_ids:

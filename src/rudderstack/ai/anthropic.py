@@ -200,7 +200,6 @@ class _MessagesStreamObserver(BaseStreamObserver):
                 cache_write_tokens=self.cache_write_tokens,
                 cache_write_1h_tokens=self.cache_write_1h,
                 response_id=self.response_id,
-                finish_reason=self.finish_reason,
                 error_type="api_error",
                 usage_known=False,
                 started_ns=self.started_ns,

@@ -5889,7 +5889,7 @@
     },
     {
       "name": "anthropic_stream_no_message_stop",
-      "description": "An Anthropic stream that ends without message_stop is an api_error call.",
+      "description": "An Anthropic stream that ends without message_stop is an api_error call that keeps the tokens seen so far, unpriced.",
       "config": {},
       "replies": {
         "anthropic.messages": [
@@ -21628,6 +21628,255 @@
                 "output_tokens": 5,
                 "total_tokens": 35,
                 "reasoning_tokens": 3,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "langchain"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "langchain_gemini_google_price",
+      "description": "A LangChain Gemini call keeps its provider label gcp.gemini and is priced by a price registered for google (the google-genai label): Gemini labels share prices without being renamed.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "gemini-2.5-flash",
+          "input_per_mtok": 0.3,
+          "output_per_mtok": 2.5,
+          "provider": "google"
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_langchain_gemini_price"
+          },
+          "steps": [
+            {
+              "op": "langchain_multi_prompt_run",
+              "model": "gemini-2.5-flash",
+              "ls_provider": "google_genai",
+              "prompts": [
+                {
+                  "input_tokens": 1000,
+                  "output_tokens": 200
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_langchain_gemini_price",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "langchain"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_langchain_gemini_price",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gemini-2.5-flash",
+            "primary_provider": "gcp.gemini",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 1000,
+            "total_output_tokens": 200,
+            "total_tokens": 1200,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.0008,
+            "usage_breakdown": [
+              {
+                "provider": "gcp.gemini",
+                "model": "gemini-2.5-flash",
+                "call_count": 1,
+                "input_tokens": 1000,
+                "output_tokens": 200,
+                "total_tokens": 1200,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.0008
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "langchain"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "langchain_gemini_thinking_tokens",
+      "description": "LangChain JS Gemini leaves thinking out of output_tokens but not out of total_tokens: the gap is the thinking, counted in output tokens and as reasoning tokens, as Python's langchain-google-genai reports it.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_langchain_gemini_thinking"
+          },
+          "steps": [
+            {
+              "op": "langchain_multi_prompt_run",
+              "model": "gemini-2.5-flash",
+              "ls_provider": "google_genai",
+              "prompts": [
+                {
+                  "input_tokens": 10,
+                  "output_tokens": 7,
+                  "total_tokens": 22
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_langchain_gemini_thinking",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "langchain"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_langchain_gemini_thinking",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gemini-2.5-flash",
+            "primary_provider": "gcp.gemini",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 10,
+            "total_output_tokens": 12,
+            "total_tokens": 22,
+            "total_reasoning_tokens": 5,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "usage_breakdown": [
+              {
+                "provider": "gcp.gemini",
+                "model": "gemini-2.5-flash",
+                "call_count": 1,
+                "input_tokens": 10,
+                "output_tokens": 12,
+                "total_tokens": 22,
+                "reasoning_tokens": 5,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "langchain"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "langchain_late_callbacks",
+      "description": "Callbacks of a LangChain run's descendants that arrive after the root run ended (a model run, a chain and its model run) attach to nothing: no extra empty interaction.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "langchain_late_callbacks",
+          "model": "gpt-4.1-mini",
+          "metadata": {
+            "user_id": "user_1",
+            "conversation_id": "conv_langchain_late_callbacks"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_langchain_late_callbacks",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "langchain"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_langchain_late_callbacks",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 10,
+            "total_output_tokens": 2,
+            "total_tokens": 12,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 10,
+                "output_tokens": 2,
+                "total_tokens": 12,
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0
