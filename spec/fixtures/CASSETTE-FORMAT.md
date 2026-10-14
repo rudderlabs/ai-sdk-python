@@ -26,7 +26,7 @@ Shared, byte for byte, by the Node.js (`@rudderstack/ai`) and Python (`ruddersta
 
 ## Recording
 
-A recording proxy listens on `127.0.0.1` and forwards each request, unchanged, to the upstream base URL (the provider, Ollama or LiteLLM), with `accept-encoding: identity`. It streams the upstream response back as it arrives and records it. A JSON body override (used for Ollama: `reasoning_effort: "none"` on `/chat/completions`, `reasoning: { "effort": "none" }` on `/responses`, so qwen3 answers without a long thinking phase on CPU runners) applies only to requests whose path ends with the configured suffix and never to the recording. Before writing, the recording is scrubbed.
+A recording proxy listens on `127.0.0.1` and forwards each request, unchanged, to the upstream base URL (the provider, Ollama or LiteLLM), with `accept-encoding: identity`. It streams the upstream response back as it arrives and records it; a client that leaves early (an aborted stream) does not cut the recording, which holds the whole upstream response, and the recording is read once every forwarded request has finished. A JSON body override (used for Ollama: `reasoning_effort: "none"` on `/chat/completions`, `reasoning: { "effort": "none" }` on `/responses`, so qwen3 answers without a long thinking phase on CPU runners) applies only to requests whose path ends with the configured suffix and never to the recording. Before writing, the recording is scrubbed.
 
 ### Scrubbing
 

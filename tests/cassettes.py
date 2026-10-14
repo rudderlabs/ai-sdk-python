@@ -421,12 +421,14 @@ class RecordingProxy:
                         self.send_header("transfer-encoding", "chunked")
                         self.end_headers()
                         chunks = []
+                        client_gone = False
                         for chunk in response.iter_raw():
                             chunks.append(chunk)
-                            self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
-                            self.wfile.flush()
-                        self.wfile.write(b"0\r\n\r\n")
-                        self.wfile.flush()
+                            # A client that went away (an aborted stream) does not cut the recording.
+                            if not client_gone:
+                                client_gone = not self._send_chunk(chunk)
+                        if not client_gone:
+                            self._send_chunk(b"")
                     finally:
                         response.close()
                     text = b"".join(chunks).decode("utf-8", errors="replace")
@@ -450,6 +452,15 @@ class RecordingProxy:
                     with proxy._condition:
                         proxy._active_requests -= 1
                         proxy._condition.notify_all()
+
+            def _send_chunk(self, chunk: bytes) -> bool:
+                """Write one chunk (``b""`` ends the body); ``False`` once the client is gone."""
+                try:
+                    self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+                    self.wfile.flush()
+                except OSError:
+                    return False
+                return True
 
             do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = _forward
 
