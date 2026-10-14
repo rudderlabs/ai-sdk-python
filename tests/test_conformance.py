@@ -512,6 +512,8 @@ class Driver:
                 "output_tokens": prompt["output_tokens"],
                 "total_tokens": prompt["input_tokens"] + prompt["output_tokens"],
             }
+            if "reasoning" in prompt:
+                usage["output_token_details"] = {"reasoning": prompt["reasoning"]}
             message = AIMessage(content="ok", usage_metadata=usage)  # type: ignore[arg-type]
             return [ChatGeneration(message=message) for _ in range(step.get("candidates", 1))]
 

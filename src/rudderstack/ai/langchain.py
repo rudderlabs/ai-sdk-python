@@ -223,7 +223,7 @@ def _reasoning_tokens(usage: dict[str, Any]) -> Any:
 def _sum_usage(usages: list[Any]) -> dict[str, Any]:
     """``usage_metadata`` of several prompts added up (the fields this handler reads)."""
     details = [u.get("input_token_details") or {} for u in usages]
-    return {
+    summed: dict[str, Any] = {
         "input_tokens": sum(u.get("input_tokens") or 0 for u in usages),
         "output_tokens": sum(u.get("output_tokens") or 0 for u in usages),
         "input_token_details": {
@@ -232,6 +232,11 @@ def _sum_usage(usages: list[Any]) -> dict[str, Any]:
             "ephemeral_1h_input_tokens": sum(d.get("ephemeral_1h_input_tokens") or 0 for d in details),
         },
     }
+    # Only a reported count: unreported on every prompt stays absent, never 0.
+    reasoning = [r for u in usages if (r := _reasoning_tokens(u)) is not None]
+    if reasoning:
+        summed["output_token_details"] = {"reasoning": sum(reasoning)}
+    return summed
 
 
 def _call_fields(info: _RunInfo) -> dict[str, Any]:
