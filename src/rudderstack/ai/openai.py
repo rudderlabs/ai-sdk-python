@@ -52,22 +52,6 @@ def _chat_tool_arguments(tool_call: Any) -> Any:
     return parse_arguments(get(get(tool_call, "custom"), "input"))
 
 
-def _structured(response_format: Any) -> bool:
-    """JSON mode or a JSON schema (a ``parse()`` model class too): output the app parses."""
-    return isinstance(response_format, type) or get(response_format, "type") in ("json_schema", "json_object")
-
-
-def _failure(finish_reason: str | None, structured: bool) -> str | None:
-    """The ``error_type`` of a completed (billed) call that still failed the answer.
-
-    A refusal, a content filter, or structured output cut off at the token limit. Plain text cut off at
-    the limit is still an answer.
-    """
-    if finish_reason in ("refusal", "content_filter"):
-        return finish_reason
-    return finish_reason if finish_reason == "length" and structured else None
-
-
 # Responses API incomplete reasons in Chat Completions' finish_reason terms.
 _INCOMPLETE = {"max_output_tokens": "length"}
 
@@ -90,7 +74,7 @@ def _record_chat_completion(provider: str) -> Any:
         response: Any,
         requested_model: str | None,
         started_ns: int | None = None,
-        request: dict[str, Any] | None = None,
+        _request: Any = None,
     ) -> None:
         usage = get(response, "usage")
         choices = get(response, "choices") or []
@@ -121,9 +105,6 @@ def _record_chat_completion(provider: str) -> Any:
                 tool_names=[_chat_tool_name(call) for call in tool_calls],
                 tool_args=[_chat_tool_arguments(call) for call in tool_calls],
             )
-        failure = _failure(finish_reason, _structured((request or {}).get("response_format")))
-        if failure:
-            interaction.note_outcome("error", failure)
 
     return on_response
 
@@ -163,12 +144,9 @@ class _ChatStreamObserver(BaseStreamObserver):
         model: str | None,
         provider: str,
         injected: bool,
-        structured: bool,
     ) -> None:
         super().__init__(interaction, ephemeral, model, provider)
         self.injected = injected
-        self.structured = structured
-        self.refused = False
         # (choice index, tool call index) -> ID, sent with the tool call's first delta. The lists the
         # base class reports are built once at the end: per chunk they would cost O(chunks^2).
         self.tool_ids: dict[tuple[Any, Any], str | None] = {}
@@ -190,8 +168,6 @@ class _ChatStreamObserver(BaseStreamObserver):
                 self.interaction.mark_first_token()
             if get(delta, "content") and get(choice, "index", 0) == 0:  # the primary choice
                 self.text_parts.append(get(delta, "content"))
-            if get(delta, "refusal") and get(choice, "index", 0) == 0:
-                self.refused = True
             for tool_call in get(delta, "tool_calls") or []:
                 key = (get(choice, "index"), get(tool_call, "index"))
                 self.tool_ids[key] = self.tool_ids.get(key) or get(tool_call, "id")
@@ -212,18 +188,14 @@ class _ChatStreamObserver(BaseStreamObserver):
             parse_arguments("".join(self.arguments_by_key[key])) if key in self.arguments_by_key else None
             for key in self.tool_ids
         ]
-        if self.refused:
-            self.finish_reason = "refusal"
-        self.failure = _failure(self.finish_reason, self.structured)
         super().finish(status, exc)
 
 
 def _chat_observer(provider: str) -> Any:
     def make(
-        interaction: Interaction, ephemeral: bool, model: str | None, injected: Any, request: Any = None
+        interaction: Interaction, ephemeral: bool, model: str | None, injected: Any, _request: Any = None
     ) -> _ChatStreamObserver:
-        structured = _structured((request or {}).get("response_format"))
-        return _ChatStreamObserver(interaction, ephemeral, model, provider, injected is True, structured)
+        return _ChatStreamObserver(interaction, ephemeral, model, provider, injected is True)
 
     return make
 
@@ -307,10 +279,6 @@ def _record_response(provider: str) -> Any:
         )
         if not recorded:  # a repeated response (same ID) must not add its tool calls again
             return
-        structured = _structured(get(get(response, "text"), "format"))
-        failure = None if error_type else _failure(finish_reason, structured)
-        if failure:
-            interaction.note_outcome("error", failure)
         if tool_calls:
             ids = [get(item, "call_id") or get(item, "id") for item in tool_calls]
             interaction.record_tool_call(

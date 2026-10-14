@@ -17363,7 +17363,7 @@
             "conversation_id": "conv_openai_chat_stream_refusal",
             "interaction_id": "$int1",
             "feature": "parity",
-            "response_status": "error",
+            "response_status": "success",
             "trigger": "user",
             "primary_model": "gpt-4.1-mini",
             "primary_provider": "openai",
@@ -17375,8 +17375,7 @@
             "total_output_tokens": 6,
             "total_tokens": 31,
             "total_cached_input_tokens": 0,
-            "finish_reason": "refusal",
-            "error_type": "refusal",
+            "finish_reason": "stop",
             "usage_breakdown": [
               {
                 "provider": "openai",
@@ -19819,7 +19818,7 @@
     },
     {
       "name": "openai_chat_structured_truncated",
-      "description": "A structured-output chat call cut off at the token limit: finish_reason length fails the answer (error_type length); the billed call stays priced.",
+      "description": "A structured-output chat call through create() cut off at the token limit: a completed, billed call, so success with finish_reason length (only the parse helpers throw on it).",
       "config": {},
       "replies": {
         "openai.chat": [
@@ -19925,7 +19924,7 @@
             "conversation_id": "conv_openai_chat_structured_truncated",
             "interaction_id": "$int1",
             "feature": "parity",
-            "response_status": "error",
+            "response_status": "success",
             "trigger": "user",
             "primary_model": "gpt-4.1-mini",
             "primary_provider": "openai",
@@ -19938,7 +19937,6 @@
             "total_cached_input_tokens": 0,
             "total_cost_usd": 0.0000292,
             "finish_reason": "length",
-            "error_type": "length",
             "usage_breakdown": [
               {
                 "provider": "openai",
@@ -19963,7 +19961,7 @@
     },
     {
       "name": "openai_chat_structured_refusal",
-      "description": "A structured-output chat call the model refuses (message.refusal): finish_reason refusal fails the answer (error_type refusal); the billed call stays priced.",
+      "description": "A structured-output chat call the model refuses (message.refusal, stop on the wire): a completed, billed call, so success with finish_reason refusal.",
       "config": {},
       "replies": {
         "openai.chat": [
@@ -20069,7 +20067,7 @@
             "conversation_id": "conv_openai_chat_structured_refusal",
             "interaction_id": "$int1",
             "feature": "parity",
-            "response_status": "error",
+            "response_status": "success",
             "trigger": "user",
             "primary_model": "gpt-4.1-mini",
             "primary_provider": "openai",
@@ -20082,7 +20080,6 @@
             "total_cached_input_tokens": 0,
             "total_cost_usd": 0.0000292,
             "finish_reason": "refusal",
-            "error_type": "refusal",
             "usage_breakdown": [
               {
                 "provider": "openai",
@@ -20107,7 +20104,7 @@
     },
     {
       "name": "openai_chat_content_filter",
-      "description": "A chat call the provider's content filter stops: finish_reason content_filter fails the answer (error_type content_filter); the billed call stays priced.",
+      "description": "A chat call the provider's content filter stops: a completed, billed call, so success with finish_reason content_filter.",
       "config": {},
       "replies": {
         "openai.chat": [
@@ -20193,7 +20190,7 @@
             "conversation_id": "conv_openai_chat_content_filter",
             "interaction_id": "$int1",
             "feature": "parity",
-            "response_status": "error",
+            "response_status": "success",
             "trigger": "user",
             "primary_model": "gpt-4.1-mini",
             "primary_provider": "openai",
@@ -20206,7 +20203,6 @@
             "total_cached_input_tokens": 0,
             "total_cost_usd": 0.0000292,
             "finish_reason": "content_filter",
-            "error_type": "content_filter",
             "usage_breakdown": [
               {
                 "provider": "openai",
@@ -20347,7 +20343,7 @@
     },
     {
       "name": "openai_responses_structured_incomplete",
-      "description": "A structured-output Responses API call that stops at max_output_tokens (status incomplete): finish_reason length fails the answer; the billed call stays priced.",
+      "description": "A structured-output Responses API call that stops at max_output_tokens (status incomplete): a completed, billed call, so success with finish_reason length.",
       "config": {},
       "replies": {
         "openai.responses": [
@@ -20483,7 +20479,7 @@
             "conversation_id": "conv_openai_responses_structured_incomplete",
             "interaction_id": "$int1",
             "feature": "parity",
-            "response_status": "error",
+            "response_status": "success",
             "trigger": "user",
             "primary_model": "gpt-4.1-mini",
             "primary_provider": "openai",
@@ -20496,7 +20492,6 @@
             "total_cached_input_tokens": 0,
             "total_cost_usd": 0.0000292,
             "finish_reason": "length",
-            "error_type": "length",
             "usage_breakdown": [
               {
                 "provider": "openai",
@@ -20521,7 +20516,7 @@
     },
     {
       "name": "openai_responses_refusal",
-      "description": "A Responses API message that is a refusal: finish_reason refusal fails the answer (error_type refusal).",
+      "description": "A Responses API message that is a refusal: a completed call, so success with finish_reason refusal.",
       "config": {},
       "replies": {
         "openai.responses": [
@@ -20646,7 +20641,7 @@
             "conversation_id": "conv_openai_responses_refusal",
             "interaction_id": "$int1",
             "feature": "parity",
-            "response_status": "error",
+            "response_status": "success",
             "trigger": "user",
             "primary_model": "gpt-4.1-mini",
             "primary_provider": "openai",
@@ -20658,7 +20653,6 @@
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
             "finish_reason": "refusal",
-            "error_type": "refusal",
             "usage_breakdown": [
               {
                 "provider": "openai",
