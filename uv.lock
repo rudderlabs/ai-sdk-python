@@ -28,7 +28,9 @@ conflicts = [[
 
 [manifest]
 members = [
+    "example-anthropic-advanced",
     "example-anthropic-quickstart",
+    "example-azure-openai",
     "example-background-agent",
     "example-bedrock-converse-tools-streaming",
     "example-chat-app",
@@ -43,6 +45,8 @@ members = [
     "example-langgraph-checkpoint",
     "example-openai-agents",
     "example-openai-quickstart",
+    "example-openai-responses",
+    "example-openai-retry",
     "example-openrouter-quickstart",
     "example-streaming-failures",
     "example-tracing-fastapi-chat",
@@ -258,6 +262,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/bd/cc/0da23e94020c62c0077c17648252f32d575b187710faaf3b85145e8e555d/anthropic-1.12.1.tar.gz", hash = "sha256:10f720ab6ddf40ef12e0e5743412c3a6dfac1109c244e633c9a2dbd36778ad30", size = 1555908, upload-time = "2026-10-08T03:42:00.588Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/8b/35/1ccdc3e950dd869b66de15035e15d9614607fcef9664dec403fe639f01df/anthropic-1.12.1-py3-none-any.whl", hash = "sha256:1c1469bb3f4118291756816b7850cc839f17b2be5cdc99c8fde3890a61a49ca2", size = 1919752, upload-time = "2026-10-08T03:41:58.596Z" },
+]
+
+[package.optional-dependencies]
+bedrock = [
+    { name = "boto3" },
+    { name = "botocore" },
+]
+vertex = [
+    { name = "google-auth", extra = ["requests"] },
 ]
 
 [[package]]
@@ -922,6 +935,25 @@ wheels = [
 ]
 
 [[package]]
+name = "example-anthropic-advanced"
+version = "0.0.0"
+source = { virtual = "examples/anthropic-advanced" }
+dependencies = [
+    { name = "anthropic", extra = ["bedrock", "vertex"] },
+    { name = "python-dotenv" },
+    { name = "rudder-sdk-python" },
+    { name = "rudderstack-ai", extra = ["anthropic"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "anthropic", extras = ["bedrock", "vertex"], specifier = "==1.12.1" },
+    { name = "python-dotenv", specifier = "==1.2.4" },
+    { name = "rudder-sdk-python", specifier = "==2.1.9" },
+    { name = "rudderstack-ai", extras = ["anthropic"], editable = "." },
+]
+
+[[package]]
 name = "example-anthropic-quickstart"
 version = "0.0.0"
 source = { virtual = "examples/anthropic-quickstart" }
@@ -936,6 +968,23 @@ requires-dist = [
     { name = "python-dotenv", specifier = "==1.2.4" },
     { name = "rudder-sdk-python", specifier = "==2.1.9" },
     { name = "rudderstack-ai", extras = ["anthropic"], editable = "." },
+]
+
+[[package]]
+name = "example-azure-openai"
+version = "0.0.0"
+source = { virtual = "examples/azure-openai" }
+dependencies = [
+    { name = "python-dotenv" },
+    { name = "rudder-sdk-python" },
+    { name = "rudderstack-ai", extra = ["openai"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "python-dotenv", specifier = "==1.2.4" },
+    { name = "rudder-sdk-python", specifier = "==2.1.9" },
+    { name = "rudderstack-ai", extras = ["openai"], editable = "." },
 ]
 
 [[package]]
@@ -1000,6 +1049,7 @@ name = "example-claude-agent-sdk-quickstart"
 version = "0.0.0"
 source = { virtual = "examples/claude-agent-sdk-quickstart" }
 dependencies = [
+    { name = "mcp" },
     { name = "python-dotenv" },
     { name = "rudder-sdk-python" },
     { name = "rudderstack-ai", extra = ["claude-agent-sdk"] },
@@ -1007,6 +1057,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "mcp", specifier = "==2.3.0" },
     { name = "python-dotenv", specifier = "==1.2.4" },
     { name = "rudder-sdk-python", specifier = "==2.1.9" },
     { name = "rudderstack-ai", extras = ["claude-agent-sdk"], editable = "." },
@@ -1193,6 +1244,40 @@ requires-dist = [
 name = "example-openai-quickstart"
 version = "0.0.0"
 source = { virtual = "examples/openai-quickstart" }
+dependencies = [
+    { name = "python-dotenv" },
+    { name = "rudder-sdk-python" },
+    { name = "rudderstack-ai", extra = ["openai"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "python-dotenv", specifier = "==1.2.4" },
+    { name = "rudder-sdk-python", specifier = "==2.1.9" },
+    { name = "rudderstack-ai", extras = ["openai"], editable = "." },
+]
+
+[[package]]
+name = "example-openai-responses"
+version = "0.0.0"
+source = { virtual = "examples/openai-responses" }
+dependencies = [
+    { name = "python-dotenv" },
+    { name = "rudder-sdk-python" },
+    { name = "rudderstack-ai", extra = ["openai"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "python-dotenv", specifier = "==1.2.4" },
+    { name = "rudder-sdk-python", specifier = "==2.1.9" },
+    { name = "rudderstack-ai", extras = ["openai"], editable = "." },
+]
+
+[[package]]
+name = "example-openai-retry"
+version = "0.0.0"
+source = { virtual = "examples/openai-retry" }
 dependencies = [
     { name = "python-dotenv" },
     { name = "rudder-sdk-python" },

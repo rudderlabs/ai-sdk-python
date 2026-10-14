@@ -5,9 +5,13 @@ Each folder is a small, runnable app that uses `rudderstack-ai` from this checko
 | Example | Integration | Shows |
 | --- | --- | --- |
 | [`openai-quickstart`](openai-quickstart) | `wrap_openai` | plain and streamed answers, feedback |
+| [`openai-responses`](openai-responses) | `wrap_openai` | Responses API: a streamed function call, `previous_response_id`, reasoning usage and an `incomplete` continuation |
+| [`azure-openai`](azure-openai) | `wrap_openai(provider="azure.ai.openai")` | an Azure deployment: streamed usage, the deployment kept as the model and priced through `azure_deployment_models` |
+| [`openai-retry`](openai-retry) | `wrap_openai` | the OpenAI SDK retries a 429: one call, counted and priced once |
 | [`openrouter-quickstart`](openrouter-quickstart) | `wrap_openai(provider="openrouter")` | a streamed answer through OpenRouter: its `usage.cost`, the served model's vendor |
 | [`litellm-quickstart`](litellm-quickstart) | `instrument_litellm` | the LiteLLM SDK with `fallbacks=`: one call from the model that answered, `requested_model` |
 | [`anthropic-quickstart`](anthropic-quickstart) | `wrap_anthropic` | a tool loop as one answer, `messages.stream()` |
+| [`anthropic-advanced`](anthropic-advanced) | `wrap_anthropic` | extended thinking and one-hour prompt caching; the Anthropic SDK's Bedrock and Vertex clients as `aws.bedrock` / `gcp.vertex_ai` with one shared price |
 | [`google-genai-quickstart`](google-genai-quickstart) | `wrap_google_genai` | Gemini function calling and streaming as one answer |
 | [`bedrock-converse-tools-streaming`](bedrock-converse-tools-streaming) | `wrap_bedrock` | Bedrock Converse tool use followed by a streamed answer |
 | [`langchain-agent`](langchain-agent) | `RudderStackCallbackHandler` | a LangChain agent run as one answer (Anthropic or OpenAI) |
@@ -15,7 +19,7 @@ Each folder is a small, runnable app that uses `rudderstack-ai` from this checko
 | [`deep-agents`](deep-agents) | `RudderStackCallbackHandler` | Deep Agents across providers: a Claude `support` agent delegates through `task` to a Gemini `researcher` and a Claude `billing` subagent; per-agent usage and cost, `parent_tool` |
 | [`deep_agents_dogfood`](deep_agents_dogfood) | `RudderStackCallbackHandler` | deterministic and opt-in live multi-agent/Deep Agents attribution checks |
 | [`openai-agents`](openai-agents) | `tracked_run` | a triage agent hands off to one of two specialists with tools; session as conversation; Responses or Chat Completions |
-| [`claude-agent-sdk-quickstart`](claude-agent-sdk-quickstart) | `tracked_query` | SDK-reported cost, MCP tool |
+| [`claude-agent-sdk-quickstart`](claude-agent-sdk-quickstart) | `tracked_query` | SDK-reported cost; a tool on a real local MCP server over stdio or Streamable HTTP, reported with `mcp_server` |
 | [`claude-agent-sdk-subagents`](claude-agent-sdk-subagents) | `tracked_query` | the main agent delegates to a declared subagent: its calls, MCP tool and `parent_tool: Agent` |
 | [`cookieless-bot`](cookieless-bot) | `wrap_anthropic` + `ai_interaction` / `ai_task` | Slack-style and cron handlers with explicit identity and conversation IDs |
 | [`streaming-failures`](streaming-failures) | `wrap_anthropic` | a streamed answer the user aborts and one the provider fails: tokens and parallel tool calls seen so far are kept, unpriced |
@@ -40,7 +44,10 @@ Every user-facing product-events example sends both identities (`user_id` and th
 | `RUDDERSTACK_DATA_PLANE_URL` | all |
 | `ANTHROPIC_API_KEY` | Anthropic, LangChain, Deep Agents, Claude Agent SDK, background agent, chat app |
 | `AWS_REGION`, `BEDROCK_MODEL_ID` | Bedrock Converse (credentials use boto3's standard AWS credential chain) |
-| `OPENAI_API_KEY` | OpenAI, LangChain (with `LLM_PROVIDER=openai`), tracing examples |
+| `ANTHROPIC_BEDROCK_MODEL` | Anthropic advanced, `bedrock` mode (with `AWS_REGION` and the standard AWS credential chain) |
+| `ANTHROPIC_VERTEX_PROJECT_ID`, `CLOUD_ML_REGION`, `ANTHROPIC_VERTEX_MODEL` | Anthropic advanced, `vertex` mode (Google Application Default Credentials) |
+| `OPENAI_API_KEY` | OpenAI, OpenAI Responses and retry, Lambda handler, LangChain (with `LLM_PROVIDER=openai`), tracing examples |
+| `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT` | Azure OpenAI (`AZURE_OPENAI_MODEL`: the deployment's base model, for its price) |
 | `GEMINI_API_KEY` | Google Gen AI quickstart |
 | `GOOGLE_API_KEY` | Deep Agents (the Gemini researcher; `langchain-google-genai` falls back to `GEMINI_API_KEY`) |
 | `OPENROUTER_API_KEY` | OpenRouter quickstart |
@@ -83,4 +90,3 @@ curl -s http://127.0.0.1:8787/_mock/events   # what reached the "data plane"
 CI runs every example this way and validates each event against [`spec/ai-events-v0.2.schema.json`](../spec/ai-events-v0.2.schema.json), and each `ai_otel_span` event against [`spec/ai-otel-span-v0.1.schema.json`](../spec/ai-otel-span-v0.1.schema.json) plus a strict OTLP/JSON parse: `uv run pytest -m e2e`. `openai-agents` instead replays the cassettes in `spec/fixtures/cassettes/` (shared with the Node.js SDK; synthetic until recorded against the real API) and asserts the event fields against them. With real keys exported, `uv run pytest -m live` runs them against the real APIs (events still go to the mock data plane so they can be checked).
 
 For a fast multi-agent field check, run `uv run python main.py` from `examples/deep_agents_dogfood`. It deterministically asserts agent/model errors, cache writes, MCP splitting, nesting, safe tool errors, measured durations, and validates emitted events against the v0.2 schema. Set `DOGFOOD_LIVE=1` with `ANTHROPIC_API_KEY` to drive the same callback integration through a real Deep Agents graph; without credentials, live mode exits with a clear skip message.
- exits with a clear skip message.
