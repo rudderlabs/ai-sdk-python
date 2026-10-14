@@ -199,6 +199,7 @@ def test_messages_stream_helper_exited_early_is_counted_unpriced(analytics, clie
 
 
 def test_server_and_mcp_tool_use_are_counted(analytics, client, messages):
+    rudderstack.ai.configure(tool_breakdown=True)
     reply = {
         **MESSAGE,
         "id": "msg_tools",
@@ -213,7 +214,13 @@ def test_server_and_mcp_tool_use_are_counted(analytics, client, messages):
     messages({"json": reply})
     with ai_interaction(user_id="u"):
         client.beta.messages.create(model="claude-test", max_tokens=10, messages=[])
-    assert analytics.one("ai_response_received")["properties"]["tool_call_count"] == 3
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["tool_call_count"] == 3
+    assert {e["tool_name"]: e.get("mcp_server") for e in props["tool_breakdown"]} == {
+        "lookup": "s",
+        "lookup_order": None,
+        "web_search": None,
+    }
 
 
 def test_streamed_server_tool_use_is_counted(analytics, client, messages):

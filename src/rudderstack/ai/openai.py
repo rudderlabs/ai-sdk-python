@@ -180,6 +180,14 @@ def _response_tool_name(item: Any) -> str | None:
     return get(item, "name") or (kind.removesuffix("_call") or None)
 
 
+def _response_mcp_server(item: Any) -> str | None:
+    """An MCP call's server label, when the Responses API exposes it."""
+    if get(item, "type") != "mcp_call":
+        return None
+    value = get(item, "server_label") or get(item, "server_name") or get(item, "server")
+    return value if isinstance(value, str) else None
+
+
 def _response_tool_arguments(item: Any) -> Any:
     """A function or MCP tool's decoded arguments, or a custom tool's input."""
     return parse_arguments(get(item, "arguments") or get(item, "input"))
@@ -245,6 +253,7 @@ def _record_response(provider: str) -> Any:
                 tool_call_ids=ids,
                 tool_names=[_response_tool_name(item) for item in tool_calls],
                 tool_args=[_response_tool_arguments(item) for item in tool_calls],
+                mcp_servers=[_response_mcp_server(item) for item in tool_calls],
             )
 
     return on_response
@@ -273,6 +282,7 @@ class _ResponsesStreamObserver(BaseStreamObserver):
                 self.tool_call_ids.append(get(item, "call_id") or get(item, "id"))
                 self.tool_names.append(_response_tool_name(item))
                 self.tool_args.append(_response_tool_arguments(item))
+                self.mcp_servers.append(_response_mcp_server(item))
         elif kind == "response.output_item.done":  # the item with its full arguments
             item = get(chunk, "item")
             item_id = get(item, "call_id") or get(item, "id")
@@ -297,7 +307,10 @@ class _ResponsesStreamObserver(BaseStreamObserver):
             )
             if self.tool_call_ids:
                 self.interaction.record_tool_call(
-                    tool_call_ids=self.tool_call_ids, tool_names=self.tool_names, tool_args=self.tool_args
+                    tool_call_ids=self.tool_call_ids,
+                    tool_names=self.tool_names,
+                    tool_args=self.tool_args,
+                    mcp_servers=self.mcp_servers,
                 )
             if self.ephemeral:
                 self.interaction.end()

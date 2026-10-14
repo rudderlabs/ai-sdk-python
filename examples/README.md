@@ -7,6 +7,7 @@ Each folder is a small, runnable app that uses `rudderstack-ai` from this checko
 | [`openai-quickstart`](openai-quickstart) | `wrap_openai` | plain and streamed answers, feedback |
 | [`anthropic-quickstart`](anthropic-quickstart) | `wrap_anthropic` | a tool loop as one answer, `messages.stream()` |
 | [`langchain-agent`](langchain-agent) | `RudderStackCallbackHandler` | a LangChain agent run as one answer (Anthropic or OpenAI) |
+| [`deep_agents_dogfood`](deep_agents_dogfood) | `RudderStackCallbackHandler` | deterministic and opt-in live multi-agent/Deep Agents attribution checks |
 | [`claude-agent-sdk-quickstart`](claude-agent-sdk-quickstart) | `tracked_query` | SDK-reported cost, MCP tool |
 | [`background-agent`](background-agent) | `ai_task` + `wrap_anthropic` | a scheduled job with a nested sub-task: no user identity, `account_id` / `on_behalf_of`, parent chaining, flush on exit |
 | [`chat-app`](chat-app) | `wrap_anthropic` + FastAPI + RudderStack JavaScript SDK | full-stack chat: `AIContextMiddleware` reads the browser SDK's cookies (`anonymousId`, `context.sessionId`), streaming with `bind()`, thumbs feedback; with `RUDDERSTACK_TRACING=1`, OpenTelemetry spans joined to the answers by `trace_id` and `interaction_id` |
@@ -53,3 +54,5 @@ curl -s http://127.0.0.1:8787/_mock/events   # what reached the "data plane"
 ```
 
 CI runs every example this way and validates each event against [`spec/ai-events-v0.2.schema.json`](../spec/ai-events-v0.2.schema.json), and each `ai_otel_span` event against [`spec/ai-otel-span-v0.1.schema.json`](../spec/ai-otel-span-v0.1.schema.json) plus a strict OTLP/JSON parse: `uv run pytest -m e2e`. With real keys exported, `uv run pytest -m live` runs them against the real APIs (events still go to the mock data plane so they can be checked).
+
+For a fast multi-agent field check, run `uv run python main.py` from `examples/deep_agents_dogfood`. It deterministically asserts agent/model errors, cache writes, MCP splitting, nesting, safe tool errors, measured durations, and validates emitted events against the v0.2 schema. Set `DOGFOOD_LIVE=1` with `ANTHROPIC_API_KEY` to drive the same callback integration through a real Deep Agents graph; without credentials, live mode exits with a clear skip message.

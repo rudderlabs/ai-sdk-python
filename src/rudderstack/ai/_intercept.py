@@ -322,6 +322,7 @@ class BaseStreamObserver(StreamObserver):
         self.tool_call_ids: list[str | None] = []
         self.tool_names: list[str | None] = []  # aligned with tool_call_ids
         self.tool_args: list[Any] = []  # aligned with tool_call_ids
+        self.mcp_servers: list[str | None] = []  # aligned with tool_call_ids when populated
         self.text_parts: list[str] = []  # the answer's text, for intent classification
         self.started_ns: int | None = None  # set by the interceptor
 
@@ -339,7 +340,10 @@ class BaseStreamObserver(StreamObserver):
                 mark_recorded(exc)
                 if self.tool_call_ids:  # tools the model invoked before the stream failed
                     self.interaction.record_tool_call(
-                        tool_call_ids=self.tool_call_ids, tool_names=self.tool_names, tool_args=self.tool_args
+                        tool_call_ids=self.tool_call_ids,
+                        tool_names=self.tool_names,
+                        tool_args=self.tool_args,
+                        mcp_servers=self.mcp_servers,
                     )
                 if self.ephemeral:
                     self.interaction.end(status=status_for_exception(exc), error_type=kind)
@@ -367,7 +371,10 @@ class BaseStreamObserver(StreamObserver):
         self.interaction._note_answer("".join(self.text_parts))
         if self.tool_call_ids:
             self.interaction.record_tool_call(
-                tool_call_ids=self.tool_call_ids, tool_names=self.tool_names, tool_args=self.tool_args
+                tool_call_ids=self.tool_call_ids,
+                tool_names=self.tool_names,
+                tool_args=self.tool_args,
+                mcp_servers=self.mcp_servers,
             )
         if self.ephemeral:
             self.interaction.end()  # status derived from the recorded call

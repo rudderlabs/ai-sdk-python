@@ -85,13 +85,20 @@ def record_span(span: ReadableSpan, analytics: AnalyticsClient | None) -> None:
         # Arguments and result only reach declared tool events' callbacks, never an event.
         args = _decoded(a, "gen_ai.tool.call.arguments", "input.value", "ai.toolCall.args")
         interaction.record_tool_call(
-            tool_call_ids=[tool_call_id], tool_names=[name], tool_args=[args], span=True
+            tool_call_ids=[tool_call_id],
+            tool_names=[name],
+            tool_args=[args],
+            agent_name=_first_string(a, "gen_ai.agent.name", "agent.name"),
+            mcp_servers=[_first_string(a, "gen_ai.tool.mcp.server", "mcp.server.name")],
+            parent_tool=_first_string(a, "gen_ai.tool.parent.name", "tool.parent.name"),
+            span=True,
         )
         if tool_call_id and span.start_time is not None and span.end_time is not None:
             interaction.record_tool_result(
                 tool_call_id,
                 # A finished span's outcome is known: ERROR on failure, otherwise left unset.
                 error=span.status.status_code == StatusCode.ERROR,
+                error_type=(span_error_type(span) if span.status.status_code == StatusCode.ERROR else None),
                 duration_ms=(span.end_time - span.start_time) / 1e6,
                 result=_decoded(a, "gen_ai.tool.call.result", "output.value", "ai.toolCall.result"),
             )
@@ -147,6 +154,7 @@ def call_fields(span: ReadableSpan) -> dict[str, Any]:
         "finish_reason": (g.get("finish_reasons") or [None])[0]
         or _first_string(a, "llm.finish_reason", "gen_ai.completion.0.finish_reason"),
         "error_type": span_error_type(span) if span.status.status_code == StatusCode.ERROR else None,
+        "agent_name": _first_string(a, "gen_ai.agent.name", "agent.name"),
         "usage_known": input_tokens is not None or output_tokens is not None,
     }
 

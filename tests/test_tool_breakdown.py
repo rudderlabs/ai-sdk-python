@@ -1,7 +1,9 @@
-"""Opt-in ``tool_breakdown`` on ``ai_response_received``: one entry per tool name, from the counted calls."""
+"""Opt-in ``tool_breakdown`` grouped by agent, MCP server, tool name, and parent tool."""
 
 from __future__ import annotations
 
+import runpy
+from pathlib import Path
 from typing import Any
 
 import anthropic
@@ -46,6 +48,54 @@ def test_on_groups_by_name_sorted(analytics):
     ]
 
 
+def test_mcp_prefix_is_stripped_when_server_metadata_is_also_supplied(analytics):
+    rudderstack.ai.configure(tool_breakdown=True)
+    with ai_interaction() as interaction:
+        interaction.record_tool_call(
+            tool_call_ids=["a"],
+            tool_names=["mcp__orders__lookup"],
+            mcp_servers=["orders"],
+        )
+    assert answer(analytics)["tool_breakdown"] == [
+        {"tool_name": "lookup", "call_count": 1, "mcp_server": "orders"}
+    ]
+
+
+def test_groups_by_agent_mcp_server_parent_and_safe_error_type(analytics):
+    rudderstack.ai.configure(tool_breakdown=True)
+    with ai_interaction() as interaction:
+        interaction.record_tool_call(
+            tool_call_ids=["a", "b", "c"],
+            tool_names=["search", "search", "lookup"],
+            agent_name="researcher",
+            mcp_servers=["docs", "docs", None],
+            parent_tool="task",
+        )
+        interaction.record_tool_result("a", error=True, error_type="timeout", duration_ms=10)
+        interaction.record_tool_result("b", error=True, error_type="provider said secret text")
+    entries = answer(analytics)["tool_breakdown"]
+    assert entries == [
+        {
+            "tool_name": "lookup",
+            "call_count": 1,
+            "agent_name": "researcher",
+            "parent_tool": "task",
+        },
+        {
+            "tool_name": "search",
+            "call_count": 2,
+            "agent_name": "researcher",
+            "mcp_server": "docs",
+            "parent_tool": "task",
+            "error_count": 2,
+            "error_types": {"api_error": 1, "timeout": 1},
+            "duration_ms": 10,
+            "max_duration_ms": 10,
+            "measured_count": 1,
+        },
+    ]
+
+
 def test_no_tool_calls_no_breakdown(analytics):
     rudderstack.ai.configure(tool_breakdown=True)
     with ai_interaction():
@@ -75,13 +125,18 @@ def test_error_count_only_when_an_outcome_is_known(analytics):
         interaction.record_tool_result("c", error=False)
         assert interaction.record_tool_result("earlier-turn", error=True) is False
     assert answer(analytics)["tool_breakdown"] == [
-        {"tool_name": "x", "call_count": 2, "error_count": 1},
+        {
+            "tool_name": "x",
+            "call_count": 2,
+            "error_count": 1,
+            "error_types": {"api_error": 1},
+        },
         {"tool_name": "y", "call_count": 1, "error_count": 0},
         {"tool_name": "z", "call_count": 1},
     ]
 
 
-def test_duration_only_when_every_call_was_measured(analytics):
+def test_duration_reports_measured_coverage_and_maximum(analytics):
     rudderstack.ai.configure(tool_breakdown=True)
     with ai_interaction() as interaction:
         interaction.record_tool_call(tool_call_ids=["a", "b", "c"], tool_names=["x", "x", "y"])
@@ -89,7 +144,13 @@ def test_duration_only_when_every_call_was_measured(analytics):
         interaction.record_tool_result("b", duration_ms=30.3)
         interaction.record_tool_result("c", duration_ms=float("nan"))  # never a non-measurement
     assert answer(analytics)["tool_breakdown"] == [
-        {"tool_name": "x", "call_count": 2, "duration_ms": 151},
+        {
+            "tool_name": "x",
+            "call_count": 2,
+            "duration_ms": 151,
+            "max_duration_ms": 120,
+            "measured_count": 2,
+        },
         {"tool_name": "y", "call_count": 1},
     ]
 
@@ -114,6 +175,15 @@ def test_is_sdk_owned(analytics):
     interaction.end(extra_properties={"tool_breakdown": "custom", "plan": "pro"})
     props = answer(analytics)
     assert "tool_breakdown" not in props and props["plan"] == "pro"
+
+
+def test_deep_agents_dogfood_deterministic_path_validates_schema(analytics) -> None:
+    module = runpy.run_path(
+        str(Path(__file__).resolve().parents[1] / "examples" / "deep_agents_dogfood" / "main.py")
+    )
+    props = module["deterministic"]()
+    assert props["tool_breakdown"]
+    assert {row.get("agent_name") for row in props["usage_breakdown"]} == {"support", "researcher"}
 
 
 # ------------------------------------------------------------------ provider wrappers
@@ -252,7 +322,12 @@ def test_anthropic_outcomes_from_the_next_request(analytics, server):
         client.messages.create(model="claude-haiku-4-5", max_tokens=100, messages=messages)
     # t0 belongs to an earlier answer; t3's result was never sent.
     assert answer(analytics)["tool_breakdown"] == [
-        {"tool_name": "lookup_order", "call_count": 2, "error_count": 1},
+        {
+            "tool_name": "lookup_order",
+            "call_count": 2,
+            "error_count": 1,
+            "error_types": {"api_error": 1},
+        },
         {"tool_name": "refund", "call_count": 1},
     ]
 
@@ -333,6 +408,49 @@ def test_langchain_and_wrapper_see_one_call(analytics, server):
     assert "duration_ms" in entry
 
 
+def test_id_less_tool_span_matches_agent_identity(analytics):
+    rudderstack.ai.configure(tool_breakdown=True)
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_tool_call(tool_call_ids=["call_a"], tool_names=["search"], agent_name="agent-a")
+        interaction.record_tool_call(tool_call_ids=["call_b"], tool_names=["search"], agent_name="agent-b")
+        interaction.record_tool_call(
+            tool_call_ids=["span:b"], tool_names=["search"], agent_name="agent-b", span=True
+        )
+        interaction.record_tool_result("span:b", error=True, error_type="timeout", duration_ms=9)
+    assert answer(analytics)["tool_breakdown"] == [
+        {"tool_name": "search", "call_count": 1, "agent_name": "agent-a"},
+        {
+            "tool_name": "search",
+            "call_count": 1,
+            "agent_name": "agent-b",
+            "error_count": 1,
+            "error_types": {"timeout": 1},
+            "duration_ms": 9,
+            "max_duration_ms": 9,
+            "measured_count": 1,
+        },
+    ]
+
+
+def test_agent_tagged_tool_span_completes_a_wrapper_call_without_agent(analytics):
+    # The wrapper does not know the agent; the span does: one call, now attributed.
+    rudderstack.ai.configure(tool_breakdown=True)
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_tool_call(tool_call_ids=["call_1"], tool_names=["search"])
+        interaction.record_tool_call(
+            tool_call_ids=["span:a"],
+            tool_names=["search"],
+            agent_name="researcher",
+            parent_tool="Task",
+            span=True,
+        )
+    p = answer(analytics)
+    assert p["tool_call_count"] == 1
+    assert p["tool_breakdown"] == [
+        {"tool_name": "search", "call_count": 1, "agent_name": "researcher", "parent_tool": "Task"}
+    ]
+
+
 def test_an_id_less_tool_span_completes_the_wrappers_call_instead_of_adding_one(analytics):
     """A tool span without a call id is the execution of a call a wrapper already counted (I-7)."""
     rudderstack.ai.configure(tool_breakdown=True)
@@ -347,5 +465,12 @@ def test_an_id_less_tool_span_completes_the_wrappers_call_instead_of_adding_one(
     assert p["tool_call_count"] == 4
     assert p["tool_breakdown"] == [
         {"tool_name": "fetch", "call_count": 1},
-        {"tool_name": "search", "call_count": 3, "error_count": 0, "duration_ms": 15},
+        {
+            "tool_name": "search",
+            "call_count": 3,
+            "error_count": 0,
+            "duration_ms": 15,
+            "max_duration_ms": 5,
+            "measured_count": 3,
+        },
     ]

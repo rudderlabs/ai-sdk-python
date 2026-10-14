@@ -183,6 +183,28 @@ class Driver:
     async def op_record_call(self, step: dict[str, Any]) -> None:
         self.interactions[-1].record_call(**{k: v for k, v in step.items() if k != "op"})
 
+    async def op_record_tool_call(self, step: dict[str, Any]) -> None:
+        calls = step.get("calls")
+        if calls is None:
+            self.interactions[-1].record_tool_call(count=step.get("count", 1))
+            return
+        for call in calls:
+            tool_call_id = call.get("id")
+            self.interactions[-1].record_tool_call(
+                tool_call_ids=[tool_call_id],
+                tool_names=[call.get("name")],
+                tool_args=[call.get("args")],
+                agent_name=call.get("agent_name"),
+                mcp_servers=[call.get("mcp_server")],
+                parent_tools=[call.get("parent_tool")],
+            )
+            result = {k: call[k] for k in ("error", "error_type", "duration_ms", "result") if k in call}
+            if tool_call_id and result:
+                self.interactions[-1].record_tool_result(tool_call_id, **result)
+
+    async def op_record_tool_result(self, step: dict[str, Any]) -> None:
+        self.interactions[-1].record_tool_result(step["id"], **step["result"])
+
     async def op_track_action(self, step: dict[str, Any]) -> None:
         options = dict(step["options"])
         if options.get("interaction_id") == "$last":
@@ -224,7 +246,16 @@ class Driver:
     async def op_langchain_invoke(self, step: dict[str, Any]) -> None:
         model, config = self.langchain_model(step)
         # Sync calls: langchain-openai caches its async HTTP client across event loops.
-        model.invoke(step["input"], config=config)
+        if step.get("run_name"):
+            from langchain_core.runnables import RunnableConfig, RunnableLambda
+
+            # the model inside a named root runnable, as in a LangGraph graph or Deep Agents agent
+            def run(text: str, config: RunnableConfig) -> Any:
+                return model.invoke(text, config=config)
+
+            RunnableLambda(run).with_config(run_name=step["run_name"]).invoke(step["input"], config=config)
+        else:
+            model.invoke(step["input"], config=config)
 
     async def op_langchain_stream(self, step: dict[str, Any]) -> None:
         model, config = self.langchain_model(step)
@@ -370,7 +401,11 @@ def normalise(events: list[dict[str, Any]], *, exact_durations: bool = False) ->
         # Measured tool durations vary run to run; span-derived ones are exact.
         if not exact_durations and isinstance(props.get("tool_breakdown"), list):
             props["tool_breakdown"] = [
-                {**e, "duration_ms": "<number>"}
+                {
+                    **e,
+                    "duration_ms": "<number>",
+                    "max_duration_ms": "<number>",
+                }
                 if isinstance(e.get("duration_ms"), int | float) and e["duration_ms"] >= 0
                 else e
                 for e in props["tool_breakdown"]

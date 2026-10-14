@@ -13,6 +13,7 @@ members = [
     "example-background-agent",
     "example-chat-app",
     "example-claude-agent-sdk-quickstart",
+    "example-deep-agents-dogfood",
     "example-langchain-agent",
     "example-openai-quickstart",
     "example-tracing-fastapi-chat",
@@ -762,6 +763,25 @@ requires-dist = [
     { name = "python-dotenv", specifier = "==1.2.4" },
     { name = "rudder-sdk-python", specifier = "==2.1.9" },
     { name = "rudderstack-ai", extras = ["claude-agent-sdk"], editable = "." },
+]
+
+[[package]]
+name = "example-deep-agents-dogfood"
+version = "0.0.0"
+source = { virtual = "examples/deep_agents_dogfood" }
+dependencies = [
+    { name = "deepagents" },
+    { name = "jsonschema" },
+    { name = "langchain-anthropic" },
+    { name = "rudderstack-ai", extra = ["langchain"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "deepagents", specifier = "==0.7.23" },
+    { name = "jsonschema", specifier = "==4.26.0" },
+    { name = "langchain-anthropic", specifier = "==1.7.5" },
+    { name = "rudderstack-ai", extras = ["langchain"], editable = "." },
 ]
 
 [[package]]

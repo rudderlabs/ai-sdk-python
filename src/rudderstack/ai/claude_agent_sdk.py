@@ -44,6 +44,7 @@ import threading
 import time
 from collections import Counter, OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Callable, Mapping
+from dataclasses import dataclass, replace
 from typing import Any
 
 from claude_agent_sdk import AssistantMessage, ResultMessage, query
@@ -152,8 +153,83 @@ def _model_ids_match(a: str, b: str) -> bool:
     return _canonical_model_base(a) == _canonical_model_base(b)
 
 
+def _string(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value or None
+
+
 # Tools that run a subagent (``Agent`` is the newer name of ``Task``).
 _SUBAGENT_TOOLS = frozenset({"Task", "Agent"})
+
+# Relative token prices shared by every Claude model (input 1, cache read 0.1, cache write 1.25,
+# output 5): the SDK prices each model, not each agent, so a model's cost is split by these.
+_PRICE_WEIGHTS = {"input": 1, "cache_read": 0.1, "cache_write": 1.25, "output": 5}
+
+
+@dataclass
+class _Group:
+    """This turn's assistant messages of one agent, loop (main or subagent) and model."""
+
+    model: str
+    main: bool
+    agent_name: str | None
+    input: int = 0  # excludes cache reads and writes, as the SDK reports it
+    output: int = 0
+    cache_read: int = 0
+    cache_write: int = 0
+    calls: int = 0
+
+
+def _price_weight(group: _Group) -> float:
+    return (
+        group.input * _PRICE_WEIGHTS["input"]
+        + group.cache_read * _PRICE_WEIGHTS["cache_read"]
+        + group.cache_write * _PRICE_WEIGHTS["cache_write"]
+        + group.output * _PRICE_WEIGHTS["output"]
+    )
+
+
+def _allocate(total: float, preferred: list[int], fallback: list[int]) -> list[int]:
+    """Split a rounded total in proportion to ``preferred`` (else ``fallback``), largest remainders first."""
+    rounded = max(round_half_up(total), 0)
+    if not rounded or not preferred:
+        return [0] * len(preferred)
+    weights = preferred if any(w > 0 for w in preferred) else fallback
+    weight_total = sum(max(w, 0) for w in weights)
+    if not weight_total:
+        return [rounded] + [0] * (len(preferred) - 1)
+    shares = []
+    for index, weight in enumerate(weights):
+        exact = rounded * max(weight, 0) / weight_total
+        shares.append([index, math.floor(exact), exact - math.floor(exact)])
+    remaining = rounded - sum(share[1] for share in shares)
+    for share in sorted(shares, key=lambda s: (-s[2], s[0])):
+        if remaining <= 0:
+            break
+        share[1] += 1
+        remaining -= 1
+    return [int(share[1]) for share in shares]
+
+
+def _split_model_totals(groups: list[_Group], delta: Mapping[str, Any]) -> list[_Group]:
+    """One model's turn totals over its groups: as observed when they add up, else in proportion."""
+    fields = ("input", "output", "cache_read", "cache_write")
+    if all(sum(getattr(g, f) for g in groups) == delta[f] for f in fields):
+        return [replace(g) for g in groups]
+    calls = [g.calls for g in groups]
+    split = {f: _allocate(delta[f], [getattr(g, f) for g in groups], calls) for f in fields}
+    return [
+        replace(
+            g,
+            input=split["input"][i],
+            output=split["output"][i],
+            cache_read=split["cache_read"][i],
+            cache_write=split["cache_write"][i],
+        )
+        for i, g in enumerate(groups)
+    ]
 
 
 def _matching_model_id(alias: str, seen: set[str]) -> str | None:
@@ -308,11 +384,16 @@ class _Recorder:
         self.calls: Counter[str] = Counter(calls_by_model or {})
         self.seen: set[str] = set()
         self.main_model: str | None = None
-        self.turn_calls: dict[str, tuple[str, bool, dict[str, Any]]] = {}  # ID -> (model, main loop, usage)
+        # Message ID -> (model, main loop, usage, agent name).
+        self.turn_calls: dict[str, tuple[str, bool, dict[str, Any], str | None]] = {}
         # This turn's subagent tool calls, those whose model is known, and the models they ran on.
         self.subagent_launches: set[str] = set()
         self.subagents_resolved: set[str] = set()
         self.subagent_models: set[str] = set()
+        # Tool-use ID -> tool name, and subagent tool-use ID -> its subagent_type: a subagent's messages
+        # name their launching call. Kept for the stream, as background subagents outlive turns.
+        self.tool_names: dict[str, str] = {}
+        self.task_agents: dict[str, str] = {}
         self.tool_started: dict[str, int] = {}  # tool_use ID -> time.monotonic_ns() it arrived
         if baseline is not None:
             self._load(baseline)
@@ -327,12 +408,12 @@ class _Recorder:
 
     def observe(self, interaction: Interaction, message: Any) -> None:
         if isinstance(message, UserMessage):
-            # A detached call is still running; its result arrives in a later turn.
-            if isinstance(message.content, list) and not (message.tool_use_result or {}).get(
-                "detachedToolCall"
-            ):
+            # A detached call is still running; its result arrives in a later turn. An MCP tool's
+            # tool_use_result is its content list, not a mapping.
+            detail = message.tool_use_result if isinstance(message.tool_use_result, Mapping) else {}
+            if isinstance(message.content, list) and not detail.get("detachedToolCall"):
                 # A finished subagent's result names the model it ran on; its calls are not streamed.
-                resolved = (message.tool_use_result or {}).get("resolvedModel")
+                resolved = detail.get("resolvedModel")
                 if isinstance(resolved, str) and resolved:
                     self.subagent_models.add(resolved)
                 for block in message.content:
@@ -347,15 +428,28 @@ class _Recorder:
             return
         if not isinstance(message, AssistantMessage):
             return
-        if message.parent_tool_use_id is None:
+        parent_tool_use_id = message.parent_tool_use_id
+        if parent_tool_use_id is None:
             self.main_model = message.model or self.main_model
+        # The launching call's subagent_type, else the message's own (newer SDKs may expose it).
+        agent_name = (
+            self.task_agents.get(parent_tool_use_id) or _string(get(message, "subagent_type"))
+            if parent_tool_use_id
+            else None
+        )
+        parent_tool = self.tool_names.get(parent_tool_use_id) if parent_tool_use_id else None
         message_id = getattr(message, "message_id", None)
         # One API response can arrive as several AssistantMessages (one per content block).
         if message_id and message_id not in self.seen:
             self.seen.add(message_id)
             self.calls[message.model] += 1
             usage = {field: _int(get(message.usage, key)) for key, field in _USAGE_KEYS.items()}
-            self.turn_calls[message_id] = (message.model, message.parent_tool_use_id is None, usage)
+            self.turn_calls[message_id] = (
+                message.model,
+                message.parent_tool_use_id is None,
+                usage,
+                agent_name,
+            )
         elif message_id in self.turn_calls:
             # Streamed messages carry the stream-start usage: keep the highest output count seen.
             seen = self.turn_calls[message_id][2]
@@ -366,15 +460,31 @@ class _Recorder:
             # Client tools and server tools (web search, web fetch...) are both tool calls.
             if isinstance(block, ToolUseBlock) or type(block).__name__ == "ServerToolUseBlock":
                 tool_call_id = getattr(block, "id", None)
+                name = getattr(block, "name", None)
+                inputs = getattr(block, "input", None)
                 interaction.record_tool_call(
                     tool_call_ids=[tool_call_id],
-                    tool_names=[getattr(block, "name", None)],
-                    tool_args=[getattr(block, "input", None)],
+                    tool_names=[name],
+                    tool_args=[inputs],
+                    agent_name=agent_name,
+                    mcp_servers=[_string(getattr(block, "server_name", None))],
+                    parent_tool=parent_tool,
                 )
                 if tool_call_id:
                     self.tool_started.setdefault(tool_call_id, time.monotonic_ns())
                     if isinstance(block, ToolUseBlock) and block.name in _SUBAGENT_TOOLS:
                         self.subagent_launches.add(tool_call_id)
+                    if tool_name := _string(name):
+                        self.tool_names[tool_call_id] = tool_name
+                    subagent = (
+                        _string(get(inputs, "subagent_type"))
+                        if isinstance(block, ToolUseBlock)
+                        and name in _SUBAGENT_TOOLS
+                        and isinstance(inputs, Mapping)
+                        else None
+                    )
+                    if subagent:
+                        self.task_agents[tool_call_id] = subagent
             elif isinstance(block, TextBlock) and block.text:
                 interaction.mark_first_token()
 
@@ -385,6 +495,7 @@ class _Recorder:
         interaction.record_tool_result(
             block.tool_use_id,
             error=block.is_error is True,
+            error_type="api_error" if block.is_error is True else None,
             duration_ms=(time.monotonic_ns() - started) / 1e6,
             result=tool_result_value(block.content),
         )
@@ -453,7 +564,7 @@ class _Recorder:
             return False
         others = sum(
             sum(v for k, v in observed.items() if k != "outputTokens")
-            for model, main, observed in self.turn_calls.values()
+            for model, main, observed, _agent_name in self.turn_calls.values()
             if model == self.main_model and not main
         )
         totals = _totals(row)
@@ -487,6 +598,10 @@ class _Recorder:
             # A standalone result has no per-call detail: num_turns for the main model, 1 for the others.
             self.calls = Counter({self._api_model(primary_alias, main): turns})
         stop_reason = get(result, "stop_reason")
+        groups, _ = self._message_groups(result)
+        observed_by_model: dict[str, list[_Group]] = {}
+        for group in groups:
+            observed_by_model.setdefault(group.model, []).append(group)
         # The main model's call is recorded last and carries the result's stop reason.
         for alias, usage in sorted(model_usage.items(), key=lambda kv: kv[0] == primary_alias):
             # The primary row is never dropped, whatever its alias looks like.
@@ -513,6 +628,37 @@ class _Recorder:
                 )
             if not (_tokens(delta) or delta["cost"]):
                 continue  # restored from the transcript: no call this turn
+            observed = observed_by_model.get(model)
+            if observed:
+                ordered = sorted(_split_model_totals(observed, delta), key=lambda g: g.main)
+                weights = [_price_weight(g) for g in ordered]
+                total_weight = sum(weights)
+                allocated = 0.0
+                for index, group in enumerate(ordered):
+                    # The last entry takes the rest, so the entries add up to the SDK's cost for the model.
+                    cost_usd: float | None
+                    if delta["cost"] is None:
+                        cost_usd = None
+                    elif index == len(ordered) - 1:
+                        cost_usd = round_cost(max(delta["cost"] - allocated, 0.0))
+                    else:
+                        share = delta["cost"] * weights[index] / total_weight if total_weight else 0.0
+                        cost_usd = round_cost(share)
+                    if cost_usd is not None:
+                        allocated = round_cost(allocated + cost_usd)
+                    interaction.record_call(
+                        provider=_provider(get(usage, "provider")),
+                        model=model,
+                        input_tokens=group.input + group.cache_read + group.cache_write,
+                        output_tokens=group.output,
+                        cached_input_tokens=group.cache_read,
+                        cache_write_tokens=group.cache_write,
+                        cost_usd=cost_usd,
+                        call_count=group.calls,
+                        agent_name=group.agent_name,
+                        finish_reason=stop_reason if group.main and alias == primary_alias else None,
+                    )
+                continue
             cache_read, cache_write = round_half_up(delta["cache_read"]), round_half_up(delta["cache_write"])
             interaction.record_call(
                 provider=_provider(get(usage, "provider")),
@@ -553,8 +699,10 @@ class _Recorder:
             )
         primary = main or (self._api_model(top) if top else None)
         if primary:
-            row = next((u for a, u in model_usage.items() if self._api_model(a, main) == primary), None)
-            interaction.set_primary_model(primary, _provider(get(row, "provider")))
+            primary_row = next(
+                (u for a, u in model_usage.items() if self._api_model(a, main) == primary), None
+            )
+            interaction.set_primary_model(primary, _provider(get(primary_row, "provider")))
 
     def _record_from_messages(
         self, interaction: Interaction, result: Any, model_usage: Mapping[str, Any]
@@ -566,36 +714,46 @@ class _Recorder:
         apply. Models seen only in ``model_usage`` (no message this turn) were restored and are left out.
         """
         primary = self.main_model
-        rows: dict[str, dict[str, Any]] = {}
-        from_result = bool(get(result, "usage")) and any(
-            main and model == primary for model, main, _ in self.turn_calls.values()
-        )
-        if from_result:
-            rows[str(primary)] = {
-                field: _int(get(get(result, "usage"), key)) for key, field in _USAGE_KEYS.items()
-            }
-        for model, main, usage in self.turn_calls.values():
-            if from_result and main and model == primary:
-                continue
-            row = rows.setdefault(model, {})
-            for field in _TOKEN_FIELDS:
-                row[field] = row.get(field, 0) + usage[field]
+        groups, main = self._message_groups(result)
         providers = {self._api_model(a): get(u, "provider") for a, u in model_usage.items()}
         stop_reason = get(result, "stop_reason")
-        for model, row in sorted(rows.items(), key=lambda kv: kv[0] == primary):
-            cache_read, cache_write = row["cacheReadInputTokens"], row["cacheCreationInputTokens"]
+        for group in sorted(groups, key=lambda g: g is main):
             interaction.record_call(
-                provider=_provider(providers.get(model)),
-                model=model,
-                input_tokens=row["inputTokens"] + cache_read + cache_write,
-                output_tokens=row["outputTokens"],
-                cached_input_tokens=cache_read,
-                cache_write_tokens=cache_write,
-                call_count=self.calls.get(model, 1),
-                finish_reason=stop_reason if model == primary else None,
+                provider=_provider(providers.get(group.model)),
+                model=group.model,
+                input_tokens=group.input + group.cache_read + group.cache_write,
+                output_tokens=group.output,
+                cached_input_tokens=group.cache_read,
+                cache_write_tokens=group.cache_write,
+                call_count=group.calls,
+                agent_name=group.agent_name,
+                finish_reason=stop_reason if group is main else None,
             )
         if primary:
             interaction.set_primary_model(primary, _provider(providers.get(primary)))
+
+    def _message_groups(self, result: Any) -> tuple[list[_Group], _Group | None]:
+        """This turn's messages by agent, loop and model; the main loop's tokens from ``result.usage``."""
+        groups: dict[tuple[str, bool, str], _Group] = {}
+        for model, main, usage, agent_name in self.turn_calls.values():
+            key = (agent_name or "", main, model)
+            group = groups.get(key)
+            if group is None:
+                group = groups[key] = _Group(model, main, agent_name)
+            group.input += usage["inputTokens"]
+            group.output += usage["outputTokens"]
+            group.cache_read += usage["cacheReadInputTokens"]
+            group.cache_write += usage["cacheCreationInputTokens"]
+            group.calls += 1
+        main_group = next((g for g in groups.values() if g.main and g.model == self.main_model), None)
+        usage = get(result, "usage")
+        if main_group is not None and usage:
+            # result.usage covers every main-loop call of the turn with final output counts
+            main_group.input = _int(get(usage, "input_tokens"))
+            main_group.output = _int(get(usage, "output_tokens"))
+            main_group.cache_read = _int(get(usage, "cache_read_input_tokens"))
+            main_group.cache_write = _int(get(usage, "cache_creation_input_tokens"))
+        return list(groups.values()), main_group
 
 
 def _conclude(interaction: Interaction, result: Any, end: bool) -> dict[str, Any] | None:
