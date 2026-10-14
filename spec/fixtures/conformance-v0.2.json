@@ -3269,7 +3269,7 @@
             "total_tokens": 74,
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
-            "total_cost_usd": 0.0000584,
+            "total_cost_usd": 5.84e-05,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -3282,7 +3282,7 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0000292
+                "cost_usd": 2.92e-05
               },
               {
                 "provider": "openai",
@@ -3294,7 +3294,7 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0000292
+                "cost_usd": 2.92e-05
               }
             ]
           },
@@ -3676,7 +3676,7 @@
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
-            "total_cost_usd": 0.0000292,
+            "total_cost_usd": 2.92e-05,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -3689,7 +3689,7 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0000292
+                "cost_usd": 2.92e-05
               }
             ]
           },
@@ -3980,7 +3980,7 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0000292
+                "cost_usd": 2.92e-05
               },
               {
                 "provider": "openai",
@@ -4124,7 +4124,7 @@
             "total_tokens": 37,
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
-            "cost_usd": 0.0000292,
+            "cost_usd": 2.92e-05,
             "response_id": "chatcmpl-1",
             "finish_reason": "stop"
           },
@@ -4177,7 +4177,7 @@
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
-            "total_cost_usd": 0.0000292,
+            "total_cost_usd": 2.92e-05,
             "finish_reason": "stop",
             "error_type": "rate_limit",
             "usage_breakdown": [
@@ -4191,7 +4191,7 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 1,
-                "cost_usd": 0.0000292
+                "cost_usd": 2.92e-05
               }
             ]
           },
@@ -5351,7 +5351,9 @@
             "conversation_id": "conv_langchain_outside_metadata",
             "intent": "x"
           },
-          "tags": ["agent:triage"]
+          "tags": [
+            "agent:triage"
+          ]
         }
       ],
       "expected": [
@@ -7258,7 +7260,9 @@
                   "type": "file_search_call",
                   "id": "fs_1",
                   "status": "completed",
-                  "queries": ["refund"],
+                  "queries": [
+                    "refund"
+                  ],
                   "results": null
                 },
                 {
@@ -8281,7 +8285,7 @@
             "total_tokens": 52,
             "total_cached_input_tokens": 30,
             "total_cache_write_tokens": 0,
-            "total_cost_usd": 0.0000262,
+            "total_cost_usd": 2.62e-05,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -8294,7 +8298,7 @@
                 "cached_input_tokens": 30,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0000262
+                "cost_usd": 2.62e-05
               }
             ]
           },
@@ -10901,7 +10905,7 @@
       "expected": [
         {
           "event": "ai_user_prompt_created",
-          "userId": "usér_42 ✓",
+          "userId": "us\u00e9r_42 \u2713",
           "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
           "properties": {
             "conversation_id": "conv_cookies_user_1",
@@ -10916,7 +10920,7 @@
         },
         {
           "event": "ai_response_received",
-          "userId": "usér_42 ✓",
+          "userId": "us\u00e9r_42 \u2713",
           "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
           "properties": {
             "conversation_id": "conv_cookies_user_1",
@@ -11048,7 +11052,7 @@
         },
         {
           "event": "ai_user_prompt_created",
-          "userId": "usér_42 ✓",
+          "userId": "us\u00e9r_42 \u2713",
           "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
           "properties": {
             "conversation_id": "conv_cookies_off_2",
@@ -11064,7 +11068,7 @@
         },
         {
           "event": "ai_response_received",
-          "userId": "usér_42 ✓",
+          "userId": "us\u00e9r_42 \u2713",
           "anonymousId": "9f7e1c2a-4b3d-4e5f-8a6b-7c8d9e0f1a2b",
           "properties": {
             "conversation_id": "conv_cookies_off_2",
@@ -11244,7 +11248,7 @@
       "expected": [
         {
           "event": "ai_user_prompt_created",
-          "userId": "usér_42 ✓",
+          "userId": "us\u00e9r_42 \u2713",
           "properties": {
             "conversation_id": "conv_cookies_malformed",
             "interaction_id": "$int1"
@@ -11258,7 +11262,7 @@
         },
         {
           "event": "ai_response_received",
-          "userId": "usér_42 ✓",
+          "userId": "us\u00e9r_42 \u2713",
           "properties": {
             "conversation_id": "conv_cookies_malformed",
             "interaction_id": "$int1",
@@ -11492,7 +11496,9 @@
             "lookup_order": "order_looked_up",
             "refund": {
               "event": "refund_issued",
-              "properties_args": ["amount"]
+              "properties_args": [
+                "amount"
+              ]
             }
           }
         }
@@ -11785,7 +11791,9 @@
             "lookup_order": "order_looked_up",
             "refund": {
               "event": "refund_issued",
-              "properties_args": ["amount"]
+              "properties_args": [
+                "amount"
+              ]
             }
           }
         }
@@ -12051,7 +12059,9 @@
             "lookup_order": "order_looked_up",
             "refund": {
               "event": "refund_issued",
-              "properties_args": ["amount"]
+              "properties_args": [
+                "amount"
+              ]
             }
           }
         }
@@ -12251,12 +12261,16 @@
             "refund": {
               "event": "refund_issued",
               "properties": "throw",
-              "properties_args": ["amount"]
+              "properties_args": [
+                "amount"
+              ]
             },
             "search_kb": {
               "event": "kb_searched",
               "when": "throw",
-              "properties_args": ["query"]
+              "properties_args": [
+                "query"
+              ]
             }
           }
         }
@@ -12438,7 +12452,9 @@
             "lookup_order": "order_looked_up",
             "refund": {
               "event": "refund_issued",
-              "properties_args": ["amount"]
+              "properties_args": [
+                "amount"
+              ]
             }
           }
         }
@@ -12595,7 +12611,11 @@
       "description": "With a classify function, every successful user interaction gets one ai_interaction_classified after its ai_response_received: intent and outcome from the closed lists, classifier custom, the interaction envelope and identity. No intent_summary unless returned.",
       "config": {
         "classifier": {
-          "intents": ["refund_request", "order_status", "bug_report"],
+          "intents": [
+            "refund_request",
+            "order_status",
+            "bug_report"
+          ],
           "classify": {
             "intent": "refund_request",
             "outcome": "resolved"
@@ -12692,8 +12712,15 @@
       "description": "An intent outside the configured intents becomes other; an outcome outside the outcomes (here a custom list) becomes unclear.",
       "config": {
         "classifier": {
-          "intents": ["refund_request", "order_status", "bug_report"],
-          "outcomes": ["resolved", "escalated"],
+          "intents": [
+            "refund_request",
+            "order_status",
+            "bug_report"
+          ],
+          "outcomes": [
+            "resolved",
+            "escalated"
+          ],
           "classify": {
             "intent": "jane@example.com",
             "outcome": "happy"
@@ -12782,7 +12809,11 @@
       "description": "A classify function that raises sends no ai_interaction_classified; ai_response_received is unchanged.",
       "config": {
         "classifier": {
-          "intents": ["refund_request", "order_status", "bug_report"],
+          "intents": [
+            "refund_request",
+            "order_status",
+            "bug_report"
+          ],
           "classify": "throw"
         }
       },
@@ -12849,7 +12880,11 @@
       "description": "Interactions that end with an error (or are cancelled) are not classified.",
       "config": {
         "classifier": {
-          "intents": ["refund_request", "order_status", "bug_report"],
+          "intents": [
+            "refund_request",
+            "order_status",
+            "bug_report"
+          ],
           "classify": {
             "intent": "refund_request",
             "outcome": "resolved"
@@ -12921,7 +12956,11 @@
       "description": "Inside aiTask classification is off by default (no person typed a prompt); the task option classify: true turns it on, and the event carries the task envelope.",
       "config": {
         "classifier": {
-          "intents": ["refund_request", "order_status", "bug_report"],
+          "intents": [
+            "refund_request",
+            "order_status",
+            "bug_report"
+          ],
           "classify": {
             "intent": "bug_report",
             "outcome": "partial"
@@ -13039,7 +13078,11 @@
       "description": "intent_summary is opt-in (classifier intent_summary, or returned by classify), cut to one sentence, and masked by the built-in patterns.",
       "config": {
         "classifier": {
-          "intents": ["refund_request", "order_status", "bug_report"],
+          "intents": [
+            "refund_request",
+            "order_status",
+            "bug_report"
+          ],
           "classify": {
             "intent": "refund_request",
             "outcome": "resolved",
@@ -13130,7 +13173,10 @@
       "description": "A wrapped call outside any interaction, with an identity in aiContext: trigger user, but never classified (only interactions the app opens are).",
       "config": {
         "classifier": {
-          "intents": ["order_status", "refund_request"],
+          "intents": [
+            "order_status",
+            "refund_request"
+          ],
           "classify": {
             "intent": "order_status",
             "outcome": "resolved"
@@ -13239,7 +13285,10 @@
       "description": "A wrapped call outside any interaction and identity: trigger system, not classified.",
       "config": {
         "classifier": {
-          "intents": ["order_status", "refund_request"],
+          "intents": [
+            "order_status",
+            "refund_request"
+          ],
           "classify": {
             "intent": "order_status",
             "outcome": "resolved"
@@ -13771,11 +13820,13 @@
       "description": "intent_summary is cut to 280 code points, never splitting a character.",
       "config": {
         "classifier": {
-          "intents": ["order_status"],
+          "intents": [
+            "order_status"
+          ],
           "classify": {
             "intent": "order_status",
             "outcome": "resolved",
-            "intent_summary": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+            "intent_summary": "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00"
           }
         }
       },
@@ -13898,7 +13949,7 @@
             "trigger": "user",
             "intent": "order_status",
             "outcome": "resolved",
-            "intent_summary": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "intent_summary": "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00",
             "classifier": "custom",
             "classifier_duration_ms": "<number>"
           },
@@ -13916,7 +13967,9 @@
       "description": "intent_summary is masked first, then cut to 280 code points, so a longer token never pushes it over the limit.",
       "config": {
         "classifier": {
-          "intents": ["order_status"],
+          "intents": [
+            "order_status"
+          ],
           "classify": {
             "intent": "order_status",
             "outcome": "resolved",
@@ -14428,7 +14481,7 @@
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
-            "total_cost_usd": 0.000049,
+            "total_cost_usd": 4.9e-05,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -14441,7 +14494,7 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.000049
+                "cost_usd": 4.9e-05
               }
             ]
           },
@@ -17777,6 +17830,568 @@
       ]
     },
     {
+      "name": "claude_streaming_input_prompt_text_per_turn",
+      "description": "Streaming input with content capture: each turn's ai_user_prompt_created carries the text of the user message that started that turn.",
+      "config": {
+        "capture_content": true
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "claude_messages",
+          "prompt": null,
+          "tracking": {
+            "user_id": "user_1"
+          },
+          "frames": [
+            {
+              "type": "system",
+              "subtype": "init",
+              "session_id": "sess-si-text",
+              "model": "claude-sonnet-4-5",
+              "cwd": "/work",
+              "tools": [],
+              "mcp_servers": [],
+              "permissionMode": "default",
+              "apiKeySource": "none",
+              "slash_commands": [],
+              "output_style": "default",
+              "uuid": "sess-si-text-init"
+            },
+            {
+              "type": "prompt",
+              "text": "first question"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg_t1",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-4-5-20250929",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "First answer."
+                  }
+                ],
+                "stop_reason": "end_turn",
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 100,
+                  "output_tokens": 10,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0
+                }
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-si-text",
+              "uuid": "sess-si-text-msg_t1"
+            },
+            {
+              "type": "result",
+              "subtype": "success",
+              "is_error": false,
+              "duration_ms": 1200,
+              "duration_api_ms": 1000,
+              "num_turns": 1,
+              "result": "First answer.",
+              "stop_reason": "end_turn",
+              "session_id": "sess-si-text",
+              "total_cost_usd": 0.01,
+              "usage": {
+                "input_tokens": 100,
+                "output_tokens": 10,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0
+              },
+              "modelUsage": {
+                "claude-sonnet-4-5": {
+                  "inputTokens": 100,
+                  "outputTokens": 10,
+                  "cacheReadInputTokens": 0,
+                  "cacheCreationInputTokens": 0,
+                  "webSearchRequests": 0,
+                  "contextWindow": 200000,
+                  "maxOutputTokens": 32000,
+                  "costUSD": 0.01
+                }
+              },
+              "permission_denials": [],
+              "uuid": "sess-si-text-result-1"
+            },
+            {
+              "type": "prompt",
+              "text": "second question"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg_t2",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-4-5-20250929",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Second answer."
+                  }
+                ],
+                "stop_reason": "end_turn",
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 150,
+                  "output_tokens": 20,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0
+                }
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-si-text",
+              "uuid": "sess-si-text-msg_t2"
+            },
+            {
+              "type": "result",
+              "subtype": "success",
+              "is_error": false,
+              "duration_ms": 1200,
+              "duration_api_ms": 1000,
+              "num_turns": 1,
+              "result": "Second answer.",
+              "stop_reason": "end_turn",
+              "session_id": "sess-si-text",
+              "total_cost_usd": 0.03,
+              "usage": {
+                "input_tokens": 150,
+                "output_tokens": 20,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0
+              },
+              "modelUsage": {
+                "claude-sonnet-4-5": {
+                  "inputTokens": 250,
+                  "outputTokens": 30,
+                  "cacheReadInputTokens": 0,
+                  "cacheCreationInputTokens": 0,
+                  "webSearchRequests": 0,
+                  "contextWindow": 200000,
+                  "maxOutputTokens": 32000,
+                  "costUSD": 0.03
+                }
+              },
+              "permission_denials": [],
+              "uuid": "sess-si-text-result-2"
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "$conv1",
+            "interaction_id": "$int1",
+            "prompt_text": "first question"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "$conv1",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "claude-sonnet-4-5-20250929",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 100,
+            "total_output_tokens": 10,
+            "total_tokens": 110,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.01,
+            "finish_reason": "end_turn",
+            "usage_breakdown": [
+              {
+                "provider": "anthropic",
+                "model": "claude-sonnet-4-5-20250929",
+                "call_count": 1,
+                "input_tokens": 100,
+                "output_tokens": 10,
+                "total_tokens": 110,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.01
+              }
+            ],
+            "response_text": "First answer."
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        },
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "$conv1",
+            "interaction_id": "$int2",
+            "prompt_text": "second question"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "$conv1",
+            "interaction_id": "$int2",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "claude-sonnet-4-5-20250929",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 150,
+            "total_output_tokens": 20,
+            "total_tokens": 170,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.02,
+            "finish_reason": "end_turn",
+            "usage_breakdown": [
+              {
+                "provider": "anthropic",
+                "model": "claude-sonnet-4-5-20250929",
+                "call_count": 1,
+                "input_tokens": 150,
+                "output_tokens": 20,
+                "total_tokens": 170,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.02
+              }
+            ],
+            "response_text": "Second answer."
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "claude_alias_resolves_to_latest_snapshot",
+      "description": "A modelUsage alias that matches several API model IDs seen in the turn reports the one with the latest snapshot date (code-unit order on ties), not the lexicographically last ID.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "claude_messages",
+          "prompt": "Summarise the ticket.",
+          "tracking": {
+            "user_id": "user_1",
+            "conversation_id": "conv_alias_latest"
+          },
+          "frames": [
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg_rev_old",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-3-5-sonnet@20240620",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Looking."
+                  }
+                ],
+                "stop_reason": "end_turn",
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 100,
+                  "output_tokens": 10,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0
+                }
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-alias-latest",
+              "uuid": "sess-alias-latest-msg-1"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg_rev_new",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-3-5-sonnet-v2@20241022",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Summary."
+                  }
+                ],
+                "stop_reason": "end_turn",
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 120,
+                  "output_tokens": 20,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0
+                }
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-alias-latest",
+              "uuid": "sess-alias-latest-msg-2"
+            },
+            {
+              "type": "result",
+              "subtype": "success",
+              "is_error": false,
+              "duration_ms": 900,
+              "duration_api_ms": 800,
+              "num_turns": 2,
+              "result": "Summary.",
+              "stop_reason": "end_turn",
+              "session_id": "sess-alias-latest",
+              "total_cost_usd": 0.02,
+              "usage": {
+                "input_tokens": 220,
+                "output_tokens": 30,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0
+              },
+              "modelUsage": {
+                "claude-3-5-sonnet": {
+                  "inputTokens": 220,
+                  "outputTokens": 30,
+                  "cacheReadInputTokens": 0,
+                  "cacheCreationInputTokens": 0,
+                  "costUSD": 0.02,
+                  "provider": "vertex"
+                }
+              },
+              "permission_denials": [],
+              "uuid": "sess-alias-latest-result"
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_alias_latest",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_alias_latest",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "claude-3-5-sonnet-v2@20241022",
+            "primary_provider": "gcp.vertex_ai",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 220,
+            "total_output_tokens": 30,
+            "total_tokens": 250,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.02,
+            "finish_reason": "end_turn",
+            "usage_breakdown": [
+              {
+                "provider": "gcp.vertex_ai",
+                "model": "claude-3-5-sonnet-v2@20241022",
+                "call_count": 1,
+                "input_tokens": 220,
+                "output_tokens": 30,
+                "total_tokens": 250,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.02
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "claude_zeroed_resumed_result_no_call",
+      "description": "A resumed run without a baseline whose result is zeroed (no modelUsage, no cost, zero usage) after a streamed reply records no call in either path; the observed main model stays the primary model.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "claude_messages",
+          "prompt": "continue",
+          "options": {
+            "resume": "sess-zeroed-resumed"
+          },
+          "tracking": {
+            "user_id": "user_1",
+            "conversation_id": "conv_zeroed_resumed"
+          },
+          "frames": [
+            {
+              "type": "system",
+              "subtype": "init",
+              "session_id": "sess-zeroed-resumed",
+              "model": "claude-sonnet-4-5",
+              "cwd": "/work",
+              "tools": [],
+              "mcp_servers": [],
+              "permissionMode": "default",
+              "apiKeySource": "none",
+              "slash_commands": [],
+              "output_style": "default",
+              "uuid": "sess-zeroed-resumed-init"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg_zr1",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-4-5-20250929",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Partial"
+                  }
+                ],
+                "stop_reason": null,
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 40,
+                  "output_tokens": 3,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0
+                }
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-zeroed-resumed",
+              "uuid": "sess-zeroed-resumed-msg_zr1"
+            },
+            {
+              "type": "result",
+              "subtype": "error_during_execution",
+              "is_error": true,
+              "duration_ms": 1200,
+              "duration_api_ms": 1000,
+              "num_turns": 1,
+              "result": "",
+              "stop_reason": null,
+              "session_id": "sess-zeroed-resumed",
+              "total_cost_usd": 0,
+              "usage": {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0
+              },
+              "modelUsage": {},
+              "permission_denials": [],
+              "uuid": "sess-zeroed-resumed-result-1"
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_zeroed_resumed",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_zeroed_resumed",
+            "interaction_id": "$int1",
+            "response_status": "error",
+            "trigger": "user",
+            "primary_model": "claude-sonnet-4-5-20250929",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "error_type": "during_execution"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "anthropic_stream_partial_delta",
       "description": "A message_delta that carries input_tokens but no cache fields keeps the cache counts from message_start (only non-null fields update).",
       "config": {},
@@ -18600,7 +19215,9 @@
           "tools": {
             "lookup_order": {
               "event": "order_looked_up",
-              "properties_args": ["order_id"]
+              "properties_args": [
+                "order_id"
+              ]
             }
           }
         }
@@ -19186,7 +19803,7 @@
             "total_tokens": 1,
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
-            "cost_usd": 8e-8,
+            "cost_usd": 8e-08,
             "response_id": "chatcmpl-1",
             "finish_reason": "stop"
           },
@@ -19211,7 +19828,7 @@
             "total_tokens": 21,
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
-            "cost_usd": 0.00000158,
+            "cost_usd": 1.58e-06,
             "response_id": "chatcmpl-2",
             "finish_reason": "stop"
           },
@@ -19241,7 +19858,7 @@
             "total_tokens": 22,
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
-            "total_cost_usd": 0.00000166,
+            "total_cost_usd": 1.66e-06,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -19254,7 +19871,7 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00000166
+                "cost_usd": 1.66e-06
               }
             ]
           },
@@ -19574,6 +20191,2290 @@
                 "error_count": 1
               }
             ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "langchain_anthropic_stream_abort_keeps_usage",
+      "description": "A LangChain ChatAnthropic stream aborted after message_delta: a cancelled call that keeps the usage streamed so far, summed over chunks as LangChain merges them (message_start input, message_delta output).",
+      "config": {},
+      "replies": {
+        "anthropic.messages": [
+          {
+            "sse": [
+              {
+                "event": "message_start",
+                "data": {
+                  "type": "message_start",
+                  "message": {
+                    "id": "msg_lc_abort",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "claude-haiku-4-5",
+                    "content": [],
+                    "stop_reason": null,
+                    "stop_sequence": null,
+                    "usage": {
+                      "input_tokens": 25,
+                      "output_tokens": 0,
+                      "cache_read_input_tokens": 0,
+                      "cache_creation_input_tokens": 0
+                    }
+                  }
+                }
+              },
+              {
+                "event": "content_block_start",
+                "data": {
+                  "type": "content_block_start",
+                  "index": 0,
+                  "content_block": {
+                    "type": "text",
+                    "text": ""
+                  }
+                }
+              },
+              {
+                "event": "content_block_delta",
+                "data": {
+                  "type": "content_block_delta",
+                  "index": 0,
+                  "delta": {
+                    "type": "text_delta",
+                    "text": "Mock answer."
+                  }
+                }
+              },
+              {
+                "event": "content_block_stop",
+                "data": {
+                  "type": "content_block_stop",
+                  "index": 0
+                }
+              },
+              {
+                "event": "message_delta",
+                "data": {
+                  "type": "message_delta",
+                  "delta": {
+                    "stop_reason": "end_turn",
+                    "stop_sequence": null
+                  },
+                  "usage": {
+                    "input_tokens": 25,
+                    "output_tokens": 12,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 0
+                  }
+                }
+              }
+            ],
+            "hang_after": true
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_langchain_anthropic_stream_abort_keeps_usage",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "langchain_stream",
+              "provider": "anthropic",
+              "model": "claude-haiku-4-5",
+              "input": "Where is my refund?",
+              "abort_after_ms": 300
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_langchain_anthropic_stream_abort_keeps_usage",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "langchain"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_langchain_anthropic_stream_abort_keeps_usage",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "cancelled",
+            "trigger": "user",
+            "primary_model": "claude-haiku-4-5",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "error_type": "cancelled",
+            "usage_breakdown": [
+              {
+                "provider": "anthropic",
+                "model": "claude-haiku-4-5",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 1
+              }
+            ],
+            "total_cache_write_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "langchain"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "langchain_retriever_model_calls_one_answer",
+      "description": "A retriever run the handler sees first (no interaction) owns the answer: the model calls it makes are one interaction, not one each.",
+      "config": {},
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-r1",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "gpt-4.1-mini",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "query one"
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 25,
+                "completion_tokens": 12,
+                "total_tokens": 37,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              }
+            }
+          },
+          {
+            "json": {
+              "id": "chatcmpl-r2",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "gpt-4.1-mini",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "query two"
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 25,
+                "completion_tokens": 12,
+                "total_tokens": 37,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "langchain_retrieve",
+          "model": "gpt-4.1-mini",
+          "input": "Where is my refund?",
+          "model_calls": 2,
+          "metadata": {
+            "user_id": "user_1",
+            "conversation_id": "conv_langchain_retriever"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_langchain_retriever",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "langchain"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_langchain_retriever",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 2,
+            "tool_call_count": 0,
+            "total_input_tokens": 50,
+            "total_output_tokens": 24,
+            "total_tokens": 74,
+            "total_cached_input_tokens": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 2,
+                "input_tokens": 50,
+                "output_tokens": 24,
+                "total_tokens": 74,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ],
+            "total_cache_write_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "langchain"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "langchain_multi_prompt_run_sums_prompts",
+      "description": "One LangChain model run over two prompts (one generation list each, two candidates per prompt that repeat its usage): the call sums the prompts, counting each prompt once, reasoning tokens included.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_langchain_multi_prompt"
+          },
+          "steps": [
+            {
+              "op": "langchain_multi_prompt_run",
+              "model": "gpt-4.1-mini",
+              "ls_provider": "openai",
+              "candidates": 2,
+              "prompts": [
+                {
+                  "input_tokens": 10,
+                  "output_tokens": 2,
+                  "reasoning": 1
+                },
+                {
+                  "input_tokens": 20,
+                  "output_tokens": 3,
+                  "reasoning": 2
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_langchain_multi_prompt",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "langchain"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_langchain_multi_prompt",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 30,
+            "total_output_tokens": 5,
+            "total_tokens": 35,
+            "total_reasoning_tokens": 3,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 30,
+                "output_tokens": 5,
+                "total_tokens": 35,
+                "reasoning_tokens": 3,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "langchain"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "app_error_retry_wrapper_rate_limit",
+      "description": "An app error that is a retry wrapper giving up after a 429 (no chaining): the answer's error_type follows the wrapper to its last attempt.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_app_error_retry_wrapper_rate_limit",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "raise",
+              "message": "gave up after retries",
+              "retry_error": {
+                "status": 429
+              }
+            }
+          ],
+          "expect_error": true
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_app_error_retry_wrapper_rate_limit",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_app_error_retry_wrapper_rate_limit",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "error",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "error_type": "rate_limit",
+            "total_cache_write_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "openai_429_wrapped_twice",
+      "description": "A client wrapped twice: the failed call is recorded once.",
+      "config": {},
+      "replies": {
+        "openai.chat": [
+          {
+            "status": 429,
+            "json": {
+              "error": {
+                "message": "Rate limit reached",
+                "type": "requests",
+                "param": null,
+                "code": "rate_limit_exceeded"
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_openai_429_wrapped_twice",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              },
+              "wrap_twice": true,
+              "expect_error": true
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_429_wrapped_twice",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_429_wrapped_twice",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "error",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "error_type": "rate_limit",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 1
+              }
+            ],
+            "total_cache_write_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "openai_chat_stream_error_wrapped_twice",
+      "description": "A client wrapped twice: a stream that fails before its first chunk (no response ID to dedupe by) is one failed call.",
+      "config": {},
+      "replies": {
+        "openai.chat": [
+          {
+            "sse": [
+              {
+                "data": {
+                  "error": {
+                    "message": "stream broke",
+                    "type": "server_error"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_openai_chat_stream_error_wrapped_twice",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ],
+                "stream": true
+              },
+              "wrap_twice": true
+            }
+          ],
+          "expect_error": true
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_chat_stream_error_wrapped_twice",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_chat_stream_error_wrapped_twice",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "error",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "error_type": "api_error",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 1
+              }
+            ],
+            "total_cache_write_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "anthropic_stream_no_message_stop_response_id",
+      "description": "An Anthropic stream that ends without message_stop: the api_error call carries the message's response_id.",
+      "config": {
+        "emit_llm_calls": true
+      },
+      "replies": {
+        "anthropic.messages": [
+          {
+            "sse": [
+              {
+                "event": "message_start",
+                "data": {
+                  "type": "message_start",
+                  "message": {
+                    "id": "msg_cut",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "claude-haiku-4-5",
+                    "content": [],
+                    "stop_reason": null,
+                    "stop_sequence": null,
+                    "usage": {
+                      "input_tokens": 25,
+                      "output_tokens": 1,
+                      "cache_read_input_tokens": 0,
+                      "cache_creation_input_tokens": 0
+                    }
+                  }
+                }
+              },
+              {
+                "event": "content_block_start",
+                "data": {
+                  "type": "content_block_start",
+                  "index": 0,
+                  "content_block": {
+                    "type": "text",
+                    "text": ""
+                  }
+                }
+              },
+              {
+                "event": "content_block_delta",
+                "data": {
+                  "type": "content_block_delta",
+                  "index": 0,
+                  "delta": {
+                    "type": "text_delta",
+                    "text": "Mock"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_anthropic_stream_no_message_stop_response_id",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "anthropic.messages",
+              "params": {
+                "model": "claude-haiku-4-5",
+                "max_tokens": 100,
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ],
+                "stream": true
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_anthropic_stream_no_message_stop_response_id",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_anthropic_stream_no_message_stop_response_id",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "anthropic",
+            "model": "claude-haiku-4-5",
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+            "cached_input_tokens": 0,
+            "response_id": "msg_cut",
+            "error_type": "api_error",
+            "cache_write_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_anthropic_stream_no_message_stop_response_id",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "error",
+            "trigger": "user",
+            "primary_model": "claude-haiku-4-5",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "error_type": "api_error",
+            "usage_breakdown": [
+              {
+                "provider": "anthropic",
+                "model": "claude-haiku-4-5",
+                "call_count": 1,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 1
+              }
+            ],
+            "total_cache_write_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "openai_chat_stream_tool_no_id_wrapped_twice",
+      "description": "A client wrapped twice, on a host that sends tool calls without an ID: the repeated response adds no tool calls.",
+      "config": {},
+      "replies": {
+        "openai.chat": [
+          {
+            "sse": [
+              {
+                "data": {
+                  "id": "chatcmpl-noid",
+                  "object": "chat.completion.chunk",
+                  "created": 1,
+                  "model": "gpt-4.1-mini",
+                  "choices": [
+                    {
+                      "index": 0,
+                      "delta": {
+                        "role": "assistant",
+                        "tool_calls": [
+                          {
+                            "index": 0,
+                            "type": "function",
+                            "function": {
+                              "name": "lookup_order",
+                              "arguments": "{\"order_id\": \"7\"}"
+                            }
+                          }
+                        ]
+                      },
+                      "finish_reason": null
+                    }
+                  ]
+                }
+              },
+              {
+                "data": {
+                  "id": "chatcmpl-noid",
+                  "object": "chat.completion.chunk",
+                  "created": 1,
+                  "model": "gpt-4.1-mini",
+                  "choices": [
+                    {
+                      "index": 0,
+                      "delta": {},
+                      "finish_reason": "tool_calls"
+                    }
+                  ]
+                }
+              },
+              {
+                "data": {
+                  "id": "chatcmpl-noid",
+                  "object": "chat.completion.chunk",
+                  "created": 1,
+                  "model": "gpt-4.1-mini",
+                  "choices": [],
+                  "usage": {
+                    "prompt_tokens": 25,
+                    "completion_tokens": 12,
+                    "total_tokens": 37,
+                    "prompt_tokens_details": {
+                      "cached_tokens": 0
+                    }
+                  }
+                }
+              },
+              {
+                "data": "[DONE]"
+              }
+            ]
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_openai_chat_stream_tool_no_id_wrapped_twice",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ],
+                "stream": true
+              },
+              "wrap_twice": true
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_chat_stream_tool_no_id_wrapped_twice",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_chat_stream_tool_no_id_wrapped_twice",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 1,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "finish_reason": "tool_calls",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ],
+            "total_cache_write_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "openai_responses_background_untracked",
+      "description": "A non-streamed background response is only queued: it passes through untracked, outside an interaction (no events) and inside one (no call).",
+      "config": {},
+      "replies": {
+        "openai.responses": [
+          {
+            "json": {
+              "id": "resp_bg",
+              "object": "response",
+              "created_at": 1,
+              "model": "gpt-4.1-mini",
+              "status": "queued",
+              "output": [],
+              "parallel_tool_calls": true,
+              "tool_choice": "auto",
+              "tools": [],
+              "error": null,
+              "usage": null,
+              "background": true
+            }
+          },
+          {
+            "json": {
+              "id": "resp_bg",
+              "object": "response",
+              "created_at": 1,
+              "model": "gpt-4.1-mini",
+              "status": "queued",
+              "output": [],
+              "parallel_tool_calls": true,
+              "tool_choice": "auto",
+              "tools": [],
+              "error": null,
+              "usage": null,
+              "background": true
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "call",
+          "api": "openai.responses",
+          "params": {
+            "model": "gpt-4.1-mini",
+            "input": "Where is my refund?",
+            "background": true
+          }
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_openai_responses_background_untracked",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.responses",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "input": "Where is my refund?",
+                "background": true
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_responses_background_untracked",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_responses_background_untracked",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "openai_chat_stream_usage_param_rejected",
+      "description": "Streamed chat usage is requested on every host; a host that rejects stream_options gets the request again as the app wrote it, and only that call is recorded.",
+      "config": {},
+      "replies": {
+        "openai.chat": [
+          {
+            "status": 400,
+            "json": {
+              "error": {
+                "message": "Unrecognized request argument supplied: stream_options",
+                "type": "invalid_request_error",
+                "param": null,
+                "code": null
+              }
+            }
+          },
+          {
+            "sse": [
+              {
+                "data": {
+                  "id": "chatcmpl-compat",
+                  "object": "chat.completion.chunk",
+                  "created": 1,
+                  "model": "gpt-4.1-mini",
+                  "choices": [
+                    {
+                      "index": 0,
+                      "delta": {
+                        "role": "assistant",
+                        "content": ""
+                      },
+                      "finish_reason": null
+                    }
+                  ]
+                }
+              },
+              {
+                "data": {
+                  "id": "chatcmpl-compat",
+                  "object": "chat.completion.chunk",
+                  "created": 1,
+                  "model": "gpt-4.1-mini",
+                  "choices": [
+                    {
+                      "index": 0,
+                      "delta": {
+                        "content": "Mock answer."
+                      },
+                      "finish_reason": null
+                    }
+                  ]
+                }
+              },
+              {
+                "data": {
+                  "id": "chatcmpl-compat",
+                  "object": "chat.completion.chunk",
+                  "created": 1,
+                  "model": "gpt-4.1-mini",
+                  "choices": [
+                    {
+                      "index": 0,
+                      "delta": {},
+                      "finish_reason": "stop"
+                    }
+                  ]
+                }
+              },
+              {
+                "data": {
+                  "id": "chatcmpl-compat",
+                  "object": "chat.completion.chunk",
+                  "created": 1,
+                  "model": "gpt-4.1-mini",
+                  "choices": [],
+                  "usage": {
+                    "prompt_tokens": 25,
+                    "completion_tokens": 12,
+                    "total_tokens": 37,
+                    "prompt_tokens_details": {
+                      "cached_tokens": 0
+                    }
+                  }
+                }
+              },
+              {
+                "data": "[DONE]"
+              }
+            ]
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_openai_chat_stream_usage_param_rejected",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ],
+                "stream": true
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_chat_stream_usage_param_rejected",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_chat_stream_usage_param_rejected",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ],
+            "total_cache_write_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "openai_responses_tool_calls_only_finish_reason",
+      "description": "A completed Responses API output with only function calls finishes with tool_calls, as Chat Completions does.",
+      "config": {},
+      "replies": {
+        "openai.responses": [
+          {
+            "json": {
+              "id": "resp_tools",
+              "object": "response",
+              "created_at": 1,
+              "model": "gpt-4.1-mini",
+              "status": "completed",
+              "output": [
+                {
+                  "type": "function_call",
+                  "id": "fc_1",
+                  "call_id": "call_1",
+                  "name": "lookup_order",
+                  "arguments": "{\"order_id\": \"7\"}",
+                  "status": "completed"
+                }
+              ],
+              "parallel_tool_calls": true,
+              "tool_choice": "auto",
+              "tools": [],
+              "error": null,
+              "usage": {
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "input_tokens_details": {
+                  "cached_tokens": 0
+                },
+                "output_tokens_details": {
+                  "reasoning_tokens": 0
+                }
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_openai_responses_tool_calls_only_finish_reason",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.responses",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "input": "Where is my refund?"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_responses_tool_calls_only_finish_reason",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_responses_tool_calls_only_finish_reason",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 1,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "finish_reason": "tool_calls",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "cached_input_tokens": 0,
+                "reasoning_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ],
+            "total_reasoning_tokens": 0,
+            "total_cache_write_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "openai_chat_structured_truncated",
+      "description": "A structured-output chat call through create() cut off at the token limit: a completed, billed call, so success with finish_reason length (only the parse helpers throw on it).",
+      "config": {},
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-len",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "gpt-4.1-mini",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "{\"status\": \"pend"
+                  },
+                  "finish_reason": "length"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 25,
+                "completion_tokens": 12,
+                "total_tokens": 37,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "gpt-4.1-mini",
+          "input_per_mtok": 0.4,
+          "output_per_mtok": 1.6
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_openai_chat_structured_truncated",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ],
+                "response_format": {
+                  "type": "json_schema",
+                  "json_schema": {
+                    "name": "refund",
+                    "strict": true,
+                    "schema": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "max_tokens": 12
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_chat_structured_truncated",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_chat_structured_truncated",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "total_cost_usd": 2.92e-05,
+            "finish_reason": "length",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "cached_input_tokens": 0,
+                "cost_usd": 2.92e-05,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ],
+            "total_cache_write_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "openai_chat_structured_refusal",
+      "description": "A structured-output chat call the model refuses (message.refusal, stop on the wire): a completed, billed call, so success with finish_reason refusal.",
+      "config": {},
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-ref",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "gpt-4.1-mini",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "refusal": "I can't help with that."
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 25,
+                "completion_tokens": 12,
+                "total_tokens": 37,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "gpt-4.1-mini",
+          "input_per_mtok": 0.4,
+          "output_per_mtok": 1.6
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_openai_chat_structured_refusal",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ],
+                "response_format": {
+                  "type": "json_schema",
+                  "json_schema": {
+                    "name": "refund",
+                    "strict": true,
+                    "schema": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_chat_structured_refusal",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_chat_structured_refusal",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "total_cost_usd": 2.92e-05,
+            "finish_reason": "refusal",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "cached_input_tokens": 0,
+                "cost_usd": 2.92e-05,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ],
+            "total_cache_write_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "openai_chat_content_filter",
+      "description": "A chat call the provider's content filter stops: a completed, billed call, so success with finish_reason content_filter.",
+      "config": {},
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-cf",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "gpt-4.1-mini",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": ""
+                  },
+                  "finish_reason": "content_filter"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 25,
+                "completion_tokens": 12,
+                "total_tokens": 37,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "gpt-4.1-mini",
+          "input_per_mtok": 0.4,
+          "output_per_mtok": 1.6
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_openai_chat_content_filter",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_chat_content_filter",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_chat_content_filter",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "total_cost_usd": 2.92e-05,
+            "finish_reason": "content_filter",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "cached_input_tokens": 0,
+                "cost_usd": 2.92e-05,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ],
+            "total_cache_write_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "openai_chat_plain_truncated_success",
+      "description": "A plain-text chat call cut off at the token limit still answered: success with finish_reason length.",
+      "config": {},
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-plain",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "gpt-4.1-mini",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer, cut"
+                  },
+                  "finish_reason": "length"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 25,
+                "completion_tokens": 12,
+                "total_tokens": 37,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_openai_chat_plain_truncated_success",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ],
+                "max_tokens": 12
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_chat_plain_truncated_success",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_chat_plain_truncated_success",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "finish_reason": "length",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ],
+            "total_cache_write_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "openai_responses_structured_incomplete",
+      "description": "A structured-output Responses API call that stops at max_output_tokens (status incomplete): a completed, billed call, so success with finish_reason length.",
+      "config": {},
+      "replies": {
+        "openai.responses": [
+          {
+            "json": {
+              "id": "resp_inc",
+              "object": "response",
+              "created_at": 1,
+              "model": "gpt-4.1-mini",
+              "status": "incomplete",
+              "output": [
+                {
+                  "type": "message",
+                  "id": "msg_inc",
+                  "role": "assistant",
+                  "status": "incomplete",
+                  "content": [
+                    {
+                      "type": "output_text",
+                      "text": "{\"status\": \"pend",
+                      "annotations": []
+                    }
+                  ]
+                }
+              ],
+              "parallel_tool_calls": true,
+              "tool_choice": "auto",
+              "tools": [],
+              "error": null,
+              "usage": {
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "input_tokens_details": {
+                  "cached_tokens": 0
+                },
+                "output_tokens_details": {
+                  "reasoning_tokens": 0
+                }
+              },
+              "incomplete_details": {
+                "reason": "max_output_tokens"
+              },
+              "text": {
+                "format": {
+                  "type": "json_schema",
+                  "name": "refund",
+                  "strict": true,
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "status": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "status"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "gpt-4.1-mini",
+          "input_per_mtok": 0.4,
+          "output_per_mtok": 1.6
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_openai_responses_structured_incomplete",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.responses",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "input": "Where is my refund?",
+                "text": {
+                  "format": {
+                    "type": "json_schema",
+                    "name": "refund",
+                    "strict": true,
+                    "schema": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "max_output_tokens": 12
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_responses_structured_incomplete",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_responses_structured_incomplete",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "total_cost_usd": 2.92e-05,
+            "finish_reason": "length",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "cached_input_tokens": 0,
+                "cost_usd": 2.92e-05,
+                "reasoning_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ],
+            "total_reasoning_tokens": 0,
+            "total_cache_write_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "openai_responses_refusal",
+      "description": "A Responses API message that is a refusal: a completed call, so success with finish_reason refusal.",
+      "config": {},
+      "replies": {
+        "openai.responses": [
+          {
+            "json": {
+              "id": "resp_ref",
+              "object": "response",
+              "created_at": 1,
+              "model": "gpt-4.1-mini",
+              "status": "completed",
+              "output": [
+                {
+                  "type": "message",
+                  "id": "msg_ref",
+                  "role": "assistant",
+                  "status": "completed",
+                  "content": [
+                    {
+                      "type": "refusal",
+                      "refusal": "I can't help with that."
+                    }
+                  ]
+                }
+              ],
+              "parallel_tool_calls": true,
+              "tool_choice": "auto",
+              "tools": [],
+              "error": null,
+              "usage": {
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "input_tokens_details": {
+                  "cached_tokens": 0
+                },
+                "output_tokens_details": {
+                  "reasoning_tokens": 0
+                }
+              },
+              "text": {
+                "format": {
+                  "type": "json_schema",
+                  "name": "refund",
+                  "strict": true,
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "status": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "status"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_openai_responses_refusal",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.responses",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "input": "Where is my refund?",
+                "text": {
+                  "format": {
+                    "type": "json_schema",
+                    "name": "refund",
+                    "strict": true,
+                    "schema": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_responses_refusal",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_responses_refusal",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "finish_reason": "refusal",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "cached_input_tokens": 0,
+                "reasoning_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ],
+            "total_reasoning_tokens": 0,
+            "total_cache_write_tokens": 0
           },
           "context": {
             "wrapperLibrary": {
@@ -20955,7 +23856,7 @@
             "total_tokens": 37,
             "cached_input_tokens": 8,
             "cache_write_tokens": 0,
-            "cost_usd": 0.00003534,
+            "cost_usd": 3.534e-05,
             "response_id": "google-plain",
             "finish_reason": "stop"
           },
@@ -20986,7 +23887,7 @@
             "total_tokens": 37,
             "total_cached_input_tokens": 8,
             "total_cache_write_tokens": 0,
-            "total_cost_usd": 0.00003534,
+            "total_cost_usd": 3.534e-05,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -21000,7 +23901,7 @@
                 "cached_input_tokens": 8,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00003534
+                "cost_usd": 3.534e-05
               }
             ]
           },
@@ -21112,7 +24013,7 @@
             "total_tokens": 37,
             "total_cached_input_tokens": 8,
             "total_cache_write_tokens": 0,
-            "total_cost_usd": 0.00003534,
+            "total_cost_usd": 3.534e-05,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -21126,7 +24027,7 @@
                 "cached_input_tokens": 8,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00003534
+                "cost_usd": 3.534e-05
               }
             ]
           },
@@ -21750,7 +24651,7 @@
             "total_tokens": 30,
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
-            "total_cost_usd": 0.0000354,
+            "total_cost_usd": 3.54e-05,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -21764,7 +24665,7 @@
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.0000354
+                "cost_usd": 3.54e-05
               }
             ]
           },
@@ -21874,7 +24775,7 @@
             "total_tokens": 36,
             "total_cached_input_tokens": 12,
             "total_cache_write_tokens": 0,
-            "total_cost_usd": 0.00002076,
+            "total_cost_usd": 2.076e-05,
             "finish_reason": "stop",
             "usage_breakdown": [
               {
@@ -21887,7 +24788,7 @@
                 "cached_input_tokens": 12,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00002076
+                "cost_usd": 2.076e-05
               }
             ]
           },
@@ -23023,7 +25924,9 @@
             {
               "name": "support",
               "model": "gpt-4.1-mini",
-              "hosted_tools": ["web_search"]
+              "hosted_tools": [
+                "web_search"
+              ]
             }
           ],
           "input": "How long do refunds take?",
@@ -23231,17 +26134,24 @@
             {
               "name": "triage",
               "model": "gpt-4.1-mini",
-              "handoffs": ["orders", "returns"]
+              "handoffs": [
+                "orders",
+                "returns"
+              ]
             },
             {
               "name": "orders",
               "model": "gpt-4.1-mini",
-              "tools": ["lookup_order"]
+              "tools": [
+                "lookup_order"
+              ]
             },
             {
               "name": "returns",
               "model": "gpt-4.1-mini",
-              "tools": ["start_return"]
+              "tools": [
+                "start_return"
+              ]
             }
           ],
           "input": "Where is order 1234?",
@@ -23487,7 +26397,9 @@
             {
               "name": "manager",
               "model": "gpt-4.1-mini",
-              "agent_tools": ["researcher"]
+              "agent_tools": [
+                "researcher"
+              ]
             },
             {
               "name": "researcher",
@@ -23900,7 +26812,9 @@
             {
               "name": "orders",
               "model": "gpt-4.1-mini",
-              "tools": ["lookup_order"]
+              "tools": [
+                "lookup_order"
+              ]
             }
           ],
           "input": "Where is order 1234?",
@@ -24040,7 +26954,9 @@
                                 "type": "string"
                               }
                             },
-                            "required": ["city"]
+                            "required": [
+                              "city"
+                            ]
                           }
                         }
                       }
@@ -24230,7 +27146,9 @@
                                 "type": "string"
                               }
                             },
-                            "required": ["city"]
+                            "required": [
+                              "city"
+                            ]
                           }
                         }
                       }
@@ -24323,7 +27241,9 @@
                                 "type": "string"
                               }
                             },
-                            "required": ["city"]
+                            "required": [
+                              "city"
+                            ]
                           }
                         }
                       }
@@ -24437,7 +27357,9 @@
           "tools": {
             "get_weather": {
               "event": "weather_checked",
-              "properties_args": ["city"]
+              "properties_args": [
+                "city"
+              ]
             }
           }
         }
@@ -24489,7 +27411,9 @@
                                 "type": "string"
                               }
                             },
-                            "required": ["city"]
+                            "required": [
+                              "city"
+                            ]
                           }
                         }
                       }
@@ -25241,7 +28165,9 @@
                                 "type": "string"
                               }
                             },
-                            "required": ["city"]
+                            "required": [
+                              "city"
+                            ]
                           }
                         }
                       }

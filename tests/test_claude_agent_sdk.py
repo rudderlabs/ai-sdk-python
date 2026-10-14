@@ -384,6 +384,31 @@ async def test_tracked_messages_wraps_any_stream(analytics):
     assert p["total_cost_usd"] == 0.01 and p["llm_call_count"] == 1 and p["total_tokens"] == 7
 
 
+async def test_tracked_messages_later_turn_is_the_persons(analytics):
+    """No prompt is known to tracked_messages: a turn that starts with its reply is user, as in Node.js."""
+
+    def result():
+        return ResultMessage(
+            subtype="success",
+            duration_ms=1,
+            duration_api_ms=1,
+            is_error=False,
+            num_turns=1,
+            session_id="s",
+            total_cost_usd=0.01,
+            usage={"input_tokens": 5, "output_tokens": 2},
+        )
+
+    async def stream():
+        yield result()
+        yield AssistantMessage(content=[TextBlock(text="again")], model="claude-sonnet-4-5")
+        yield result()
+
+    async for _ in tracked_messages(stream(), user_id="u", conversation_id="c"):
+        pass
+    assert [e["properties"]["trigger"] for e in analytics.named("ai_response_received")] == ["user", "user"]
+
+
 def test_record_result_standalone_error(analytics):
     message = ResultMessage(
         subtype="error_max_turns",
@@ -926,6 +951,9 @@ def test_record_claude_result_uses_the_sessions_previous_result(analytics):
 
 
 async def test_streaming_input_owned_reports_one_answer_per_turn(analytics):
+    import rudderstack.ai
+
+    rudderstack.ai.configure(capture_content=True)
     transport = MultiTurnTransport([TURN_A, TURN_B])
     async for _ in tracked_query(prompt=user_messages("one", "two"), transport=transport, user_id="u"):
         pass
@@ -934,7 +962,41 @@ async def test_streaming_input_owned_reports_one_answer_per_turn(analytics):
     assert [a["total_cost_usd"] for a in answers] == [pytest.approx(0.01), 0.02]
     assert answers[0]["interaction_id"] != answers[1]["interaction_id"]
     assert answers[0]["conversation_id"] == answers[1]["conversation_id"]
-    assert analytics.names().count("ai_user_prompt_created") == 2
+    prompts = [e["properties"] for e in analytics.named("ai_user_prompt_created")]
+    assert [p["prompt_text"] for p in prompts] == ["one", "two"]
+    assert all("time_to_first_token_ms" in answer for answer in answers)
+
+
+class InitFirstTransport(MultiTurnTransport):
+    """The CLI's system init frame arrives before the SDK reads the first user message."""
+
+    async def connect(self):
+        await super().connect()
+        await self.queue.put({"type": "system", "subtype": "init", "session_id": "sess_1"})
+
+
+async def test_streaming_input_system_init_before_the_first_prompt(analytics):
+    import rudderstack.ai
+
+    rudderstack.ai.configure(capture_content=True)
+    transport = InitFirstTransport([TURN_A, TURN_B])
+    init_seen = asyncio.Event()
+
+    async def after_init():
+        await init_seen.wait()  # the app sends its first message only after the init frame was handled
+        async for message in user_messages("one", "two"):
+            yield message
+
+    async for _ in tracked_query(prompt=after_init(), transport=transport, user_id="u"):
+        init_seen.set()
+    prompts = analytics.named("ai_user_prompt_created")
+    answers = analytics.named("ai_response_received")
+    assert [p["properties"]["prompt_text"] for p in prompts] == ["one", "two"]
+    assert [a["properties"]["trigger"] for a in answers] == ["user", "user"]
+    assert [a["properties"]["interaction_id"] for a in answers] == [
+        p["properties"]["interaction_id"] for p in prompts
+    ]
+    assert [a["properties"]["total_input_tokens"] for a in answers] == [100, 150]
 
 
 async def test_streaming_input_inside_an_interaction_sums_per_turn_deltas(analytics):

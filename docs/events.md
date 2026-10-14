@@ -91,7 +91,7 @@ One per answer. Example: an OpenAI tool loop with two model calls, priced with a
 | Property | Notes |
 | --- | --- |
 | `response_status` | `success`, `error`, `timeout` or `cancelled`. The last call decides: a failed call followed by a successful retry is `success`. An exception leaving `ai_interaction` sets it from the exception. A stream closed before it completed is `cancelled`. |
-| `error_type` | On non-success: `rate_limit` (every HTTP 429, including OpenAI's `insufficient_quota`), `timeout` (also HTTP 408 and 504), `cancelled`, `auth_error`, `invalid_request`, `connection_error`, `api_error`, or a framework value (e.g. `max_turns`). |
+| `error_type` | On non-success: `rate_limit` (every HTTP 429, including OpenAI's `insufficient_quota`), `timeout` (also HTTP 408 and 504), `cancelled`, `auth_error`, `invalid_request`, `connection_error`, `api_error`, or a framework value (e.g. `max_turns`). A completed OpenAI call that refused, was content-filtered or was cut off is a success, visible through `finish_reason`; only `chat.completions.parse()` raising on it gives `length` or `content_filter`. An error from a retry wrapper (tenacity's `RetryError`) or one raised while handling another maps to the error behind it. |
 | `trigger` | `user`, or `system` for `ai_task` runs and calls without identity. |
 | `primary_model`, `primary_provider` | The model set with `set_primary_model()`, else the last successful call's (the main agent's for the Claude Agent SDK); when no call succeeded, the last attempted call's. Providers use OpenTelemetry `gen_ai.provider.name` values. |
 | `latency_ms`, `time_to_first_token_ms` | From the start of the interaction. |

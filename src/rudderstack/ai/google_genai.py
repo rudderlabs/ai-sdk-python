@@ -205,8 +205,14 @@ def _trailing_turns(history: list[Any]) -> list[tuple[Any, Any]]:
 
 def _record_response(
     provider: str, afc_turns: Callable[[Any], list[tuple[Any, Any]]] = _afc_turns
-) -> Callable[[Interaction, Any, str | None, int], None]:
-    def record(interaction: Interaction, response: Any, requested_model: str | None, started_ns: int) -> None:
+) -> Callable[[Interaction, Any, str | None, int, dict[str, Any]], None]:
+    def record(
+        interaction: Interaction,
+        response: Any,
+        requested_model: str | None,
+        started_ns: int,
+        _kwargs: dict[str, Any] | None = None,
+    ) -> None:
         usage = _usage(_field(response, "usage_metadata", "usageMetadata"))
         turns = afc_turns(response)
         parts = _response_parts(response)
@@ -372,8 +378,16 @@ class _GoogleStreamObserver(BaseStreamObserver):
         self._open = index if _field(call, "will_continue", "willContinue") else None
 
 
-def _make_observer(provider: str) -> Callable[[Interaction, bool, str | None, Any], _GoogleStreamObserver]:
-    def make(interaction: Interaction, ephemeral: bool, model: str | None, _: Any) -> _GoogleStreamObserver:
+def _make_observer(
+    provider: str,
+) -> Callable[[Interaction, bool, str | None, Any, dict[str, Any]], _GoogleStreamObserver]:
+    def make(
+        interaction: Interaction,
+        ephemeral: bool,
+        model: str | None,
+        _: Any,
+        _kwargs: dict[str, Any] | None = None,
+    ) -> _GoogleStreamObserver:
         return _GoogleStreamObserver(interaction, ephemeral, model, provider)
 
     return make

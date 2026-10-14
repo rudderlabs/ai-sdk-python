@@ -37,6 +37,7 @@ points to its Usage and Cost API for invoice reconciliation.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import copy
 import math
 import re
@@ -62,6 +63,7 @@ from ._core import (
     AnalyticsClient,
     Interaction,
     ResponseStatus,
+    Trigger,
     current_context,
     current_interaction,
     error_type_for_exception,
@@ -232,10 +234,20 @@ def _split_model_totals(groups: list[_Group], delta: Mapping[str, Any]) -> list[
     ]
 
 
+_SNAPSHOT_DATE = re.compile(r"[-@](\d{8}|\d{4}-\d{2}-\d{2})(?!\d)")
+
+
+def _recency(model: str) -> tuple[str, str]:
+    """Snapshot date (YYYYMMDD, '' when none), then the canonical ID: the latest snapshot sorts last."""
+    canonical = _canonical_model_id(model)
+    match = _SNAPSHOT_DATE.search(canonical)
+    return (match.group(1).replace("-", "") if match else "", canonical)
+
+
 def _matching_model_id(alias: str, seen: set[str]) -> str | None:
     if alias in seen:
         return alias
-    matches = sorted((model for model in seen if _model_ids_match(alias, model)), key=_canonical_model_id)
+    matches = sorted((model for model in seen if _model_ids_match(alias, model)), key=_recency)
     return matches[-1] if matches else None
 
 
@@ -535,6 +547,9 @@ class _Recorder:
                 self.unknown_baseline = True
         if _zeroed(result, model_usage):
             self.unknown_baseline = False  # nothing ran (e.g. an interrupted or empty turn): no call
+            # The observed main-loop model still answered the turn.
+            if main := primary_model or self.main_model:
+                interaction.set_primary_model(main, "anthropic")
         elif self.unknown_baseline:
             self.unknown_baseline = False
             self._record_from_messages(interaction, result, model_usage)
@@ -695,7 +710,7 @@ class _Recorder:
                 cost_usd=cost,
                 call_count=turns,
                 finish_reason=stop_reason,
-                usage_known=bool(usage),
+                usage_known=any(_number(get(usage, key)) for key in _USAGE_KEYS),
             )
         primary = main or (self._api_model(top) if top else None)
         if primary:
@@ -859,6 +874,7 @@ def tracked_messages(
         resumed=resumed,
         remembered=True,  # a session already seen in this process has a known last result
         interaction_kwargs=interaction_kwargs,
+        reply_trigger="user",  # no prompt known here: a turn starting with its reply is still the person's
     )
 
 
@@ -871,44 +887,52 @@ async def _track(
     resumed: bool,
     remembered: bool,
     interaction_kwargs: dict[str, Any],
-    user_messages: Callable[[], int] | None = None,
+    prompt_watch: _PromptWatch | None = None,
+    reply_trigger: Trigger = "system",
 ) -> AsyncGenerator[Message]:
     outer = current_interaction()
     owned = outer is None or outer.ended
     recorder = _Recorder(baseline=usage_baseline, resumed=resumed, remembered=remembered, calls_by_model={})
     options = {k: v for k, v in interaction_kwargs.items() if k not in ("emit_prompt", "integration")}
     options.setdefault("classify", False)  # an integration-opened turn is classified only on request
-    turns = 0
+    turns: list[Interaction] = []  # turns started and not yet answered, oldest first
+    first = True
 
-    def start() -> Interaction:
-        nonlocal turns
-        turns += 1
-        # A turn no user message started (a background task's notification) is a system answer.
-        asked = user_messages is None or turns == 1 or user_messages() >= turns
-        # Only the first turn's prompt is known; later turns of a streaming-input session send no text.
+    def start(sent: _SentPrompt | None = None, trigger: Trigger = "user") -> Interaction:
+        nonlocal first
         started = start_interaction(
-            prompt_text=prompt_text if turns == 1 else None,
+            # A turn's own user message text, else the first turn's known prompt.
+            prompt_text=sent.text if sent is not None else (prompt_text if first else None),
             analytics=analytics,
             integration=INTEGRATION,
-            **{**options, "trigger": options.get("trigger", "user") if asked else "system"},
+            **{**options, "trigger": options.get("trigger", "user") if trigger == "user" else "system"},
         )
+        first = False
+        if sent is not None:
+            # A prompt read before listening started has an earlier start than this call.
+            started._started, started._started_ns = sent.started, sent.started_ns
         options["conversation_id"] = started.conversation_id
+        turns.append(started)
         return started
 
-    interaction: Interaction | None
     if owned:
-        interaction = start()
+        if prompt_watch is not None:
+            # The SDK reads the prompt stream in its own task: start each turn in this context.
+            context = contextvars.copy_context()
+            prompt_watch.listen(lambda sent: safe_call(context.run, start, sent))
+        else:
+            safe_call(start)
     else:
         assert outer is not None
-        interaction = outer
         outer.note_integration(INTEGRATION)
         outer.adopt_analytics(analytics)
     saw_result = False
     try:
         async for message in messages:
-            # A new turn of a streaming-input session starts with its first reply.
+            interaction = (turns[0] if turns else None) if owned else outer
+            # A turn no user message started (a background task's notification) is a system answer.
             if owned and interaction is None and isinstance(message, AssistantMessage | StreamEvent):
-                interaction = safe_call(start)
+                interaction = safe_call(start, None, reply_trigger)
             if interaction is not None:
                 safe_call(recorder.observe, interaction, message)
                 if isinstance(message, ResultMessage):
@@ -916,41 +940,78 @@ async def _track(
                     safe_call(recorder.record, interaction, message)
                     if owned:
                         safe_call(_conclude, interaction, message, True)
-                        interaction = None
+                        turns.pop(0)
                     else:
                         safe_call(interaction._note_answer, get(message, "result"))
                         safe_call(_conclude, interaction, message, False)
             yield message
     except GeneratorExit:
-        _finish(interaction, owned, saw_result, "cancelled", "cancelled")
+        _finish(turns, outer, owned, saw_result, "cancelled", "cancelled")
         closer = getattr(messages, "aclose", None)
         if closer is not None:
             await closer()
         raise
     except BaseException as exc:
-        _finish(interaction, owned, saw_result, status_for_exception(exc), error_type_for_exception(exc))
+        status, error_type = status_for_exception(exc), error_type_for_exception(exc)
+        _finish(turns, outer, owned, saw_result, status, error_type)
         raise
-    _finish(interaction, owned, saw_result, "error", "no_result")  # the stream ended without a result
+    # The stream ended without a result.
+    _finish(turns, outer, owned, saw_result, "error", "no_result")
 
 
 def _finish(
-    interaction: Interaction | None, owned: bool, saw_result: bool, status: ResponseStatus, error_type: str
+    turns: list[Interaction],
+    outer: Interaction | None,
+    owned: bool,
+    saw_result: bool,
+    status: ResponseStatus,
+    error_type: str,
 ) -> None:
-    """End a turn we opened that got no result, or leave the outcome for the caller who owns it."""
-    if interaction is None:
-        return
+    """End every turn we opened that got no result, or leave the outcome for the caller who owns it."""
     if owned:
-        safe_call(interaction.end, status=status, error_type=error_type)
-    elif not saw_result:
-        safe_call(interaction.note_outcome, status, error_type)
+        for turn in turns:
+            safe_call(turn.end, status=status, error_type=error_type)
+        turns.clear()
+    elif outer is not None and not saw_result:
+        safe_call(outer.note_outcome, status, error_type)
 
 
-async def _counted(prompt: AsyncIterable[dict[str, Any]], sent: list[int]) -> AsyncIterator[dict[str, Any]]:
-    """The app's streaming-input prompt, counting the user messages it yields."""
-    async for message in prompt:
-        if get(message, "type") == "user":
-            sent[0] += 1
-        yield message
+@dataclass
+class _SentPrompt:
+    """A user message the app's prompt stream sent: it starts a turn."""
+
+    text: str | None
+    started: float  # time.monotonic() when the SDK read it
+    started_ns: int  # time.time_ns() at the same moment, for spans
+
+
+class _PromptWatch:
+    """User messages of a streaming-input prompt, as the SDK reads them."""
+
+    def __init__(self) -> None:
+        self.pending: list[_SentPrompt] = []
+        self.listener: Callable[[_SentPrompt], Any] | None = None
+
+    async def wrap(self, prompt: AsyncIterable[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
+        async for message in prompt:
+            if get(message, "type") == "user":
+                safe_call(self._sent, message)
+            yield message
+
+    def _sent(self, message: Any) -> None:
+        content = get(get(message, "message"), "content")
+        sent = _SentPrompt(content if isinstance(content, str) else None, time.monotonic(), time.time_ns())
+        if self.listener is not None:
+            self.listener(sent)
+        else:
+            self.pending.append(sent)
+
+    def listen(self, listener: Callable[[_SentPrompt], Any]) -> None:
+        """Deliver the prompts sent so far, then each one as it is sent."""
+        self.listener = listener
+        for sent in self.pending:
+            listener(sent)
+        self.pending.clear()
 
 
 async def tracked_query(
@@ -982,10 +1043,10 @@ async def tracked_query(
     Yields:
         Every message from ``query()``, unchanged.
     """
-    sent = [1]  # user messages written so far: a string prompt is one
+    prompt_watch: _PromptWatch | None = None
     if not isinstance(prompt, str):
-        sent[0] = 0
-        prompt = _counted(prompt, sent)
+        prompt_watch = _PromptWatch()
+        prompt = prompt_watch.wrap(prompt)
     stream = query(prompt=prompt, options=options, transport=transport)
     resume = options.resume if options is not None else None
     resumed = bool(resume or (options is not None and options.continue_conversation))
@@ -999,9 +1060,9 @@ async def tracked_query(
         prompt_text=prompt if isinstance(prompt, str) else None,
         usage_baseline=usage_baseline,
         resumed=resumed,
-        remembered=resumed,  # a resumed session seen in this process has a known last result
+        remembered=resumed,  # a new session has no earlier turns: never read its first result as cumulative
         interaction_kwargs=interaction_kwargs,
-        user_messages=lambda: sent[0],
+        prompt_watch=prompt_watch,
     )
     # aclosing: an early `break` by the caller closes the tracker (cancelled) and the CLI stream.
     async with contextlib.aclosing(tracked) as messages:

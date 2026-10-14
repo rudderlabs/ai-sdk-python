@@ -4,7 +4,7 @@ import json
 
 import openai
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 import rudderstack.ai
 from conftest import assert_conforms
@@ -250,6 +250,72 @@ def test_chat_completions_parse(analytics, client):
     assert p["llm_call_count"] == 1 and p["total_input_tokens"] == 1200
 
 
+def test_a_parse_cut_off_at_the_limit_fails_as_length_and_keeps_the_billed_call(analytics, client):
+    class Answer(BaseModel):
+        text: str
+
+    reply = {**CHAT_RESPONSE, "id": "chatcmpl-len"}
+    reply["choices"] = [
+        {"index": 0, "finish_reason": "length", "message": {"role": "assistant", "content": '{"text": "o'}}
+    ]
+    rudderstack.ai.configure(prices={"gpt-4o-mini": {"input_per_mtok": 0.15, "output_per_mtok": 0.6}})
+    analytics.server.script("chat", {"json": reply})
+    # Outside an interaction too: the helper raises after the provider answered.
+    with pytest.raises(openai.LengthFinishReasonError):
+        client.chat.completions.parse(model="gpt-4o-mini", messages=[], response_format=Answer)
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["response_status"], p["error_type"], p["finish_reason"]) == ("error", "length", "length")
+    assert p["total_input_tokens"] == 1200 and p["total_cost_usd"] > 0
+
+
+def test_a_filtered_parse_fails_but_the_same_answer_from_create_succeeds(analytics, client):
+    """Only an exception the app gets fails the answer: create() returns the filtered completion."""
+
+    class Answer(BaseModel):
+        text: str
+
+    reply = {**CHAT_RESPONSE, "id": "chatcmpl-cf"}
+    reply["choices"] = [
+        {"index": 0, "finish_reason": "content_filter", "message": {"role": "assistant", "content": ""}}
+    ]
+    analytics.server.script("chat", {"json": reply}, {"json": {**reply, "id": "chatcmpl-cf2"}})
+    with pytest.raises(openai.ContentFilterFinishReasonError):
+        client.chat.completions.parse(model="gpt-4o-mini", messages=[], response_format=Answer)
+    client.chat.completions.create(model="gpt-4o-mini", messages=[], response_format={"type": "json_object"})
+    parsed, created = (e["properties"] for e in analytics.named("ai_response_received"))
+    assert (parsed["response_status"], parsed["error_type"]) == ("error", "content_filter")
+    assert (created["response_status"], created["finish_reason"]) == ("success", "content_filter")
+    assert "error_type" not in created
+
+
+def test_a_responses_parse_cut_off_at_the_limit_raises_and_fails(analytics, client):
+    """responses.parse() parses truncated structured output and raises: the app gets an exception."""
+
+    class Answer(BaseModel):
+        text: str
+
+    reply = {
+        **RESPONSES_RESPONSE,
+        "id": "resp_len",
+        "status": "incomplete",
+        "incomplete_details": {"reason": "max_output_tokens"},
+        "output": [
+            {
+                "type": "message",
+                "id": "msg_len",
+                "role": "assistant",
+                "status": "incomplete",
+                "content": [{"type": "output_text", "text": '{"text": "o', "annotations": []}],
+            }
+        ],
+    }
+    analytics.server.script("responses", {"json": reply})
+    with pytest.raises(ValidationError):
+        client.responses.parse(model="gpt-4.1", input="hi", text_format=Answer)
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["response_status"], p["error_type"]) == ("error", "api_error")
+
+
 def test_chat_completions_stream_helper(analytics, client, chat, server):
     chat({"sse": sse(stream_chunks())})
     with ai_interaction(user_id="u"):
@@ -294,7 +360,7 @@ def test_responses_incomplete_and_tool_calls(analytics, client):
     with ai_interaction(user_id="u"):
         client.responses.create(model="gpt-4.1", input="hi")
     p = analytics.one("ai_response_received")["properties"]
-    assert p["finish_reason"] == "max_output_tokens" and p["tool_call_count"] == 1
+    assert p["finish_reason"] == "length" and p["tool_call_count"] == 1  # Chat Completions' term
 
 
 def test_responses_stream(analytics, client):
@@ -696,19 +762,105 @@ def test_streamed_finish_reason_comes_from_the_first_choice(analytics, client, c
 # ------------------------------------------------------------------ stream usage
 
 
-def test_stream_usage_is_requested_by_default_only_from_the_openai_api(analytics, server, chat):
-    """Some OpenAI-compatible endpoints reject stream_options: never add it to theirs unasked."""
-    from rudderstack.ai.openai import _official_host
-
-    assert _official_host(openai.OpenAI(api_key="test"))
-    assert not _official_host(openai.OpenAI(api_key="test", base_url="https://example.openai.azure.com/v1"))
+def test_stream_usage_is_requested_from_every_host_by_default(analytics, server, chat):
     client = wrap_openai(openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0))
-    chat({"sse": sse(stream_chunks(usage=False))})
+    chat({"sse": sse(stream_chunks())})
+    with ai_interaction(user_id="u"):
+        chunks = list(client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
+    assert server.requests[0]["stream_options"] == {"include_usage": True}
+    assert all(c.choices for c in chunks)  # the usage chunk we asked for is hidden
+    assert analytics.one("ai_response_received")["properties"]["total_input_tokens"] == 25
+
+
+REJECTED = {"status": 400, "json": {"error": {"message": "Unrecognized request argument: stream_options"}}}
+
+
+def test_a_host_rejecting_stream_options_gets_the_callers_request(analytics, server, chat):
+    """Never break a working call: resend without the parameter once, then stop adding it."""
+    client = wrap_openai(openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0))
+    chat(REJECTED, {"sse": sse(stream_chunks(usage=False))}, {"sse": sse(stream_chunks(usage=False))})
     with ai_interaction(user_id="u"):
         list(client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
-    assert "stream_options" not in server.requests[0]
+    assert [r.get("stream_options") for r in server.requests] == [{"include_usage": True}, None]
     p = analytics.one("ai_response_received")["properties"]
-    assert p["llm_call_count"] == 1 and p["total_input_tokens"] == 0 and "total_cost_usd" not in p
+    assert p["llm_call_count"] == 1 and p["response_status"] == "success"
+    list(client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
+    assert "stream_options" not in server.requests[2]  # this client no longer asks
+
+
+async def test_async_and_stream_helper_fall_back_too(analytics, server, chat):
+    client = wrap_openai(openai.AsyncOpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0))
+    chat(REJECTED, {"sse": sse(stream_chunks(usage=False))})
+    with ai_interaction(user_id="u"):
+        stream = await client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True)
+        async for _ in stream:
+            pass
+    helper = wrap_openai(openai.AsyncOpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0))
+    chat(REJECTED, {"sse": sse(stream_chunks(usage=False))})
+    with ai_interaction(user_id="u"):
+        async with helper.chat.completions.stream(model="gpt-4o-mini", messages=[]) as events:
+            await events.get_final_completion()
+    assert [r.get("stream_options") for r in server.requests] == [{"include_usage": True}, None] * 2
+    assert len(analytics.named("ai_response_received")) == 2
+    for event in analytics.named("ai_response_received"):
+        assert event["properties"]["llm_call_count"] == 1
+        assert event["properties"]["response_status"] == "success"
+    await client.close()
+    await helper.close()
+
+
+def test_a_request_rejected_for_another_reason_fails_once(analytics, server, chat):
+    client = wrap_openai(openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0))
+    chat(REJECTED, REJECTED)
+    with pytest.raises(openai.BadRequestError), ai_interaction(user_id="u"):
+        client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True)
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["llm_call_count"] == 1 and p["error_type"] == "invalid_request"
+
+
+def test_a_coded_rejection_is_not_resent(analytics, server, chat):
+    """A content filter or an over-long prompt is not about stream_options: never send it twice."""
+    client = wrap_openai(openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0))
+    chat({"status": 400, "json": {"error": {"message": "Filtered", "code": "content_filter"}}})
+    with pytest.raises(openai.BadRequestError), ai_interaction(user_id="u"):
+        client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True)
+    assert len(server.requests) == 1
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
+
+
+def test_an_unclear_rejection_is_resent_but_usage_is_still_asked_for(analytics, server, chat):
+    """A 400 that names no parameter (an upstream glitch behind a router) must not disable usage."""
+    client = wrap_openai(openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0))
+    unclear = {"status": 400, "json": {"error": {"message": "Provider returned error"}}}
+    chat(unclear, {"sse": sse(stream_chunks(usage=False))}, {"sse": sse(stream_chunks())})
+    with ai_interaction(user_id="u"):
+        list(client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
+    list(client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
+    sent = [r.get("stream_options") for r in server.requests]
+    assert sent == [{"include_usage": True}, None, {"include_usage": True}]
+
+
+def test_copies_share_what_a_host_rejected(analytics, server, chat):
+    """Apps often call with_options() per request: each copy must not pay the rejected request again."""
+    client = wrap_openai(openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0))
+    chat(REJECTED, {"sse": sse(stream_chunks(usage=False))}, {"sse": sse(stream_chunks(usage=False))})
+    for _ in range(2):
+        list(
+            client.with_options(timeout=5).chat.completions.create(
+                model="gpt-4o-mini", messages=[], stream=True
+            )
+        )
+    assert [r.get("stream_options") for r in server.requests] == [{"include_usage": True}, None, None]
+
+
+def test_stream_usage_true_never_resends(analytics, server, chat):
+    client = wrap_openai(
+        openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0), stream_usage=True
+    )
+    chat(REJECTED)
+    with pytest.raises(openai.BadRequestError):
+        client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True)
+    assert len(server.requests) == 1
 
 
 @pytest.mark.parametrize(("stream_usage", "sent"), [(True, {"include_usage": True}), (False, None)])
@@ -726,20 +878,14 @@ def test_stream_usage_option_wins(analytics, server, chat, stream_usage, sent):
     assert all(c.choices for c in chunks)  # an injected usage chunk is hidden
 
 
-def test_a_copy_pointing_elsewhere_decides_stream_usage_again(analytics, server, chat):
-    official = wrap_openai(openai.OpenAI(api_key="test", base_url="https://api.openai.com/v1", max_retries=0))
-    copy = official.with_options(base_url=f"{server.url}/v1")
+def test_a_copy_keeps_the_stream_usage_option(analytics, server, chat):
+    never = wrap_openai(
+        openai.OpenAI(api_key="test", base_url="https://api.openai.com/v1", max_retries=0), stream_usage=False
+    ).with_options(base_url=f"{server.url}/v1")
     chat({"sse": sse(stream_chunks(usage=False))})
     with ai_interaction(user_id="u"):
-        list(copy.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
-    assert "stream_options" not in server.requests[0]
-    explicit = wrap_openai(
-        openai.OpenAI(api_key="test", base_url="https://api.openai.com/v1", max_retries=0), stream_usage=True
-    ).with_options(base_url=f"{server.url}/v1")
-    chat({"sse": sse(stream_chunks(usage=True))})
-    with ai_interaction(user_id="u"):
-        list(explicit.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
-    assert server.requests[1]["stream_options"] == {"include_usage": True}  # an explicit option is inherited
+        list(never.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
+    assert "stream_options" not in server.requests[0]  # an explicit option is inherited
 
 
 def test_a_callers_own_usage_chunk_is_kept(analytics, client, chat):

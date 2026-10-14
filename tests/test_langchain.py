@@ -370,6 +370,28 @@ def test_failure_seen_by_provider_wrapper_and_handler_counts_once(analytics, ser
     assert p["llm_call_count"] == 1 and p["error_type"] == "rate_limit"
 
 
+def test_a_run_with_several_prompts_sums_their_usage(analytics):
+    """One generation list per prompt (parity with Node.js); a prompt's candidates repeat its usage."""
+    from uuid import uuid4
+
+    from langchain_core.outputs import ChatGeneration, LLMResult
+
+    def generations(inp, out):
+        message = AIMessage(
+            content="ok",
+            usage_metadata={"input_tokens": inp, "output_tokens": out, "total_tokens": inp + out},
+        )
+        return [ChatGeneration(message=message), ChatGeneration(message=message)]  # n=2 candidates
+
+    handler = RudderStackCallbackHandler()
+    run_id = uuid4()
+    with ai_interaction(user_id="u"):
+        handler.on_chat_model_start({}, [[], []], run_id=run_id, metadata={"ls_provider": "openai"})
+        handler.on_llm_end(LLMResult(generations=[generations(10, 2), generations(20, 3)]), run_id=run_id)
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["total_input_tokens"], p["total_output_tokens"]) == (1, 30, 5)
+
+
 def test_handler_agent_name_is_the_fallback(analytics):
     model = GenericFakeChatModel(messages=iter([ai("hi", "gpt-4o-mini", 10, 2, rid="an1")]))
     tagged = GenericFakeChatModel(messages=iter([ai("hi", "gpt-4o-mini", 10, 2, rid="an2")]))

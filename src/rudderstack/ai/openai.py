@@ -22,6 +22,7 @@ from typing import Any, cast
 from ._core import AnalyticsClient, Interaction, error_type_for_code
 from ._intercept import (
     BaseStreamObserver,
+    Prepared,
     build_interceptor,
     build_stream_helper_interceptor,
     get,
@@ -51,6 +52,10 @@ def _chat_tool_arguments(tool_call: Any) -> Any:
     return parse_arguments(get(get(tool_call, "custom"), "input"))
 
 
+# Responses API incomplete reasons in Chat Completions' finish_reason terms.
+_INCOMPLETE = {"max_output_tokens": "length"}
+
+
 def _record_chat_tool_results(interaction: Interaction, kwargs: dict[str, Any]) -> None:
     """Results of this interaction's tool calls, from the ``tool`` messages the next request sends back.
 
@@ -65,7 +70,11 @@ def _record_chat_tool_results(interaction: Interaction, kwargs: dict[str, Any]) 
 
 def _record_chat_completion(provider: str) -> Any:
     def on_response(
-        interaction: Interaction, response: Any, requested_model: str | None, started_ns: int | None = None
+        interaction: Interaction,
+        response: Any,
+        requested_model: str | None,
+        started_ns: int | None = None,
+        _request: Any = None,
     ) -> None:
         usage = get(response, "usage")
         choices = get(response, "choices") or []
@@ -73,7 +82,11 @@ def _record_chat_completion(provider: str) -> Any:
         tool_calls = [call for choice in choices for call in get(get(choice, "message"), "tool_calls") or []]
         if choices:
             interaction._note_answer(get(get(choices[0], "message"), "content"))
-        interaction.record_call(
+        finish_reason = get(choices[0], "finish_reason") if choices else None
+        # A refusal (structured outputs) finishes with stop on the wire; name it as Anthropic does.
+        if choices and get(get(choices[0], "message"), "refusal"):
+            finish_reason = "refusal"
+        recorded = interaction.record_call(
             provider=provider,
             model=get(response, "model") or requested_model,
             input_tokens=get(usage, "prompt_tokens", 0) or 0,  # includes cached tokens
@@ -81,10 +94,12 @@ def _record_chat_completion(provider: str) -> Any:
             reasoning_tokens=get(get(usage, "completion_tokens_details"), "reasoning_tokens"),
             cached_input_tokens=get(get(usage, "prompt_tokens_details"), "cached_tokens", 0) or 0,
             response_id=get(response, "id"),
-            finish_reason=get(choices[0], "finish_reason") if choices else None,
+            finish_reason=finish_reason,
             usage_known=usage is not None,
             started_ns=started_ns,
         )
+        if not recorded:  # a repeated response (same ID) must not add its tool calls again
+            return
         if tool_calls:
             interaction.record_tool_call(
                 tool_call_ids=[get(call, "id") for call in tool_calls],
@@ -95,27 +110,41 @@ def _record_chat_completion(provider: str) -> Any:
     return on_response
 
 
-def _official_host(client: Any) -> bool:
-    """Whether the client talks to the OpenAI API itself, which always accepts ``stream_options``."""
-    return getattr(getattr(client, "base_url", None), "host", None) == "api.openai.com"
+def _usage_injector(stream_usage: bool | None, rejected_hosts: set[str], host: str) -> Any:
+    # Hosts that rejected stream_options: this client and its copies stop adding it there.
+    def accepted() -> None:
+        rejected_hosts.add(host)
 
-
-def _usage_injector(enabled: bool) -> Any:
-    def inject(kwargs: dict[str, Any]) -> bool:
-        """Ask for usage in the final chunk. True when WE added it, so that chunk can be hidden."""
+    def inject(kwargs: dict[str, Any]) -> Any:
+        """Ask for usage in the final chunk. The state is True when WE added it, so that chunk is hidden."""
         options = dict(kwargs.get("stream_options") or {})
-        if not enabled or options.get("include_usage"):
+        if stream_usage is False or host in rejected_hosts or options.get("include_usage"):
             return False
+        caller = dict(kwargs)
         options["include_usage"] = True
         kwargs["stream_options"] = options
-        return True
+        if stream_usage is True:
+            return True
+        # Some OpenAI-compatible hosts reject stream_options: never break the caller's request.
+        return Prepared(
+            state=True,
+            fallback_kwargs=caller,
+            fallback_state=False,
+            accepted=accepted,
+            names=("stream_options", "include_usage"),
+        )
 
     return inject
 
 
 class _ChatStreamObserver(BaseStreamObserver):
     def __init__(
-        self, interaction: Interaction, ephemeral: bool, model: str | None, provider: str, injected: bool
+        self,
+        interaction: Interaction,
+        ephemeral: bool,
+        model: str | None,
+        provider: str,
+        injected: bool,
     ) -> None:
         super().__init__(interaction, ephemeral, model, provider)
         self.injected = injected
@@ -166,9 +195,9 @@ class _ChatStreamObserver(BaseStreamObserver):
 
 def _chat_observer(provider: str) -> Any:
     def make(
-        interaction: Interaction, ephemeral: bool, model: str | None, injected: Any
+        interaction: Interaction, ephemeral: bool, model: str | None, injected: Any, _request: Any = None
     ) -> _ChatStreamObserver:
-        return _ChatStreamObserver(interaction, ephemeral, model, provider, bool(injected))
+        return _ChatStreamObserver(interaction, ephemeral, model, provider, injected is True)
 
     return make
 
@@ -207,7 +236,11 @@ def _record_response_tool_results(interaction: Interaction, kwargs: dict[str, An
 
 def _record_response(provider: str) -> Any:
     def on_response(
-        interaction: Interaction, response: Any, requested_model: str | None, started_ns: int | None = None
+        interaction: Interaction,
+        response: Any,
+        requested_model: str | None,
+        started_ns: int | None = None,
+        _request: Any = None,
     ) -> None:
         usage = get(response, "usage")
         output = get(response, "output") or []
@@ -230,13 +263,18 @@ def _record_response(provider: str) -> Any:
             "failed": error_type_for_code(get(get(response, "error"), "code")),
             "cancelled": "cancelled",
         }.get(status)
+        messages = [item for item in output if get(item, "type") == "message"]
         if status == "completed":
-            finish_reason = "stop"
+            if any(get(part, "type") == "refusal" for m in messages for part in get(m, "content") or []):
+                finish_reason = "refusal"
+            else:  # only tool calls: the model handed over to the app, as Chat Completions' tool_calls says
+                finish_reason = "tool_calls" if tool_calls and not messages else "stop"
         elif status == "incomplete":
-            finish_reason = get(get(response, "incomplete_details"), "reason") or status
+            reason = get(get(response, "incomplete_details"), "reason")
+            finish_reason = _INCOMPLETE.get(reason, reason) or status
         else:
             finish_reason = status
-        interaction.record_call(
+        recorded = interaction.record_call(
             provider=provider,
             model=get(response, "model") or requested_model,
             input_tokens=get(usage, "input_tokens", 0) or 0,  # includes cached tokens
@@ -250,6 +288,8 @@ def _record_response(provider: str) -> Any:
             usage_known=usage is not None and status != "cancelled",
             started_ns=started_ns,
         )
+        if not recorded:  # a repeated response (same ID) must not add its tool calls again
+            return
         if tool_calls:
             ids = [get(item, "call_id") or get(item, "id") for item in tool_calls]
             interaction.record_tool_call(
@@ -323,7 +363,7 @@ class _ResponsesStreamObserver(BaseStreamObserver):
 
 def _responses_observer(provider: str) -> Any:
     def make(
-        interaction: Interaction, ephemeral: bool, model: str | None, _state: Any
+        interaction: Interaction, ephemeral: bool, model: str | None, _state: Any, _request: Any = None
     ) -> _ResponsesStreamObserver:
         return _ResponsesStreamObserver(interaction, ephemeral, model, provider)
 
@@ -342,13 +382,15 @@ def _is_stream(kwargs: dict[str, Any]) -> bool:
 def _parsed(on_response: Callable[..., None]) -> Callable[..., None]:
     """``on_response`` for ``with_raw_response``: ``parse()`` is cached, so the app's own call is free."""
 
-    def record(interaction: Interaction, raw: Any, requested_model: str | None, started_ns: int) -> None:
+    def record(
+        interaction: Interaction, raw: Any, requested_model: str | None, started_ns: int, request: Any = None
+    ) -> None:
         parsed = raw.parse()
         if inspect.isawaitable(parsed):  # a future SDK's async parse: not read here
             if inspect.iscoroutine(parsed):
                 parsed.close()
             return
-        on_response(interaction, parsed, requested_model, started_ns)
+        on_response(interaction, parsed, requested_model, started_ns, request)
 
     return record
 
@@ -376,14 +418,27 @@ def wrap_openai[ClientT](
             :func:`~rudderstack.ai.configure`.
         provider: ``primary_provider`` label, e.g. ``azure.ai.openai`` or ``openrouter``.
         stream_usage: Ask streamed chat completions for their usage (``stream_options.include_usage``; the
-            extra chunk is hidden from you), so tokens and cost are known. Default: only for
-            ``api.openai.com``, since some OpenAI-compatible endpoints reject the parameter; ``True`` for
-            endpoints that support it, ``False`` never. Without it, streamed calls have no usage (unpriced).
+            extra chunk is hidden from you), so tokens and cost are known. Default: asked on every host; a
+            request the host rejects (HTTP 400 or 422 naming the parameter, or with no error code) is sent
+            once more without it, and once a host names it this client and its copies stop adding it there.
+            ``True`` always adds it (no fallback), ``False`` never does. Without it,
+            streamed calls have no usage (unpriced).
 
     Returns:
         The instrumented client.
     """
-    inject = _usage_injector(_official_host(unwrap(client)) if stream_usage is None else stream_usage)
+    return _wrap(client, analytics, provider, stream_usage, set())
+
+
+def _wrap[ClientT](
+    client: ClientT,
+    analytics: AnalyticsClient | None,
+    provider: str,
+    stream_usage: bool | None,
+    rejected_hosts: set[str],
+) -> ClientT:
+    host = str(getattr(unwrap(client), "base_url", ""))
+    inject = _usage_injector(stream_usage, rejected_hosts, host)
     on_chat = _record_chat_completion(provider)
     on_response = _record_response(provider)
     common: dict[str, Any] = {"provider": provider, "integration": INTEGRATION, "analytics": analytics}
@@ -429,7 +484,7 @@ def wrap_openai[ClientT](
     )
 
     def rewrap(copy: Any) -> Any:
-        # A with_options() / copy() client may point elsewhere: decide stream usage for it again.
-        return wrap_openai(copy, analytics=analytics, provider=provider, stream_usage=stream_usage)
+        # A with_options() / copy() client (often one per request) shares what its hosts rejected.
+        return _wrap(copy, analytics, provider, stream_usage, rejected_hosts)
 
     return cast(ClientT, ClientProxy(client, interceptors, rewrap=rewrap))

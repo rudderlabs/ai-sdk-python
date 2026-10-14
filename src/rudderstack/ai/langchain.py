@@ -220,6 +220,25 @@ def _reasoning_tokens(usage: dict[str, Any]) -> Any:
     return None
 
 
+def _sum_usage(usages: list[Any]) -> dict[str, Any]:
+    """``usage_metadata`` of several prompts added up (the fields this handler reads)."""
+    details = [u.get("input_token_details") or {} for u in usages]
+    summed: dict[str, Any] = {
+        "input_tokens": sum(u.get("input_tokens") or 0 for u in usages),
+        "output_tokens": sum(u.get("output_tokens") or 0 for u in usages),
+        "input_token_details": {
+            "cache_read": sum(d.get("cache_read") or 0 for d in details),
+            "cache_creation": sum(_cache_write(d) for d in details),
+            "ephemeral_1h_input_tokens": sum(d.get("ephemeral_1h_input_tokens") or 0 for d in details),
+        },
+    }
+    # Only a reported count: unreported on every prompt stays absent, never 0.
+    reasoning = [r for u in usages if (r := _reasoning_tokens(u)) is not None]
+    if reasoning:
+        summed["output_token_details"] = {"reasoning": sum(reasoning)}
+    return summed
+
+
 def _call_fields(info: _RunInfo) -> dict[str, Any]:
     """``record_call`` arguments known before the model run ends, with the usage streamed so far."""
     return {
@@ -547,7 +566,13 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         message = getattr(generation, "message", None)
         if generations:
             info.interaction._note_answer(getattr(generations[0], "text", None))
-        usage: Any = getattr(message, "usage_metadata", None) if message is not None else None
+        # One generation list per prompt; each candidate of a prompt (n > 1) repeats its usage.
+        usages = [
+            u
+            for prompt in response.generations or []
+            if prompt and (u := getattr(getattr(prompt[0], "message", None), "usage_metadata", None))
+        ]
+        usage: Any = _sum_usage(usages) if usages else None
         metadata: dict[str, Any] = getattr(message, "response_metadata", None) or {}
         extra: dict[str, Any] = getattr(message, "additional_kwargs", None) or {}
         if usage is None:  # older integrations put usage in llm_output
