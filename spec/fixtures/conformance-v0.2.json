@@ -5351,7 +5351,9 @@
             "conversation_id": "conv_langchain_outside_metadata",
             "intent": "x"
           },
-          "tags": ["agent:triage"]
+          "tags": [
+            "agent:triage"
+          ]
         }
       ],
       "expected": [
@@ -7258,7 +7260,9 @@
                   "type": "file_search_call",
                   "id": "fs_1",
                   "status": "completed",
-                  "queries": ["refund"],
+                  "queries": [
+                    "refund"
+                  ],
                   "results": null
                 },
                 {
@@ -11492,7 +11496,9 @@
             "lookup_order": "order_looked_up",
             "refund": {
               "event": "refund_issued",
-              "properties_args": ["amount"]
+              "properties_args": [
+                "amount"
+              ]
             }
           }
         }
@@ -11785,7 +11791,9 @@
             "lookup_order": "order_looked_up",
             "refund": {
               "event": "refund_issued",
-              "properties_args": ["amount"]
+              "properties_args": [
+                "amount"
+              ]
             }
           }
         }
@@ -12051,7 +12059,9 @@
             "lookup_order": "order_looked_up",
             "refund": {
               "event": "refund_issued",
-              "properties_args": ["amount"]
+              "properties_args": [
+                "amount"
+              ]
             }
           }
         }
@@ -12251,12 +12261,16 @@
             "refund": {
               "event": "refund_issued",
               "properties": "throw",
-              "properties_args": ["amount"]
+              "properties_args": [
+                "amount"
+              ]
             },
             "search_kb": {
               "event": "kb_searched",
               "when": "throw",
-              "properties_args": ["query"]
+              "properties_args": [
+                "query"
+              ]
             }
           }
         }
@@ -12438,7 +12452,9 @@
             "lookup_order": "order_looked_up",
             "refund": {
               "event": "refund_issued",
-              "properties_args": ["amount"]
+              "properties_args": [
+                "amount"
+              ]
             }
           }
         }
@@ -12595,7 +12611,11 @@
       "description": "With a classify function, every successful user interaction gets one ai_interaction_classified after its ai_response_received: intent and outcome from the closed lists, classifier custom, the interaction envelope and identity. No intent_summary unless returned.",
       "config": {
         "classifier": {
-          "intents": ["refund_request", "order_status", "bug_report"],
+          "intents": [
+            "refund_request",
+            "order_status",
+            "bug_report"
+          ],
           "classify": {
             "intent": "refund_request",
             "outcome": "resolved"
@@ -12692,8 +12712,15 @@
       "description": "An intent outside the configured intents becomes other; an outcome outside the outcomes (here a custom list) becomes unclear.",
       "config": {
         "classifier": {
-          "intents": ["refund_request", "order_status", "bug_report"],
-          "outcomes": ["resolved", "escalated"],
+          "intents": [
+            "refund_request",
+            "order_status",
+            "bug_report"
+          ],
+          "outcomes": [
+            "resolved",
+            "escalated"
+          ],
           "classify": {
             "intent": "jane@example.com",
             "outcome": "happy"
@@ -12782,7 +12809,11 @@
       "description": "A classify function that raises sends no ai_interaction_classified; ai_response_received is unchanged.",
       "config": {
         "classifier": {
-          "intents": ["refund_request", "order_status", "bug_report"],
+          "intents": [
+            "refund_request",
+            "order_status",
+            "bug_report"
+          ],
           "classify": "throw"
         }
       },
@@ -12849,7 +12880,11 @@
       "description": "Interactions that end with an error (or are cancelled) are not classified.",
       "config": {
         "classifier": {
-          "intents": ["refund_request", "order_status", "bug_report"],
+          "intents": [
+            "refund_request",
+            "order_status",
+            "bug_report"
+          ],
           "classify": {
             "intent": "refund_request",
             "outcome": "resolved"
@@ -12921,7 +12956,11 @@
       "description": "Inside aiTask classification is off by default (no person typed a prompt); the task option classify: true turns it on, and the event carries the task envelope.",
       "config": {
         "classifier": {
-          "intents": ["refund_request", "order_status", "bug_report"],
+          "intents": [
+            "refund_request",
+            "order_status",
+            "bug_report"
+          ],
           "classify": {
             "intent": "bug_report",
             "outcome": "partial"
@@ -13039,7 +13078,11 @@
       "description": "intent_summary is opt-in (classifier intent_summary, or returned by classify), cut to one sentence, and masked by the built-in patterns.",
       "config": {
         "classifier": {
-          "intents": ["refund_request", "order_status", "bug_report"],
+          "intents": [
+            "refund_request",
+            "order_status",
+            "bug_report"
+          ],
           "classify": {
             "intent": "refund_request",
             "outcome": "resolved",
@@ -13130,7 +13173,10 @@
       "description": "A wrapped call outside any interaction, with an identity in aiContext: trigger user, but never classified (only interactions the app opens are).",
       "config": {
         "classifier": {
-          "intents": ["order_status", "refund_request"],
+          "intents": [
+            "order_status",
+            "refund_request"
+          ],
           "classify": {
             "intent": "order_status",
             "outcome": "resolved"
@@ -13239,7 +13285,10 @@
       "description": "A wrapped call outside any interaction and identity: trigger system, not classified.",
       "config": {
         "classifier": {
-          "intents": ["order_status", "refund_request"],
+          "intents": [
+            "order_status",
+            "refund_request"
+          ],
           "classify": {
             "intent": "order_status",
             "outcome": "resolved"
@@ -13771,7 +13820,9 @@
       "description": "intent_summary is cut to 280 code points, never splitting a character.",
       "config": {
         "classifier": {
-          "intents": ["order_status"],
+          "intents": [
+            "order_status"
+          ],
           "classify": {
             "intent": "order_status",
             "outcome": "resolved",
@@ -13916,7 +13967,9 @@
       "description": "intent_summary is masked first, then cut to 280 code points, so a longer token never pushes it over the limit.",
       "config": {
         "classifier": {
-          "intents": ["order_status"],
+          "intents": [
+            "order_status"
+          ],
           "classify": {
             "intent": "order_status",
             "outcome": "resolved",
@@ -18600,7 +18653,9 @@
           "tools": {
             "lookup_order": {
               "event": "order_looked_up",
-              "properties_args": ["order_id"]
+              "properties_args": [
+                "order_id"
+              ]
             }
           }
         }
@@ -19584,958 +19639,6 @@
         }
       ]
     },
-    {
-      "name": "multi_agent_tool_metrics",
-      "description": "Per-agent and MCP tool identities, fixed error categories, partial and maximum durations, nested parent tools, and cache-write/error usage parity.",
-      "config": {
-        "emit_llm_calls": true,
-        "tool_breakdown": true
-      },
-      "replies": {},
-      "steps": [
-        {
-          "op": "interaction",
-          "options": {
-            "user_id": "user_1",
-            "conversation_id": "conv_multi_agent_tools"
-          },
-          "steps": [
-            {
-              "op": "record_call",
-              "provider": "anthropic",
-              "model": "claude-mock",
-              "input_tokens": 120,
-              "output_tokens": 20,
-              "cached_input_tokens": 30,
-              "cache_write_tokens": 10,
-              "call_count": 2,
-              "error_count": 1,
-              "agent_name": "planner",
-              "error_type": "timeout"
-            },
-            {
-              "op": "record_call",
-              "provider": "anthropic",
-              "model": "claude-mock",
-              "input_tokens": 80,
-              "output_tokens": 10,
-              "cached_input_tokens": 5,
-              "cache_write_tokens": 15,
-              "agent_name": "writer"
-            },
-            {
-              "op": "record_tool_call",
-              "calls": [
-                {
-                  "id": "t1",
-                  "name": "mcp__github__search",
-                  "agent_name": "planner",
-                  "parent_tool": "task",
-                  "duration_ms": 12,
-                  "error": true,
-                  "error_type": "denied"
-                },
-                {
-                  "id": "t2",
-                  "name": "mcp__github__search",
-                  "agent_name": "planner",
-                  "parent_tool": "task"
-                },
-                {
-                  "id": "t3",
-                  "name": "search",
-                  "agent_name": "writer",
-                  "duration_ms": 5,
-                  "error": false
-                }
-              ]
-            }
-          ]
-        }
-      ],
-      "expected": [
-        {
-          "event": "ai_user_prompt_created",
-          "userId": "user_1",
-          "properties": {
-            "conversation_id": "conv_multi_agent_tools",
-            "interaction_id": "$int1"
-          },
-          "context": {
-            "wrapperLibrary": {
-              "specVersion": "0.2.0",
-              "integration": "manual"
-            }
-          }
-        },
-        {
-          "event": "ai_llm_response_received",
-          "userId": "user_1",
-          "properties": {
-            "conversation_id": "conv_multi_agent_tools",
-            "interaction_id": "$int1",
-            "agent_name": "planner",
-            "provider": "anthropic",
-            "model": "claude-mock",
-            "input_tokens": 120,
-            "output_tokens": 20,
-            "total_tokens": 140,
-            "cached_input_tokens": 30,
-            "cache_write_tokens": 10,
-            "error_type": "timeout"
-          },
-          "context": {
-            "wrapperLibrary": {
-              "specVersion": "0.2.0",
-              "integration": "manual"
-            }
-          }
-        },
-        {
-          "event": "ai_llm_response_received",
-          "userId": "user_1",
-          "properties": {
-            "conversation_id": "conv_multi_agent_tools",
-            "interaction_id": "$int1",
-            "agent_name": "writer",
-            "provider": "anthropic",
-            "model": "claude-mock",
-            "input_tokens": 80,
-            "output_tokens": 10,
-            "total_tokens": 90,
-            "cached_input_tokens": 5,
-            "cache_write_tokens": 15
-          },
-          "context": {
-            "wrapperLibrary": {
-              "specVersion": "0.2.0",
-              "integration": "manual"
-            }
-          }
-        },
-        {
-          "event": "ai_response_received",
-          "userId": "user_1",
-          "properties": {
-            "conversation_id": "conv_multi_agent_tools",
-            "interaction_id": "$int1",
-            "response_status": "success",
-            "trigger": "user",
-            "primary_model": "claude-mock",
-            "primary_provider": "anthropic",
-            "latency_ms": "<number>",
-            "llm_call_count": 3,
-            "tool_call_count": 3,
-            "total_input_tokens": 200,
-            "total_output_tokens": 30,
-            "total_tokens": 230,
-            "total_cached_input_tokens": 35,
-            "total_cache_write_tokens": 25,
-            "usage_breakdown": [
-              {
-                "agent_name": "planner",
-                "provider": "anthropic",
-                "model": "claude-mock",
-                "call_count": 2,
-                "input_tokens": 120,
-                "output_tokens": 20,
-                "total_tokens": 140,
-                "cached_input_tokens": 30,
-                "cache_write_tokens": 10,
-                "error_count": 1
-              },
-              {
-                "agent_name": "writer",
-                "provider": "anthropic",
-                "model": "claude-mock",
-                "call_count": 1,
-                "input_tokens": 80,
-                "output_tokens": 10,
-                "total_tokens": 90,
-                "cached_input_tokens": 5,
-                "cache_write_tokens": 15,
-                "error_count": 0
-              }
-            ],
-            "tool_breakdown": [
-              {
-                "tool_name": "search",
-                "call_count": 2,
-                "agent_name": "planner",
-                "mcp_server": "github",
-                "parent_tool": "task",
-                "error_count": 1,
-                "error_types": {
-                  "denied": 1
-                },
-                "duration_ms": "<number>",
-                "measured_count": 1,
-                "max_duration_ms": "<number>"
-              },
-              {
-                "tool_name": "search",
-                "call_count": 1,
-                "agent_name": "writer",
-                "error_count": 0,
-                "duration_ms": "<number>",
-                "measured_count": 1,
-                "max_duration_ms": "<number>"
-              }
-            ]
-          },
-          "context": {
-            "wrapperLibrary": {
-              "specVersion": "0.2.0",
-              "integration": "manual"
-            }
-          }
-        }
-      ]
-    },
-    {
-      "name": "claude_multi_agent_attribution",
-      "description": "A fresh query whose main loop calls an MCP tool and launches two Agent subagents (one on its own model): subagent usage and tools take the launching call's subagent_type, nested tools name their parent tool, flat MCP names split, each model's tokens and cost add up to modelUsage (tokens in proportion when the streamed messages fall short, cost by Claude price ratios), and the SDK totals are kept although the same-model subagent's unforwarded replies make the turn look cumulative.",
-      "config": {
-        "tool_breakdown": true
-      },
-      "replies": {},
-      "steps": [
-        {
-          "op": "claude_messages",
-          "prompt": "add three pairs",
-          "frames": [
-            {
-              "type": "system",
-              "subtype": "init",
-              "session_id": "sess-multi-agent",
-              "model": "claude-haiku-4-5",
-              "cwd": "/work",
-              "tools": [],
-              "mcp_servers": [],
-              "permissionMode": "default",
-              "apiKeySource": "none",
-              "slash_commands": [],
-              "output_style": "default",
-              "uuid": "sess-multi-agent-init"
-            },
-            {
-              "type": "assistant",
-              "message": {
-                "id": "msg_m1",
-                "type": "message",
-                "role": "assistant",
-                "model": "claude-haiku-4-5-20251001",
-                "content": [
-                  {
-                    "type": "tool_use",
-                    "id": "toolu_main_add",
-                    "name": "mcp__calc__add",
-                    "input": {
-                      "a": 1,
-                      "b": 2
-                    }
-                  }
-                ],
-                "stop_reason": null,
-                "stop_sequence": null,
-                "usage": {
-                  "input_tokens": 10,
-                  "output_tokens": 1,
-                  "cache_read_input_tokens": 1000,
-                  "cache_creation_input_tokens": 200
-                }
-              },
-              "parent_tool_use_id": null,
-              "session_id": "sess-multi-agent",
-              "uuid": "sess-multi-agent-msg_m1-0"
-            },
-            {
-              "type": "user",
-              "message": {
-                "role": "user",
-                "content": [
-                  {
-                    "type": "tool_result",
-                    "tool_use_id": "toolu_main_add",
-                    "content": "3"
-                  }
-                ]
-              },
-              "parent_tool_use_id": null,
-              "session_id": "sess-multi-agent",
-              "uuid": "sess-multi-agent-result-toolu_main_add",
-              "tool_use_result": [
-                {
-                  "type": "text",
-                  "text": "3"
-                }
-              ]
-            },
-            {
-              "type": "assistant",
-              "message": {
-                "id": "msg_m2",
-                "type": "message",
-                "role": "assistant",
-                "model": "claude-haiku-4-5-20251001",
-                "content": [
-                  {
-                    "type": "tool_use",
-                    "id": "toolu_task_h",
-                    "name": "Agent",
-                    "input": {
-                      "subagent_type": "adder-haiku",
-                      "prompt": "add 3 and 4"
-                    }
-                  }
-                ],
-                "stop_reason": null,
-                "stop_sequence": null,
-                "usage": {
-                  "input_tokens": 10,
-                  "output_tokens": 1,
-                  "cache_read_input_tokens": 1200,
-                  "cache_creation_input_tokens": 50
-                }
-              },
-              "parent_tool_use_id": null,
-              "session_id": "sess-multi-agent",
-              "uuid": "sess-multi-agent-msg_m2-0"
-            },
-            {
-              "type": "assistant",
-              "message": {
-                "id": "msg_m2",
-                "type": "message",
-                "role": "assistant",
-                "model": "claude-haiku-4-5-20251001",
-                "content": [
-                  {
-                    "type": "tool_use",
-                    "id": "toolu_task_s",
-                    "name": "Agent",
-                    "input": {
-                      "subagent_type": "adder-sonnet",
-                      "prompt": "add 5 and 6"
-                    }
-                  }
-                ],
-                "stop_reason": null,
-                "stop_sequence": null,
-                "usage": {
-                  "input_tokens": 10,
-                  "output_tokens": 1,
-                  "cache_read_input_tokens": 1200,
-                  "cache_creation_input_tokens": 50
-                }
-              },
-              "parent_tool_use_id": null,
-              "session_id": "sess-multi-agent",
-              "uuid": "sess-multi-agent-msg_m2-1"
-            },
-            {
-              "type": "assistant",
-              "message": {
-                "id": "msg_h1",
-                "type": "message",
-                "role": "assistant",
-                "model": "claude-haiku-4-5-20251001",
-                "content": [
-                  {
-                    "type": "tool_use",
-                    "id": "toolu_h_add",
-                    "name": "mcp__calc__add",
-                    "input": {
-                      "a": 3,
-                      "b": 4
-                    }
-                  }
-                ],
-                "stop_reason": null,
-                "stop_sequence": null,
-                "usage": {
-                  "input_tokens": 300,
-                  "output_tokens": 2,
-                  "cache_read_input_tokens": 0,
-                  "cache_creation_input_tokens": 0
-                }
-              },
-              "parent_tool_use_id": "toolu_task_h",
-              "session_id": "sess-multi-agent",
-              "uuid": "sess-multi-agent-msg_h1-0",
-              "subagent_type": "adder-haiku"
-            },
-            {
-              "type": "user",
-              "message": {
-                "role": "user",
-                "content": [
-                  {
-                    "type": "tool_result",
-                    "tool_use_id": "toolu_h_add",
-                    "content": "7"
-                  }
-                ]
-              },
-              "parent_tool_use_id": "toolu_task_h",
-              "session_id": "sess-multi-agent",
-              "uuid": "sess-multi-agent-result-toolu_h_add"
-            },
-            {
-              "type": "assistant",
-              "message": {
-                "id": "msg_s1",
-                "type": "message",
-                "role": "assistant",
-                "model": "claude-sonnet-4-5-20250929",
-                "content": [
-                  {
-                    "type": "tool_use",
-                    "id": "toolu_s_add",
-                    "name": "mcp__calc__add",
-                    "input": {
-                      "a": 5,
-                      "b": 6
-                    }
-                  }
-                ],
-                "stop_reason": null,
-                "stop_sequence": null,
-                "usage": {
-                  "input_tokens": 2,
-                  "output_tokens": 20,
-                  "cache_read_input_tokens": 0,
-                  "cache_creation_input_tokens": 400
-                }
-              },
-              "parent_tool_use_id": "toolu_task_s",
-              "session_id": "sess-multi-agent",
-              "uuid": "sess-multi-agent-msg_s1-0",
-              "subagent_type": "adder-sonnet"
-            },
-            {
-              "type": "user",
-              "message": {
-                "role": "user",
-                "content": [
-                  {
-                    "type": "tool_result",
-                    "tool_use_id": "toolu_s_add",
-                    "content": "denied",
-                    "is_error": true
-                  }
-                ]
-              },
-              "parent_tool_use_id": "toolu_task_s",
-              "session_id": "sess-multi-agent",
-              "uuid": "sess-multi-agent-result-toolu_s_add"
-            },
-            {
-              "type": "user",
-              "message": {
-                "role": "user",
-                "content": [
-                  {
-                    "type": "tool_result",
-                    "tool_use_id": "toolu_task_h",
-                    "content": "7"
-                  }
-                ]
-              },
-              "parent_tool_use_id": null,
-              "session_id": "sess-multi-agent",
-              "uuid": "sess-multi-agent-result-toolu_task_h",
-              "tool_use_result": {
-                "status": "completed",
-                "agentId": "a1",
-                "resolvedModel": "claude-haiku-4-5"
-              }
-            },
-            {
-              "type": "user",
-              "message": {
-                "role": "user",
-                "content": [
-                  {
-                    "type": "tool_result",
-                    "tool_use_id": "toolu_task_s",
-                    "content": "11"
-                  }
-                ]
-              },
-              "parent_tool_use_id": null,
-              "session_id": "sess-multi-agent",
-              "uuid": "sess-multi-agent-result-toolu_task_s",
-              "tool_use_result": {
-                "status": "completed",
-                "agentId": "a2",
-                "resolvedModel": "claude-sonnet-4-5"
-              }
-            },
-            {
-              "type": "assistant",
-              "message": {
-                "id": "msg_m3",
-                "type": "message",
-                "role": "assistant",
-                "model": "claude-haiku-4-5-20251001",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "3, 7 and 11."
-                  }
-                ],
-                "stop_reason": null,
-                "stop_sequence": null,
-                "usage": {
-                  "input_tokens": 8,
-                  "output_tokens": 3,
-                  "cache_read_input_tokens": 1300,
-                  "cache_creation_input_tokens": 100
-                }
-              },
-              "parent_tool_use_id": null,
-              "session_id": "sess-multi-agent",
-              "uuid": "sess-multi-agent-msg_m3-0"
-            },
-            {
-              "type": "result",
-              "subtype": "success",
-              "is_error": false,
-              "duration_ms": 1200,
-              "duration_api_ms": 1000,
-              "num_turns": 3,
-              "result": "3, 7 and 11.",
-              "stop_reason": "end_turn",
-              "session_id": "sess-multi-agent",
-              "total_cost_usd": 0.0084,
-              "usage": {
-                "input_tokens": 28,
-                "output_tokens": 90,
-                "cache_read_input_tokens": 3500,
-                "cache_creation_input_tokens": 350
-              },
-              "modelUsage": {
-                "claude-sonnet-4-5": {
-                  "inputTokens": 4,
-                  "outputTokens": 60,
-                  "cacheReadInputTokens": 0,
-                  "cacheCreationInputTokens": 400,
-                  "webSearchRequests": 0,
-                  "contextWindow": 200000,
-                  "maxOutputTokens": 32000,
-                  "costUSD": 0.0024
-                },
-                "claude-haiku-4-5": {
-                  "inputTokens": 648,
-                  "outputTokens": 109,
-                  "cacheReadInputTokens": 3500,
-                  "cacheCreationInputTokens": 350,
-                  "webSearchRequests": 0,
-                  "contextWindow": 200000,
-                  "maxOutputTokens": 32000,
-                  "costUSD": 0.006
-                }
-              },
-              "permission_denials": [],
-              "uuid": "sess-multi-agent-result"
-            }
-          ],
-          "tracking": {
-            "user_id": "user_1"
-          }
-        }
-      ],
-      "expected": [
-        {
-          "event": "ai_user_prompt_created",
-          "userId": "user_1",
-          "properties": {
-            "conversation_id": "$conv1",
-            "interaction_id": "$int1"
-          },
-          "context": {
-            "wrapperLibrary": {
-              "specVersion": "0.2.0",
-              "integration": "claude-agent-sdk"
-            }
-          }
-        },
-        {
-          "event": "ai_response_received",
-          "userId": "user_1",
-          "properties": {
-            "conversation_id": "$conv1",
-            "interaction_id": "$int1",
-            "response_status": "success",
-            "trigger": "user",
-            "primary_model": "claude-haiku-4-5-20251001",
-            "primary_provider": "anthropic",
-            "latency_ms": "<number>",
-            "time_to_first_token_ms": "<number>",
-            "llm_call_count": 5,
-            "tool_call_count": 5,
-            "total_input_tokens": 4902,
-            "total_output_tokens": 169,
-            "total_tokens": 5071,
-            "total_cached_input_tokens": 3500,
-            "total_cache_write_tokens": 750,
-            "total_cost_usd": 0.0084,
-            "finish_reason": "end_turn",
-            "usage_breakdown": [
-              {
-                "agent_name": "adder-sonnet",
-                "provider": "anthropic",
-                "model": "claude-sonnet-4-5-20250929",
-                "call_count": 1,
-                "input_tokens": 404,
-                "output_tokens": 60,
-                "total_tokens": 464,
-                "cached_input_tokens": 0,
-                "cache_write_tokens": 400,
-                "error_count": 0,
-                "cost_usd": 0.0024
-              },
-              {
-                "agent_name": "adder-haiku",
-                "provider": "anthropic",
-                "model": "claude-haiku-4-5-20251001",
-                "call_count": 1,
-                "input_tokens": 593,
-                "output_tokens": 2,
-                "total_tokens": 595,
-                "cached_input_tokens": 0,
-                "cache_write_tokens": 0,
-                "error_count": 0,
-                "cost_usd": 0.00182681
-              },
-              {
-                "provider": "anthropic",
-                "model": "claude-haiku-4-5-20251001",
-                "call_count": 3,
-                "input_tokens": 3905,
-                "output_tokens": 107,
-                "total_tokens": 4012,
-                "cached_input_tokens": 3500,
-                "cache_write_tokens": 350,
-                "error_count": 0,
-                "cost_usd": 0.00417319
-              }
-            ],
-            "tool_breakdown": [
-              {
-                "tool_name": "Agent",
-                "call_count": 2,
-                "error_count": 0,
-                "duration_ms": "<number>",
-                "measured_count": 2,
-                "max_duration_ms": "<number>"
-              },
-              {
-                "tool_name": "add",
-                "call_count": 1,
-                "mcp_server": "calc",
-                "error_count": 0,
-                "duration_ms": "<number>",
-                "measured_count": 1,
-                "max_duration_ms": "<number>"
-              },
-              {
-                "tool_name": "add",
-                "call_count": 1,
-                "agent_name": "adder-haiku",
-                "mcp_server": "calc",
-                "parent_tool": "Agent",
-                "error_count": 0,
-                "duration_ms": "<number>",
-                "measured_count": 1,
-                "max_duration_ms": "<number>"
-              },
-              {
-                "tool_name": "add",
-                "call_count": 1,
-                "agent_name": "adder-sonnet",
-                "mcp_server": "calc",
-                "parent_tool": "Agent",
-                "error_count": 1,
-                "error_types": {
-                  "api_error": 1
-                },
-                "duration_ms": "<number>",
-                "measured_count": 1,
-                "max_duration_ms": "<number>"
-              }
-            ]
-          },
-          "context": {
-            "wrapperLibrary": {
-              "specVersion": "0.2.0",
-              "integration": "claude-agent-sdk"
-            }
-          }
-        }
-      ]
-    },
-    {
-      "name": "tool_breakdown_identity_edge_cases",
-      "description": "tool_breakdown identities: UTF-16 code-unit order (not locale), an explicit mcp_server wins over the one in an mcp__server__tool name, malformed mcp__ names stay whole, unknown or missing error types of failures become api_error, an error_type without a failure is ignored, error_types keys are sorted, and id-less counted calls are unknown.",
-      "config": {
-        "tool_breakdown": true
-      },
-      "replies": {},
-      "steps": [
-        {
-          "op": "interaction",
-          "options": {
-            "user_id": "user_1",
-            "conversation_id": "conv_tool_edges"
-          },
-          "steps": [
-            {
-              "op": "record_tool_call",
-              "calls": [
-                {
-                  "id": "e1",
-                  "name": "alpha",
-                  "agent_name": "planner"
-                },
-                {
-                  "id": "e2",
-                  "name": "Zeta",
-                  "agent_name": "planner",
-                  "error": true,
-                  "error_type": "timeout"
-                },
-                {
-                  "id": "e3",
-                  "name": "Zeta",
-                  "agent_name": "planner",
-                  "error": true,
-                  "error_type": "denied"
-                },
-                {
-                  "id": "e4",
-                  "name": "Zeta",
-                  "agent_name": "planner",
-                  "error": true,
-                  "error_type": "Connection reset by peer"
-                },
-                {
-                  "id": "e5",
-                  "name": "mcp__github__search",
-                  "mcp_server": "github-enterprise"
-                },
-                {
-                  "id": "e6",
-                  "name": "mcp__nosep"
-                },
-                {
-                  "id": "e7",
-                  "name": "alpha",
-                  "agent_name": "Planner"
-                }
-              ]
-            },
-            {
-              "op": "record_tool_result",
-              "id": "e1",
-              "result": {
-                "error": false,
-                "error_type": "timeout"
-              }
-            },
-            {
-              "op": "record_tool_call",
-              "count": 2
-            }
-          ]
-        }
-      ],
-      "expected": [
-        {
-          "event": "ai_user_prompt_created",
-          "userId": "user_1",
-          "properties": {
-            "conversation_id": "conv_tool_edges",
-            "interaction_id": "$int1"
-          },
-          "context": {
-            "wrapperLibrary": {
-              "specVersion": "0.2.0",
-              "integration": "manual"
-            }
-          }
-        },
-        {
-          "event": "ai_response_received",
-          "userId": "user_1",
-          "properties": {
-            "conversation_id": "conv_tool_edges",
-            "interaction_id": "$int1",
-            "response_status": "success",
-            "trigger": "user",
-            "latency_ms": "<number>",
-            "llm_call_count": 0,
-            "tool_call_count": 9,
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
-            "total_tokens": 0,
-            "total_cached_input_tokens": 0,
-            "total_cache_write_tokens": 0,
-            "tool_breakdown": [
-              {
-                "tool_name": "mcp__nosep",
-                "call_count": 1
-              },
-              {
-                "tool_name": "unknown",
-                "call_count": 2
-              },
-              {
-                "tool_name": "search",
-                "call_count": 1,
-                "mcp_server": "github-enterprise"
-              },
-              {
-                "tool_name": "alpha",
-                "call_count": 1,
-                "agent_name": "Planner"
-              },
-              {
-                "tool_name": "Zeta",
-                "call_count": 3,
-                "agent_name": "planner",
-                "error_count": 3,
-                "error_types": {
-                  "api_error": 1,
-                  "denied": 1,
-                  "timeout": 1
-                }
-              },
-              {
-                "tool_name": "alpha",
-                "call_count": 1,
-                "agent_name": "planner",
-                "error_count": 0
-              }
-            ]
-          },
-          "context": {
-            "wrapperLibrary": {
-              "specVersion": "0.2.0",
-              "integration": "manual"
-            }
-          }
-        }
-      ]
-    },
-    {
-      "name": "langchain_root_run_name_agent",
-      "description": "A model called inside a named root runnable (a LangGraph graph or Deep Agents agent) with no agent metadata or tag: usage_breakdown takes the root run's name as agent_name.",
-      "config": {},
-      "replies": {
-        "openai.chat": [
-          {
-            "json": {
-              "id": "chatcmpl-root",
-              "object": "chat.completion",
-              "created": 1700000000,
-              "model": "gpt-4o-mini-2024-07-18",
-              "choices": [
-                {
-                  "index": 0,
-                  "message": {
-                    "role": "assistant",
-                    "content": "Hi."
-                  },
-                  "finish_reason": "stop"
-                }
-              ],
-              "usage": {
-                "prompt_tokens": 9,
-                "completion_tokens": 2,
-                "total_tokens": 11
-              }
-            }
-          }
-        ]
-      },
-      "steps": [
-        {
-          "op": "interaction",
-          "options": {
-            "user_id": "user_1",
-            "conversation_id": "conv_root_name"
-          },
-          "steps": [
-            {
-              "op": "langchain_invoke",
-              "model": "gpt-4o-mini",
-              "input": "hello",
-              "run_name": "support_agent"
-            }
-          ]
-        }
-      ],
-      "expected": [
-        {
-          "event": "ai_user_prompt_created",
-          "userId": "user_1",
-          "properties": {
-            "conversation_id": "conv_root_name",
-            "interaction_id": "$int1"
-          },
-          "context": {
-            "wrapperLibrary": {
-              "specVersion": "0.2.0",
-              "integration": "langchain"
-            }
-          }
-        },
-        {
-          "event": "ai_response_received",
-          "userId": "user_1",
-          "properties": {
-            "conversation_id": "conv_root_name",
-            "interaction_id": "$int1",
-            "response_status": "success",
-            "trigger": "user",
-            "primary_model": "gpt-4o-mini-2024-07-18",
-            "primary_provider": "openai",
-            "latency_ms": "<number>",
-            "llm_call_count": 1,
-            "tool_call_count": 0,
-            "total_input_tokens": 9,
-            "total_output_tokens": 2,
-            "total_tokens": 11,
-            "total_cached_input_tokens": 0,
-            "total_cache_write_tokens": 0,
-            "finish_reason": "stop",
-            "usage_breakdown": [
-              {
-                "agent_name": "support_agent",
-                "provider": "openai",
-                "model": "gpt-4o-mini-2024-07-18",
-                "call_count": 1,
-                "input_tokens": 9,
-                "output_tokens": 2,
-                "total_tokens": 11,
-                "cached_input_tokens": 0,
-                "cache_write_tokens": 0,
-                "error_count": 0
-              }
-            ]
-          },
-          "context": {
-            "wrapperLibrary": {
-              "specVersion": "0.2.0",
-              "integration": "langchain"
-            }
-          }
-        }
-      ]
-    }
-,
     {
       "name": "langchain_anthropic_stream_abort_keeps_usage",
       "description": "A LangChain ChatAnthropic stream aborted after message_delta: a cancelled call that keeps the usage streamed so far, summed over chunks as LangChain merges them (message_start input, message_delta output).",
@@ -21831,10 +20934,12 @@
                 "output_tokens": 12,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
+                "reasoning_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0
               }
             ],
+            "total_reasoning_tokens": 0,
             "total_cache_write_tokens": 0
           },
           "context": {
@@ -21965,7 +21070,7 @@
             "total_output_tokens": 12,
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 2.92e-05,
+            "total_cost_usd": 0.0000292,
             "finish_reason": "length",
             "usage_breakdown": [
               {
@@ -21976,7 +21081,7 @@
                 "output_tokens": 12,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
-                "cost_usd": 2.92e-05,
+                "cost_usd": 0.0000292,
                 "cache_write_tokens": 0,
                 "error_count": 0
               }
@@ -22111,7 +21216,7 @@
             "total_output_tokens": 12,
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 2.92e-05,
+            "total_cost_usd": 0.0000292,
             "finish_reason": "refusal",
             "usage_breakdown": [
               {
@@ -22122,7 +21227,7 @@
                 "output_tokens": 12,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
-                "cost_usd": 2.92e-05,
+                "cost_usd": 0.0000292,
                 "cache_write_tokens": 0,
                 "error_count": 0
               }
@@ -22237,7 +21342,7 @@
             "total_output_tokens": 12,
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 2.92e-05,
+            "total_cost_usd": 0.0000292,
             "finish_reason": "content_filter",
             "usage_breakdown": [
               {
@@ -22248,7 +21353,7 @@
                 "output_tokens": 12,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
-                "cost_usd": 2.92e-05,
+                "cost_usd": 0.0000292,
                 "cache_write_tokens": 0,
                 "error_count": 0
               }
@@ -22532,7 +21637,7 @@
             "total_output_tokens": 12,
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
-            "total_cost_usd": 2.92e-05,
+            "total_cost_usd": 0.0000292,
             "finish_reason": "length",
             "usage_breakdown": [
               {
@@ -22543,11 +21648,13 @@
                 "output_tokens": 12,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
-                "cost_usd": 2.92e-05,
+                "cost_usd": 0.0000292,
+                "reasoning_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0
               }
             ],
+            "total_reasoning_tokens": 0,
             "total_cache_write_tokens": 0
           },
           "context": {
@@ -22707,16 +21814,969 @@
                 "output_tokens": 12,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
+                "reasoning_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0
               }
             ],
+            "total_reasoning_tokens": 0,
             "total_cache_write_tokens": 0
           },
           "context": {
             "wrapperLibrary": {
               "specVersion": "0.2.0",
               "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "multi_agent_tool_metrics",
+      "description": "Per-agent and MCP tool identities, fixed error categories, partial and maximum durations, nested parent tools, and cache-write/error usage parity.",
+      "config": {
+        "emit_llm_calls": true,
+        "tool_breakdown": true
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_multi_agent_tools"
+          },
+          "steps": [
+            {
+              "op": "record_call",
+              "provider": "anthropic",
+              "model": "claude-mock",
+              "input_tokens": 120,
+              "output_tokens": 20,
+              "cached_input_tokens": 30,
+              "cache_write_tokens": 10,
+              "call_count": 2,
+              "error_count": 1,
+              "agent_name": "planner",
+              "error_type": "timeout"
+            },
+            {
+              "op": "record_call",
+              "provider": "anthropic",
+              "model": "claude-mock",
+              "input_tokens": 80,
+              "output_tokens": 10,
+              "cached_input_tokens": 5,
+              "cache_write_tokens": 15,
+              "agent_name": "writer"
+            },
+            {
+              "op": "record_tool_call",
+              "calls": [
+                {
+                  "id": "t1",
+                  "name": "mcp__github__search",
+                  "agent_name": "planner",
+                  "parent_tool": "task",
+                  "duration_ms": 12,
+                  "error": true,
+                  "error_type": "denied"
+                },
+                {
+                  "id": "t2",
+                  "name": "mcp__github__search",
+                  "agent_name": "planner",
+                  "parent_tool": "task"
+                },
+                {
+                  "id": "t3",
+                  "name": "search",
+                  "agent_name": "writer",
+                  "duration_ms": 5,
+                  "error": false
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_multi_agent_tools",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_multi_agent_tools",
+            "interaction_id": "$int1",
+            "agent_name": "planner",
+            "provider": "anthropic",
+            "model": "claude-mock",
+            "input_tokens": 120,
+            "output_tokens": 20,
+            "total_tokens": 140,
+            "cached_input_tokens": 30,
+            "cache_write_tokens": 10,
+            "error_type": "timeout"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_multi_agent_tools",
+            "interaction_id": "$int1",
+            "agent_name": "writer",
+            "provider": "anthropic",
+            "model": "claude-mock",
+            "input_tokens": 80,
+            "output_tokens": 10,
+            "total_tokens": 90,
+            "cached_input_tokens": 5,
+            "cache_write_tokens": 15
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_multi_agent_tools",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "claude-mock",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "llm_call_count": 3,
+            "tool_call_count": 3,
+            "total_input_tokens": 200,
+            "total_output_tokens": 30,
+            "total_tokens": 230,
+            "total_cached_input_tokens": 35,
+            "total_cache_write_tokens": 25,
+            "usage_breakdown": [
+              {
+                "agent_name": "planner",
+                "provider": "anthropic",
+                "model": "claude-mock",
+                "call_count": 2,
+                "input_tokens": 120,
+                "output_tokens": 20,
+                "total_tokens": 140,
+                "cached_input_tokens": 30,
+                "cache_write_tokens": 10,
+                "error_count": 1
+              },
+              {
+                "agent_name": "writer",
+                "provider": "anthropic",
+                "model": "claude-mock",
+                "call_count": 1,
+                "input_tokens": 80,
+                "output_tokens": 10,
+                "total_tokens": 90,
+                "cached_input_tokens": 5,
+                "cache_write_tokens": 15,
+                "error_count": 0
+              }
+            ],
+            "tool_breakdown": [
+              {
+                "tool_name": "search",
+                "call_count": 2,
+                "agent_name": "planner",
+                "mcp_server": "github",
+                "parent_tool": "task",
+                "error_count": 1,
+                "error_types": {
+                  "denied": 1
+                },
+                "duration_ms": "<number>",
+                "measured_count": 1,
+                "max_duration_ms": "<number>"
+              },
+              {
+                "tool_name": "search",
+                "call_count": 1,
+                "agent_name": "writer",
+                "error_count": 0,
+                "duration_ms": "<number>",
+                "measured_count": 1,
+                "max_duration_ms": "<number>"
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "claude_multi_agent_attribution",
+      "description": "A fresh query whose main loop calls an MCP tool and launches two Agent subagents (one on its own model): subagent usage and tools take the launching call's subagent_type, nested tools name their parent tool, flat MCP names split, each model's tokens and cost add up to modelUsage (tokens in proportion when the streamed messages fall short, cost by Claude price ratios), and the SDK totals are kept although the same-model subagent's unforwarded replies make the turn look cumulative.",
+      "config": {
+        "tool_breakdown": true
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "claude_messages",
+          "prompt": "add three pairs",
+          "frames": [
+            {
+              "type": "system",
+              "subtype": "init",
+              "session_id": "sess-multi-agent",
+              "model": "claude-haiku-4-5",
+              "cwd": "/work",
+              "tools": [],
+              "mcp_servers": [],
+              "permissionMode": "default",
+              "apiKeySource": "none",
+              "slash_commands": [],
+              "output_style": "default",
+              "uuid": "sess-multi-agent-init"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg_m1",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-haiku-4-5-20251001",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_main_add",
+                    "name": "mcp__calc__add",
+                    "input": {
+                      "a": 1,
+                      "b": 2
+                    }
+                  }
+                ],
+                "stop_reason": null,
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 10,
+                  "output_tokens": 1,
+                  "cache_read_input_tokens": 1000,
+                  "cache_creation_input_tokens": 200
+                }
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-multi-agent",
+              "uuid": "sess-multi-agent-msg_m1-0"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_main_add",
+                    "content": "3"
+                  }
+                ]
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-multi-agent",
+              "uuid": "sess-multi-agent-result-toolu_main_add",
+              "tool_use_result": [
+                {
+                  "type": "text",
+                  "text": "3"
+                }
+              ]
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg_m2",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-haiku-4-5-20251001",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_task_h",
+                    "name": "Agent",
+                    "input": {
+                      "subagent_type": "adder-haiku",
+                      "prompt": "add 3 and 4"
+                    }
+                  }
+                ],
+                "stop_reason": null,
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 10,
+                  "output_tokens": 1,
+                  "cache_read_input_tokens": 1200,
+                  "cache_creation_input_tokens": 50
+                }
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-multi-agent",
+              "uuid": "sess-multi-agent-msg_m2-0"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg_m2",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-haiku-4-5-20251001",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_task_s",
+                    "name": "Agent",
+                    "input": {
+                      "subagent_type": "adder-sonnet",
+                      "prompt": "add 5 and 6"
+                    }
+                  }
+                ],
+                "stop_reason": null,
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 10,
+                  "output_tokens": 1,
+                  "cache_read_input_tokens": 1200,
+                  "cache_creation_input_tokens": 50
+                }
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-multi-agent",
+              "uuid": "sess-multi-agent-msg_m2-1"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg_h1",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-haiku-4-5-20251001",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_h_add",
+                    "name": "mcp__calc__add",
+                    "input": {
+                      "a": 3,
+                      "b": 4
+                    }
+                  }
+                ],
+                "stop_reason": null,
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 300,
+                  "output_tokens": 2,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0
+                }
+              },
+              "parent_tool_use_id": "toolu_task_h",
+              "session_id": "sess-multi-agent",
+              "uuid": "sess-multi-agent-msg_h1-0",
+              "subagent_type": "adder-haiku"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_h_add",
+                    "content": "7"
+                  }
+                ]
+              },
+              "parent_tool_use_id": "toolu_task_h",
+              "session_id": "sess-multi-agent",
+              "uuid": "sess-multi-agent-result-toolu_h_add"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg_s1",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-4-5-20250929",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_s_add",
+                    "name": "mcp__calc__add",
+                    "input": {
+                      "a": 5,
+                      "b": 6
+                    }
+                  }
+                ],
+                "stop_reason": null,
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 2,
+                  "output_tokens": 20,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 400
+                }
+              },
+              "parent_tool_use_id": "toolu_task_s",
+              "session_id": "sess-multi-agent",
+              "uuid": "sess-multi-agent-msg_s1-0",
+              "subagent_type": "adder-sonnet"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_s_add",
+                    "content": "denied",
+                    "is_error": true
+                  }
+                ]
+              },
+              "parent_tool_use_id": "toolu_task_s",
+              "session_id": "sess-multi-agent",
+              "uuid": "sess-multi-agent-result-toolu_s_add"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_task_h",
+                    "content": "7"
+                  }
+                ]
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-multi-agent",
+              "uuid": "sess-multi-agent-result-toolu_task_h",
+              "tool_use_result": {
+                "status": "completed",
+                "agentId": "a1",
+                "resolvedModel": "claude-haiku-4-5"
+              }
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_task_s",
+                    "content": "11"
+                  }
+                ]
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-multi-agent",
+              "uuid": "sess-multi-agent-result-toolu_task_s",
+              "tool_use_result": {
+                "status": "completed",
+                "agentId": "a2",
+                "resolvedModel": "claude-sonnet-4-5"
+              }
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg_m3",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-haiku-4-5-20251001",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "3, 7 and 11."
+                  }
+                ],
+                "stop_reason": null,
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 8,
+                  "output_tokens": 3,
+                  "cache_read_input_tokens": 1300,
+                  "cache_creation_input_tokens": 100
+                }
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-multi-agent",
+              "uuid": "sess-multi-agent-msg_m3-0"
+            },
+            {
+              "type": "result",
+              "subtype": "success",
+              "is_error": false,
+              "duration_ms": 1200,
+              "duration_api_ms": 1000,
+              "num_turns": 3,
+              "result": "3, 7 and 11.",
+              "stop_reason": "end_turn",
+              "session_id": "sess-multi-agent",
+              "total_cost_usd": 0.0084,
+              "usage": {
+                "input_tokens": 28,
+                "output_tokens": 90,
+                "cache_read_input_tokens": 3500,
+                "cache_creation_input_tokens": 350
+              },
+              "modelUsage": {
+                "claude-sonnet-4-5": {
+                  "inputTokens": 4,
+                  "outputTokens": 60,
+                  "cacheReadInputTokens": 0,
+                  "cacheCreationInputTokens": 400,
+                  "webSearchRequests": 0,
+                  "contextWindow": 200000,
+                  "maxOutputTokens": 32000,
+                  "costUSD": 0.0024
+                },
+                "claude-haiku-4-5": {
+                  "inputTokens": 648,
+                  "outputTokens": 109,
+                  "cacheReadInputTokens": 3500,
+                  "cacheCreationInputTokens": 350,
+                  "webSearchRequests": 0,
+                  "contextWindow": 200000,
+                  "maxOutputTokens": 32000,
+                  "costUSD": 0.006
+                }
+              },
+              "permission_denials": [],
+              "uuid": "sess-multi-agent-result"
+            }
+          ],
+          "tracking": {
+            "user_id": "user_1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "$conv1",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "$conv1",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "claude-haiku-4-5-20251001",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 5,
+            "tool_call_count": 5,
+            "total_input_tokens": 4902,
+            "total_output_tokens": 169,
+            "total_tokens": 5071,
+            "total_cached_input_tokens": 3500,
+            "total_cache_write_tokens": 750,
+            "total_cost_usd": 0.0084,
+            "finish_reason": "end_turn",
+            "usage_breakdown": [
+              {
+                "agent_name": "adder-sonnet",
+                "provider": "anthropic",
+                "model": "claude-sonnet-4-5-20250929",
+                "call_count": 1,
+                "input_tokens": 404,
+                "output_tokens": 60,
+                "total_tokens": 464,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 400,
+                "error_count": 0,
+                "cost_usd": 0.0024
+              },
+              {
+                "agent_name": "adder-haiku",
+                "provider": "anthropic",
+                "model": "claude-haiku-4-5-20251001",
+                "call_count": 1,
+                "input_tokens": 593,
+                "output_tokens": 2,
+                "total_tokens": 595,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.00182681
+              },
+              {
+                "provider": "anthropic",
+                "model": "claude-haiku-4-5-20251001",
+                "call_count": 3,
+                "input_tokens": 3905,
+                "output_tokens": 107,
+                "total_tokens": 4012,
+                "cached_input_tokens": 3500,
+                "cache_write_tokens": 350,
+                "error_count": 0,
+                "cost_usd": 0.00417319
+              }
+            ],
+            "tool_breakdown": [
+              {
+                "tool_name": "Agent",
+                "call_count": 2,
+                "error_count": 0,
+                "duration_ms": "<number>",
+                "measured_count": 2,
+                "max_duration_ms": "<number>"
+              },
+              {
+                "tool_name": "add",
+                "call_count": 1,
+                "mcp_server": "calc",
+                "error_count": 0,
+                "duration_ms": "<number>",
+                "measured_count": 1,
+                "max_duration_ms": "<number>"
+              },
+              {
+                "tool_name": "add",
+                "call_count": 1,
+                "agent_name": "adder-haiku",
+                "mcp_server": "calc",
+                "parent_tool": "Agent",
+                "error_count": 0,
+                "duration_ms": "<number>",
+                "measured_count": 1,
+                "max_duration_ms": "<number>"
+              },
+              {
+                "tool_name": "add",
+                "call_count": 1,
+                "agent_name": "adder-sonnet",
+                "mcp_server": "calc",
+                "parent_tool": "Agent",
+                "error_count": 1,
+                "error_types": {
+                  "api_error": 1
+                },
+                "duration_ms": "<number>",
+                "measured_count": 1,
+                "max_duration_ms": "<number>"
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "tool_breakdown_identity_edge_cases",
+      "description": "tool_breakdown identities: UTF-16 code-unit order (not locale), an explicit mcp_server wins over the one in an mcp__server__tool name, malformed mcp__ names stay whole, unknown or missing error types of failures become api_error, an error_type without a failure is ignored, error_types keys are sorted, and id-less counted calls are unknown.",
+      "config": {
+        "tool_breakdown": true
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_tool_edges"
+          },
+          "steps": [
+            {
+              "op": "record_tool_call",
+              "calls": [
+                {
+                  "id": "e1",
+                  "name": "alpha",
+                  "agent_name": "planner"
+                },
+                {
+                  "id": "e2",
+                  "name": "Zeta",
+                  "agent_name": "planner",
+                  "error": true,
+                  "error_type": "timeout"
+                },
+                {
+                  "id": "e3",
+                  "name": "Zeta",
+                  "agent_name": "planner",
+                  "error": true,
+                  "error_type": "denied"
+                },
+                {
+                  "id": "e4",
+                  "name": "Zeta",
+                  "agent_name": "planner",
+                  "error": true,
+                  "error_type": "Connection reset by peer"
+                },
+                {
+                  "id": "e5",
+                  "name": "mcp__github__search",
+                  "mcp_server": "github-enterprise"
+                },
+                {
+                  "id": "e6",
+                  "name": "mcp__nosep"
+                },
+                {
+                  "id": "e7",
+                  "name": "alpha",
+                  "agent_name": "Planner"
+                }
+              ]
+            },
+            {
+              "op": "record_tool_result",
+              "id": "e1",
+              "result": {
+                "error": false,
+                "error_type": "timeout"
+              }
+            },
+            {
+              "op": "record_tool_call",
+              "count": 2
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_tool_edges",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_tool_edges",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 9,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "tool_breakdown": [
+              {
+                "tool_name": "mcp__nosep",
+                "call_count": 1
+              },
+              {
+                "tool_name": "unknown",
+                "call_count": 2
+              },
+              {
+                "tool_name": "search",
+                "call_count": 1,
+                "mcp_server": "github-enterprise"
+              },
+              {
+                "tool_name": "alpha",
+                "call_count": 1,
+                "agent_name": "Planner"
+              },
+              {
+                "tool_name": "Zeta",
+                "call_count": 3,
+                "agent_name": "planner",
+                "error_count": 3,
+                "error_types": {
+                  "api_error": 1,
+                  "denied": 1,
+                  "timeout": 1
+                }
+              },
+              {
+                "tool_name": "alpha",
+                "call_count": 1,
+                "agent_name": "planner",
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "langchain_root_run_name_agent",
+      "description": "A model called inside a named root runnable (a LangGraph graph or Deep Agents agent) with no agent metadata or tag: usage_breakdown takes the root run's name as agent_name.",
+      "config": {},
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-root",
+              "object": "chat.completion",
+              "created": 1700000000,
+              "model": "gpt-4o-mini-2024-07-18",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Hi."
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 9,
+                "completion_tokens": 2,
+                "total_tokens": 11
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_root_name"
+          },
+          "steps": [
+            {
+              "op": "langchain_invoke",
+              "model": "gpt-4o-mini",
+              "input": "hello",
+              "run_name": "support_agent"
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_root_name",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "langchain"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_root_name",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gpt-4o-mini-2024-07-18",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 9,
+            "total_output_tokens": 2,
+            "total_tokens": 11,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "agent_name": "support_agent",
+                "provider": "openai",
+                "model": "gpt-4o-mini-2024-07-18",
+                "call_count": 1,
+                "input_tokens": 9,
+                "output_tokens": 2,
+                "total_tokens": 11,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "langchain"
             }
           }
         }
@@ -25210,7 +25270,9 @@
             {
               "name": "support",
               "model": "gpt-4.1-mini",
-              "hosted_tools": ["web_search"]
+              "hosted_tools": [
+                "web_search"
+              ]
             }
           ],
           "input": "How long do refunds take?",
@@ -25418,17 +25480,24 @@
             {
               "name": "triage",
               "model": "gpt-4.1-mini",
-              "handoffs": ["orders", "returns"]
+              "handoffs": [
+                "orders",
+                "returns"
+              ]
             },
             {
               "name": "orders",
               "model": "gpt-4.1-mini",
-              "tools": ["lookup_order"]
+              "tools": [
+                "lookup_order"
+              ]
             },
             {
               "name": "returns",
               "model": "gpt-4.1-mini",
-              "tools": ["start_return"]
+              "tools": [
+                "start_return"
+              ]
             }
           ],
           "input": "Where is order 1234?",
@@ -25674,7 +25743,9 @@
             {
               "name": "manager",
               "model": "gpt-4.1-mini",
-              "agent_tools": ["researcher"]
+              "agent_tools": [
+                "researcher"
+              ]
             },
             {
               "name": "researcher",
@@ -26087,7 +26158,9 @@
             {
               "name": "orders",
               "model": "gpt-4.1-mini",
-              "tools": ["lookup_order"]
+              "tools": [
+                "lookup_order"
+              ]
             }
           ],
           "input": "Where is order 1234?",
@@ -26227,7 +26300,9 @@
                                 "type": "string"
                               }
                             },
-                            "required": ["city"]
+                            "required": [
+                              "city"
+                            ]
                           }
                         }
                       }
@@ -26417,7 +26492,9 @@
                                 "type": "string"
                               }
                             },
-                            "required": ["city"]
+                            "required": [
+                              "city"
+                            ]
                           }
                         }
                       }
@@ -26510,7 +26587,9 @@
                                 "type": "string"
                               }
                             },
-                            "required": ["city"]
+                            "required": [
+                              "city"
+                            ]
                           }
                         }
                       }
@@ -26624,7 +26703,9 @@
           "tools": {
             "get_weather": {
               "event": "weather_checked",
-              "properties_args": ["city"]
+              "properties_args": [
+                "city"
+              ]
             }
           }
         }
@@ -26676,7 +26757,9 @@
                                 "type": "string"
                               }
                             },
-                            "required": ["city"]
+                            "required": [
+                              "city"
+                            ]
                           }
                         }
                       }
@@ -27428,7 +27511,9 @@
                                 "type": "string"
                               }
                             },
-                            "required": ["city"]
+                            "required": [
+                              "city"
+                            ]
                           }
                         }
                       }
