@@ -2007,7 +2007,7 @@ def ai_interaction(
 class _TaskRun:
     interaction: Interaction
     body: AIContext  # what code inside the run sees
-    chained: bool  # chained to the interaction it was started in
+    chained: bool  # chained to a running interaction, whose owner flushes
 
 
 @contextlib.contextmanager
@@ -2047,7 +2047,8 @@ class AITask:
         chained = False
         if parent_id is _UNSET:  # chain to the run we are called from
             parent_id = current.id if current is not None else None
-            chained = current is not None
+            # Flushing is left to the parent's owner only while it runs: once it ended, nobody else flushes.
+            chained = current is not None and not current.ended
             if current is not None and not options.get("conversation_id"):
                 options["conversation_id"] = current.conversation_id
         if parent_id and not options.get("trigger_source"):
@@ -2261,14 +2262,14 @@ def ai_task(
     background run is the system, so it never inflates a person's activity.
 
     On exit the interaction ends (an exception sets the status and is re-raised unchanged),
-    then, for a task not chained inside another run, the client's ``flush()`` is called, so
+    then, for a task not chained inside another running run, the client's ``flush()`` is called, so
     short-lived workers and Lambdas deliver the events before they stop. A failing flush is
     logged, never raised.
 
     Args:
         task_name: The job or task being run, e.g. ``alert-triage``.
         flush: Call the client's ``flush()`` on exit (awaited under ``async with``). Default: only when the
-            task is not chained to a current interaction (that run's owner flushes).
+            task is not chained to a current interaction that is still running (that run's owner flushes).
         parent_interaction_id: The interaction that started this run. Defaults to the current
             interaction; ``None`` opts out of chaining.
         account_id: Customer, workspace or tenant the work is for. Falls back to :func:`ai_context`.
@@ -2447,8 +2448,9 @@ def _warn_late_call(interaction_id: str) -> None:
 def error_type_for_exception(exc: BaseException) -> str:
     """Map an exception to a spec ``error_type`` (same rules as the Node.js package).
 
-    An error that maps to nothing more specific than ``api_error`` follows its ``__cause__`` (a retry or
-    framework wrapper around the provider's error).
+    An error that maps to nothing more specific than ``api_error`` follows the error behind it: a retry
+    wrapper's last attempt (tenacity's ``RetryError``), its ``__cause__``, else the error it was raised
+    while handling (``__context__``, unless suppressed with ``from None``).
     """
     seen: set[int] = set()
     current: BaseException | None = exc
@@ -2460,8 +2462,22 @@ def error_type_for_exception(exc: BaseException) -> str:
         kind = error_type_for(type(current).__name__, status, current)
         if kind != "api_error":
             return kind
-        current = current.__cause__
+        current = (
+            _last_attempt_error(current)
+            or current.__cause__
+            or (None if current.__suppress_context__ else current.__context__)
+        )
     return "api_error"
+
+
+def _last_attempt_error(exc: BaseException) -> BaseException | None:
+    """The error of a retry wrapper's last attempt (tenacity ``RetryError.last_attempt``, a future)."""
+    attempt = getattr(exc, "last_attempt", None)
+    try:
+        error = attempt.exception(timeout=0) if attempt is not None and attempt.failed else None
+    except Exception:
+        return None
+    return error if isinstance(error, BaseException) else None
 
 
 def error_type_for_code(code: Any) -> str:
@@ -2500,6 +2516,11 @@ def error_type_for(name: str, status: Any = None, exc: BaseException | None = No
         return "invalid_request"
     if "connection" in name:
         return "connection_error"
+    # The OpenAI SDK's parse helpers raise these on a completed (billed) call: name the finish reason.
+    if "lengthfinishreason" in name:
+        return "length"
+    if "contentfilterfinishreason" in name:
+        return "content_filter"
     return "api_error"
 
 

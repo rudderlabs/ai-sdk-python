@@ -22,12 +22,13 @@ from typing import Any, cast
 from ._core import AnalyticsClient, Interaction, error_type_for_code
 from ._intercept import (
     BaseStreamObserver,
+    Prepared,
     build_interceptor,
     build_stream_helper_interceptor,
     get,
     parse_arguments,
 )
-from ._proxy import ClientProxy, Interceptor, Path, unwrap
+from ._proxy import ClientProxy, Interceptor, Path
 
 __all__ = ["wrap_openai"]
 
@@ -51,6 +52,26 @@ def _chat_tool_arguments(tool_call: Any) -> Any:
     return parse_arguments(get(get(tool_call, "custom"), "input"))
 
 
+def _structured(response_format: Any) -> bool:
+    """JSON mode or a JSON schema (a ``parse()`` model class too): output the app parses."""
+    return isinstance(response_format, type) or get(response_format, "type") in ("json_schema", "json_object")
+
+
+def _failure(finish_reason: str | None, structured: bool) -> str | None:
+    """The ``error_type`` of a completed (billed) call that still failed the answer.
+
+    A refusal, a content filter, or structured output cut off at the token limit. Plain text cut off at
+    the limit is still an answer.
+    """
+    if finish_reason in ("refusal", "content_filter"):
+        return finish_reason
+    return finish_reason if finish_reason == "length" and structured else None
+
+
+# Responses API incomplete reasons in Chat Completions' finish_reason terms.
+_INCOMPLETE = {"max_output_tokens": "length"}
+
+
 def _record_chat_tool_results(interaction: Interaction, kwargs: dict[str, Any]) -> None:
     """Results of this interaction's tool calls, from the ``tool`` messages the next request sends back.
 
@@ -65,7 +86,11 @@ def _record_chat_tool_results(interaction: Interaction, kwargs: dict[str, Any]) 
 
 def _record_chat_completion(provider: str) -> Any:
     def on_response(
-        interaction: Interaction, response: Any, requested_model: str | None, started_ns: int | None = None
+        interaction: Interaction,
+        response: Any,
+        requested_model: str | None,
+        started_ns: int | None = None,
+        request: dict[str, Any] | None = None,
     ) -> None:
         usage = get(response, "usage")
         choices = get(response, "choices") or []
@@ -73,51 +98,73 @@ def _record_chat_completion(provider: str) -> Any:
         tool_calls = [call for choice in choices for call in get(get(choice, "message"), "tool_calls") or []]
         if choices:
             interaction._note_answer(get(get(choices[0], "message"), "content"))
-        interaction.record_call(
+        finish_reason = get(choices[0], "finish_reason") if choices else None
+        # A refusal (structured outputs) finishes with stop on the wire; name it as Anthropic does.
+        if choices and get(get(choices[0], "message"), "refusal"):
+            finish_reason = "refusal"
+        recorded = interaction.record_call(
             provider=provider,
             model=get(response, "model") or requested_model,
             input_tokens=get(usage, "prompt_tokens", 0) or 0,  # includes cached tokens
             output_tokens=get(usage, "completion_tokens", 0) or 0,
             cached_input_tokens=get(get(usage, "prompt_tokens_details"), "cached_tokens", 0) or 0,
             response_id=get(response, "id"),
-            finish_reason=get(choices[0], "finish_reason") if choices else None,
+            finish_reason=finish_reason,
             usage_known=usage is not None,
             started_ns=started_ns,
         )
+        if not recorded:  # a repeated response (same ID) must not add its tool calls again
+            return
         if tool_calls:
             interaction.record_tool_call(
                 tool_call_ids=[get(call, "id") for call in tool_calls],
                 tool_names=[_chat_tool_name(call) for call in tool_calls],
                 tool_args=[_chat_tool_arguments(call) for call in tool_calls],
             )
+        failure = _failure(finish_reason, _structured((request or {}).get("response_format")))
+        if failure:
+            interaction.note_outcome("error", failure)
 
     return on_response
 
 
-def _official_host(client: Any) -> bool:
-    """Whether the client talks to the OpenAI API itself, which always accepts ``stream_options``."""
-    return getattr(getattr(client, "base_url", None), "host", None) == "api.openai.com"
+def _usage_injector(stream_usage: bool | None) -> Any:
+    rejected = False  # the host rejected stream_options: this client stops adding it
 
+    def accepted() -> None:
+        nonlocal rejected
+        rejected = True
 
-def _usage_injector(enabled: bool) -> Any:
-    def inject(kwargs: dict[str, Any]) -> bool:
-        """Ask for usage in the final chunk. True when WE added it, so that chunk can be hidden."""
+    def inject(kwargs: dict[str, Any]) -> Any:
+        """Ask for usage in the final chunk. The state is True when WE added it, so that chunk is hidden."""
         options = dict(kwargs.get("stream_options") or {})
-        if not enabled or options.get("include_usage"):
+        if stream_usage is False or rejected or options.get("include_usage"):
             return False
+        caller = dict(kwargs)
         options["include_usage"] = True
         kwargs["stream_options"] = options
-        return True
+        if stream_usage is True:
+            return True
+        # Some OpenAI-compatible hosts reject stream_options: never break the caller's request.
+        return Prepared(state=True, fallback_kwargs=caller, fallback_state=False, accepted=accepted)
 
     return inject
 
 
 class _ChatStreamObserver(BaseStreamObserver):
     def __init__(
-        self, interaction: Interaction, ephemeral: bool, model: str | None, provider: str, injected: bool
+        self,
+        interaction: Interaction,
+        ephemeral: bool,
+        model: str | None,
+        provider: str,
+        injected: bool,
+        structured: bool,
     ) -> None:
         super().__init__(interaction, ephemeral, model, provider)
         self.injected = injected
+        self.structured = structured
+        self.refused = False
         # (choice index, tool call index) -> ID, sent with the tool call's first delta. The lists the
         # base class reports are built once at the end: per chunk they would cost O(chunks^2).
         self.tool_ids: dict[tuple[Any, Any], str | None] = {}
@@ -139,6 +186,8 @@ class _ChatStreamObserver(BaseStreamObserver):
                 self.interaction.mark_first_token()
             if get(delta, "content") and get(choice, "index", 0) == 0:  # the primary choice
                 self.text_parts.append(get(delta, "content"))
+            if get(delta, "refusal") and get(choice, "index", 0) == 0:
+                self.refused = True
             for tool_call in get(delta, "tool_calls") or []:
                 key = (get(choice, "index"), get(tool_call, "index"))
                 self.tool_ids[key] = self.tool_ids.get(key) or get(tool_call, "id")
@@ -159,14 +208,18 @@ class _ChatStreamObserver(BaseStreamObserver):
             parse_arguments("".join(self.arguments_by_key[key])) if key in self.arguments_by_key else None
             for key in self.tool_ids
         ]
+        if self.refused:
+            self.finish_reason = "refusal"
+        self.failure = _failure(self.finish_reason, self.structured)
         super().finish(status, exc)
 
 
 def _chat_observer(provider: str) -> Any:
     def make(
-        interaction: Interaction, ephemeral: bool, model: str | None, injected: Any
+        interaction: Interaction, ephemeral: bool, model: str | None, injected: Any, request: Any = None
     ) -> _ChatStreamObserver:
-        return _ChatStreamObserver(interaction, ephemeral, model, provider, bool(injected))
+        structured = _structured((request or {}).get("response_format"))
+        return _ChatStreamObserver(interaction, ephemeral, model, provider, injected is True, structured)
 
     return make
 
@@ -197,7 +250,11 @@ def _record_response_tool_results(interaction: Interaction, kwargs: dict[str, An
 
 def _record_response(provider: str) -> Any:
     def on_response(
-        interaction: Interaction, response: Any, requested_model: str | None, started_ns: int | None = None
+        interaction: Interaction,
+        response: Any,
+        requested_model: str | None,
+        started_ns: int | None = None,
+        _request: Any = None,
     ) -> None:
         usage = get(response, "usage")
         output = get(response, "output") or []
@@ -220,13 +277,18 @@ def _record_response(provider: str) -> Any:
             "failed": error_type_for_code(get(get(response, "error"), "code")),
             "cancelled": "cancelled",
         }.get(status)
+        messages = [item for item in output if get(item, "type") == "message"]
         if status == "completed":
-            finish_reason = "stop"
+            if any(get(part, "type") == "refusal" for m in messages for part in get(m, "content") or []):
+                finish_reason = "refusal"
+            else:  # only tool calls: the model handed over to the app, as Chat Completions' tool_calls says
+                finish_reason = "tool_calls" if tool_calls and not messages else "stop"
         elif status == "incomplete":
-            finish_reason = get(get(response, "incomplete_details"), "reason") or status
+            reason = get(get(response, "incomplete_details"), "reason")
+            finish_reason = _INCOMPLETE.get(reason, reason) or status
         else:
             finish_reason = status
-        interaction.record_call(
+        recorded = interaction.record_call(
             provider=provider,
             model=get(response, "model") or requested_model,
             input_tokens=get(usage, "input_tokens", 0) or 0,  # includes cached tokens
@@ -239,6 +301,12 @@ def _record_response(provider: str) -> Any:
             usage_known=usage is not None and status != "cancelled",
             started_ns=started_ns,
         )
+        if not recorded:  # a repeated response (same ID) must not add its tool calls again
+            return
+        structured = _structured(get(get(response, "text"), "format"))
+        failure = None if error_type else _failure(finish_reason, structured)
+        if failure:
+            interaction.note_outcome("error", failure)
         if tool_calls:
             ids = [get(item, "call_id") or get(item, "id") for item in tool_calls]
             interaction.record_tool_call(
@@ -307,7 +375,7 @@ class _ResponsesStreamObserver(BaseStreamObserver):
 
 def _responses_observer(provider: str) -> Any:
     def make(
-        interaction: Interaction, ephemeral: bool, model: str | None, _state: Any
+        interaction: Interaction, ephemeral: bool, model: str | None, _state: Any, _request: Any = None
     ) -> _ResponsesStreamObserver:
         return _ResponsesStreamObserver(interaction, ephemeral, model, provider)
 
@@ -326,13 +394,15 @@ def _is_stream(kwargs: dict[str, Any]) -> bool:
 def _parsed(on_response: Callable[..., None]) -> Callable[..., None]:
     """``on_response`` for ``with_raw_response``: ``parse()`` is cached, so the app's own call is free."""
 
-    def record(interaction: Interaction, raw: Any, requested_model: str | None, started_ns: int) -> None:
+    def record(
+        interaction: Interaction, raw: Any, requested_model: str | None, started_ns: int, request: Any = None
+    ) -> None:
         parsed = raw.parse()
         if inspect.isawaitable(parsed):  # a future SDK's async parse: not read here
             if inspect.iscoroutine(parsed):
                 parsed.close()
             return
-        on_response(interaction, parsed, requested_model, started_ns)
+        on_response(interaction, parsed, requested_model, started_ns, request)
 
     return record
 
@@ -360,14 +430,15 @@ def wrap_openai[ClientT](
             :func:`~rudderstack.ai.configure`.
         provider: ``primary_provider`` label, e.g. ``azure.ai.openai`` or ``openrouter``.
         stream_usage: Ask streamed chat completions for their usage (``stream_options.include_usage``; the
-            extra chunk is hidden from you), so tokens and cost are known. Default: only for
-            ``api.openai.com``, since some OpenAI-compatible endpoints reject the parameter; ``True`` for
-            endpoints that support it, ``False`` never. Without it, streamed calls have no usage (unpriced).
+            extra chunk is hidden from you), so tokens and cost are known. Default: asked on every host; a
+            host that rejects the request (HTTP 400 or 422) gets it once more without the parameter, and this
+            client stops adding it. ``True`` always adds it (no fallback), ``False`` never does. Without it,
+            streamed calls have no usage (unpriced).
 
     Returns:
         The instrumented client.
     """
-    inject = _usage_injector(_official_host(unwrap(client)) if stream_usage is None else stream_usage)
+    inject = _usage_injector(stream_usage)
     on_chat = _record_chat_completion(provider)
     on_response = _record_response(provider)
     common: dict[str, Any] = {"provider": provider, "integration": INTEGRATION, "analytics": analytics}

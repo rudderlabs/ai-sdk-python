@@ -54,7 +54,11 @@ def _write_1h(usage: Any) -> int:
 
 def _record_message(provider: str) -> Any:
     def on_response(
-        interaction: Interaction, message: Any, requested_model: str | None, started_ns: int | None = None
+        interaction: Interaction,
+        message: Any,
+        requested_model: str | None,
+        started_ns: int | None = None,
+        _request: Any = None,
     ) -> None:
         usage = get(message, "usage")
         total_in, cache_read, cache_write = _normalise_usage(usage)
@@ -167,7 +171,11 @@ class _MessagesStreamObserver(BaseStreamObserver):
         if status is None and not self.stopped:
             # The stream ended cleanly but without message_stop: a truncated response.
             self.interaction.record_call(
-                provider=self.provider, model=self.model, error_type="api_error", started_ns=self.started_ns
+                provider=self.provider,
+                model=self.model,
+                response_id=self.response_id,
+                error_type="api_error",
+                started_ns=self.started_ns,
             )
             if self.tool_call_ids:
                 self.interaction.record_tool_call(
@@ -181,7 +189,7 @@ class _MessagesStreamObserver(BaseStreamObserver):
 
 def _observer(provider: str) -> Any:
     def make(
-        interaction: Interaction, ephemeral: bool, model: str | None, _state: Any
+        interaction: Interaction, ephemeral: bool, model: str | None, _state: Any, _request: Any = None
     ) -> _MessagesStreamObserver:
         return _MessagesStreamObserver(interaction, ephemeral, model, provider)
 

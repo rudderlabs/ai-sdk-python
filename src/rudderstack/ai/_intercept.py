@@ -11,6 +11,7 @@ import inspect
 import json
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from ._core import (
@@ -22,15 +23,43 @@ from ._core import (
     resolve_interaction_for_call,
     safe_call,
     status_for_exception,
+    was_recorded,
 )
 from ._proxy import AsyncStreamProxy, Interceptor, StreamObserver, SyncStreamProxy, is_async_stream
 
-# on_response(interaction, response, requested_model, started_ns)
-OnResponse = Callable[[Interaction, Any, str | None, int], None]
-# make_observer(interaction, ephemeral, requested_model, prepare_state)
-MakeObserver = Callable[[Interaction, bool, str | None, Any], StreamObserver]
-# prepare(kwargs) -> state; may mutate kwargs before a streaming call
+# on_response(interaction, response, requested_model, started_ns, request_kwargs)
+OnResponse = Callable[[Interaction, Any, str | None, int, dict[str, Any]], None]
+# make_observer(interaction, ephemeral, requested_model, prepare_state, request_kwargs)
+MakeObserver = Callable[[Interaction, bool, str | None, Any, dict[str, Any]], StreamObserver]
+# prepare(kwargs) -> state (or a Prepared); may mutate kwargs before a streaming call
 Prepare = Callable[[dict[str, Any]], Any]
+
+
+@dataclass
+class Prepared:
+    """What ``prepare_stream`` returns when it added params a host may reject.
+
+    A request rejected with HTTP 400 or 422 is sent once more with ``fallback_kwargs`` (the caller's own),
+    observed with ``fallback_state``; ``accepted()`` runs when that works.
+    """
+
+    state: Any
+    fallback_kwargs: dict[str, Any]
+    fallback_state: Any
+    accepted: Callable[[], None]
+
+
+def _prepared(prepare: Prepare | None, kwargs: dict[str, Any]) -> tuple[Any, Prepared | None]:
+    """Run ``prepare`` on a streaming call's kwargs: its state, and the fallback if it set one."""
+    result = safe_call(prepare, kwargs) if prepare is not None else None
+    return (result.state, result) if isinstance(result, Prepared) else (result, None)
+
+
+def _rejected(exc: BaseException) -> bool:
+    """The host refused the request as invalid (the SDKs' errors carry the HTTP status)."""
+    return getattr(exc, "status_code", None) in (400, 422)
+
+
 # on_request(interaction, kwargs): reads the request, e.g. tool results the app sends back
 OnRequest = Callable[[Interaction, dict[str, Any]], None]
 
@@ -91,7 +120,7 @@ def build_interceptor(
             if untracked is not None and safe_call(untracked, kwargs):
                 return original(*args, **kwargs)
             is_stream = kwargs.get("stream") is True
-            state = safe_call(prepare_stream, kwargs) if (is_stream and prepare_stream) else None
+            state, fallback = _prepared(prepare_stream if is_stream else None, kwargs)
             resolved = safe_call(resolve_interaction_for_call, analytics, integration)
             interaction, ephemeral = resolved if resolved else (None, False)
             if interaction is not None:
@@ -100,27 +129,35 @@ def build_interceptor(
                     safe_call(on_request, interaction, kwargs)
             model = kwargs.get("model")
             started = time.time_ns()
+            call = _Call(interaction, ephemeral, provider, model, kwargs, on_response, started)
+            resend = False
             try:
                 result = original(*args, **kwargs)
             except BaseException as exc:
-                record_error(interaction, ephemeral, provider, model, exc, started)
-                raise
+                # A host that rejects a parameter we added gets the request again as the caller wrote it.
+                if fallback is None or not _rejected(exc):
+                    call.failed(exc)
+                    raise
+                resend = True
+            if resend and fallback is not None:
+                state, call.kwargs = fallback.fallback_state, fallback.fallback_kwargs
+                try:
+                    result = original(*args, **fallback.fallback_kwargs)
+                except BaseException as exc:
+                    call.failed(exc)
+                    raise
+                if not inspect.isawaitable(result):
+                    safe_call(fallback.accepted)
             if inspect.isawaitable(result):
-                return _finish_async(
-                    result,
-                    interaction,
-                    ephemeral,
-                    provider,
-                    model,
-                    is_stream,
-                    state,
-                    on_response,
-                    make_observer,
-                    started,
+                resend_async = (
+                    (lambda: original(*args, **fallback.fallback_kwargs))
+                    if fallback is not None and not resend
+                    else None
                 )
-            return _handle(
-                result, interaction, ephemeral, model, is_stream, state, on_response, make_observer, started
-            )
+                return _finish_async(
+                    result, call, is_stream, state, make_observer, fallback, resend_async, resend
+                )
+            return _handle(result, call, is_stream, state, make_observer)
 
         wrapper.__wrapped__ = original  # type: ignore[attr-defined]
         wrapper.__doc__ = original.__doc__
@@ -129,50 +166,83 @@ def build_interceptor(
     return interceptor
 
 
+class _Call:
+    """One intercepted call: where it is reported, and how a failure is recorded."""
+
+    def __init__(
+        self,
+        interaction: Interaction | None,
+        ephemeral: bool,
+        provider: str,
+        model: str | None,
+        kwargs: dict[str, Any],
+        on_response: OnResponse,
+        started: int,
+    ) -> None:
+        self.interaction = interaction
+        self.ephemeral = ephemeral
+        self.provider = provider
+        self.model = model
+        self.kwargs = kwargs
+        self.on_response = on_response
+        self.started = started
+
+    def failed(self, exc: BaseException) -> None:
+        completion = getattr(exc, "completion", None)
+        if self.interaction is not None and completion is not None and not was_recorded(exc):
+            # The OpenAI SDK's parse helpers raise on a completed (billed) call cut off or filtered:
+            # record that call with its usage; the answer fails through its finish reason.
+            safe_call(self.on_response, self.interaction, completion, self.model, self.started, self.kwargs)
+            mark_recorded(exc)
+            if self.ephemeral:
+                safe_call(self.interaction.end)
+            return
+        record_error(self.interaction, self.ephemeral, self.provider, self.model, exc, self.started)
+
+
 async def _finish_async(
     awaitable: Any,
-    interaction: Interaction | None,
-    ephemeral: bool,
-    provider: str,
-    model: str | None,
+    call: _Call,
     is_stream: bool,
     state: Any,
-    on_response: OnResponse,
     make_observer: MakeObserver,
-    started: int,
+    fallback: Prepared | None,
+    resend: Callable[[], Any] | None,
+    resent: bool,
 ) -> Any:
+    retry = False
     try:
         result = await awaitable
     except BaseException as exc:
-        record_error(interaction, ephemeral, provider, model, exc, started)
-        raise
-    return _handle(
-        result, interaction, ephemeral, model, is_stream, state, on_response, make_observer, started
-    )
+        if resend is None or not _rejected(exc):
+            call.failed(exc)
+            raise
+        retry = True
+    if retry and resend is not None and fallback is not None:
+        state, call.kwargs = fallback.fallback_state, fallback.fallback_kwargs
+        try:
+            result = await resend()
+        except BaseException as exc:
+            call.failed(exc)
+            raise
+    if (retry or resent) and fallback is not None:
+        safe_call(fallback.accepted)
+    return _handle(result, call, is_stream, state, make_observer)
 
 
-def _handle(
-    result: Any,
-    interaction: Interaction | None,
-    ephemeral: bool,
-    model: str | None,
-    is_stream: bool,
-    state: Any,
-    on_response: OnResponse,
-    make_observer: MakeObserver,
-    started: int,
-) -> Any:
+def _handle(result: Any, call: _Call, is_stream: bool, state: Any, make_observer: MakeObserver) -> Any:
+    interaction = call.interaction
     if interaction is None:
         return result
     if is_stream:
-        observer = safe_call(make_observer, interaction, ephemeral, model, state)
+        observer = safe_call(make_observer, interaction, call.ephemeral, call.model, state, call.kwargs)
         if observer is None:
             return result
         if isinstance(observer, BaseStreamObserver):
-            observer.started_ns = started
-        return wrap_stream(result, observer, interaction, ephemeral)
-    safe_call(on_response, interaction, result, model, started)
-    if ephemeral:
+            observer.started_ns = call.started
+        return wrap_stream(result, observer, interaction, call.ephemeral)
+    safe_call(call.on_response, interaction, result, call.model, call.started, call.kwargs)
+    if call.ephemeral:
         safe_call(interaction.end)
     return result
 
@@ -192,8 +262,8 @@ def record_error(
     exc: BaseException,
     started_ns: int | None = None,
 ) -> None:
-    """Record a failed call (and end its ephemeral interaction)."""
-    if interaction is None:
+    """Record a failed call (and end its ephemeral interaction), unless another wrapper recorded it."""
+    if interaction is None or was_recorded(exc):
         return
     kind = error_type_for_exception(exc)
     safe_call(interaction.record_call, provider=provider, model=model, error_type=kind, started_ns=started_ns)
@@ -221,7 +291,7 @@ def build_stream_helper_interceptor(
 
     def interceptor(original: Callable[..., Any]) -> Callable[..., Any]:
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            state = safe_call(prepare_stream, kwargs) if prepare_stream else None
+            state, fallback = _prepared(prepare_stream, kwargs)
             manager = original(*args, **kwargs)
             resolved = safe_call(resolve_interaction_for_call, analytics, integration)
             if resolved is None:
@@ -230,8 +300,9 @@ def build_stream_helper_interceptor(
             safe_call(interaction._note_request, request_messages(kwargs))
             if on_request is not None:
                 safe_call(on_request, interaction, kwargs)
+            reopen = (lambda: original(*args, **fallback.fallback_kwargs)) if fallback is not None else None
             return _StreamManagerProxy(
-                manager, interaction, ephemeral, provider, kwargs.get("model"), make_observer, state
+                manager, interaction, ephemeral, provider, kwargs, make_observer, state, fallback, reopen
             )
 
         wrapper.__wrapped__ = original  # type: ignore[attr-defined]
@@ -248,18 +319,31 @@ class _StreamManagerProxy:
         interaction: Interaction,
         ephemeral: bool,
         provider: str,
-        model: str | None,
+        kwargs: dict[str, Any],
         make_observer: MakeObserver,
         state: Any,
+        fallback: Prepared | None = None,
+        reopen: Callable[[], Any] | None = None,
     ) -> None:
         self._manager = manager
         self._interaction = interaction
         self._ephemeral = ephemeral
         self._provider = provider
-        self._model = model
+        self._kwargs = kwargs
+        self._model = kwargs.get("model")
         self._make_observer = make_observer
         self._state = state
+        self._fallback = fallback
+        self._reopen = reopen
         self._started = time.time_ns()
+
+    def _reopened(self, exc: BaseException) -> bool:
+        """After a rejected request: swap in the manager of the caller's own request (``True``)."""
+        if self._fallback is None or self._reopen is None or not _rejected(exc):
+            return False
+        self._manager = self._reopen()
+        self._state, self._kwargs = self._fallback.fallback_state, self._fallback.fallback_kwargs
+        return True
 
     def _observe(self, stream: Any) -> Any:
         raw = getattr(stream, "_raw_stream", None)
@@ -269,7 +353,7 @@ class _StreamManagerProxy:
             )
             return stream  # not observed, so nothing is emitted for it
         observer = safe_call(
-            self._make_observer, self._interaction, self._ephemeral, self._model, self._state
+            self._make_observer, self._interaction, self._ephemeral, self._model, self._state, self._kwargs
         )
         if observer is not None:
             if isinstance(observer, BaseStreamObserver):
@@ -280,11 +364,31 @@ class _StreamManagerProxy:
     def __enter__(self) -> Any:
         self._started = time.time_ns()
         try:
-            stream = self._manager.__enter__()
+            stream = self._enter()
         except BaseException as exc:
             record_error(self._interaction, self._ephemeral, self._provider, self._model, exc, self._started)
             raise
         return safe_call(self._observe, stream) or stream
+
+    def _enter(self) -> Any:
+        try:
+            return self._manager.__enter__()
+        except BaseException as exc:
+            if not self._reopened(exc):
+                raise
+        stream = self._manager.__enter__()
+        safe_call(self._fallback.accepted)  # type: ignore[union-attr]
+        return stream
+
+    async def _aenter(self) -> Any:
+        try:
+            return await self._manager.__aenter__()
+        except BaseException as exc:
+            if not self._reopened(exc):
+                raise
+        stream = await self._manager.__aenter__()
+        safe_call(self._fallback.accepted)  # type: ignore[union-attr]
+        return stream
 
     def __exit__(self, *exc_info: Any) -> Any:
         return self._manager.__exit__(*exc_info)
@@ -292,7 +396,7 @@ class _StreamManagerProxy:
     async def __aenter__(self) -> Any:
         self._started = time.time_ns()
         try:
-            stream = await self._manager.__aenter__()
+            stream = await self._aenter()
         except BaseException as exc:
             record_error(self._interaction, self._ephemeral, self._provider, self._model, exc, self._started)
             raise
@@ -324,19 +428,22 @@ class BaseStreamObserver(StreamObserver):
         self.tool_args: list[Any] = []  # aligned with tool_call_ids
         self.text_parts: list[str] = []  # the answer's text, for intent classification
         self.started_ns: int | None = None  # set by the interceptor
+        # Set when a completed call still failed the answer (a refusal, a filter, cut-off structured output).
+        self.failure: str | None = None
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
         if status == "error" and exc is not None:
             kind = error_type_for_exception(exc)
             if kind != "cancelled":  # a task cancelled mid-stream is the consumer going away: see below
-                self.interaction.record_call(
-                    provider=self.provider,
-                    model=self.model,
-                    response_id=self.response_id,
-                    error_type=kind,
-                    started_ns=self.started_ns,
-                )
-                mark_recorded(exc)
+                if not was_recorded(exc):  # a wrapper underneath (a client wrapped twice) recorded it
+                    self.interaction.record_call(
+                        provider=self.provider,
+                        model=self.model,
+                        response_id=self.response_id,
+                        error_type=kind,
+                        started_ns=self.started_ns,
+                    )
+                    mark_recorded(exc)
                 if self.tool_call_ids:  # tools the model invoked before the stream failed
                     self.interaction.record_tool_call(
                         tool_call_ids=self.tool_call_ids, tool_names=self.tool_names, tool_args=self.tool_args
@@ -350,7 +457,7 @@ class BaseStreamObserver(StreamObserver):
         usage_known = status != "cancelled" and (
             self.input_tokens is not None or self.output_tokens is not None
         )
-        self.interaction.record_call(
+        recorded = self.interaction.record_call(
             error_type="cancelled" if status == "cancelled" else None,
             provider=self.provider,
             model=self.model,
@@ -365,9 +472,12 @@ class BaseStreamObserver(StreamObserver):
             started_ns=self.started_ns,
         )
         self.interaction._note_answer("".join(self.text_parts))
-        if self.tool_call_ids:
-            self.interaction.record_tool_call(
-                tool_call_ids=self.tool_call_ids, tool_names=self.tool_names, tool_args=self.tool_args
-            )
+        if recorded:  # a repeated response (same ID) must not add its tool calls again
+            if self.tool_call_ids:
+                self.interaction.record_tool_call(
+                    tool_call_ids=self.tool_call_ids, tool_names=self.tool_names, tool_args=self.tool_args
+                )
+            if status != "cancelled" and self.failure:
+                self.interaction.note_outcome("error", self.failure)
         if self.ephemeral:
             self.interaction.end()  # status derived from the recorded call

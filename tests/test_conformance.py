@@ -9,6 +9,7 @@ normalised and compared with ``expected``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import math
 import pathlib
@@ -139,8 +140,11 @@ class Driver:
         if "timeout_ms" in step:
             params["timeout"] = step["timeout_ms"] / 1000
         during = step.get("during")
+        openai_client, anthropic_client = self.openai, self.anthropic
+        if step.get("wrap_twice"):  # a library wrapping the app's wrapped client again
+            openai_client, anthropic_client = wrap_openai(openai_client), wrap_anthropic(anthropic_client)
         if api == "anthropic.messages.stream":
-            async with self.anthropic.messages.stream(**params) as stream:
+            async with anthropic_client.messages.stream(**params) as stream:
                 async for _ in stream:
                     if during:
                         await self.run(during)
@@ -150,9 +154,9 @@ class Driver:
                 await stream.get_final_message()
             return
         create = {
-            "openai.chat": self.openai.chat.completions.create,
-            "openai.responses": self.openai.responses.create,
-            "anthropic.messages": self.anthropic.messages.create,
+            "openai.chat": openai_client.chat.completions.create,
+            "openai.responses": openai_client.responses.create,
+            "anthropic.messages": anthropic_client.messages.create,
         }[api]
         result = await create(**params)
         if params.get("stream"):
@@ -165,7 +169,16 @@ class Driver:
             await result.close()
 
     async def op_raise(self, step: dict[str, Any]) -> None:
-        raise Exception(step["message"])
+        retry = step.get("retry_error")
+        if retry is None:
+            raise Exception(step["message"])
+        tenacity = pytest.importorskip("tenacity")
+        # A retry wrapper that gave up: the provider's error is only its last attempt (not chained).
+        attempt = tenacity.Future(1)
+        error = Exception("provider error")
+        error.status_code = retry["status"]  # type: ignore[attr-defined]
+        attempt.set_exception(error)
+        raise tenacity.RetryError(attempt)
 
     async def op_set_intent(self, step: dict[str, Any]) -> None:
         self.interactions[-1].set_intent(step["value"])
@@ -200,10 +213,19 @@ class Driver:
         clear_prices()
 
     def langchain_model(self, step: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
-        ChatOpenAI = pytest.importorskip("langchain_openai").ChatOpenAI  # absent in the lowest-versions run
-
         from rudderstack.ai.langchain import RudderStackCallbackHandler
 
+        config: dict[str, Any] = {"callbacks": [RudderStackCallbackHandler(**step.get("handler", {}))]}
+        if "metadata" in step:
+            config["metadata"] = step["metadata"]
+        if "tags" in step:
+            config["tags"] = step["tags"]
+        if step.get("provider") == "anthropic":
+            ChatAnthropic = pytest.importorskip("langchain_anthropic").ChatAnthropic
+            return ChatAnthropic(
+                model=step["model"], api_key="sk-test", base_url=self.server.url, max_retries=0
+            ), config
+        ChatOpenAI = pytest.importorskip("langchain_openai").ChatOpenAI  # absent in the lowest-versions run
         ls_provider = step.get("ls_provider")
 
         class Model(ChatOpenAI):  # type: ignore[misc, valid-type]
@@ -214,11 +236,6 @@ class Driver:
                 return params
 
         model = Model(model=step["model"], api_key="sk-test", base_url=f"{self.server.url}/v1", max_retries=0)
-        config: dict[str, Any] = {"callbacks": [RudderStackCallbackHandler(**step.get("handler", {}))]}
-        if "metadata" in step:
-            config["metadata"] = step["metadata"]
-        if "tags" in step:
-            config["tags"] = step["tags"]
         return model, config
 
     async def op_langchain_invoke(self, step: dict[str, Any]) -> None:
@@ -228,9 +245,39 @@ class Driver:
 
     async def op_langchain_stream(self, step: dict[str, Any]) -> None:
         model, config = self.langchain_model(step)
+        if "abort_after_ms" in step:  # cancel the task iterating the async stream
+            if step.get("provider") != "anthropic":
+                pytest.fail("abort_after_ms needs an async client per model: only ChatAnthropic has one here")
+
+            async def consume() -> None:
+                async for _ in model.astream(step["input"], config=config):
+                    pass
+
+            task = asyncio.ensure_future(consume())
+            await asyncio.sleep(step["abort_after_ms"] / 1000)
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+            return
         for _ in model.stream(step["input"], config=config):
             if step.get("consume") == "first_chunk":
                 break
+
+    async def op_langchain_retrieve(self, step: dict[str, Any]) -> None:
+        from langchain_core.retrievers import BaseRetriever
+
+        model, config = self.langchain_model(step)
+        calls = step.get("model_calls", 1)
+
+        class Retriever(BaseRetriever):
+            """Asks the model, as multi-query and self-query retrievers do."""
+
+            def _get_relevant_documents(self, query: str, *, run_manager: Any) -> list[Any]:
+                for _ in range(calls):
+                    model.invoke(query, config={"callbacks": run_manager.get_child()})
+                return []
+
+        Retriever().invoke(step["input"], config=config)
 
     async def op_claude_messages(self, step: dict[str, Any]) -> None:
         import dataclasses

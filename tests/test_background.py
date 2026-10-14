@@ -195,6 +195,17 @@ def test_a_task_chained_inside_an_interaction_does_not_flush_by_default(analytic
     assert client.flushes == 2
 
 
+def test_a_task_started_after_its_interaction_ended_flushes(analytics):
+    """Nobody else flushes for an ended interaction (a streamed body, a serverless handler)."""
+    client = FlushRecorder(analytics.client)
+    with ai_interaction(user_id="u") as interaction:
+        interaction.end()
+        with ai_task("after", analytics=client) as task:
+            pass
+    assert client.flushes == 1
+    assert task.parent_interaction_id == interaction.id
+
+
 def test_task_flush_failure_is_swallowed(analytics, caplog):
     client = FlushRecorder(analytics.client, fail=True)
     with ai_task("t", analytics=client):
