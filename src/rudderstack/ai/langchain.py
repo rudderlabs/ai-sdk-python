@@ -154,10 +154,12 @@ class _RunInfo:
         "model",
         "open_call",
         "owned",
+        "parent_tool",
         "provider",
         "seen",
         "started_ns",
         "tool_call_id",
+        "tool_name",
         "tool_started",
         "usage",
     )
@@ -171,6 +173,8 @@ class _RunInfo:
         self.started_ns: int | None = None  # when the model call started
         self.tool_call_id: str | None = None  # the ID a tool run was counted under
         self.tool_started: int | None = None  # time.monotonic_ns() at the tool run's start
+        self.tool_name: str | None = None  # a tool run's tool
+        self.parent_tool: str | None = None  # the nearest enclosing tool run's (a Deep Agents task)
         self.usage: dict[str, int] = {}  # a model run's usage streamed so far
         self.open_call: _OpenModelCall | None = None
         self.seen = _clock()  # the last callback for this run
@@ -334,6 +338,8 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                 or self.agent_name
                 or (str(run_name) if run_name else None)
             )
+            if parent is not None:
+                info.parent_tool = parent.tool_name or parent.parent_tool
             self._runs[run_id] = info
             return info
 
@@ -639,12 +645,17 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             info.tool_call_id = kwargs.get("tool_call_id") or f"langchain:{run_id}"
             info.tool_started = time.monotonic_ns()
             name = kwargs.get("name") or (serialized or {}).get("name")  # the run name, else the tool's
+            info.tool_name = str(name) if name else None
             args = kwargs.get("inputs")
+            meta = metadata or {}
             info.interaction.record_tool_call(
                 tool_call_ids=[info.tool_call_id],
                 tool_names=[name],
                 tool_args=[parse_arguments(input_str) if args is None else args],
                 agent_name=info.agent_name,
+                parent_tool=_text(meta.get("parent_tool"))
+                or _text(meta.get("parent_tool_name"))
+                or info.parent_tool,
             )
 
         safe_call(start)

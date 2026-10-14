@@ -569,9 +569,20 @@ class Driver:
 
         from rudderstack.ai.langchain import RudderStackCallbackHandler
 
+        inner = step.get("inner")
+        nested = (
+            StructuredTool.from_function(lambda: "ok", name=inner["name"], description=inner["name"])
+            if inner
+            else None
+        )
+
         def run() -> str:
             if step.get("fail"):
                 raise Exception("tool failed")  # the fixture's plain error
+            if nested is not None:
+                # The tool's own run config (callbacks, parent run) applies to the nested run.
+                metadata = {"lc_agent_name": inner["agent_name"]} if inner.get("agent_name") else {}
+                nested.invoke({}, config={"metadata": metadata})
             return "ok"
 
         tool = StructuredTool.from_function(run, name=step["name"], description=step["name"])

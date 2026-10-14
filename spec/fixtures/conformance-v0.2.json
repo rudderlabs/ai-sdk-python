@@ -10308,6 +10308,96 @@
       ]
     },
     {
+      "name": "tool_breakdown_langchain_nested_parent_tool",
+      "description": "A LangChain tool run inside another tool run (a Deep Agents subagent inside task) names the enclosing tool as parent_tool; the subagent keeps its own agent_name.",
+      "config": {
+        "tool_breakdown": true
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_tb_parent_tool",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "langchain_tool",
+              "name": "task",
+              "inner": {
+                "name": "lookup_order",
+                "agent_name": "researcher"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_tb_parent_tool",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "langchain"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_tb_parent_tool",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 2,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "tool_breakdown": [
+              {
+                "tool_name": "task",
+                "call_count": 1,
+                "error_count": 0,
+                "duration_ms": "<number>",
+                "measured_count": 1,
+                "max_duration_ms": "<number>"
+              },
+              {
+                "agent_name": "researcher",
+                "tool_name": "lookup_order",
+                "parent_tool": "task",
+                "call_count": 1,
+                "error_count": 0,
+                "duration_ms": "<number>",
+                "measured_count": 1,
+                "max_duration_ms": "<number>"
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "langchain"
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "tool_breakdown_interaction_opt_out",
       "description": "The per-interaction option overrides the global setting: configure on, interaction off sends no tool_breakdown.",
       "config": {
