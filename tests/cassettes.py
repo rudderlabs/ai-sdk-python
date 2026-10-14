@@ -77,6 +77,10 @@ def _scrub_value(value: Any, secrets: list[str]) -> Any:
     return value
 
 
+# Response headers a recording keeps: the LiteLLM proxy's served model and cost are event inputs.
+KEPT_HEADERS = ("content-type", "x-litellm-model-name", "x-litellm-response-cost")
+
+
 def scrub(cassette: dict[str, Any], env: Mapping[str, str]) -> dict[str, Any]:
     """The cassette without credentials or account and request IDs; ``env`` is the process environment."""
     secrets = [v for name in SECRET_ENV if len(v := env.get(name) or "") >= 8]
@@ -85,7 +89,7 @@ def scrub(cassette: dict[str, Any], env: Mapping[str, str]) -> dict[str, Any]:
         request, response = interaction["request"], interaction["response"]
         scrubbed: dict[str, Any] = {
             "status": response["status"],
-            "headers": {k.lower(): v for k, v in response["headers"].items() if k.lower() == "content-type"},
+            "headers": {k.lower(): v for k, v in response["headers"].items() if k.lower() in KEPT_HEADERS},
         }
         if "events" in response:
             scrubbed["events"] = [
@@ -270,11 +274,16 @@ def _fact(api: str, response: dict[str, Any]) -> dict[str, Any]:
 
 def provider_facts(cassette: dict[str, Any]) -> list[dict[str, Any]]:
     """One call fact per interaction on a model route, in order."""
-    return [
-        _fact(api, interaction["response"])
-        for interaction in cassette["interactions"]
-        if (api := _route(interaction["request"]["path"]))
-    ]
+    facts = []
+    for interaction in cassette["interactions"]:
+        if not (api := _route(interaction["request"]["path"])):
+            continue
+        fact = _fact(api, interaction["response"])
+        served = interaction["response"]["headers"].get("x-litellm-model-name")
+        if served and api.startswith("openai."):  # the LiteLLM proxy's served deployment
+            fact["model"] = served
+        facts.append(fact)
+    return facts
 
 
 def expected_interactions(
@@ -331,6 +340,7 @@ def replay_cassette(server: MockServer, cassette: dict[str, Any]) -> None:
         item: dict[str, Any] = {
             "status": response["status"],
             "content_type": response["headers"]["content-type"],
+            "headers": {k: v for k, v in response["headers"].items() if k != "content-type"},
         }
         if "events" in response:
             item["sse"] = _sse(response["events"])

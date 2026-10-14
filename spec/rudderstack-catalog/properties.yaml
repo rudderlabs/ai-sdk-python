@@ -104,6 +104,12 @@ spec:
       name: model
       types: [string, 'null']
       description: Model the provider reported, or the requested model.
+    - id: requested_model
+      name: requested_model
+      type: string
+      description: Model the application requested; present only when a router or fallback served another model.
+      config:
+        min_length: 1
     - id: agent_name
       name: agent_name
       type: string
@@ -228,7 +234,7 @@ spec:
     - id: cost_usd
       name: cost_usd
       type: number
-      description: Cost of a call or usage_breakdown entry in USD (decimal). Absent when unknown.
+      description: Cost of a call or usage_breakdown entry in USD (decimal), as the provider or gateway reported it, else from the registered price. Absent when unknown.
       config:
         minimum: 0
     - id: usage_breakdown

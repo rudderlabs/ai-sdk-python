@@ -19,7 +19,8 @@ uv run --no-sync check-wheel-contents "$wheel"
 
 contents=$(python3 -m zipfile -l "$wheel")
 for required in rudderstack/ai/__init__.py rudderstack/ai/py.typed rudderstack/ai/openai.py \
-  rudderstack/ai/middleware.py rudderstack/ai/_cookies.py rudderstack/ai/tracing/__init__.py rudderstack/ai/tracing/_exporter.py; do
+  rudderstack/ai/litellm.py rudderstack/ai/middleware.py rudderstack/ai/_cookies.py \
+  rudderstack/ai/tracing/__init__.py rudderstack/ai/tracing/_exporter.py; do
   grep -qE "^${required}[[:space:]]" <<<"$contents" || { echo "wheel is missing $required" >&2; exit 1; }
 done
 if grep -qE '^rudderstack/__init__.py[[:space:]]' <<<"$contents"; then
@@ -53,6 +54,7 @@ print(f"rudderstack-ai {rudderstack.ai.__version__} and rudder-sdk-python share 
 import sys
 
 import rudderstack.ai.anthropic
+import rudderstack.ai.litellm  # the integration module imports without the optional LiteLLM package
 import rudderstack.ai.middleware  # no web framework installed: it must not need one
 import rudderstack.ai.openai
 

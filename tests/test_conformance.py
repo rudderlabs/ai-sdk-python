@@ -61,7 +61,12 @@ def to_reply(reply: dict[str, Any]) -> dict[str, Any]:
             + f"data: {e['data'] if isinstance(e['data'], str) else json.dumps(e['data'])}\n\n"
             for e in reply["sse"]
         )
-        return {"status": reply.get("status", 200), "sse": text, "hang_after": reply.get("hang_after", False)}
+        return {
+            "status": reply.get("status", 200),
+            "sse": text,
+            "hang_after": reply.get("hang_after", False),
+            "headers": reply.get("headers"),
+        }
     return reply
 
 
@@ -127,6 +132,7 @@ class Driver:
             genai.Client(vertexai=True, api_key="sk-test", http_options={"base_url": server.url})
         )
         self.anthropic_providers: dict[str, Any] = {}  # wrap_anthropic(provider=...) per label
+        self.openai_providers: dict[str, Any] = {}  # wrap_openai(provider=...) per label
         self.bedrock_raw = FakeBedrock()
         self.bedrock = wrap_bedrock(self.bedrock_raw)
         self.interactions: list[rudderstack.ai.Interaction] = []
@@ -137,7 +143,7 @@ class Driver:
         await self.anthropic.close()
         self.google.close()
         self.google_vertex.close()
-        for client in self.anthropic_providers.values():
+        for client in [*self.anthropic_providers.values(), *self.openai_providers.values()]:
             await client.close()
 
     async def run(self, steps: list[dict[str, Any]]) -> None:
@@ -256,6 +262,14 @@ class Driver:
                     provider=provider,
                 )
             anthropic_client = self.anthropic_providers[provider]
+        if api.startswith("openai.") and "provider" in step:  # an OpenAI-compatible gateway's label
+            provider = step["provider"]
+            if provider not in self.openai_providers:
+                self.openai_providers[provider] = wrap_openai(
+                    openai.AsyncOpenAI(api_key="sk-test", base_url=f"{self.server.url}/v1", max_retries=0),
+                    provider=provider,
+                )
+            openai_client = self.openai_providers[provider]
         create = {
             "openai.chat": openai_client.chat.completions.create,
             "openai.responses": openai_client.responses.create,

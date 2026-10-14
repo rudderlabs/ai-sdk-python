@@ -15,11 +15,13 @@ passes straight through to the real client untracked (``with_streaming_response`
 
 from __future__ import annotations
 
+import functools
 import inspect
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any, cast
 
-from ._core import AnalyticsClient, Interaction, error_type_for_code
+from ._core import AnalyticsClient, Interaction, error_type_for_code, safe_call
 from ._intercept import (
     BaseStreamObserver,
     Prepared,
@@ -28,6 +30,7 @@ from ._intercept import (
     get,
     parse_arguments,
 )
+from ._providers import reported_cost
 from ._proxy import ClientProxy, Interceptor, Path, unwrap
 
 __all__ = ["wrap_openai"]
@@ -68,6 +71,67 @@ def _record_chat_tool_results(interaction: Interaction, kwargs: dict[str, Any]) 
             )
 
 
+# Response headers of the current non-streamed call, read through ``with_raw_response`` (see _raw).
+_HEADERS: ContextVar[Any] = ContextVar("rudderstack_ai_openai_headers", default=None)
+
+
+def _take_headers() -> Any:
+    headers = _HEADERS.get()
+    _HEADERS.set(None)
+    return headers
+
+
+def _header(headers: Any, name: str) -> Any:
+    getter = getattr(headers, "get", None)
+    return safe_call(getter, name) if callable(getter) else None
+
+
+def _gateway(response: Any, headers: Any) -> tuple[Any, Any]:
+    """The served model and reported cost: LiteLLM proxy headers and OpenRouter's ``usage.cost``.
+
+    The proxy rewrites the body's ``model`` to the alias the app asked for; ``x-litellm-model-name`` names
+    the deployment that answered. Its ``x-litellm-response-cost`` is ``str(float)``.
+    """
+    served = _header(headers, "x-litellm-model-name") or get(response, "model")
+    cost = reported_cost(get(get(response, "usage"), "cost"))
+    if cost is None:
+        cost = reported_cost(_header(headers, "x-litellm-response-cost"))
+    return served, cost
+
+
+def _raw(original: Callable[..., Any]) -> Callable[..., Any]:
+    """``original`` called through its ``with_raw_response`` twin, returning what ``original`` returns.
+
+    The raw response's headers (a gateway's served model and cost) go to ``_HEADERS`` for the recorder.
+    Streams keep the original call: a stream object carries its response itself.
+    """
+    owner = getattr(original, "__self__", None)
+    twin = getattr(getattr(owner, "with_raw_response", None), getattr(original, "__name__", ""), None)
+
+    @functools.wraps(original)
+    def call(*args: Any, **kwargs: Any) -> Any:
+        _HEADERS.set(None)
+        if twin is None or kwargs.get("stream") is True:
+            return original(*args, **kwargs)
+        raw = twin(*args, **kwargs)
+        if inspect.isawaitable(raw):
+
+            async def parsed() -> Any:
+                response = await raw
+                _HEADERS.set(get(response, "headers"))
+                return response.parse()
+
+            return parsed()
+        _HEADERS.set(get(raw, "headers"))
+        return raw.parse()
+
+    return call
+
+
+def _with_headers(interceptor: Interceptor) -> Interceptor:
+    return lambda original: interceptor(_raw(original))
+
+
 def _record_chat_completion(provider: str) -> Any:
     def on_response(
         interaction: Interaction,
@@ -75,9 +139,11 @@ def _record_chat_completion(provider: str) -> Any:
         requested_model: str | None,
         started_ns: int | None = None,
         _request: Any = None,
+        headers: Any = None,
     ) -> None:
         usage = get(response, "usage")
         choices = get(response, "choices") or []
+        served_model, cost = _gateway(response, _take_headers() if headers is None else headers)
         # With n > 1 every choice can call tools; usage and finish reason stay request / first-choice level.
         tool_calls = [call for choice in choices for call in get(get(choice, "message"), "tool_calls") or []]
         if choices:
@@ -88,11 +154,13 @@ def _record_chat_completion(provider: str) -> Any:
             finish_reason = "refusal"
         recorded = interaction.record_call(
             provider=provider,
-            model=get(response, "model") or requested_model,
+            model=served_model or requested_model,
+            requested_model=requested_model,
             input_tokens=get(usage, "prompt_tokens", 0) or 0,  # includes cached tokens
             output_tokens=get(usage, "completion_tokens", 0) or 0,
             reasoning_tokens=get(get(usage, "completion_tokens_details"), "reasoning_tokens"),
             cached_input_tokens=get(get(usage, "prompt_tokens_details"), "cached_tokens", 0) or 0,
+            cost_usd=cost,
             response_id=get(response, "id"),
             finish_reason=finish_reason,
             usage_known=usage is not None,
@@ -148,6 +216,8 @@ class _ChatStreamObserver(BaseStreamObserver):
     ) -> None:
         super().__init__(interaction, ephemeral, model, provider)
         self.injected = injected
+        self.requested_model = model
+        self.served_model: Any = None  # x-litellm-model-name
         # (choice index, tool call index) -> ID, sent with the tool call's first delta. The lists the
         # base class reports are built once at the end: per chunk they would cost O(chunks^2).
         self.tool_ids: dict[tuple[Any, Any], str | None] = {}
@@ -163,6 +233,9 @@ class _ChatStreamObserver(BaseStreamObserver):
             self.output_tokens = get(usage, "completion_tokens", 0) or 0
             self.reasoning_tokens = get(get(usage, "completion_tokens_details"), "reasoning_tokens")
             self.cached_input_tokens = get(get(usage, "prompt_tokens_details"), "cached_tokens", 0) or 0
+        cost = reported_cost(get(usage, "cost"))  # OpenRouter's (and a LiteLLM proxy's) final usage chunk
+        if cost is not None:
+            self.cost_usd = cost
         choices = get(chunk, "choices") or []
         for choice in choices:
             delta = get(choice, "delta")
@@ -183,7 +256,13 @@ class _ChatStreamObserver(BaseStreamObserver):
         # Hide the usage-only chunk we asked for, so the caller sees no difference.
         return not (self.injected and not choices and usage is not None)
 
+    def on_stream(self, stream: Any) -> None:
+        headers = get(get(stream, "response"), "headers")
+        self.served_model = _header(headers, "x-litellm-model-name")
+        self.cost_usd = reported_cost(_header(headers, "x-litellm-response-cost"))
+
     def finish(self, status: str | None, exc: BaseException | None) -> None:
+        self.model = self.served_model or self.model
         self.tool_call_ids = list(self.tool_ids.values())
         self.tool_names = [self.tool_names_by_key.get(key) for key in self.tool_ids]
         self.tool_args = [
@@ -241,9 +320,11 @@ def _record_response(provider: str) -> Any:
         requested_model: str | None,
         started_ns: int | None = None,
         _request: Any = None,
+        headers: Any = None,
     ) -> None:
         usage = get(response, "usage")
         output = get(response, "output") or []
+        served_model, cost = _gateway(response, _take_headers() if headers is None else headers)
         # Every tool the model invoked, hosted ones too (web_search_call, mcp_call, ...): output
         # items of type "*_call". Their results ("*_call_output") and mcp_list_tools don't count.
         tool_calls = [item for item in output if str(get(item, "type") or "").endswith("_call")]
@@ -276,11 +357,14 @@ def _record_response(provider: str) -> Any:
             finish_reason = status
         recorded = interaction.record_call(
             provider=provider,
-            model=get(response, "model") or requested_model,
+            model=served_model or requested_model,
+            requested_model=requested_model,
             input_tokens=get(usage, "input_tokens", 0) or 0,  # includes cached tokens
             output_tokens=get(usage, "output_tokens", 0) or 0,
             reasoning_tokens=get(get(usage, "output_tokens_details"), "reasoning_tokens"),
             cached_input_tokens=get(get(usage, "input_tokens_details"), "cached_tokens", 0) or 0,
+            # A cancelled response stays unpriced, like any cancelled call.
+            cost_usd=cost if status != "cancelled" else None,
             response_id=get(response, "id"),
             finish_reason=finish_reason,
             error_type=error_type,
@@ -305,8 +389,13 @@ def _record_response(provider: str) -> Any:
 class _ResponsesStreamObserver(BaseStreamObserver):
     def __init__(self, interaction: Interaction, ephemeral: bool, model: str | None, provider: str) -> None:
         super().__init__(interaction, ephemeral, model, provider)
+        self._requested_model = self.requested_model = model
+        self.headers: Any = {}
         self.final_response: Any = None
         self.record = _record_response(provider)
+
+    def on_stream(self, stream: Any) -> None:
+        self.headers = get(get(stream, "response"), "headers") or {}
 
     def on_chunk(self, chunk: Any) -> bool:
         kind = get(chunk, "type") or ""
@@ -335,7 +424,14 @@ class _ResponsesStreamObserver(BaseStreamObserver):
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
         if self.final_response is not None and status != "error":
-            self.record(self.interaction, self.final_response, self.model, self.started_ns)
+            self.record(
+                self.interaction,
+                self.final_response,
+                self._requested_model,
+                self.started_ns,
+                None,
+                self.headers,
+            )
             if self.ephemeral:
                 self.interaction.end()  # status derived from the recorded call
             return
@@ -390,7 +486,7 @@ def _parsed(on_response: Callable[..., None]) -> Callable[..., None]:
             if inspect.iscoroutine(parsed):
                 parsed.close()
             return
-        on_response(interaction, parsed, requested_model, started_ns, request)
+        on_response(interaction, parsed, requested_model, started_ns, request, get(raw, "headers") or {})
 
     return record
 
@@ -449,10 +545,10 @@ def _wrap[ClientT](
             "make_observer": _chat_observer(provider),
             "on_request": _record_chat_tool_results,
         }
-        interceptors[(*chat, "create")] = build_interceptor(
-            **chat_options, on_response=on_chat, prepare_stream=inject
+        interceptors[(*chat, "create")] = _with_headers(
+            build_interceptor(**chat_options, on_response=on_chat, prepare_stream=inject)
         )
-        interceptors[(*chat, "parse")] = build_interceptor(**chat_options, on_response=on_chat)
+        interceptors[(*chat, "parse")] = _with_headers(build_interceptor(**chat_options, on_response=on_chat))
         interceptors[(*chat, "stream")] = build_stream_helper_interceptor(
             **chat_options, prepare_stream=inject
         )
@@ -466,13 +562,17 @@ def _wrap[ClientT](
         "on_request": _record_response_tool_results,
     }
     for responses in (("responses",), ("beta", "responses")):
-        interceptors[(*responses, "create")] = build_interceptor(
-            **responses_options,
-            # A non-streamed background response is only queued here; its outcome and usage come later.
-            untracked=_is_background,
-            on_response=on_response,
+        interceptors[(*responses, "create")] = _with_headers(
+            build_interceptor(
+                **responses_options,
+                # A non-streamed background response is only queued here; its outcome and usage come later.
+                untracked=_is_background,
+                on_response=on_response,
+            )
         )
-    interceptors[("responses", "parse")] = build_interceptor(**responses_options, on_response=on_response)
+    interceptors[("responses", "parse")] = _with_headers(
+        build_interceptor(**responses_options, on_response=on_response)
+    )
     interceptors[("responses", "stream")] = build_stream_helper_interceptor(**responses_options)
     interceptors[("responses", "with_raw_response", "create")] = build_interceptor(
         **responses_options,

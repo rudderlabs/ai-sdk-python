@@ -4,6 +4,7 @@ import pytest
 
 import rudderstack.ai
 from rudderstack.ai._pricing import clear_prices, estimate_cost, lookup_price, register_price
+from rudderstack.ai._providers import routed_model
 
 
 def setup_function():
@@ -106,6 +107,35 @@ def test_round_half_up_vectors():
 def test_a_price_covers_versions_of_its_model_never_other_models(registered, model, matches):
     register_price(registered, input_per_mtok=1, output_per_mtok=1)
     assert (lookup_price("openai", model) is not None) is matches
+
+
+@pytest.mark.parametrize(
+    ("requested", "served", "routed"),
+    [
+        ("gpt-4o", "gpt-4o-2024-08-06", None),
+        ("openai/gpt-4o", "openai/gpt-4o-mini", "openai/gpt-4o"),
+        ("gpt-4", "gpt-4-turbo", "gpt-4"),
+        ("claude-sonnet-4", "claude-sonnet-4-5", "claude-sonnet-4"),
+        ("anthropic/claude-3-5-sonnet", "anthropic/claude-3-5-sonnet-v2@20241022", None),
+    ],
+)
+def test_routed_model_suppresses_only_version_suffixes_not_family_changes(requested, served, routed):
+    assert routed_model(requested, served) == routed
+
+
+def test_vendor_prefixed_models_match_bare_prices_without_overmatching():
+    register_price("gpt-4o", input_per_mtok=1, output_per_mtok=1)
+    register_price("gpt-4o-2024-08-06", input_per_mtok=2, output_per_mtok=2)
+    assert lookup_price("openai", "openai/gpt-4o").input_per_mtok == 1
+    assert lookup_price("openai", "openai/gpt-4o-2024-08-06-v1").input_per_mtok == 2
+    assert lookup_price("openai", "openai/gpt-4o-mini") is None
+    assert lookup_price("openai", "accounts/fireworks/models/gpt-4o").input_per_mtok == 1  # last segment
+
+
+def test_vendor_prefixed_models_match_provider_specific_bare_prices():
+    register_price("claude-sonnet-4", input_per_mtok=1, output_per_mtok=1)
+    register_price("claude-sonnet-4", input_per_mtok=3, output_per_mtok=3, provider="anthropic")
+    assert lookup_price("anthropic", "anthropic/claude-sonnet-4").input_per_mtok == 3
 
 
 def test_the_longest_matching_name_wins():

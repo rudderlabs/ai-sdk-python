@@ -76,6 +76,9 @@
     }
   ],
   "facts": [
+    {"name": "node-openrouter: streamed chat, final usage chunk repeating finish_reason", "cassette": "examples/node-openrouter.json", "calls": [{"api": "openai.chat", "status": "success", "model": "openai/gpt-oss-20b", "finish_reason": "stop", "usage": {"input": 81, "output": 14, "cached": 0, "cache_write": 0, "reasoning": 0}, "tools": []}]},
+    {"name": "node-litellm-proxy: x-litellm-model-name names the served deployment", "cassette": "examples/node-litellm-proxy.json", "calls": [{"api": "openai.chat", "status": "success", "model": "openai/qwen3:1.7b", "finish_reason": "stop", "usage": {"input": 18, "output": 13, "cached": 0, "cache_write": 0, "reasoning": 0}, "tools": []}]},
+    {"name": "python-openrouter-quickstart: streamed chat, final usage chunk repeating finish_reason", "cassette": "examples/python-openrouter-quickstart.json", "calls": [{"api": "openai.chat", "status": "success", "model": "openai/gpt-oss-20b", "finish_reason": "stop", "usage": {"input": 81, "output": 14, "cached": 0, "cache_write": 0, "reasoning": 0}, "tools": []}]},
     {
       "name": "node-openai: streamed chat with include_usage",
       "cassette": "examples/node-openai.json",

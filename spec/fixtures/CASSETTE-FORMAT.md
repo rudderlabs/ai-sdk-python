@@ -31,13 +31,13 @@ A recording proxy listens on `127.0.0.1` and forwards each request, unchanged, t
 ### Scrubbing
 
 1. `request` keeps only `method` and `path`, without the query string.
-2. `response.headers` keeps only `content-type` (lower-cased name).
+2. `response.headers` keeps only `content-type`, `x-litellm-model-name` and `x-litellm-response-cost` (lower-cased names).
 3. In every body and payload, recursively: an object key whose normalised form (lower case, `-` → `_`) is one of `api_key`, `apikey`, `x_api_key`, `authorization`, `proxy_authorization`, `access_token`, `refresh_token`, `secret`, `client_secret`, `organization`, `organization_id`, `org_id`, `openai_organization`, `project`, `project_id`, `openai_project`, `request_id`, `x_request_id` has its value replaced by `"<redacted>"`. No other key is touched (token counts stay).
 4. In every string value, each match of `sk-[A-Za-z0-9_-]{16,}`, `org-[A-Za-z0-9]{16,}`, `proj_[A-Za-z0-9]{16,}` or `req_[A-Za-z0-9]{16,}`, and each occurrence of the value of `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` or `AWS_SESSION_TOKEN` when it is set and at least 8 characters long, is replaced by `<redacted>`.
 
 ## Replay
 
-Replaying a cassette queues each interaction on a model route as an exact reply of the mock LLM server, in order, with its status and `content-type`: `body` as JSON, `events` as server-sent events (`event:` line when present; a string payload such as `[DONE]` sent as is). The real provider clients and frameworks parse them. After the run, every queued reply must have been served.
+Replaying a cassette queues each interaction on a model route as an exact reply of the mock LLM server, in order, with its status and kept headers: `body` as JSON, `events` as server-sent events (`event:` line when present; a string payload such as `[DONE]` sent as is). The real provider clients and frameworks parse them. After the run, every queued reply must have been served.
 
 ## Provider facts
 
@@ -48,7 +48,7 @@ Replaying a cassette queues each interaction on a model route as an exact reply 
   "usage": { "input": 0, "output": 0, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": ["lookup_order"] }
 ```
 
-Missing numbers are 0. `status` is `error` when the HTTP status is 400 or more, or a streamed `error` event (Anthropic) or a payload with an `error` object (OpenAI, including the `response` of a Responses stream's final event) appears; `model`, `finish_reason`, `usage` and `tools` then hold what was seen before the failure. `tools` lists the name of every tool call the response makes, in order.
+Missing numbers are 0. On `openai.*` routes, a response's `x-litellm-model-name` header (the LiteLLM proxy's served deployment) replaces `model`. `status` is `error` when the HTTP status is 400 or more, or a streamed `error` event (Anthropic) or a payload with an `error` object (OpenAI, including the `response` of a Responses stream's final event) appears; `model`, `finish_reason`, `usage` and `tools` then hold what was seen before the failure. `tools` lists the name of every tool call the response makes, in order.
 
 | `api` | `model` | `finish_reason` | `usage` | `tools` |
 | --- | --- | --- | --- | --- |

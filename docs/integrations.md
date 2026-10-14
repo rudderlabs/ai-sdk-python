@@ -10,6 +10,18 @@ Tracked: `chat.completions.create` / `parse` / `stream` (also under `beta.chat`)
 - Responses with only tool calls use `finish_reason: tool_calls`; `max_output_tokens` maps to `length`; refusals use `refusal`. Structured-output truncation and provider filtering preserve billed usage while surfacing the answer outcome.
 - Non-streamed `responses.create(background=True)` calls are queued but not tracked because polling/retrieval is not intercepted; streamed background responses are tracked normally.
 - The wrapper is a proxy: `isinstance(client, OpenAI)` is `False`. Pass `rudderstack.ai.unwrap(client)` to code that checks the class.
+- OpenRouter, LiteLLM proxy and other OpenAI-compatible gateways (`provider="openrouter"` / `"litellm"`): the gateway's own cost wins over a registered price: `usage.cost` (OpenRouter, a LiteLLM proxy's streamed usage), then the proxy's `x-litellm-response-cost` header (`str(float)`, scientific notation too). A blank or invalid value falls back to the registered price. A LiteLLM proxy rewrites the body's `model` to the alias you asked for: the `x-litellm-model-name` header names the deployment that served it, and becomes `model`. A router's call with a vendor-prefixed model (`openai/gpt-4o`) is reported under that vendor (`openai`), with the full name in `model`; `requested_model` is added when a router or fallback served another model (not for a dated version of the same one). OpenRouter's final streamed chunk (usage plus one empty choice repeating `finish_reason`) is counted once.
+
+## LiteLLM
+
+Tracked: `litellm.completion` and `litellm.acompletion` after `instrument_litellm()`, sync and async, streamed or not. Frameworks that call LiteLLM (CrewAI, DSPy, smolagents) are covered too. The Node.js SDK has no LiteLLM SDK: it tracks a LiteLLM proxy through `wrapOpenAI`.
+
+- One call per `completion`: with `fallbacks=`, LiteLLM calls `litellm.acompletion` again for each attempt, and those attempts are not reported on their own. The call is reported from the model that answered, with `requested_model` naming the one asked for.
+- Provider: LiteLLM's `custom_llm_provider` through the shared alias table (`gemini` -> `gcp.gemini`, `vertex_ai` -> `gcp.vertex_ai`, `bedrock` -> `aws.bedrock`), else the vendor prefix of the routed model (`anthropic/...` -> `anthropic`).
+- Cost: `_hidden_params["response_cost"]` (LiteLLM's price, or the provider's own cost, e.g. OpenRouter's), then a registered price. Streams have no `response_cost`: `usage.cost` when the provider sends one, else a registered price.
+- Tokens: `prompt_tokens` includes cache reads (`prompt_tokens_details.cached_tokens`) and writes (`cache_creation_input_tokens`), as the spec wants. Streams report usage only with `stream_options.include_usage`: it is added when you set no `stream_options`, and the extra usage-only chunk is hidden from you.
+- Behind a LiteLLM proxy, the proxy's `x-litellm-model-name` header (`_hidden_params["additional_headers"]`) names the served deployment.
+- `instrument_litellm()` is idempotent; `uninstrument_litellm()` restores the original functions unless your code replaced them since. Tested with LiteLLM 1.83.0; the `litellm` extra allows `>=1.80.0,<2`.
 
 ## Anthropic
 

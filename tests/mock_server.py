@@ -224,7 +224,8 @@ class MockServer:
 
         Each item is ``{"json": body, "status": 200}``, ``{"sse": text}`` or ``{"hang": True}``
         (never answer, until :meth:`reset` or :meth:`stop`). ``{"sse": text, "hang_after": True}`` sends
-        the events, then keeps the stream open without ending it. ``content_type`` overrides the reply's.
+        the events, then keeps the stream open without ending it. ``content_type`` overrides the reply's;
+        ``headers`` adds response headers.
         """
         with self.state.lock:
             self.state.scripts[route].extend(items)
@@ -275,7 +276,13 @@ class _Handler(BaseHTTPRequestHandler):
         return json.loads(raw) if raw else {}
 
     def _send(
-        self, status: int, body: Any = None, *, sse: str | None = None, content_type: str | None = None
+        self,
+        status: int,
+        body: Any = None,
+        *,
+        sse: str | None = None,
+        content_type: str | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         data = (sse if sse is not None else json.dumps(body if body is not None else {})).encode()
         self.send_response(status)
@@ -285,6 +292,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("request-id", "req_mock")
         if status in (429, 529):
             self.send_header("retry-after", "1")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(data)
 
@@ -315,9 +324,19 @@ class _Handler(BaseHTTPRequestHandler):
         if "sse" in item and item.get("hang_after"):
             self._send_open_stream(item.get("status", 200), item["sse"])
         elif "sse" in item:
-            self._send(item.get("status", 200), sse=item["sse"], content_type=item.get("content_type"))
+            self._send(
+                item.get("status", 200),
+                sse=item["sse"],
+                content_type=item.get("content_type"),
+                headers=item.get("headers"),
+            )
         else:
-            self._send(item.get("status", 200), item.get("json"), content_type=item.get("content_type"))
+            self._send(
+                item.get("status", 200),
+                item.get("json"),
+                content_type=item.get("content_type"),
+                headers=item.get("headers"),
+            )
         return True
 
     def _next_id(self) -> int:

@@ -19,7 +19,7 @@ your request handler ── ai_interaction ── wrapped client / LangChain han
 
 ## Install
 
-Python 3.12 or later. Install the extra for each library you use: `openai`, `anthropic`, `google-genai` (Gemini API or Vertex AI), `bedrock` (boto3 Bedrock Runtime), `langchain` (LangChain, LangGraph, Deep Agents), `openai-agents` (OpenAI Agents SDK), `claude-agent-sdk`, and `tracing` for OpenTelemetry spans (`rudderstack.ai.tracing`).
+Python 3.12 or later. Install the extra for each library you use: `openai`, `anthropic`, `google-genai` (Gemini API or Vertex AI), `bedrock` (boto3 Bedrock Runtime), `langchain` (LangChain, LangGraph, Deep Agents), `openai-agents` (OpenAI Agents SDK), `claude-agent-sdk`, `litellm` (LiteLLM SDK), and `tracing` for OpenTelemetry spans (`rudderstack.ai.tracing`).
 
 ```bash
 pip install "rudderstack-ai[openai]"  # or: uv add "rudderstack-ai[openai]"
@@ -71,6 +71,7 @@ Use one integration per call path. Everything inside one `ai_interaction` become
 
 Rules that apply to every chat app:
 
+- **Cost precedence:** use the provider or gateway's reported cost first, then a registered model price; omit cost when neither is known.
 - **One `ai_interaction` per user turn**, not per conversation. Pass your chat thread's ID as `conversation_id`. Resending the history on every turn is fine: usage is counted per model call, not from the history.
 - **Streaming responses**: a route that returns a stream must keep the interaction open until the stream ends. Pass the generator through `interaction.bind()` ([example](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/integrations.md#streaming-from-a-route-handler)).
 - **Thread pools**: `ThreadPoolExecutor` and `loop.run_in_executor` do not copy context; wrap the function with `rudderstack.ai.propagate(fn)` (`asyncio.to_thread` copies it).
@@ -119,6 +120,22 @@ async for event in stream.stream_events():
 - **Conversation:** tracking `conversation_id`, then the Runner's `conversation_id`, then the session's ID, then a generated ID.
 - **Streaming:** the interaction ends when `stream_events()` finishes or fails, or when you stop consuming it or call `cancel()` (`cancelled`).
 - **Classification:** interactions these helpers open are not classified unless you pass `classify=True` in `tracking`.
+
+Gateways and routers (OpenRouter, a LiteLLM proxy) go through the same wrapper: `wrap_openai(OpenAI(base_url=...), provider="openrouter")`. Their own cost wins over a registered price (`usage.cost`, LiteLLM's `x-litellm-response-cost`); a vendor-prefixed model (`openai/gpt-4o`) is priced by a price registered for `gpt-4o` and reported under its vendor (`openai`), with the full name in `model`; `requested_model` names the model you asked for when a router or fallback served another one. Details: [docs/integrations.md](docs/integrations.md#openai). See the [OpenRouter example](examples/openrouter-quickstart).
+
+### LiteLLM
+
+```python
+import litellm
+from rudderstack.ai.litellm import instrument_litellm
+
+instrument_litellm()  # once at startup
+reply = litellm.completion(
+    model="anthropic/claude-haiku-4-5", messages=messages, fallbacks=["gemini/gemini-3.5-flash-lite"]
+)
+```
+
+Tracks `litellm.completion` / `acompletion` (sync, async, streamed), and so the frameworks built on LiteLLM (CrewAI, DSPy, smolagents). A call with `fallbacks=` is one call, from the model that answered. Cost is LiteLLM's `response_cost`, then a registered price. See [docs/integrations.md](docs/integrations.md#litellm) and the [fallback example](examples/litellm-quickstart). The Node.js SDK tracks LiteLLM through its proxy (`wrapOpenAI`), not an SDK integration; the Vercel AI Gateway is JavaScript-only (Node.js SDK).
 
 ### Anthropic
 
@@ -339,7 +356,7 @@ A rule is an event name or a `ToolRule` (or a mapping with `event`, `properties`
 
 ### Multi-agent
 
-`usage_breakdown` has one entry per agent, provider and model, and `tool_breakdown` one per agent, MCP server, tool and parent tool, so the same model or tool used by several agents stays apart. Agents are named by:
+`usage_breakdown` has one entry per agent, provider, served model and differing requested model, and `tool_breakdown` one per agent, MCP server, tool and parent tool, so the same model or tool used by several agents stays apart. Agents are named by:
 
 - LangChain / LangGraph: `agent_name` / `lc_agent_name` run metadata (Deep Agents subagents set it), an `agent:<name>` tag, the parent run's agent, the handler's `agent_name`, else the root run's name (a LangGraph graph or Deep Agents agent).
 - Claude Agent SDK: a subagent's calls and tools take the `subagent_type` of the `Task` / `Agent` call that launched it, and its tools carry that call's name as `parent_tool`; main-loop calls have no `agent_name`. Each model's tokens and cost still add up to the SDK's `modelUsage`: when the streamed messages fall short of it, the difference is spread in proportion, and a model's cost is split between its agents by Claude's price ratios.

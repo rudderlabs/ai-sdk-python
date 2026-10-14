@@ -268,6 +268,7 @@ def _handle(result: Any, call: _Call, is_stream: bool, state: Any, make_observer
             return result
         if isinstance(observer, BaseStreamObserver):
             observer.started_ns = call.started
+            safe_call(observer.on_stream, result)
         return wrap_stream(result, observer, interaction, call.ephemeral)
     safe_call(call.on_response, interaction, result, call.model, call.started, call.kwargs)
     if call.ephemeral:
@@ -387,6 +388,7 @@ class _StreamManagerProxy:
         if observer is not None:
             if isinstance(observer, BaseStreamObserver):
                 observer.started_ns = self._started
+                safe_call(observer.on_stream, raw)
             stream._raw_stream = wrap_stream(raw, observer, self._interaction, self._ephemeral)
         return stream
 
@@ -449,6 +451,7 @@ class BaseStreamObserver(StreamObserver):
         self.interaction = interaction
         self.ephemeral = ephemeral
         self.model = model
+        self.requested_model: str | None = None
         self.provider = provider
         self.response_id: str | None = None
         self.input_tokens: int | None = None
@@ -460,6 +463,7 @@ class BaseStreamObserver(StreamObserver):
         self.usage_complete = True
         self.cached_input_tokens = 0
         self.cache_write_tokens = 0
+        self.cost_usd: Any = None
         self.finish_reason: str | None = None
         self.tool_call_ids: list[str | None] = []
         self.tool_names: list[str | None] = []  # aligned with tool_call_ids
@@ -467,6 +471,9 @@ class BaseStreamObserver(StreamObserver):
         self.mcp_servers: list[str | None] = []  # aligned with tool_call_ids when populated
         self.text_parts: list[str] = []  # the answer's text, for intent classification
         self.started_ns: int | None = None  # set by the interceptor
+
+    def on_stream(self, stream: Any) -> None:
+        """See the provider's stream object before its first chunk (e.g. its HTTP response headers)."""
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
         if status == "error" and exc is not None:
@@ -503,6 +510,7 @@ class BaseStreamObserver(StreamObserver):
             error_type="cancelled" if status == "cancelled" else None,
             provider=self.provider,
             model=self.model,
+            requested_model=self.requested_model,
             input_tokens=self.input_tokens or 0,
             output_tokens=self.output_tokens or 0,
             reasoning_tokens=self.reasoning_tokens,
@@ -510,6 +518,7 @@ class BaseStreamObserver(StreamObserver):
             cached_input_tokens=self.cached_input_tokens,
             cache_write_tokens=self.cache_write_tokens,
             cache_write_1h_tokens=getattr(self, "cache_write_1h", 0),
+            cost_usd=None if status == "cancelled" else self.cost_usd,
             response_id=self.response_id,
             finish_reason=self.finish_reason,
             usage_known=usage_known,

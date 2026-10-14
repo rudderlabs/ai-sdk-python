@@ -64,6 +64,7 @@ from ._core import (
     was_recorded,
 )
 from ._intercept import parse_arguments
+from ._providers import normalize_provider
 
 if TYPE_CHECKING:
     from langchain_core.messages import BaseMessage
@@ -119,17 +120,6 @@ def _identity(metadata: dict[str, Any] | None) -> dict[str, str]:
     if "conversation_id" not in ids and thread_id:
         ids["conversation_id"] = str(thread_id)  # LangGraph's checkpointer thread is the conversation
     return ids
-
-
-# LangChain ls_provider -> OTel gen_ai.provider.name (same table as the Node.js SDK)
-_PROVIDERS = {
-    "amazon_bedrock": "aws.bedrock",
-    "bedrock": "aws.bedrock",
-    "google_vertexai": "gcp.vertex_ai",
-    "google_genai": "gcp.gemini",
-    "azure": "azure.ai.openai",
-    "azure_openai": "azure.ai.openai",
-}
 
 
 def _text(value: Any) -> str | None:
@@ -464,7 +454,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
     ) -> None:
         info = self._attach(run_id, parent_run_id, metadata, tags, model_run=True)
         provider = _text((metadata or {}).get("ls_provider"))
-        info.provider = _PROVIDERS.get(provider, provider) if provider else None
+        info.provider = normalize_provider(provider)
         params = invocation_params or {}
         info.model = (
             _text(params.get("model"))

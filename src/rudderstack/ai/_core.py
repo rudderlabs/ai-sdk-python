@@ -38,6 +38,7 @@ from ._pricing import (
     set_azure_deployment_models,
     validate_azure_deployment_models,
 )
+from ._providers import routed_model, router_vendor
 from ._redact import mask_builtin
 from ._version import __version__
 
@@ -586,6 +587,7 @@ def propagate[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
 class _Call:
     provider: str | None
     model: str | None
+    requested_model: str | None
     agent_name: str | None
     call_count: int
     error_count: int
@@ -616,6 +618,7 @@ class _Call:
         if self.cost_usd is None and self.error_type is None:
             self.cost_usd = later.cost_usd
         self.model = self.model or later.model
+        self.requested_model = self.requested_model or later.requested_model
         self.agent_name = self.agent_name or later.agent_name
         self.response_id = self.response_id or later.response_id
         self.finish_reason = self.finish_reason or later.finish_reason
@@ -998,6 +1001,7 @@ class Interaction:
         *,
         provider: str | None,
         model: str | None,
+        requested_model: str | None = None,
         input_tokens: int = 0,
         output_tokens: int = 0,
         reasoning_tokens: int | None = None,
@@ -1022,6 +1026,8 @@ class Interaction:
         Args:
             provider: OTel ``gen_ai.provider.name`` style value (``openai``, ``anthropic``...).
             model: Model that served the call.
+            requested_model: Model the application requested. Sent only when a router or fallback served
+                another model (not for a dated version of the same model).
             input_tokens: All input tokens, INCLUDING cached and cache-write tokens.
             output_tokens: Output tokens, including reasoning tokens when the provider reports them that way.
             reasoning_tokens: Reasoning or thinking tokens (part of ``output_tokens``), or ``None`` when the
@@ -1057,6 +1063,7 @@ class Interaction:
         return self._record(
             provider=provider,
             model=model,
+            requested_model=requested_model,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             reasoning_tokens=reasoning_tokens,
@@ -1108,6 +1115,7 @@ class Interaction:
         *,
         provider: str | None,
         model: str | None,
+        requested_model: str | None = None,
         input_tokens: int = 0,
         output_tokens: int = 0,
         reasoning_tokens: int | None = None,
@@ -1127,6 +1135,8 @@ class Interaction:
         from_span: bool = False,
     ) -> bool:
         self.flush_prompt()  # a call recorded by hand counts as the first call too
+        provider = router_vendor(provider, model)
+        requested_model = routed_model(requested_model, model)
         agent_name, finish_reason = agent_name or None, finish_reason or None  # "" is absent
         with self._lock:
             if self._ended:
@@ -1182,6 +1192,7 @@ class Interaction:
             call = _Call(
                 provider=provider,
                 model=model,
+                requested_model=requested_model,
                 agent_name=agent_name,
                 call_count=call_count,
                 error_count=error_count,
@@ -1228,6 +1239,7 @@ class Interaction:
         )
         optional = {
             "reasoning_tokens": call.reasoning_tokens,
+            "requested_model": call.requested_model,
             "cost_usd": call.cost_usd,
             "response_id": response_id,
             "finish_reason": call.finish_reason,
@@ -1771,16 +1783,17 @@ def _priced_total(calls: list[_Call]) -> float | None:
 
 
 def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:
-    groups: dict[tuple[str | None, str | None, str | None], dict[str, Any]] = {}
-    members: dict[tuple[str | None, str | None, str | None], list[_Call]] = {}
+    groups: dict[tuple[str | None, str | None, str | None, str | None], dict[str, Any]] = {}
+    members: dict[tuple[str | None, str | None, str | None, str | None], list[_Call]] = {}
     for c in calls:
-        key = (c.agent_name, c.provider, c.model)
+        key = (c.agent_name, c.provider, c.model, c.requested_model)
         entry = groups.setdefault(
             key,
             {
                 "agent_name": c.agent_name,
                 "provider": c.provider,
                 "model": c.model,
+                "requested_model": c.requested_model,
                 "call_count": 0,
                 "input_tokens": 0,
                 "output_tokens": 0,
@@ -1805,6 +1818,8 @@ def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:
             entry["cost_usd"] = cost
         if entry["agent_name"] is None:
             entry.pop("agent_name")
+        if entry["requested_model"] is None:
+            entry.pop("requested_model")
         entry["total_tokens"] = entry["input_tokens"] + entry["output_tokens"]
         out.append(entry)
     return out

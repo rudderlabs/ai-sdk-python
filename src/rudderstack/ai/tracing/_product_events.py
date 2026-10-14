@@ -135,6 +135,7 @@ def call_fields(span: ReadableSpan) -> dict[str, Any]:
         or _first_string(a, "llm.response.model_name", "llm.model_name")
         or g.get("request_model")
         or _first_string(a, "llm.request.model_name"),
+        "requested_model": g.get("request_model") or _first_string(a, "llm.request.model_name"),
         "input_tokens": input_tokens or 0,
         "output_tokens": output_tokens or 0,
         # Semconv names, then older OpenLLMetry's, then OpenInference's.
