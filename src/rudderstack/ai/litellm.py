@@ -1,0 +1,271 @@
+"""LiteLLM SDK integration: ``litellm.completion`` and ``litellm.acompletion``.
+
+Example:
+    >>> import litellm
+    >>> from rudderstack.ai.litellm import instrument_litellm
+    >>> instrument_litellm()  # once at startup  # doctest: +SKIP
+    >>> litellm.completion(model="anthropic/claude-sonnet-4-5", messages=messages)  # doctest: +SKIP
+
+This is the path for frameworks that call LiteLLM (CrewAI, DSPy, smolagents). One public call is one
+recorded call: LiteLLM's ``fallbacks=`` retries through ``litellm.acompletion`` again, and those inner
+attempts are not reported on their own. Cost is LiteLLM's ``_hidden_params["response_cost"]`` (the
+provider's own cost when it reports one, e.g. OpenRouter's), else a registered price. Streams report usage
+only with ``stream_options.include_usage``: it is asked for when the caller set no ``stream_options``, and
+the extra usage-only chunk is then hidden. Their cost comes from ``usage.cost`` when present, else a
+registered price.
+"""
+
+from __future__ import annotations
+
+import contextvars
+import functools
+import inspect
+import sys
+import threading
+import time
+import weakref
+from dataclasses import dataclass
+from types import ModuleType
+from typing import Any, Protocol, cast
+
+from ._core import AnalyticsClient, Interaction, resolve_interaction_for_call, safe_call
+from ._intercept import BaseStreamObserver, get, record_error, request_messages
+from ._providers import normalize_provider, reported_cost
+from ._proxy import AsyncStreamProxy, SyncStreamProxy
+
+__all__ = ["instrument_litellm", "uninstrument_litellm"]
+
+INTEGRATION = "litellm"
+
+
+class _LiteLLMModule(Protocol):
+    completion: Any
+    acompletion: Any
+
+
+@dataclass
+class _State:
+    completion: Any
+    acompletion: Any
+    wrapped_completion: Any
+    wrapped_acompletion: Any
+
+
+_states: weakref.WeakKeyDictionary[ModuleType, _State] = weakref.WeakKeyDictionary()
+_lock = threading.Lock()
+# Set while a tracked call runs: fallbacks= calls litellm.acompletion again through the module attribute.
+_inside_call: contextvars.ContextVar[bool] = contextvars.ContextVar("rudderstack_litellm_call", default=False)
+# A sync completion(fallbacks=...) inside a running event loop runs its attempts on another thread, which
+# does not see the contextvar: those attempts are recognised by their caller instead.
+_FALLBACKS = "litellm.litellm_core_utils.fallback_utils"
+
+
+def _fallback_attempt() -> bool:
+    caller = sys._getframe(2)  # the wrapper's caller
+    return caller.f_globals.get("__name__") == _FALLBACKS
+
+
+def _module(module: ModuleType | None) -> ModuleType:
+    if module is not None:
+        return module
+    import litellm
+
+    return litellm
+
+
+def _cache_usage(usage: Any) -> tuple[int, int]:
+    """Cache-read and cache-write tokens, both part of LiteLLM's ``prompt_tokens``."""
+    details = get(usage, "prompt_tokens_details")
+    cached = get(details, "cached_tokens") or get(usage, "cache_read_input_tokens") or 0
+    created = get(usage, "cache_creation_input_tokens") or get(details, "cache_creation_tokens") or 0
+    return cached, created
+
+
+def _provider(response: Any) -> str:
+    hidden = get(response, "_hidden_params") or {}
+    label = get(hidden, "custom_llm_provider")
+    return normalize_provider(label) or INTEGRATION if isinstance(label, str) else INTEGRATION
+
+
+def _record(interaction: Interaction, response: Any, requested_model: str | None, started: int) -> None:
+    usage = get(response, "usage")
+    hidden = get(response, "_hidden_params") or {}
+    choices = get(response, "choices") or []
+    cached, created = _cache_usage(usage)
+    if choices:
+        interaction._note_answer(get(get(choices[0], "message"), "content"))
+    cost = reported_cost(get(hidden, "response_cost"))
+    interaction.record_call(
+        provider=_provider(response),
+        model=get(response, "model") or requested_model,
+        requested_model=requested_model,
+        input_tokens=get(usage, "prompt_tokens", 0) or 0,  # includes cache reads and writes
+        output_tokens=get(usage, "completion_tokens", 0) or 0,
+        reasoning_tokens=get(get(usage, "completion_tokens_details"), "reasoning_tokens"),
+        cached_input_tokens=cached,
+        cache_write_tokens=created,
+        cost_usd=cost if cost is not None else reported_cost(get(usage, "cost")),
+        response_id=get(response, "id"),
+        finish_reason=get(choices[0], "finish_reason") if choices else None,
+        usage_known=usage is not None,
+        started_ns=started,
+    )
+
+
+def _request(original: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> dict[str, Any]:
+    """The call's arguments by name: ``completion(model, messages, ...)`` takes those two positionally too."""
+    request = dict(kwargs)
+    try:
+        bound = inspect.signature(original).bind_partial(*args, **kwargs).arguments
+    except (TypeError, ValueError):
+        bound = dict(zip(("model", "messages"), args, strict=False))
+    for name in ("model", "messages"):
+        if name in bound:
+            request.setdefault(name, bound[name])
+    return request
+
+
+class _StreamObserver(BaseStreamObserver):
+    def __init__(
+        self, interaction: Interaction, ephemeral: bool, model: str | None, started: int, injected: bool
+    ) -> None:
+        super().__init__(interaction, ephemeral, model, INTEGRATION)
+        self.requested_model = model
+        self.started_ns = started
+        self.injected = injected
+
+    def on_chunk(self, chunk: Any) -> bool:
+        self.model = get(chunk, "model") or self.model
+        self.provider = _provider(chunk) if get(chunk, "_hidden_params") else self.provider
+        self.response_id = get(chunk, "id") or self.response_id
+        usage = get(chunk, "usage")
+        if usage is not None:
+            self.input_tokens = get(usage, "prompt_tokens", 0) or 0
+            self.output_tokens = get(usage, "completion_tokens", 0) or 0
+            self.reasoning_tokens = get(get(usage, "completion_tokens_details"), "reasoning_tokens")
+            self.cached_input_tokens, self.cache_write_tokens = _cache_usage(usage)
+            self.cost_usd = reported_cost(get(usage, "cost"))
+        choices = get(chunk, "choices") or []
+        for choice in choices:
+            text = get(get(choice, "delta"), "content")
+            if text or get(get(choice, "delta"), "tool_calls"):
+                self.interaction.mark_first_token()
+            if text and get(choice, "index", 0) == 0:
+                self.text_parts.append(text)
+            if get(choice, "finish_reason") and get(choice, "index", 0) == 0:
+                self.finish_reason = get(choice, "finish_reason")
+        # Hide the usage-only chunk we asked for, so the caller sees no difference.
+        return not (self.injected and not choices and usage is not None)
+
+
+def _handle(
+    result: Any,
+    interaction: Interaction | None,
+    ephemeral: bool,
+    requested_model: str | None,
+    started: int,
+    stream: bool,
+    injected: bool,
+    is_async: bool,
+) -> Any:
+    if interaction is None:
+        return result
+    if stream:
+        observer = _StreamObserver(interaction, ephemeral, requested_model, started, injected)
+        # LiteLLM's stream wrapper iterates both ways: proxy the way the call was made.
+        proxy = AsyncStreamProxy if is_async else SyncStreamProxy
+        return proxy(result, observer, None if ephemeral else interaction)
+    safe_call(_record, interaction, result, requested_model, started)
+    if ephemeral:
+        safe_call(interaction.end)
+    return result
+
+
+def _wrap(original: Any, analytics: AnalyticsClient | None) -> Any:
+    @functools.wraps(original)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        if _inside_call.get() or _fallback_attempt():  # a fallback attempt of the call being tracked
+            return original(*args, **kwargs)
+        request = _request(original, args, kwargs)
+        stream = request.get("stream") is True
+        injected = stream and request.get("stream_options") is None
+        if injected:  # usage arrives only when asked for; never mutate the caller's kwargs
+            kwargs = {**kwargs, "stream_options": {"include_usage": True}}
+        resolved = safe_call(resolve_interaction_for_call, analytics, INTEGRATION)
+        interaction, ephemeral = resolved if resolved else (None, False)
+        if interaction is not None:
+            safe_call(interaction._note_request, request_messages(request))
+        model = request.get("model")
+        requested_model = model if isinstance(model, str) else None
+        started = time.time_ns()
+        token = _inside_call.set(True)
+        try:
+            result = original(*args, **kwargs)
+        except BaseException as exc:
+            record_error(interaction, ephemeral, INTEGRATION, requested_model, exc, started)
+            raise
+        finally:
+            _inside_call.reset(token)
+        if inspect.isawaitable(result):
+
+            async def await_result() -> Any:
+                token = _inside_call.set(True)
+                try:
+                    response = await result
+                except BaseException as exc:
+                    record_error(interaction, ephemeral, INTEGRATION, requested_model, exc, started)
+                    raise
+                finally:
+                    _inside_call.reset(token)
+                return _handle(
+                    response, interaction, ephemeral, requested_model, started, stream, injected, True
+                )
+
+            return await_result()
+        return _handle(result, interaction, ephemeral, requested_model, started, stream, injected, False)
+
+    return wrapper
+
+
+def instrument_litellm(
+    module: ModuleType | None = None, *, analytics: AnalyticsClient | None = None
+) -> ModuleType:
+    """Track every ``completion`` / ``acompletion`` call of a LiteLLM module; repeated calls are no-ops.
+
+    Args:
+        module: The imported ``litellm`` module. Imported when omitted.
+        analytics: RudderStack client for these calls. Used when neither the interaction nor
+            :func:`~rudderstack.ai.ai_context` sets one; falls back to :func:`~rudderstack.ai.configure`.
+
+    Returns:
+        The instrumented module.
+    """
+    target = _module(module)
+    api = cast(_LiteLLMModule, target)
+    with _lock:
+        if target in _states:
+            return target
+        completion, acompletion = api.completion, api.acompletion
+        wrapped_completion = _wrap(completion, analytics)
+        wrapped_acompletion = _wrap(acompletion, analytics)
+        api.completion, api.acompletion = wrapped_completion, wrapped_acompletion
+        _states[target] = _State(completion, acompletion, wrapped_completion, wrapped_acompletion)
+    return target
+
+
+def uninstrument_litellm(module: ModuleType | None = None) -> None:
+    """Restore the original functions. A function the app replaced since is left alone.
+
+    Args:
+        module: The ``litellm`` module passed to :func:`instrument_litellm`. Imported when omitted.
+    """
+    target = _module(module)
+    api = cast(_LiteLLMModule, target)
+    with _lock:
+        state = _states.pop(target, None)
+        if state is None:
+            return
+        if api.completion is state.wrapped_completion:
+            api.completion = state.completion
+        if api.acompletion is state.wrapped_acompletion:
+            api.acompletion = state.acompletion

@@ -5,6 +5,8 @@ Each folder is a small, runnable app that uses `rudderstack-ai` from this checko
 | Example | Integration | Shows |
 | --- | --- | --- |
 | [`openai-quickstart`](openai-quickstart) | `wrap_openai` | plain and streamed answers, feedback |
+| [`openrouter-quickstart`](openrouter-quickstart) | `wrap_openai(provider="openrouter")` | OpenRouter gateway cost and routed models |
+| [`litellm-quickstart`](litellm-quickstart) | `instrument_litellm` | LiteLLM SDK usage/cost and fallback configuration |
 | [`anthropic-quickstart`](anthropic-quickstart) | `wrap_anthropic` | a tool loop as one answer, `messages.stream()` |
 | [`google-genai-quickstart`](google-genai-quickstart) | `wrap_google_genai` | Gemini function calling and streaming as one answer |
 | [`bedrock-converse-tools-streaming`](bedrock-converse-tools-streaming) | `wrap_bedrock` | Bedrock Converse tool use followed by a streamed answer |

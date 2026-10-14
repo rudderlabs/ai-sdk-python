@@ -71,6 +71,7 @@ Use one integration per call path. Everything inside one `ai_interaction` become
 
 Rules that apply to every chat app:
 
+- **Cost precedence:** use the provider or gateway's reported cost first, then a registered model price; omit cost when neither is known.
 - **One `ai_interaction` per user turn**, not per conversation. Pass your chat thread's ID as `conversation_id`. Resending the history on every turn is fine: usage is counted per model call, not from the history.
 - **Streaming responses**: a route that returns a stream must keep the interaction open until the stream ends. Pass the generator through `interaction.bind()` ([example](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/integrations.md#streaming-from-a-route-handler)).
 - **Thread pools**: `ThreadPoolExecutor` and `loop.run_in_executor` do not copy context; wrap the function with `rudderstack.ai.propagate(fn)` (`asyncio.to_thread` copies it).
@@ -119,6 +120,22 @@ async for event in stream.stream_events():
 - **Conversation:** tracking `conversation_id`, then the Runner's `conversation_id`, then the session's ID, then a generated ID.
 - **Streaming:** the interaction ends when `stream_events()` finishes or fails, or when you stop consuming it or call `cancel()` (`cancelled`).
 - **Classification:** interactions these helpers open are not classified unless you pass `classify=True` in `tracking`.
+
+OpenRouter and LiteLLM proxy calls use their reported cost (`usage.cost` or `x-litellm-response-cost`) before a registered model price. Vendor-prefixed models such as `openai/gpt-4o` still match a price registered for `gpt-4o`; events retain the full served model and add `requested_model` when routing or fallback selected a different model. See the [OpenRouter example](examples/openrouter-quickstart).
+
+### LiteLLM
+
+```python
+from rudderstack.ai.litellm import instrument_litellm, uninstrument_litellm
+
+instrument_litellm()  # once at application startup
+result = litellm.completion(model="openai/gpt-4o", messages=messages)
+uninstrument_litellm()  # optional, useful for tests or controlled shutdown
+```
+
+Python directly instruments LiteLLM's sync/async `completion` functions, including streams, cache usage, fallbacks, served models, and `_hidden_params["response_cost"]`. Installation is idempotent and uninstallation restores the exact original functions without overwriting later application monkeypatches. One public completion is one recorded call even when LiteLLM recursively tries fallbacks. This path also covers frameworks such as CrewAI, DSPy, and smolagents that call the global LiteLLM functions. See the [fallback example](examples/litellm-quickstart).
+
+The Node SDK instead observes LiteLLM through its OpenAI-compatible proxy. Vercel AI Gateway is JavaScript-only and is supported by the Node SDK, not this Python package.
 
 ### Anthropic
 
@@ -339,7 +356,7 @@ A rule is an event name or a `ToolRule` (or a mapping with `event`, `properties`
 
 ### Multi-agent
 
-`usage_breakdown` has one entry per agent, provider and model, and `tool_breakdown` one per agent, MCP server, tool and parent tool, so the same model or tool used by several agents stays apart. Agents are named by:
+`usage_breakdown` has one entry per agent, provider, served model and differing requested model, and `tool_breakdown` one per agent, MCP server, tool and parent tool, so the same model or tool used by several agents stays apart. Agents are named by:
 
 - LangChain / LangGraph: `agent_name` / `lc_agent_name` run metadata (Deep Agents subagents set it), an `agent:<name>` tag, the parent run's agent, the handler's `agent_name`, else the root run's name (a LangGraph graph or Deep Agents agent).
 - Claude Agent SDK: a subagent's calls and tools take the `subagent_type` of the `Task` / `Agent` call that launched it, and its tools carry that call's name as `parent_tool`; main-loop calls have no `agent_name`. Each model's tokens and cost still add up to the SDK's `modelUsage`: when the streamed messages fall short of it, the difference is spread in proportion, and a model's cost is split between its agents by Claude's price ratios.

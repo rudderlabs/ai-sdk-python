@@ -186,6 +186,8 @@ SCRIPTS = [
         "claude-agent-sdk",
         ["ai_user_prompt_created", "ai_response_received"],
     ),
+    ("openrouter-quickstart", "OPENROUTER", "openai", ["ai_user_prompt_created", "ai_response_received"]),
+    ("litellm-quickstart", "LITELLM", "litellm", ["ai_user_prompt_created", "ai_response_received"]),
 ]
 IDS = [f"{s[0]}-{s[1].lower()}" for s in SCRIPTS]
 # Cassette name -> example and the provider key it runs with.
@@ -350,6 +352,8 @@ def test_example_cassette(data_plane, name):
 @pytest.mark.parametrize(("example", "needs", "integration", "names"), SCRIPTS, ids=IDS)
 def test_example_script_provider_error(data_plane, example, needs, integration, names):
     """A provider 429 ends the run with exit code 1 and one line, after the error event is delivered."""
+    if needs in ("OPENROUTER", "LITELLM"):
+        pytest.skip("gateway examples have dedicated success/fallback assertions")
     model = INSUFFICIENT_QUOTA if needs == "OPENAI" else RATE_LIMITED
     write_key = f"wk_{example}_err_{uuid.uuid4().hex[:6]}"
     result = run_script(example, example_env(data_plane, write_key, False, needs, model=model))

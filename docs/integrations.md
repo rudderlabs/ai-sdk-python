@@ -10,6 +10,16 @@ Tracked: `chat.completions.create` / `parse` / `stream` (also under `beta.chat`)
 - Responses with only tool calls use `finish_reason: tool_calls`; `max_output_tokens` maps to `length`; refusals use `refusal`. Structured-output truncation and provider filtering preserve billed usage while surfacing the answer outcome.
 - Non-streamed `responses.create(background=True)` calls are queued but not tracked because polling/retrieval is not intercepted; streamed background responses are tracked normally.
 - The wrapper is a proxy: `isinstance(client, OpenAI)` is `False`. Pass `rudderstack.ai.unwrap(client)` to code that checks the class.
+- OpenRouter `usage.cost` and LiteLLM proxy `x-litellm-response-cost` take precedence over registered pricing. Header cost is available on non-streamed `with_raw_response` calls; streamed proxy calls need a terminal usage/cost chunk.
+
+## LiteLLM
+
+Tracked: the module-level `completion` and `acompletion` functions after `instrument_litellm()`, including sync/async streams and recursive fallbacks.
+
+- LiteLLM 1.81.16 usage maps `prompt_tokens_details.cached_tokens` to cache reads and `cache_creation_input_tokens` (or the provider-normalized detail) to cache writes.
+- `_hidden_params.response_cost` takes precedence over registered pricing. The returned response's model/provider describe the served route; `requested_model` is included when fallback or routing changed it.
+- Recursive provider attempts are owned by one outer public completion, preventing the failed fallback attempt and outer orchestration from being counted twice.
+- `instrument_litellm()` is idempotent per module object. `uninstrument_litellm()` is a safe no-op when absent, restores exact originals, and leaves later user monkeypatches untouched.
 
 ## Anthropic
 

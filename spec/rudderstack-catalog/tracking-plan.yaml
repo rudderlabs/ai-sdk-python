@@ -70,6 +70,7 @@ spec:
             - property: '#property:provider'
             - property: '#property:model'
               required: true
+            - property: '#property:requested_model'
             - property: '#property:call_count'
               required: true
             - property: '#property:input_tokens'
@@ -116,6 +117,7 @@ spec:
         - property: '#property:provider'
         - property: '#property:model'
           required: true
+        - property: '#property:requested_model'
         - property: '#property:input_tokens'
           required: true
         - property: '#property:output_tokens'

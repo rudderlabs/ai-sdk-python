@@ -498,6 +498,154 @@ def test_adapter_level_client_without_global_setup(local_analytics, server):
     assert all(e["properties"]["interaction_id"] == interaction.id for e in local_analytics.events)
 
 
+def test_openrouter_reported_cost_and_requested_model_win_over_registered_price(analytics, server):
+    reply = {**CHAT_RESPONSE, "model": "anthropic/claude-3.5-sonnet"}
+    reply["usage"] = {**CHAT_RESPONSE["usage"], "cost": 0.0123}
+    server.script("chat", {"json": reply})
+    rudderstack.ai.register_price("claude-3.5-sonnet", input_per_mtok=999, output_per_mtok=999)
+    client = wrap_openai(
+        openai.OpenAI(api_key="t", base_url=f"{server.url}/v1", max_retries=0), provider="openrouter"
+    )
+    with ai_interaction(user_id="u"):
+        client.chat.completions.create(model="openai/gpt-4o", messages=[])
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["primary_provider"] == "anthropic"  # the vendor that served it, not the router
+    assert p["primary_model"] == "anthropic/claude-3.5-sonnet"
+    assert p["total_cost_usd"] == 0.0123
+    assert p["usage_breakdown"] == [
+        {
+            "provider": "anthropic",
+            "model": "anthropic/claude-3.5-sonnet",
+            "requested_model": "openai/gpt-4o",
+            "call_count": 1,
+            "input_tokens": 1200,
+            "output_tokens": 40,
+            "total_tokens": 1240,
+            "cached_input_tokens": 1024,
+            "cache_write_tokens": 0,
+            "error_count": 0,
+            "reasoning_tokens": 8,
+            "cost_usd": 0.0123,
+        }
+    ]
+
+
+def test_invalid_openrouter_cost_falls_back_to_registered_price(analytics, server):
+    reply = {**CHAT_RESPONSE, "usage": {**CHAT_RESPONSE["usage"], "cost": "unknown"}}
+    server.script("chat", {"json": reply})
+    rudderstack.ai.register_price("gpt-4o-mini", input_per_mtok=1, output_per_mtok=1)
+    client = wrap_openai(
+        openai.OpenAI(api_key="t", base_url=f"{server.url}/v1", max_retries=0), provider="openrouter"
+    )
+    client.chat.completions.create(model="gpt-4o-mini", messages=[])
+    assert analytics.one("ai_response_received")["properties"]["total_cost_usd"] == 0.00124
+
+
+def test_litellm_proxy_raw_response_header_cost(analytics, server):
+    server.script("chat", {"json": CHAT_RESPONSE, "headers": {"x-litellm-response-cost": "0.42"}})
+    client = wrap_openai(
+        openai.OpenAI(api_key="t", base_url=f"{server.url}/v1", max_retries=0), provider="litellm"
+    )
+    raw = client.chat.completions.with_raw_response.create(model="gpt-4o-mini", messages=[])
+    parsed = raw.parse()
+    assert parsed.id == "chatcmpl-abc"
+    assert "additional_headers" not in (getattr(parsed, "_hidden_params", None) or {})
+    assert analytics.one("ai_response_received")["properties"]["total_cost_usd"] == 0.42
+
+
+def test_streamed_reported_cost_wins_over_registered_price(analytics, server):
+    chunks = stream_chunks()
+    chunks[-1]["usage"]["cost"] = 0.0
+    server.script("chat", {"sse": sse(chunks)})
+    rudderstack.ai.register_price("gpt-4o-mini", input_per_mtok=999, output_per_mtok=999)
+    client = wrap_openai(
+        openai.OpenAI(api_key="t", base_url=f"{server.url}/v1", max_retries=0),
+        provider="openrouter",
+        stream_usage=True,
+    )
+    list(client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
+    assert analytics.one("ai_response_received")["properties"]["total_cost_usd"] == 0.0
+
+
+LITELLM_HEADERS = {"x-litellm-response-cost": "1.5e-05", "x-litellm-model-name": "openai/qwen3:1.7b"}
+
+
+def test_litellm_proxy_headers_give_the_served_model_and_cost(analytics, server):
+    server.script("chat", {"json": {**CHAT_RESPONSE, "model": "fast"}, "headers": LITELLM_HEADERS})
+    rudderstack.ai.register_price("qwen3:1.7b", input_per_mtok=999, output_per_mtok=999)
+    client = wrap_openai(
+        openai.OpenAI(api_key="t", base_url=f"{server.url}/v1", max_retries=0), provider="litellm"
+    )
+    response = client.chat.completions.create(model="fast", messages=[])
+    assert response.model == "fast" and response.id == "chatcmpl-abc"  # the app's object is unchanged
+    p = analytics.one("ai_response_received")["properties"]
+    entry = p["usage_breakdown"][0]
+    assert (p["primary_provider"], p["primary_model"]) == ("openai", "openai/qwen3:1.7b")
+    assert entry["requested_model"] == "fast"
+    assert p["total_cost_usd"] == 1.5e-05
+
+
+async def test_async_litellm_proxy_headers(analytics, server):
+    server.script("chat", {"json": {**CHAT_RESPONSE, "model": "fast"}, "headers": LITELLM_HEADERS})
+    client = wrap_openai(
+        openai.AsyncOpenAI(api_key="t", base_url=f"{server.url}/v1", max_retries=0), provider="litellm"
+    )
+    await client.chat.completions.create(model="fast", messages=[])
+    await client.close()
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["primary_model"] == "openai/qwen3:1.7b" and p["total_cost_usd"] == 1.5e-05
+
+
+@pytest.mark.parametrize("header", ["", "  ", "n/a", "-1", "nan", "inf"])
+def test_a_blank_or_invalid_cost_header_falls_back_to_the_registered_price(analytics, server, header):
+    server.script("chat", {"json": CHAT_RESPONSE, "headers": {"x-litellm-response-cost": header}})
+    rudderstack.ai.register_price("gpt-4o-mini", input_per_mtok=1, output_per_mtok=1)
+    client = wrap_openai(
+        openai.OpenAI(api_key="t", base_url=f"{server.url}/v1", max_retries=0), provider="litellm"
+    )
+    client.chat.completions.create(model="gpt-4o-mini", messages=[])
+    assert analytics.one("ai_response_received")["properties"]["total_cost_usd"] == 0.00124
+
+
+def test_a_streamed_litellm_proxy_call_takes_the_model_header_and_the_usage_cost(analytics, server):
+    chunks = stream_chunks()
+    chunks[-1]["usage"]["cost"] = 2e-06  # include_cost_in_streaming_usage: the header is usually absent
+    server.script("chat", {"sse": sse(chunks), "headers": {"x-litellm-model-name": "openai/qwen3:1.7b"}})
+    client = wrap_openai(
+        openai.OpenAI(api_key="t", base_url=f"{server.url}/v1", max_retries=0),
+        provider="litellm",
+        stream_usage=True,
+    )
+    list(client.chat.completions.create(model="fast", messages=[], stream=True))
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["primary_model"], p["total_cost_usd"]) == ("openai/qwen3:1.7b", 2e-06)
+    assert p["usage_breakdown"][0]["requested_model"] == "fast"
+
+
+def test_openrouter_final_usage_chunk_repeats_finish_reason_once(analytics, server):
+    base = {"id": "gen-1", "object": "chat.completion.chunk", "created": 1, "model": "openai/gpt-4o-mini"}
+    chunks = [
+        {**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Hi"}}]},
+        {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        # OpenRouter's final chunk: usage plus one choice with an empty delta repeating finish_reason.
+        {
+            **base,
+            "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12, "cost": 0.0001},
+        },
+    ]
+    server.script("chat", {"sse": sse(chunks)})
+    client = wrap_openai(
+        openai.OpenAI(api_key="t", base_url=f"{server.url}/v1", max_retries=0), provider="openrouter"
+    )
+    seen = list(client.chat.completions.create(model="openai/gpt-4o-mini", messages=[], stream=True))
+    assert len(seen) == 3  # the usage chunk carries a choice, so the caller still gets it
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["finish_reason"], p["total_tokens"]) == (1, "stop", 12)
+    assert (p["primary_provider"], p["total_cost_usd"]) == ("openai", 0.0001)
+    assert "requested_model" not in p["usage_breakdown"][0]
+
+
 def test_custom_provider_label(analytics, server):
     client = wrap_openai(
         openai.OpenAI(api_key="t", base_url=f"{server.url}/v1", max_retries=0), provider="openrouter"
@@ -1059,6 +1207,16 @@ def test_a_streamed_background_response_is_tracked(analytics, client, server):
         list(client.responses.create(model="gpt-4.1", input="hi", background=True, stream=True))
     p = analytics.one("ai_response_received")["properties"]
     assert p["llm_call_count"] == 1 and p["total_input_tokens"] == 300
+
+
+def test_streamed_response_preserves_requested_model_after_routing(analytics, client, server):
+    routed = {**RESPONSES_RESPONSE, "model": "gpt-4.1-mini"}
+    server.script("responses", {"sse": responses_sse(routed)})
+    with ai_interaction(user_id="u"):
+        list(client.responses.create(model="gpt-4.1", input="hi", stream=True))
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["primary_model"] == "gpt-4.1-mini"
+    assert p["usage_breakdown"][0]["requested_model"] == "gpt-4.1"
 
 
 # ------------------------------------------------------------------ other entry points

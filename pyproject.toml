@@ -1,7 +1,7 @@
 [project]
 name = "rudderstack-ai"
 version = "0.3.0"
-description = "Automatic RudderStack AI events (spec v0.2) for OpenAI, the OpenAI Agents SDK, Anthropic, Google Gen AI, LangChain and the Claude Agent SDK, plus OpenTelemetry AI tracing."
+description = "Automatic RudderStack AI events (spec v0.2) for OpenAI, the OpenAI Agents SDK, Anthropic, Google Gen AI, LiteLLM, LangChain and the Claude Agent SDK, plus OpenTelemetry AI tracing."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE.md"]
@@ -9,7 +9,7 @@ authors = [{ name = "RudderStack", email = "sdk@rudderstack.com" }]
 maintainers = [{ name = "RudderStack", email = "sdk@rudderstack.com" }]
 requires-python = ">=3.12"
 keywords = [
-    "rudderstack", "analytics", "ai", "llm", "openai", "anthropic", "gemini", "google", "langchain", "claude", "opentelemetry", "tracing",
+    "rudderstack", "analytics", "ai", "llm", "openai", "anthropic", "gemini", "google", "litellm", "openrouter", "langchain", "claude", "opentelemetry", "tracing",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -38,13 +38,15 @@ claude-agent-sdk = ["claude-agent-sdk>=0.2.82,<0.3"]
 google-genai = ["google-genai>=2.0.0,<3"]
 # 0.8.4: the lowest release whose agents-as-tools trace their model calls under the tool's span.
 openai-agents = ["openai-agents>=0.8.4,<0.24"]
+# 1.80.0: Anthropic prompt_tokens include cache-creation tokens (since 1.78) and usage/cost fields match the tests.
+litellm = ["litellm>=1.80.0,<2"]
 # rudderstack.ai.tracing only; the rest of the package never imports OpenTelemetry.
 tracing = [
     "opentelemetry-api>=1.30.0,<2",
     "opentelemetry-sdk>=1.30.0,<2",
     "opentelemetry-exporter-otlp-proto-common>=1.30.0,<2",
 ]
-all = ["rudderstack-ai[openai,anthropic,bedrock,google-genai,langchain,claude-agent-sdk,openai-agents,tracing]"]
+all = ["rudderstack-ai[openai,anthropic,bedrock,google-genai,langchain,claude-agent-sdk,openai-agents,litellm,tracing]"]
 
 [project.urls]
 Homepage = "https://github.com/rudderlabs/ai-sdk-python"
@@ -57,6 +59,9 @@ dev = [
     { include-group = "lint" },
     { include-group = "test" },
     { include-group = "frameworks" },
+    # Usage, cache and cost fields are checked against this version: the newest LiteLLM without its
+    # openai<3 cap (1.83.1+), so it co-installs with the openai 3 the workspace examples use.
+    "litellm==1.83.0",
 ]
 lint = [
     "ruff==0.16.10",
@@ -157,6 +162,8 @@ filterwarnings = [
     "ignore::DeprecationWarning:rudderstack.analytics.*",
     # backoff (used by rudder-sdk-python's upload thread) calls asyncio.iscoroutinefunction, deprecated in 3.14.
     "ignore::DeprecationWarning:backoff.*",
+    # google-genai subclasses aiohttp.ClientSession when aiohttp is installed (LiteLLM brings it).
+    "ignore:Inheritance class AiohttpClientSession from ClientSession is discouraged:DeprecationWarning",
     # google-genai's types module touches typing._UnionGenericAlias, deprecated in 3.14.
     "ignore:'_UnionGenericAlias' is deprecated:DeprecationWarning:google.genai.*",
 ]

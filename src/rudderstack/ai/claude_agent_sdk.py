@@ -73,20 +73,12 @@ from ._core import (
 )
 from ._intercept import get, tool_result_value
 from ._pricing import round_cost, round_half_up
+from ._providers import normalize_provider
 
 __all__ = ["record_claude_result", "tracked_messages", "tracked_query", "usage_snapshot"]
 
 INTEGRATION = "claude-agent-sdk"
 
-# Claude Agent SDK provider labels -> OTel gen_ai.provider.name style values
-_PROVIDERS = {
-    "firstParty": "anthropic",
-    "bedrock": "aws.bedrock",
-    "anthropicAws": "aws.bedrock",
-    "vertex": "gcp.vertex_ai",
-    "anthropicGoogleCloud": "gcp.vertex_ai",
-    "foundry": "azure.ai.inference",
-}
 _HTTP_ERRORS = {
     429: "rate_limit",
     401: "auth_error",
@@ -111,7 +103,7 @@ def _int(value: Any) -> int:
 
 
 def _provider(label: Any) -> str:
-    return _PROVIDERS.get(label, label or "anthropic")
+    return (normalize_provider(label) if isinstance(label, str) else label) or "anthropic"
 
 
 _MODEL_SUFFIX_PARTS = tuple(

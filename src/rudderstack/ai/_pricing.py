@@ -92,6 +92,9 @@ def _model_candidates(provider: str, model: str) -> list[str]:
                 break
         if "." in model:  # vendor prefix: anthropic., amazon., meta.
             candidates.append(model.split(".", 1)[1])
+    bare = candidates[0].rsplit("/", 1)[-1]
+    if bare and bare != candidates[0]:  # a router's vendor-prefixed name (openai/gpt-4o) prices as gpt-4o
+        candidates.append(bare)
     return candidates
 
 
@@ -109,8 +112,9 @@ def register_price(
 
     ``model`` prices a call's model with exactly that name, or that name followed by a version
     suffix (``-2024-08-06``, ``-20251001``, ``-0613``, ``-v2``, ``:0``, ``@20241022``, ``-latest``),
-    so ``gpt-4o`` prices ``gpt-4o-2024-08-06`` but never ``gpt-4o-mini``. The longest matching name
-    wins, and a provider-specific price beats one registered for any provider.
+    so ``gpt-4o`` prices ``gpt-4o-2024-08-06`` but never ``gpt-4o-mini``. A router's vendor-prefixed
+    name (``openai/gpt-4o``) also matches by its last ``/`` segment; the full name wins a tie. The
+    longest matching name wins, and a provider-specific price beats one registered for any provider.
 
     Args:
         model: Model name or prefix, matched case-insensitively.

@@ -1,0 +1,8 @@
+[project]
+name = "openrouter-quickstart"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["rudderstack-ai[openai]", "rudder-sdk-python==2.1.9"]
+
+[tool.uv.sources]
+rudderstack-ai = { workspace = true }
