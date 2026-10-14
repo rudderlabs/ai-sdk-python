@@ -11,9 +11,14 @@ Each folder is a small, runnable app that uses `rudderstack-ai` from this checko
 | [`google-genai-quickstart`](google-genai-quickstart) | `wrap_google_genai` | Gemini function calling and streaming as one answer |
 | [`bedrock-converse-tools-streaming`](bedrock-converse-tools-streaming) | `wrap_bedrock` | Bedrock Converse tool use followed by a streamed answer |
 | [`langchain-agent`](langchain-agent) | `RudderStackCallbackHandler` | a LangChain agent run as one answer (Anthropic or OpenAI) |
+| [`langgraph-checkpoint`](langgraph-checkpoint) | `RudderStackCallbackHandler` | subgraph + `Send` fan-out, SQLite `interrupt()` and resume in a new process |
+| [`deep-agents`](deep-agents) | `RudderStackCallbackHandler` | Deep Agents across providers: a Claude `support` agent delegates through `task` to a Gemini `researcher` and a Claude `billing` subagent; per-agent usage and cost, `parent_tool` |
 | [`deep_agents_dogfood`](deep_agents_dogfood) | `RudderStackCallbackHandler` | deterministic and opt-in live multi-agent/Deep Agents attribution checks |
 | [`openai-agents`](openai-agents) | `tracked_run` | a triage agent hands off to one of two specialists with tools; session as conversation; Responses or Chat Completions |
 | [`claude-agent-sdk-quickstart`](claude-agent-sdk-quickstart) | `tracked_query` | SDK-reported cost, MCP tool |
+| [`claude-agent-sdk-subagents`](claude-agent-sdk-subagents) | `tracked_query` | the main agent delegates to a declared subagent: its calls, MCP tool and `parent_tool: Agent` |
+| [`cookieless-bot`](cookieless-bot) | `wrap_anthropic` + `ai_interaction` / `ai_task` | Slack-style and cron handlers with explicit identity and conversation IDs |
+| [`streaming-failures`](streaming-failures) | `wrap_anthropic` | a streamed answer the user aborts and one the provider fails: tokens and parallel tool calls seen so far are kept, unpriced |
 | [`background-agent`](background-agent) | `ai_task` + `wrap_anthropic` | a scheduled job with a nested sub-task: no user identity, `account_id` / `on_behalf_of`, parent chaining, flush on exit |
 | [`lambda-handler`](lambda-handler) | `wrap_openai` + `flush` / `aflush` | synchronous and asynchronous Lambda handlers that preserve response and classification events before the runtime freezes |
 | [`chat-app`](chat-app) | `wrap_anthropic` + FastAPI + RudderStack JavaScript SDK | full-stack chat: `AIContextMiddleware` reads the browser SDK's cookies (`anonymousId`, `context.sessionId`), streaming with `bind()`, thumbs feedback; with `RUDDERSTACK_TRACING=1`, OpenTelemetry spans joined to the answers by `trace_id` and `interaction_id` |
@@ -25,18 +30,19 @@ Each folder is a small, runnable app that uses `rudderstack-ai` from this checko
 
 Copy `.env.example` to `.env` in the example folder and fill in real values. `.env` is gitignored.
 
-Serverless handlers must call `flush()` or await `aflush()` before returning; otherwise the runtime can freeze with response or classification events still queued. The `lambda-handler` example shows both invocation styles.
+Serverless handlers must call `flush()` or await `aflush()` before returning; otherwise the runtime can freeze with response or classification events still queued. `lambda-handler` shows both invocation styles and keeps content capture off.
 
-Most user-facing product-events examples send both identities (`user_id` and the browser SDK's `anonymous_id`: the scripts forward a labelled placeholder, `chat-app` reads the browser SDK's cookies; `background-agent` is a system run and sends neither) and enable content capture so their events carry prompt and answer text. Content capture is off by default in the library and in `lambda-handler`; set `RUDDERSTACK_CAPTURE_CONTENT=1` only after reviewing prompts and answers for PII or secrets. On a provider error (e.g. a 429), the scripts print one line, still deliver the `response_status: error` event, and exit with code 1. The `tracing-*` examples keep content capture off and take identity from span attributes (`user.id`, `session.id`).
+Every user-facing product-events example except `lambda-handler` sends both identities (`user_id` and the browser SDK's `anonymous_id`: the scripts forward a labelled placeholder, `chat-app` reads the browser SDK's cookies; `background-agent` is a system run and sends neither) and turns content capture on, so its events carry prompt and answer text. Content capture is off by default in the library: review it for PII before enabling it in production. Cookieless bots must not rely on the default shared `ai_system` anonymous ID alone: set a stable bot/workspace `anonymous_id`, `account_id`, and per-thread/job `conversation_id`, as `cookieless-bot` does, or unrelated bot traffic can merge in identity-based analytics. On a provider error (e.g. a 429), the scripts print one line, still deliver the `response_status: error` event, and exit with code 1. The `tracing-*` examples keep content capture off and take identity from span attributes (`user.id`, `session.id`).
 
 | Variable | Used by |
 | --- | --- |
 | `RUDDERSTACK_WRITE_KEY` | all |
 | `RUDDERSTACK_DATA_PLANE_URL` | all |
-| `ANTHROPIC_API_KEY` | Anthropic, LangChain, Claude Agent SDK, background agent, chat app |
+| `ANTHROPIC_API_KEY` | Anthropic, LangChain, Deep Agents, Claude Agent SDK, background agent, chat app |
 | `AWS_REGION`, `BEDROCK_MODEL_ID` | Bedrock Converse (credentials use boto3's standard AWS credential chain) |
 | `OPENAI_API_KEY` | OpenAI, LangChain (with `LLM_PROVIDER=openai`), tracing examples |
 | `GEMINI_API_KEY` | Google Gen AI quickstart |
+| `GOOGLE_API_KEY` | Deep Agents (the Gemini researcher; `langchain-google-genai` falls back to `GEMINI_API_KEY`) |
 | `OPENROUTER_API_KEY` | OpenRouter quickstart |
 | `LITELLM_BASE_URL`, `LITELLM_MODEL`, `LITELLM_FALLBACK_MODEL` | LiteLLM quickstart (default: a LiteLLM proxy on 127.0.0.1:4000) |
 | `LLM_PROVIDER` | LangChain: `anthropic` or `openai`; defaults to `anthropic` when `ANTHROPIC_API_KEY` is set |
@@ -60,7 +66,7 @@ uv run main.py
 The test suite's mock server speaks the OpenAI, Anthropic, Google Gen AI and RudderStack data plane APIs. From the repository root:
 
 ```bash
-uv sync --all-packages --all-extras
+uv sync --all-packages --all-extras --no-extra litellm --no-extra all   # litellm-quickstart has its own environment
 uv run python tests/mock_server.py --port 8787   # leave running
 ```
 

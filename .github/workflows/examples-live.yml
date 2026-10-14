@@ -39,7 +39,8 @@ jobs:
           enable-cache: true
 
       - name: Install the package and every example
-        run: uv sync --locked --all-packages --all-extras
+        # LiteLLM requires openai<3; its example has no live run (it needs the LiteLLM proxy tier).
+        run: uv sync --locked --all-packages --all-extras --no-extra litellm --no-extra all
 
       - name: Run the examples against the live APIs
         env:
@@ -49,6 +50,8 @@ jobs:
           OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
           ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_MODEL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          # deep-agents' Gemini subagent (LangChain reads GOOGLE_API_KEY); falls back to the Gemini secret.
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY || secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}

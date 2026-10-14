@@ -480,6 +480,7 @@ class BaseStreamObserver(StreamObserver):
             kind = error_type_for_exception(exc)
             if kind != "cancelled":  # a task cancelled mid-stream is the consumer going away: see below
                 if not was_recorded(exc):  # a wrapper underneath (a client wrapped twice) recorded it
+                    # Tokens seen before the failure are reported; partial usage stays unpriced.
                     self.interaction.record_call(
                         provider=self.provider,
                         model=self.model,

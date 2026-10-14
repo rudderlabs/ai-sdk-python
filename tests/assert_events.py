@@ -123,12 +123,13 @@ def assert_ai_events(
         if "tool_breakdown" in props:
             rows = props["tool_breakdown"]
 
-            def expected_name(row: dict[str, Any]) -> str:
-                name = row["tool_name"]
-                mcp_name = f"mcp__{row.get('mcp_server')}__{name}"
-                return mcp_name if "mcp_server" in row and name not in tools and mcp_name in tools else name
+            def name_of(row: dict[str, Any]) -> str:
+                # An MCP call ``mcp__<server>__<tool>`` is reported as ``<tool>`` on server ``<server>``.
+                mcp = f"mcp__{row.get('mcp_server')}__{row['tool_name']}"
+                in_mcp = "mcp_server" in row and row["tool_name"] not in tools and mcp in tools
+                return mcp if in_mcp else str(row["tool_name"])
 
-            _check("tool_breakdown", {expected_name(r): r["call_count"] for r in rows}, tools)
+            _check("tool_breakdown", {name_of(r): r["call_count"] for r in rows}, tools)
             _check("tool_breakdown rows", len(rows), len(tools))
 
     if "prompt" in expected:
@@ -149,3 +150,25 @@ def assert_cassette_events(events: list[dict[str, Any]], cassette: dict[str, Any
         interaction_id = response["properties"]["interaction_id"]
         group = [e for e in events if (e.get("properties") or {}).get("interaction_id") == interaction_id]
         assert_ai_events(group, values | {"identity": IDENTITY, "provider": provider})
+
+
+def assert_cassette_runs(
+    runs: list[list[dict[str, Any]]],
+    cassette: dict[str, Any],
+    provider: str,
+    overrides: list[dict[str, Any]] | None = None,
+) -> None:
+    """``assert_cassette_events`` for one answer spread over processes (a LangGraph run paused at
+    ``interrupt()`` and resumed elsewhere): each run's events are checked on their own, the cassette's
+    calls are split among all runs' responses in order, and ``overrides[i]`` replaces expected values
+    of the i-th response (e.g. ``{"status": "paused"}``).
+    """
+    responses = [e for run in runs for e in run if e.get("event") == "ai_response_received"]
+    expected = iter(expected_interactions(provider_facts(cassette), responses))
+    extra = iter(overrides or [])
+    for events in runs:
+        for response in [e for e in events if e.get("event") == "ai_response_received"]:
+            interaction_id = response["properties"]["interaction_id"]
+            group = [e for e in events if (e.get("properties") or {}).get("interaction_id") == interaction_id]
+            values = next(expected) | {"identity": IDENTITY, "provider": provider} | next(extra, {})
+            assert_ai_events(group, values)

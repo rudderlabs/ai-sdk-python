@@ -159,9 +159,9 @@ def assert_valid(events: list[dict[str, Any]], integration: str) -> None:
     assert prompts <= answers, "every prompt is joined to an answer by interaction_id"
 
 
-def run_script(example: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def run_script(example: str, env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "main.py"],
+        [sys.executable, "main.py", *args],
         cwd=EXAMPLES / example,
         env=env,
         capture_output=True,
@@ -215,15 +215,6 @@ CASSETTE_EXAMPLES = {
     "python-anthropic-quickstart": ("anthropic-quickstart", "ANTHROPIC"),
     "python-langchain-agent-openai": ("langchain-agent", "OPENAI"),
     "python-openrouter-quickstart": ("openrouter-quickstart", "OPENROUTER"),
-}
-# Python recordings that are shared conformance/fact fixtures, not runnable examples in this repo.
-FACT_ONLY_PYTHON_CASSETTES = {
-    "python-claude-agent-sdk-subagents",
-    "python-cookieless-bot",
-    "python-deep-agents",
-    "python-langgraph-checkpoint",
-    "python-streaming-failures",
-    "python-streaming-failures-provider-error",
 }
 # primary_provider per key when it is not the key's name: a router reports the served model's vendor.
 PROVIDERS = {"OPENROUTER": "openai", "LITELLM": "openai"}
@@ -281,6 +272,10 @@ def check_script(
 @pytest.mark.e2e
 @pytest.mark.parametrize(("example", "needs", "integration", "names"), SCRIPTS, ids=IDS)
 def test_example_script(data_plane, example, needs, integration, names):
+    if needs == "LITELLM":
+        pytest.importorskip(
+            "litellm.main", reason="needs the litellm dependency group (uv sync --group litellm)"
+        )
     events = check_script(data_plane, example, needs, integration, names, live=False)
     assert all(e["anonymousId"] == ANONYMOUS_ID for e in events)
     answers = [e["properties"] for e in events if e["event"] == "ai_response_received"]
@@ -367,10 +362,12 @@ def test_google_genai_example_matches_the_cassette(data_plane):
     assert p["total_cost_usd"] == pytest.approx((154 * 0.3 + 32 * 2.5) / 1e6)
 
 
-def test_every_python_cassette_is_registered_or_explicitly_fact_only():
-    available = {p.stem for p in (CASSETTES / "examples").glob("python-*.json")}
-    assert available == set(CASSETTE_EXAMPLES) | FACT_ONLY_PYTHON_CASSETTES
-    assert set(CASSETTE_EXAMPLES.values()) <= {(example, needs) for example, needs, *_ in SCRIPTS}
+def test_every_python_cassette_has_an_example():
+    from test_examples_agents import AGENT_CASSETTES
+    from test_examples_runtime import RUNTIME_CASSETTES
+
+    stems = {p.stem for p in (CASSETTES / "examples").glob("python-*.json")}
+    assert stems == set(CASSETTE_EXAMPLES) | AGENT_CASSETTES | RUNTIME_CASSETTES
 
 
 @pytest.mark.e2e

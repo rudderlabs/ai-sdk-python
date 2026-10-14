@@ -205,6 +205,21 @@ def test_streaming_injects_usage_and_hides_usage_chunk(analytics, client, chat, 
     assert p["finish_reason"] == "stop" and "time_to_first_token_ms" in p
 
 
+def test_azure_content_filter_chunks_do_not_blank_the_model(analytics, server, chat):
+    # Azure OpenAI's prompt_filter_results chunks carry an empty model and id.
+    blank = {"id": "", "object": "", "created": 0, "model": "", "choices": [], "prompt_filter_results": []}
+    chunks = stream_chunks()
+    chat({"sse": sse([blank, *chunks[:-1], blank, chunks[-1]])})
+    client = wrap_openai(
+        openai.OpenAI(api_key="t", base_url=f"{server.url}/v1", max_retries=0), provider="azure.ai.openai"
+    )
+    with ai_interaction(user_id="u"):
+        list(client.chat.completions.create(model="support-chat", messages=[], stream=True))
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["primary_provider"], p["primary_model"]) == ("azure.ai.openai", "gpt-4o-mini")
+    assert p["total_input_tokens"] == 25
+
+
 def test_streaming_keeps_usage_chunk_when_caller_asked_for_it(analytics, client, chat):
     chat({"sse": sse(stream_chunks())})
     with ai_interaction(user_id="u"):

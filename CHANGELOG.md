@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.4.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.3.0...v0.4.0) (2026-10-14)
+
+
+### Features
+
+* add AI gateway and LiteLLM instrumentation ([#26](https://github.com/rudderlabs/ai-sdk-python/issues/26)) ([7e27462](https://github.com/rudderlabs/ai-sdk-python/commit/7e274626f61f48b064559efe630afafc49eed0b9))
+* add Bedrock Converse integration and cloud model pricing ([#18](https://github.com/rudderlabs/ai-sdk-python/issues/18)) ([327fcf8](https://github.com/rudderlabs/ai-sdk-python/commit/327fcf8cf63818b2d4f4a2f3b2c2b9335f71d504))
+* add reasoning tokens and Google Gen AI integration ([#20](https://github.com/rudderlabs/ai-sdk-python/issues/20)) ([ec3fcee](https://github.com/rudderlabs/ai-sdk-python/commit/ec3fcee25d8fc82e4e3434d9f09a085d1f085558))
+* **ai:** add multi-agent usage and tool metrics ([#17](https://github.com/rudderlabs/ai-sdk-python/issues/17)) ([185a91e](https://github.com/rudderlabs/ai-sdk-python/commit/185a91e905cdb7c296a9b2fcf2fd6110d9952e8a))
+* **ci:** add local model and cassette validation tiers ([#22](https://github.com/rudderlabs/ai-sdk-python/issues/22)) ([c36ad34](https://github.com/rudderlabs/ai-sdk-python/commit/c36ad34c4bdd5bec322b4dd469f652997003ff3a))
+* **examples:** add agent, bot and stream-failure examples ([#27](https://github.com/rudderlabs/ai-sdk-python/issues/27)) ([73d117d](https://github.com/rudderlabs/ai-sdk-python/commit/73d117d204b6de2330007f417e9138b856805e78))
+* **openai-agents:** track OpenAI Agents SDK runs ([#19](https://github.com/rudderlabs/ai-sdk-python/issues/19)) ([e38ba64](https://github.com/rudderlabs/ai-sdk-python/commit/e38ba64c5ab92a546e29da235ef47925f93dccbc))
+
+
+### Bug Fixes
+
+* align Python AI SDK parity and conformance behavior ([#25](https://github.com/rudderlabs/ai-sdk-python/issues/25)) ([8b68cf7](https://github.com/rudderlabs/ai-sdk-python/commit/8b68cf7015c3ce4b95df66560e4a56498097cca7))
+* contain analytics failures and CLI-only usage ([#16](https://github.com/rudderlabs/ai-sdk-python/issues/16)) ([91d80f9](https://github.com/rudderlabs/ai-sdk-python/commit/91d80f9c6cdc417f05af4641553eb6acf95f82ab))
+* **deps:** require a patched LiteLLM and isolate its tests ([#28](https://github.com/rudderlabs/ai-sdk-python/issues/28)) ([a9953ec](https://github.com/rudderlabs/ai-sdk-python/commit/a9953ecc4e840dc4917a55514c2607b2bc092e13))
+
+
+### Miscellaneous
+
+* complete parked Python SDK follow-ups ([#15](https://github.com/rudderlabs/ai-sdk-python/issues/15)) ([92b8c7b](https://github.com/rudderlabs/ai-sdk-python/commit/92b8c7b6d20709684c50b5082daab138491d0401))
+
 ## [0.3.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.2.0...v0.3.0) (2026-10-13)
 
 

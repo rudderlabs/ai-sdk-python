@@ -32,6 +32,7 @@ def test_anthropic_example_through_litellm(server):
 @pytest.mark.litellm
 def test_litellm_sdk_fallback_through_the_proxy(server):
     """The LiteLLM SDK example: the proxy rejects the first model, the fallback answers; one call."""
+    pytest.importorskip("litellm.main", reason="needs the litellm dependency group (uv sync --group litellm)")
     write_key = "wk_litellm_fallback"
     with RecordingProxy("http://127.0.0.1:4000") as proxy:
         env = example_env(server, write_key, False, "LITELLM") | {

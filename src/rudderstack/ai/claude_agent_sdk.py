@@ -174,8 +174,7 @@ class _Group:
     cache_read: int = 0
     cache_write: int = 0
     calls: int = 0
-    fixed: bool = False  # input-side usage supplied by a completed subagent's task result
-    residual: bool = False  # same-model subagent gets the model row minus exact main-loop usage
+    exact: bool = False  # tokens known exactly (the main loop's, from result.usage)
 
 
 def _price_weight(group: _Group) -> float:
@@ -210,76 +209,29 @@ def _allocate(total: float, preferred: list[int], fallback: list[int]) -> list[i
 
 
 def _split_model_totals(groups: list[_Group], delta: Mapping[str, Any]) -> list[_Group]:
-    """One model's turn totals over its groups, preserving exact task-result usage when available."""
+    """One model's turn totals over its groups: as observed when they add up, else in proportion."""
     fields = ("input", "output", "cache_read", "cache_write")
     if all(sum(getattr(g, f) for g in groups) == delta[f] for f in fields):
         return [replace(g) for g in groups]
-    fixed = [g for g in groups if g.fixed]
-    flexible = [g for g in groups if not g.fixed]
-    # A task result's usage covers that subagent, including any streamed calls. Keep its exact input
-    # side; final subagent output is not forwarded, so it is the model row minus result.usage's main output.
-    if fixed and flexible:
-        split: dict[str, list[int]] = {}
-        for field in fields:
-            remainder = max(
-                round_half_up(delta[field])
-                - sum(getattr(group, field) for group in fixed if field != "output"),
-                0,
-            )
-            split[field] = _allocate(
-                remainder,
-                [getattr(group, field) for group in flexible],
-                [group.calls for group in flexible],
-            )
-        observed_main_output = sum(group.output for group in flexible)
-        if observed_main_output <= round_half_up(delta["output"]):
-            split["output"] = [group.output for group in flexible]
-        main_output = sum(split["output"])
-        fixed_output = _allocate(
-            max(round_half_up(delta["output"]) - main_output, 0),
-            [group.output for group in fixed],
-            [group.calls for group in fixed],
-        )
-        return [
-            *[replace(group, output=fixed_output[index]) for index, group in enumerate(fixed)],
-            *[
-                replace(
-                    group,
-                    input=split["input"][index],
-                    output=split["output"][index],
-                    cache_read=split["cache_read"][index],
-                    cache_write=split["cache_write"][index],
-                )
-                for index, group in enumerate(flexible)
-            ],
-        ]
-    residual = [g for g in groups if g.residual]
-    exact = [g for g in groups if not g.residual]
-    # Without task-result usage, a same-model subagent takes what remains after result.usage's exact
-    # main-loop totals; streamed subagent messages only carry message_start usage.
-    if len(residual) == 1 and exact:
-        rest = residual[0]
-        return [
-            *[replace(group) for group in exact],
-            replace(
-                rest,
-                input=max(round_half_up(delta["input"]) - sum(g.input for g in exact), 0),
-                output=max(round_half_up(delta["output"]) - sum(g.output for g in exact), 0),
-                cache_read=max(round_half_up(delta["cache_read"]) - sum(g.cache_read for g in exact), 0),
-                cache_write=max(round_half_up(delta["cache_write"]) - sum(g.cache_write for g in exact), 0),
-            ),
-        ]
+    # The main loop's tokens are exact: the other groups (subagents) share the rest.
+    exact = [g for g in groups if g.exact]
+    rest = [g for g in groups if not g.exact]
+    if exact and rest:
+        left = dict(delta) | {f: delta[f] - sum(getattr(g, f) for g in exact) for f in fields}
+        if all(left[f] >= 0 for f in fields):
+            split_rest = iter(_split_model_totals(rest, left))
+            return [replace(g) if g.exact else next(split_rest) for g in groups]
     calls = [g.calls for g in groups]
     split = {f: _allocate(delta[f], [getattr(g, f) for g in groups], calls) for f in fields}
     return [
         replace(
-            group,
-            input=split["input"][index],
-            output=split["output"][index],
-            cache_read=split["cache_read"][index],
-            cache_write=split["cache_write"][index],
+            g,
+            input=split["input"][i],
+            output=split["output"][i],
+            cache_read=split["cache_read"][i],
+            cache_write=split["cache_write"][i],
         )
-        for index, group in enumerate(groups)
+        for i, g in enumerate(groups)
     ]
 
 
@@ -447,12 +399,11 @@ class _Recorder:
         self.main_model: str | None = None
         # Message ID -> (model, main loop, usage, agent name).
         self.turn_calls: dict[str, tuple[str, bool, dict[str, Any], str | None]] = {}
-        # A completed foreground subagent may report its unforwarded final call in the task result.
-        self.task_result_calls: dict[str, tuple[str, dict[str, Any], str | None]] = {}
         # This turn's subagent tool calls, those whose model is known, and the models they ran on.
         self.subagent_launches: set[str] = set()
         self.subagents_resolved: set[str] = set()
         self.subagent_models: set[str] = set()
+        self.last_subagent_message: dict[str, str] = {}  # subagent tool-use ID -> its last streamed message
         # Tool-use ID -> tool name, and subagent tool-use ID -> its subagent_type: a subagent's messages
         # name their launching call. Kept for the stream, as background subagents outlive turns.
         self.tool_names: dict[str, str] = {}
@@ -483,20 +434,7 @@ class _Recorder:
                     if isinstance(block, ToolResultBlock):
                         if isinstance(resolved, str) and resolved:
                             self.subagents_resolved.add(block.tool_use_id)
-                            task_usage = detail.get("usage")
-                            if isinstance(task_usage, Mapping):
-                                usage = {
-                                    field: _int(get(task_usage, key)) for key, field in _USAGE_KEYS.items()
-                                }
-                                # The task-result usage is cumulative over the subagent's calls. Streamed
-                                # messages have final input counts but only message_start output, so use the
-                                # model row's remainder for output while keeping the task's exact input side.
-                                usage["outputTokens"] = 0
-                                self.task_result_calls[block.tool_use_id] = (
-                                    resolved,
-                                    usage,
-                                    self.task_agents.get(block.tool_use_id),
-                                )
+                            self._subagent_answer(block.tool_use_id, resolved, detail)
                         self._tool_result(interaction, block)
             return
         if isinstance(message, StreamEvent):  # include_partial_messages
@@ -533,6 +471,8 @@ class _Recorder:
             seen["outputTokens"] = max(seen["outputTokens"], _int(get(message.usage, "output_tokens")))
         if message.parent_tool_use_id is not None:
             self.subagents_resolved.add(message.parent_tool_use_id)
+            if message_id:
+                self.last_subagent_message[message.parent_tool_use_id] = message_id
         for block in message.content:
             # Client tools and server tools (web search, web fetch...) are both tool calls.
             if isinstance(block, ToolUseBlock) or type(block).__name__ == "ServerToolUseBlock":
@@ -564,6 +504,26 @@ class _Recorder:
                         self.task_agents[tool_call_id] = subagent
             elif isinstance(block, TextBlock) and block.text:
                 interaction.mark_first_token()
+
+    def _subagent_answer(self, tool_use_id: str, resolved_model: str, detail: Mapping[str, Any]) -> None:
+        """A finished subagent's last call (its answer) is not streamed; its tool result has its usage.
+
+        Recorded as one more call of the subagent, unless it was streamed after all.
+        """
+        usage = detail.get("usage")
+        if tool_use_id not in self.subagent_launches or not isinstance(usage, Mapping):
+            return
+        call = {field: _int(usage.get(key)) for key, field in _USAGE_KEYS.items()}
+        last = self.turn_calls.get(self.last_subagent_message.get(tool_use_id, ""))
+        input_side = ("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
+        # The same call: a request's input side is known from its first streamed message.
+        if last is not None and all(last[2][k] == call[k] for k in input_side):
+            last[2]["outputTokens"] = max(last[2]["outputTokens"], call["outputTokens"])
+            return
+        model = self._api_model(resolved_model)
+        agent_name = self.task_agents.get(tool_use_id) or _string(detail.get("agentType"))
+        self.turn_calls[f"result:{tool_use_id}"] = (model, False, call, agent_name)
+        self.calls[model] += 1
 
     def _tool_result(self, interaction: Interaction, block: ToolResultBlock) -> None:
         started = self.tool_started.pop(block.tool_use_id, None)
@@ -625,10 +585,10 @@ class _Recorder:
         self.previous_cost = None if cost is None else _number(cost)
         self.calls.clear()
         self.turn_calls.clear()
-        self.task_result_calls.clear()
         self.subagent_launches.clear()
         self.subagents_resolved.clear()
         self.subagent_models.clear()
+        self.last_subagent_message.clear()
         self.main_model = None
         _remember(result, interaction.conversation_id)
 
@@ -826,18 +786,6 @@ class _Recorder:
             group.cache_read += usage["cacheReadInputTokens"]
             group.cache_write += usage["cacheCreationInputTokens"]
             group.calls += 1
-        for model, usage, agent_name in self.task_result_calls.values():
-            api_model = _api_model_id(model, set(self.calls))
-            key = (agent_name or "", False, api_model)
-            group = groups.get(key)
-            if group is None:
-                group = groups[key] = _Group(api_model, False, agent_name)
-            group.input += usage["inputTokens"]
-            group.output += usage["outputTokens"]
-            group.cache_read += usage["cacheReadInputTokens"]
-            group.cache_write += usage["cacheCreationInputTokens"]
-            group.calls += 1
-            group.fixed = True
         main_group = next((g for g in groups.values() if g.main and g.model == self.main_model), None)
         usage = get(result, "usage")
         if main_group is not None and usage:
@@ -846,13 +794,7 @@ class _Recorder:
             main_group.output = _int(get(usage, "output_tokens"))
             main_group.cache_read = _int(get(usage, "cache_read_input_tokens"))
             main_group.cache_write = _int(get(usage, "cache_creation_input_tokens"))
-            same_model_subagents = [
-                group
-                for group in groups.values()
-                if not group.main and group.model == self.main_model and not group.fixed
-            ]
-            if len(same_model_subagents) == 1:
-                same_model_subagents[0].residual = True
+            main_group.exact = True
         return list(groups.values()), main_group
 
 

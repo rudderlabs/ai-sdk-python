@@ -569,37 +569,28 @@ class Driver:
 
         from rudderstack.ai.langchain import RudderStackCallbackHandler
 
-        handler = RudderStackCallbackHandler()
+        inner = step.get("inner")
+        nested = (
+            StructuredTool.from_function(lambda: "ok", name=inner["name"], description=inner["name"])
+            if inner
+            else None
+        )
 
-        async def run() -> str:
+        def run() -> str:
             if step.get("fail"):
                 raise Exception("tool failed")  # the fixture's plain error
+            if nested is not None:
+                # The tool's own run config (callbacks, parent run) applies to the nested run.
+                metadata = {"lc_agent_name": inner["agent_name"]} if inner.get("agent_name") else {}
+                nested.invoke({}, config={"metadata": metadata})
             return "ok"
 
-        tool = StructuredTool.from_function(coroutine=run, name=step["name"], description=step["name"])
+        tool = StructuredTool.from_function(run, name=step["name"], description=step["name"])
         tool_input: dict[str, Any] = {}
         if step.get("tool_call_id"):
             tool_input = {"name": step["name"], "args": {}, "id": step["tool_call_id"], "type": "tool_call"}
         try:
-            if inner := step.get("inner"):
-                outer_run_id = uuid.uuid4()
-                inner_run_id = uuid.uuid4()
-                handler.on_tool_start(
-                    {"name": step["name"]}, "{}", run_id=outer_run_id, name=step["name"], inputs={}
-                )
-                handler.on_tool_start(
-                    {"name": inner["name"]},
-                    "{}",
-                    run_id=inner_run_id,
-                    parent_run_id=outer_run_id,
-                    name=inner["name"],
-                    inputs={},
-                    metadata={"agent_name": inner.get("agent_name")},
-                )
-                handler.on_tool_end("ok", run_id=inner_run_id, parent_run_id=outer_run_id)
-                handler.on_tool_end("ok", run_id=outer_run_id)
-            else:
-                await tool.ainvoke(tool_input, config={"callbacks": [handler]})
+            await tool.ainvoke(tool_input, config={"callbacks": [RudderStackCallbackHandler()]})
         except Exception:
             if not step.get("fail"):
                 raise

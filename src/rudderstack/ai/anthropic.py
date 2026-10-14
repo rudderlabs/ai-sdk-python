@@ -53,9 +53,9 @@ def _write_1h(usage: Any) -> int:
 
 
 def _thinking_tokens(usage: Any) -> int | None:
-    """Anthropic extended-thinking tokens, preserving a reported zero."""
+    """Extended thinking: the thinking part of ``output_tokens``."""
     value = get(get(usage, "output_tokens_details"), "thinking_tokens")
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
+    return value if isinstance(value, int) else None
 
 
 def _mcp_server(block: Any) -> str | None:
@@ -144,11 +144,11 @@ class _MessagesStreamObserver(BaseStreamObserver):
         value = get(usage, "output_tokens")
         if value is not None:
             self.output_tokens = value
-        value = _thinking_tokens(usage)
-        if value is not None:
-            self.reasoning_tokens = value
         if get(usage, "cache_creation") is not None:
             self.cache_write_1h = _write_1h(usage)
+        thinking = _thinking_tokens(usage)
+        if thinking is not None:
+            self.reasoning_tokens = thinking
         self.input_tokens = self.uncached_input + self.cached_input_tokens + self.cache_write_tokens
 
     def on_chunk(self, chunk: Any) -> bool:
