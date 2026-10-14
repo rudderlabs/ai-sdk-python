@@ -166,7 +166,8 @@ def clear_prices() -> None:
         _PRICES.clear()
 
 
-_GOOGLE = frozenset({"google", "google.vertex"})
+# Keep integration-specific emitted labels stable while sharing one Gemini price namespace.
+_GOOGLE = frozenset({"google", "google.vertex", "gcp.gemini", "gcp.vertex_ai"})
 
 
 def _provider_rank(registered: str | None, provider: str) -> int | None:

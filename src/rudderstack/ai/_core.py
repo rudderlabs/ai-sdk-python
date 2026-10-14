@@ -53,7 +53,7 @@ ACTION_TYPES = frozenset(
     {"feedback_given", "feedback_retracted", "copied_response", "shared", "reported", "regenerated"}
 )
 
-ResponseStatus = Literal["success", "error", "timeout", "cancelled"]
+ResponseStatus = Literal["success", "error", "timeout", "cancelled", "paused"]
 Trigger = Literal["user", "system"]
 ActionType = Literal[
     "feedback_given", "feedback_retracted", "copied_response", "shared", "reported", "regenerated"
@@ -70,7 +70,7 @@ Integration = Literal[
     "tracing",
 ]
 
-_RESPONSE_STATUSES = frozenset({"success", "error", "timeout", "cancelled"})
+_RESPONSE_STATUSES = frozenset({"success", "error", "timeout", "cancelled", "paused"})
 MANUAL: Integration = "manual"  # integration tag when no adapter recorded anything
 
 T = TypeVar("T")
@@ -1607,6 +1607,7 @@ class Interaction:
         Args:
             status: Override the status. By default the last call decides: a failed retry
                 followed by success is ``success``; a failed final call is ``error`` or ``timeout``.
+                Use ``paused`` when work stopped for external input and may resume later.
             error_type: Error category for a non-success status.
             response_text: The answer. Sent only with content capture on.
             trace_id: Shortcut for :meth:`set_trace_id`.

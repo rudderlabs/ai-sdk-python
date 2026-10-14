@@ -375,6 +375,9 @@ def test_stream_ending_without_message_stop_is_an_error(analytics, client, messa
         list(client.messages.create(model="claude-test", max_tokens=10, messages=[], stream=True))
     p = analytics.one("ai_response_received")["properties"]
     assert p["response_status"] == "error" and p["error_type"] == "api_error"
+    assert (p["total_input_tokens"], p["total_output_tokens"]) == (620, 15)
+    assert p["total_cache_write_tokens"] == 500
+    assert "total_cost_usd" not in p  # partial usage is retained but never estimated
 
 
 def test_one_hour_cache_writes_are_priced_at_their_rate(analytics, client, messages):

@@ -15,7 +15,7 @@ IDENTITY = {"user_id": "user_42", "anonymous_id": "3f2b8c1e-7a4d-4e9b-b6c5-0d1e2
 # Usage totals checked only while the schema defines them, with their breakdown row and usage keys.
 OPTIONAL_TOTALS = {
     "total_reasoning_tokens": ("reasoning_tokens", "reasoning"),
-    "total_cache_write_input_tokens": ("cache_write_input_tokens", "cache_write"),
+    "total_cache_write_tokens": ("cache_write_tokens", "cache_write"),
 }
 
 
@@ -122,7 +122,13 @@ def assert_ai_events(
         _check("tool_call_count", props.get("tool_call_count"), sum(tools.values()))
         if "tool_breakdown" in props:
             rows = props["tool_breakdown"]
-            _check("tool_breakdown", {r["tool_name"]: r["call_count"] for r in rows}, tools)
+
+            def expected_name(row: dict[str, Any]) -> str:
+                name = row["tool_name"]
+                mcp_name = f"mcp__{row.get('mcp_server')}__{name}"
+                return mcp_name if "mcp_server" in row and name not in tools and mcp_name in tools else name
+
+            _check("tool_breakdown", {expected_name(r): r["call_count"] for r in rows}, tools)
             _check("tool_breakdown rows", len(rows), len(tools))
 
     if "prompt" in expected:

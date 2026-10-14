@@ -44,6 +44,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections import deque
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -147,10 +148,12 @@ class _RunInfo:
         "model",
         "open_call",
         "owned",
+        "parent_tool",
         "provider",
         "seen",
         "started_ns",
         "tool_call_id",
+        "tool_name",
         "tool_started",
         "usage",
     )
@@ -162,7 +165,9 @@ class _RunInfo:
         self.model: str | None = None
         self.agent_name: str | None = None
         self.started_ns: int | None = None  # when the model call started
+        self.parent_tool: str | None = None
         self.tool_call_id: str | None = None  # the ID a tool run was counted under
+        self.tool_name: str | None = None
         self.tool_started: int | None = None  # time.monotonic_ns() at the tool run's start
         self.usage: dict[str, int] = {}  # a model run's usage streamed so far
         self.open_call: _OpenModelCall | None = None
@@ -275,10 +280,23 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         self.trigger: Trigger = trigger
         self.agent_name = agent_name
         self._runs: dict[UUID, _RunInfo] = {}
+        # LangChain can deliver descendants after their parent callback ended (notably failed subagents).
+        # Remember recently detached IDs so those late callbacks do not open empty root interactions.
+        self._closed_runs: set[UUID] = set()
+        self._closed_order: deque[UUID] = deque()
         self._lock = threading.Lock()
         self._swept = 0.0
 
     # ------------------------------------------------------------ run tracking
+
+    def _remember_closed_locked(self, run_id: UUID) -> None:
+        """Remember a detached or ignored run while holding ``_lock``."""
+        if run_id in self._closed_runs:
+            return
+        self._closed_runs.add(run_id)
+        self._closed_order.append(run_id)
+        if len(self._closed_order) > 4096:
+            self._closed_runs.discard(self._closed_order.popleft())
 
     def _attach(
         self,
@@ -290,12 +308,16 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         *,
         model_run: bool = False,
         run_name: Any = None,
-    ) -> _RunInfo:
+    ) -> _RunInfo | None:
         self._sweep()
         with self._lock:
             parent = self._runs.get(parent_run_id) if parent_run_id else None
+            if parent_run_id in self._closed_runs or (parent is not None and parent.interaction.ended):
+                self._remember_closed_locked(run_id)
+                return None
             if parent is not None:
                 info = _RunInfo(parent.interaction, owned=False)
+                info.parent_tool = parent.tool_name or parent.parent_tool
             else:
                 active = current_interaction()
                 if active is not None and not active.ended:
@@ -350,13 +372,17 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             stale = [interaction for interaction, seen in last_seen.values() if now - seen > STALE_S]
             for run_id in [r for r, i in self._runs.items() if any(i.interaction is s for s in stale)]:
                 if self._runs[run_id].open_call is None:
+                    self._remember_closed_locked(run_id)
                     del self._runs[run_id]  # open model calls leave as cancelled calls when it ends
         for interaction in stale:
             safe_call(interaction.end, status="cancelled")
 
     def _detach(self, run_id: UUID) -> _RunInfo | None:
         with self._lock:
-            return self._runs.pop(run_id, None)
+            info = self._runs.pop(run_id, None)
+            if info is not None:
+                self._remember_closed_locked(run_id)
+            return info
 
     def _end_owned(self, run_id: UUID, error: BaseException | None = None) -> None:
         info = self._detach(run_id)
@@ -453,6 +479,8 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         invocation_params: dict[str, Any] | None = None,
     ) -> None:
         info = self._attach(run_id, parent_run_id, metadata, tags, model_run=True)
+        if info is None:
+            return
         provider = _text((metadata or {}).get("ls_provider"))
         info.provider = normalize_provider(provider)
         params = invocation_params or {}
@@ -622,17 +650,21 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
 
         def start() -> None:
             info = self._attach(run_id, parent_run_id, metadata, tags)
+            if info is None:
+                return
             # The provider's tool call ID: a wrapped provider client may have counted it already.
             # Without one, the run ID keys the call: unique, so it is still always counted.
             info.tool_call_id = kwargs.get("tool_call_id") or f"langchain:{run_id}"
             info.tool_started = time.monotonic_ns()
             name = kwargs.get("name") or (serialized or {}).get("name")  # the run name, else the tool's
+            info.tool_name = name
             args = kwargs.get("inputs")
             info.interaction.record_tool_call(
                 tool_call_ids=[info.tool_call_id],
                 tool_names=[name],
                 tool_args=[parse_arguments(input_str) if args is None else args],
                 agent_name=info.agent_name,
+                parent_tool=info.parent_tool,
             )
 
         safe_call(start)

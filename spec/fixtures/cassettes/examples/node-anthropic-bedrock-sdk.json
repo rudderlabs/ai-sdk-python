@@ -1,0 +1,33 @@
+{
+  "synthetic": true,
+  "description": "Node.js examples/anthropic Bedrock route using @anthropic-ai/bedrock-sdk. The SDK rewrites Messages to Bedrock InvokeModel; the response is the Anthropic Messages shape. Synthetic: no reusable real cassette exists in the available git refs.",
+  "sources": [
+    "https://platform.claude.com/docs/en/build-with-claude/claude-on-amazon-bedrock",
+    "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModel.html",
+    "https://platform.claude.com/docs/en/api/messages"
+  ],
+  "interactions": [
+    {
+      "request": { "method": "POST", "path": "/model/global.anthropic.claude-sonnet-4-5-20250929-v1:0/invoke" },
+      "response": {
+        "status": 200,
+        "headers": { "content-type": "application/json" },
+        "body": {
+          "id": "msg_bedrock_sdk",
+          "type": "message",
+          "role": "assistant",
+          "model": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+          "content": [{ "type": "text", "text": "The customer will have 65 blue widgets." }],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 42,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "output_tokens": 16
+          }
+        }
+      }
+    }
+  ]
+}

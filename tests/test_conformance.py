@@ -569,17 +569,37 @@ class Driver:
 
         from rudderstack.ai.langchain import RudderStackCallbackHandler
 
-        def run() -> str:
+        handler = RudderStackCallbackHandler()
+
+        async def run() -> str:
             if step.get("fail"):
                 raise Exception("tool failed")  # the fixture's plain error
             return "ok"
 
-        tool = StructuredTool.from_function(run, name=step["name"], description=step["name"])
+        tool = StructuredTool.from_function(coroutine=run, name=step["name"], description=step["name"])
         tool_input: dict[str, Any] = {}
         if step.get("tool_call_id"):
             tool_input = {"name": step["name"], "args": {}, "id": step["tool_call_id"], "type": "tool_call"}
         try:
-            await tool.ainvoke(tool_input, config={"callbacks": [RudderStackCallbackHandler()]})
+            if inner := step.get("inner"):
+                outer_run_id = uuid.uuid4()
+                inner_run_id = uuid.uuid4()
+                handler.on_tool_start(
+                    {"name": step["name"]}, "{}", run_id=outer_run_id, name=step["name"], inputs={}
+                )
+                handler.on_tool_start(
+                    {"name": inner["name"]},
+                    "{}",
+                    run_id=inner_run_id,
+                    parent_run_id=outer_run_id,
+                    name=inner["name"],
+                    inputs={},
+                    metadata={"agent_name": inner.get("agent_name")},
+                )
+                handler.on_tool_end("ok", run_id=inner_run_id, parent_run_id=outer_run_id)
+                handler.on_tool_end("ok", run_id=outer_run_id)
+            else:
+                await tool.ainvoke(tool_input, config={"callbacks": [handler]})
         except Exception:
             if not step.get("fail"):
                 raise

@@ -6000,9 +6000,9 @@
             "time_to_first_token_ms": "<number>",
             "llm_call_count": 1,
             "tool_call_count": 0,
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
-            "total_tokens": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 1,
+            "total_tokens": 26,
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
             "error_type": "api_error",
@@ -6011,9 +6011,9 @@
                 "provider": "anthropic",
                 "model": "claude-haiku-4-5",
                 "call_count": 1,
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "total_tokens": 0,
+                "input_tokens": 25,
+                "output_tokens": 1,
+                "total_tokens": 26,
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 1
@@ -8552,6 +8552,113 @@
       ]
     },
     {
+      "name": "task_explicit_anonymous_id",
+      "description": "A bot or cron task with an explicit, tenant-scoped anonymousId and conversation ID sends them instead of the shared ai_system fallback.",
+      "config": {},
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-1",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "gpt-4.1-mini",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer: Where is my refund?"
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 25,
+                "completion_tokens": 12,
+                "total_tokens": 37,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "task",
+          "task_name": "daily-digest",
+          "options": {
+            "anonymous_id": "workspace:T024BE7LD",
+            "account_id": "T024BE7LD",
+            "conversation_id": "digest:T024BE7LD:2026-10-14",
+            "trigger_source": "schedule"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_response_received",
+          "anonymousId": "workspace:T024BE7LD",
+          "properties": {
+            "conversation_id": "digest:T024BE7LD:2026-10-14",
+            "interaction_id": "$int1",
+            "account_id": "T024BE7LD",
+            "task_name": "daily-digest",
+            "trigger_source": "schedule",
+            "response_status": "success",
+            "trigger": "system",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "total_tokens": 37,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "task_nested_auto_parent",
       "description": "A task inside a task: parent_interaction_id is the outer interaction, the minted conversation is inherited, trigger_source defaults to agent, account_id is inherited through the context.",
       "config": {},
@@ -10302,6 +10409,96 @@
             "wrapperLibrary": {
               "specVersion": "0.2.0",
               "integration": "anthropic"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "tool_breakdown_langchain_nested_parent_tool",
+      "description": "A LangChain tool run inside another tool run (a Deep Agents subagent inside task) names the enclosing tool as parent_tool; the subagent keeps its own agent_name.",
+      "config": {
+        "tool_breakdown": true
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_tb_parent_tool",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "langchain_tool",
+              "name": "task",
+              "inner": {
+                "name": "lookup_order",
+                "agent_name": "researcher"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_tb_parent_tool",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "langchain"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_tb_parent_tool",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "latency_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 2,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "tool_breakdown": [
+              {
+                "tool_name": "task",
+                "call_count": 1,
+                "error_count": 0,
+                "duration_ms": "<number>",
+                "measured_count": 1,
+                "max_duration_ms": "<number>"
+              },
+              {
+                "agent_name": "researcher",
+                "tool_name": "lookup_order",
+                "parent_tool": "task",
+                "call_count": 1,
+                "error_count": 0,
+                "duration_ms": "<number>",
+                "measured_count": 1,
+                "max_duration_ms": "<number>"
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "langchain"
             }
           }
         }
@@ -14229,6 +14426,125 @@
       ]
     },
     {
+      "name": "end_paused_status",
+      "description": "end() with status paused (a run stopped for human input, e.g. a LangGraph interrupt): response_status paused, no error_type, the calls made so far keep their usage.",
+      "config": {},
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl-core-9",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "gpt-4.1-mini",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer."
+                  },
+                  "finish_reason": "stop"
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 4,
+                "total_tokens": 14,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "u1",
+            "conversation_id": "conv_paused"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "gpt-4.1-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "where is my order"
+                  }
+                ]
+              }
+            },
+            {
+              "op": "end",
+              "status": "paused"
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "u1",
+          "properties": {
+            "conversation_id": "conv_paused",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "u1",
+          "properties": {
+            "conversation_id": "conv_paused",
+            "interaction_id": "$int1",
+            "response_status": "paused",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 10,
+            "total_output_tokens": 4,
+            "total_tokens": 14,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 10,
+                "output_tokens": 4,
+                "total_tokens": 14,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "cookies_explicit_anonymous_skips_cookie_user",
       "description": "An explicit anonymous_id means the visitor is not identified: a (possibly stale) rl_user_id cookie never becomes the userId.",
       "config": {},
@@ -15799,6 +16115,273 @@
                 "cache_write_tokens": 0,
                 "error_count": 0,
                 "cost_usd": 0.03
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "claude_subagent_answer_from_task_result",
+      "description": "A foreground subagent on the main model: its last call (its answer) is not streamed but its tool result carries that call's usage, so it counts as a subagent call; the main loop keeps result.usage exactly and the subagent takes the rest of the model's totals (streamed subagent messages carry only their message_start output).",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "claude_messages",
+          "prompt": "Ask the researcher for order 1234.",
+          "frames": [
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg-launch",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-haiku-4-5-20251001",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_agent",
+                    "name": "Agent",
+                    "input": {
+                      "subagent_type": "researcher",
+                      "prompt": "Look up order 1234"
+                    }
+                  }
+                ],
+                "stop_reason": null,
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 3452,
+                  "output_tokens": 4,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0
+                }
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-claude_subagent_answer_from_task_result",
+              "uuid": "sess-claude_subagent_answer_from_task_result-msg-launch"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg-sub-1",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-haiku-4-5-20251001",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_lookup",
+                    "name": "mcp__orders__lookup_order",
+                    "input": {
+                      "orderId": "1234"
+                    }
+                  }
+                ],
+                "stop_reason": null,
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 1947,
+                  "output_tokens": 4,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0
+                }
+              },
+              "parent_tool_use_id": "toolu_agent",
+              "session_id": "sess-claude_subagent_answer_from_task_result",
+              "uuid": "sess-claude_subagent_answer_from_task_result-msg-sub-1"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_lookup",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "shipped"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "parent_tool_use_id": "toolu_agent",
+              "session_id": "sess-claude_subagent_answer_from_task_result",
+              "uuid": "sess-claude_subagent_answer_from_task_result-lookup-result"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_agent",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Order 1234 shipped."
+                      }
+                    ]
+                  }
+                ]
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-claude_subagent_answer_from_task_result",
+              "uuid": "sess-claude_subagent_answer_from_task_result-agent-result",
+              "tool_use_result": {
+                "status": "completed",
+                "agentType": "researcher",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Order 1234 shipped."
+                  }
+                ],
+                "resolvedModel": "claude-haiku-4-5",
+                "totalToolUseCount": 1,
+                "usage": {
+                  "input_tokens": 2145,
+                  "output_tokens": 74,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0
+                }
+              }
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg-answer",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-haiku-4-5-20251001",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Order 1234 has shipped."
+                  }
+                ],
+                "stop_reason": null,
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 3852,
+                  "output_tokens": 1,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0
+                }
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-claude_subagent_answer_from_task_result",
+              "uuid": "sess-claude_subagent_answer_from_task_result-msg-answer"
+            },
+            {
+              "type": "result",
+              "subtype": "success",
+              "is_error": false,
+              "duration_ms": 900,
+              "duration_api_ms": 800,
+              "num_turns": 2,
+              "result": "Order 1234 has shipped.",
+              "stop_reason": "end_turn",
+              "session_id": "sess-claude_subagent_answer_from_task_result",
+              "total_cost_usd": 0.013666,
+              "usage": {
+                "input_tokens": 7304,
+                "output_tokens": 248,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0
+              },
+              "modelUsage": {
+                "claude-haiku-4-5": {
+                  "inputTokens": 11396,
+                  "outputTokens": 454,
+                  "cacheReadInputTokens": 0,
+                  "cacheCreationInputTokens": 0,
+                  "costUSD": 0.013666,
+                  "provider": "firstParty"
+                }
+              },
+              "permission_denials": [],
+              "uuid": "sess-claude_subagent_answer_from_task_result-result"
+            }
+          ],
+          "tracking": {
+            "user_id": "user_1",
+            "conversation_id": "conv_claude_subagent_answer_from_task_result"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_claude_subagent_answer_from_task_result",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_claude_subagent_answer_from_task_result",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "claude-haiku-4-5-20251001",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 4,
+            "tool_call_count": 2,
+            "total_input_tokens": 11396,
+            "total_output_tokens": 454,
+            "total_tokens": 11850,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.013666,
+            "finish_reason": "end_turn",
+            "usage_breakdown": [
+              {
+                "agent_name": "researcher",
+                "provider": "anthropic",
+                "model": "claude-haiku-4-5-20251001",
+                "call_count": 2,
+                "input_tokens": 4092,
+                "output_tokens": 206,
+                "total_tokens": 4298,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.005122
+              },
+              {
+                "provider": "anthropic",
+                "model": "claude-haiku-4-5-20251001",
+                "call_count": 2,
+                "input_tokens": 7304,
+                "output_tokens": 248,
+                "total_tokens": 7552,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.008544
               }
             ]
           },
@@ -18698,6 +19281,220 @@
       ]
     },
     {
+      "name": "anthropic_stream_error_keeps_tokens",
+      "description": "An Anthropic stream that fails with an error event after two parallel tool_use blocks started: an api_error call that keeps the tokens seen before the failure (unpriced) and counts both tool calls.",
+      "config": {
+        "tool_breakdown": true
+      },
+      "replies": {
+        "anthropic.messages": [
+          {
+            "sse": [
+              {
+                "event": "message_start",
+                "data": {
+                  "type": "message_start",
+                  "message": {
+                    "id": "msg_err",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "claude-haiku-4-5",
+                    "content": [],
+                    "stop_reason": null,
+                    "stop_sequence": null,
+                    "usage": {
+                      "input_tokens": 640,
+                      "cache_read_input_tokens": 0,
+                      "cache_creation_input_tokens": 0,
+                      "output_tokens": 8
+                    }
+                  }
+                }
+              },
+              {
+                "event": "content_block_start",
+                "data": {
+                  "type": "content_block_start",
+                  "index": 0,
+                  "content_block": {
+                    "type": "tool_use",
+                    "id": "toolu_a",
+                    "name": "lookup_order",
+                    "input": {}
+                  }
+                }
+              },
+              {
+                "event": "content_block_delta",
+                "data": {
+                  "type": "content_block_delta",
+                  "index": 0,
+                  "delta": {
+                    "type": "input_json_delta",
+                    "partial_json": "{\"order_id\": \"1234\"}"
+                  }
+                }
+              },
+              {
+                "event": "content_block_stop",
+                "data": {
+                  "type": "content_block_stop",
+                  "index": 0
+                }
+              },
+              {
+                "event": "content_block_start",
+                "data": {
+                  "type": "content_block_start",
+                  "index": 1,
+                  "content_block": {
+                    "type": "tool_use",
+                    "id": "toolu_b",
+                    "name": "lookup_order",
+                    "input": {}
+                  }
+                }
+              },
+              {
+                "event": "content_block_delta",
+                "data": {
+                  "type": "content_block_delta",
+                  "index": 1,
+                  "delta": {
+                    "type": "input_json_delta",
+                    "partial_json": "{\"order_id\""
+                  }
+                }
+              },
+              {
+                "event": "error",
+                "data": {
+                  "type": "error",
+                  "error": {
+                    "type": "overloaded_error",
+                    "message": "Overloaded"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "claude-haiku-4-5",
+          "input_per_mtok": 1,
+          "output_per_mtok": 5
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_anthropic_stream_error_keeps_tokens",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "anthropic.messages",
+              "params": {
+                "model": "claude-haiku-4-5",
+                "max_tokens": 200,
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where are orders 1234 and 5678?"
+                  }
+                ],
+                "tools": [
+                  {
+                    "name": "lookup_order",
+                    "description": "Look up an order",
+                    "input_schema": {
+                      "type": "object",
+                      "properties": {
+                        "order_id": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                ],
+                "stream": true
+              }
+            }
+          ],
+          "expect_error": true
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_anthropic_stream_error_keeps_tokens",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_anthropic_stream_error_keeps_tokens",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "error",
+            "trigger": "user",
+            "primary_model": "claude-haiku-4-5",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 2,
+            "total_input_tokens": 640,
+            "total_output_tokens": 8,
+            "total_tokens": 648,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "error_type": "api_error",
+            "usage_breakdown": [
+              {
+                "provider": "anthropic",
+                "model": "claude-haiku-4-5",
+                "call_count": 1,
+                "input_tokens": 640,
+                "output_tokens": 8,
+                "total_tokens": 648,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 1
+              }
+            ],
+            "tool_breakdown": [
+              {
+                "tool_name": "lookup_order",
+                "call_count": 2
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "anthropic_cache_write_1h",
       "description": "1-hour cache writes (cache_creation.ephemeral_1h_input_tokens) are priced at cache_write_1h_per_mtok, the rest of the cache writes at cache_write_per_mtok.",
       "config": {
@@ -18842,6 +19639,272 @@
                 "cache_write_tokens": 300,
                 "error_count": 0,
                 "cost_usd": 0.001815
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "anthropic_thinking_tokens",
+      "description": "Extended thinking: usage.output_tokens_details.thinking_tokens (in the body, or the stream's message_delta) is the call's reasoning tokens, a part of its output tokens.",
+      "config": {},
+      "replies": {
+        "anthropic.messages": [
+          {
+            "json": {
+              "id": "msg_1",
+              "type": "message",
+              "role": "assistant",
+              "model": "claude-haiku-4-5",
+              "content": [
+                {
+                  "type": "thinking",
+                  "thinking": "The refund policy says three working days.",
+                  "signature": "sig_1"
+                },
+                {
+                  "type": "text",
+                  "text": "Within three working days."
+                }
+              ],
+              "stop_reason": "end_turn",
+              "stop_sequence": null,
+              "usage": {
+                "input_tokens": 30,
+                "output_tokens": 50,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0,
+                "output_tokens_details": {
+                  "thinking_tokens": 30
+                }
+              }
+            }
+          },
+          {
+            "sse": [
+              {
+                "event": "message_start",
+                "data": {
+                  "type": "message_start",
+                  "message": {
+                    "id": "msg_2",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "claude-haiku-4-5",
+                    "content": [],
+                    "stop_reason": null,
+                    "stop_sequence": null,
+                    "usage": {
+                      "input_tokens": 40,
+                      "output_tokens": 1,
+                      "cache_read_input_tokens": 0,
+                      "cache_creation_input_tokens": 0
+                    }
+                  }
+                }
+              },
+              {
+                "event": "content_block_start",
+                "data": {
+                  "type": "content_block_start",
+                  "index": 0,
+                  "content_block": {
+                    "type": "thinking",
+                    "thinking": "",
+                    "signature": ""
+                  }
+                }
+              },
+              {
+                "event": "content_block_delta",
+                "data": {
+                  "type": "content_block_delta",
+                  "index": 0,
+                  "delta": {
+                    "type": "thinking_delta",
+                    "thinking": "PayPal refunds take a day."
+                  }
+                }
+              },
+              {
+                "event": "content_block_delta",
+                "data": {
+                  "type": "content_block_delta",
+                  "index": 0,
+                  "delta": {
+                    "type": "signature_delta",
+                    "signature": "sig_2"
+                  }
+                }
+              },
+              {
+                "event": "content_block_stop",
+                "data": {
+                  "type": "content_block_stop",
+                  "index": 0
+                }
+              },
+              {
+                "event": "content_block_start",
+                "data": {
+                  "type": "content_block_start",
+                  "index": 1,
+                  "content_block": {
+                    "type": "text",
+                    "text": ""
+                  }
+                }
+              },
+              {
+                "event": "content_block_delta",
+                "data": {
+                  "type": "content_block_delta",
+                  "index": 1,
+                  "delta": {
+                    "type": "text_delta",
+                    "text": "Up to one day."
+                  }
+                }
+              },
+              {
+                "event": "content_block_stop",
+                "data": {
+                  "type": "content_block_stop",
+                  "index": 1
+                }
+              },
+              {
+                "event": "message_delta",
+                "data": {
+                  "type": "message_delta",
+                  "delta": {
+                    "stop_reason": "end_turn",
+                    "stop_sequence": null
+                  },
+                  "usage": {
+                    "output_tokens": 40,
+                    "output_tokens_details": {
+                      "thinking_tokens": 25
+                    }
+                  }
+                }
+              },
+              {
+                "event": "message_stop",
+                "data": {
+                  "type": "message_stop"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_anthropic_thinking_tokens",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "anthropic.messages",
+              "params": {
+                "model": "claude-haiku-4-5",
+                "max_tokens": 2048,
+                "thinking": {
+                  "type": "enabled",
+                  "budget_tokens": 1024
+                },
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "When is my refund paid?"
+                  }
+                ]
+              }
+            },
+            {
+              "op": "call",
+              "api": "anthropic.messages",
+              "params": {
+                "model": "claude-haiku-4-5",
+                "max_tokens": 2048,
+                "thinking": {
+                  "type": "enabled",
+                  "budget_tokens": 1024
+                },
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "When is my refund paid?"
+                  }
+                ],
+                "stream": true
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_anthropic_thinking_tokens",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_anthropic_thinking_tokens",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "claude-haiku-4-5",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 2,
+            "tool_call_count": 0,
+            "total_input_tokens": 70,
+            "total_output_tokens": 90,
+            "total_tokens": 160,
+            "total_reasoning_tokens": 55,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "finish_reason": "end_turn",
+            "usage_breakdown": [
+              {
+                "provider": "anthropic",
+                "model": "claude-haiku-4-5",
+                "call_count": 2,
+                "input_tokens": 70,
+                "output_tokens": 90,
+                "total_tokens": 160,
+                "reasoning_tokens": 55,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
               }
             ]
           },
@@ -20970,9 +22033,9 @@
             "feature": "parity",
             "provider": "anthropic",
             "model": "claude-haiku-4-5",
-            "input_tokens": 0,
-            "output_tokens": 0,
-            "total_tokens": 0,
+            "input_tokens": 25,
+            "output_tokens": 1,
+            "total_tokens": 26,
             "cached_input_tokens": 0,
             "response_id": "msg_cut",
             "error_type": "api_error",
@@ -21000,9 +22063,9 @@
             "time_to_first_token_ms": "<number>",
             "llm_call_count": 1,
             "tool_call_count": 0,
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
-            "total_tokens": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 1,
+            "total_tokens": 26,
             "total_cached_input_tokens": 0,
             "error_type": "api_error",
             "usage_breakdown": [
@@ -21010,9 +22073,9 @@
                 "provider": "anthropic",
                 "model": "claude-haiku-4-5",
                 "call_count": 1,
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "total_tokens": 0,
+                "input_tokens": 25,
+                "output_tokens": 1,
+                "total_tokens": 26,
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 1
@@ -22695,7 +23758,7 @@
     },
     {
       "name": "claude_multi_agent_attribution",
-      "description": "A fresh query whose main loop calls an MCP tool and launches two Agent subagents (one on its own model): subagent usage and tools take the launching call's subagent_type, nested tools name their parent tool, flat MCP names split, each model's tokens and cost add up to modelUsage (tokens in proportion when the streamed messages fall short, cost by Claude price ratios), and the SDK totals are kept although the same-model subagent's unforwarded replies make the turn look cumulative.",
+      "description": "A fresh query whose main loop calls an MCP tool and launches two Agent subagents (one on its own model): subagent usage and tools take the launching call's subagent_type, nested tools name their parent tool, flat MCP names split, each model's tokens and cost add up to modelUsage (the main loop keeps result.usage and a same-model subagent takes the rest of its model row when the streamed messages fall short, cost by Claude price ratios), and the SDK totals are kept although the same-model subagent's unforwarded replies make the turn look cumulative.",
       "config": {
         "tool_breakdown": true
       },
@@ -23102,25 +24165,25 @@
                 "provider": "anthropic",
                 "model": "claude-haiku-4-5-20251001",
                 "call_count": 1,
-                "input_tokens": 593,
-                "output_tokens": 2,
-                "total_tokens": 595,
+                "input_tokens": 620,
+                "output_tokens": 19,
+                "total_tokens": 639,
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
                 "error_count": 0,
-                "cost_usd": 0.00182681
+                "cost_usd": 0.00216612
               },
               {
                 "provider": "anthropic",
                 "model": "claude-haiku-4-5-20251001",
                 "call_count": 3,
-                "input_tokens": 3905,
-                "output_tokens": 107,
-                "total_tokens": 4012,
+                "input_tokens": 3878,
+                "output_tokens": 90,
+                "total_tokens": 3968,
                 "cached_input_tokens": 3500,
                 "cache_write_tokens": 350,
                 "error_count": 0,
-                "cost_usd": 0.00417319
+                "cost_usd": 0.00383388
               }
             ],
             "tool_breakdown": [

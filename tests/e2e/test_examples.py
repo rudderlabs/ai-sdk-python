@@ -216,6 +216,15 @@ CASSETTE_EXAMPLES = {
     "python-langchain-agent-openai": ("langchain-agent", "OPENAI"),
     "python-openrouter-quickstart": ("openrouter-quickstart", "OPENROUTER"),
 }
+# Python recordings that are shared conformance/fact fixtures, not runnable examples in this repo.
+FACT_ONLY_PYTHON_CASSETTES = {
+    "python-claude-agent-sdk-subagents",
+    "python-cookieless-bot",
+    "python-deep-agents",
+    "python-langgraph-checkpoint",
+    "python-streaming-failures",
+    "python-streaming-failures-provider-error",
+}
 # primary_provider per key when it is not the key's name: a router reports the served model's vendor.
 PROVIDERS = {"OPENROUTER": "openai", "LITELLM": "openai"}
 
@@ -358,8 +367,10 @@ def test_google_genai_example_matches_the_cassette(data_plane):
     assert p["total_cost_usd"] == pytest.approx((154 * 0.3 + 32 * 2.5) / 1e6)
 
 
-def test_every_python_cassette_has_an_example():
-    assert {p.stem for p in (CASSETTES / "examples").glob("python-*.json")} == set(CASSETTE_EXAMPLES)
+def test_every_python_cassette_is_registered_or_explicitly_fact_only():
+    available = {p.stem for p in (CASSETTES / "examples").glob("python-*.json")}
+    assert available == set(CASSETTE_EXAMPLES) | FACT_ONLY_PYTHON_CASSETTES
+    assert set(CASSETTE_EXAMPLES.values()) <= {(example, needs) for example, needs, *_ in SCRIPTS}
 
 
 @pytest.mark.e2e

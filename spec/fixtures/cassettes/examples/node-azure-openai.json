@@ -1,0 +1,27 @@
+{
+  "synthetic": true,
+  "description": "Node.js examples/azure-openai: one Azure OpenAI streamed Chat Completions answer with stream_options.include_usage. Synthetic: written from Azure/OpenAI documented chunk shapes, not recorded. Replace with the live workflow's scrubbed recording once Azure credentials are configured.",
+  "sources": [
+    "https://learn.microsoft.com/en-us/azure/ai-foundry/openai/how-to/chatgpt?tabs=python-new",
+    "https://platform.openai.com/docs/api-reference/chat/streaming",
+    "https://platform.openai.com/docs/api-reference/chat/create#chat-create-stream_options"
+  ],
+  "interactions": [
+    {
+      "request": { "method": "POST", "path": "/openai/deployments/support-production/chat/completions" },
+      "response": {
+        "status": 200,
+        "headers": { "content-type": "text/event-stream; charset=utf-8" },
+        "events": [
+          { "payload": { "choices": [], "created": 0, "id": "", "model": "", "object": "", "prompt_filter_results": [{ "prompt_index": 0, "content_filter_results": {} }] } },
+          { "payload": { "id": "chatcmpl-azure-example-1", "object": "chat.completion.chunk", "created": 1760400000, "model": "support-production", "choices": [{ "index": 0, "delta": { "role": "assistant", "content": "" }, "finish_reason": null }] } },
+          { "payload": { "id": "chatcmpl-azure-example-1", "object": "chat.completion.chunk", "created": 1760400000, "model": "support-production", "choices": [{ "index": 0, "delta": { "content": "Standard shipping usually takes" }, "finish_reason": null }] } },
+          { "payload": { "id": "chatcmpl-azure-example-1", "object": "chat.completion.chunk", "created": 1760400000, "model": "support-production", "choices": [{ "index": 0, "delta": { "content": " 3 to 5 business days." }, "finish_reason": null }] } },
+          { "payload": { "id": "chatcmpl-azure-example-1", "object": "chat.completion.chunk", "created": 1760400000, "model": "support-production", "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }] } },
+          { "payload": { "id": "chatcmpl-azure-example-1", "object": "chat.completion.chunk", "created": 1760400000, "model": "support-production", "choices": [], "usage": { "prompt_tokens": 29, "completion_tokens": 11, "total_tokens": 40, "prompt_tokens_details": { "cached_tokens": 4, "audio_tokens": 0 }, "completion_tokens_details": { "reasoning_tokens": 0, "audio_tokens": 0, "accepted_prediction_tokens": 0, "rejected_prediction_tokens": 0 } } } },
+          { "payload": "[DONE]" }
+        ]
+      }
+    }
+  ]
+}

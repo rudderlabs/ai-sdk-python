@@ -52,6 +52,12 @@ def _write_1h(usage: Any) -> int:
     return get(get(usage, "cache_creation"), "ephemeral_1h_input_tokens", 0) or 0
 
 
+def _thinking_tokens(usage: Any) -> int | None:
+    """Anthropic extended-thinking tokens, preserving a reported zero."""
+    value = get(get(usage, "output_tokens_details"), "thinking_tokens")
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def _mcp_server(block: Any) -> str | None:
     """An MCP server label when Anthropic exposes one separately from the tool name."""
     if get(block, "type") != "mcp_tool_use":
@@ -78,6 +84,7 @@ def _record_message(provider: str) -> Any:
             model=get(message, "model") or requested_model,
             input_tokens=total_in,
             output_tokens=get(usage, "output_tokens", 0) or 0,
+            reasoning_tokens=_thinking_tokens(usage),
             cached_input_tokens=cache_read,
             cache_write_tokens=cache_write,
             cache_write_1h_tokens=_write_1h(usage),
@@ -137,6 +144,9 @@ class _MessagesStreamObserver(BaseStreamObserver):
         value = get(usage, "output_tokens")
         if value is not None:
             self.output_tokens = value
+        value = _thinking_tokens(usage)
+        if value is not None:
+            self.reasoning_tokens = value
         if get(usage, "cache_creation") is not None:
             self.cache_write_1h = _write_1h(usage)
         self.input_tokens = self.uncached_input + self.cached_input_tokens + self.cache_write_tokens
@@ -183,8 +193,16 @@ class _MessagesStreamObserver(BaseStreamObserver):
             self.interaction.record_call(
                 provider=self.provider,
                 model=self.model,
+                input_tokens=self.input_tokens or 0,
+                output_tokens=self.output_tokens or 0,
+                reasoning_tokens=self.reasoning_tokens,
+                cached_input_tokens=self.cached_input_tokens,
+                cache_write_tokens=self.cache_write_tokens,
+                cache_write_1h_tokens=self.cache_write_1h,
                 response_id=self.response_id,
+                finish_reason=self.finish_reason,
                 error_type="api_error",
+                usage_known=False,
                 started_ns=self.started_ns,
             )
             if self.tool_call_ids:

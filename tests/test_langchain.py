@@ -595,6 +595,39 @@ def test_ls_provider_maps_to_otel_provider_names(analytics, ls_provider, provide
     assert p["total_cost_usd"] == pytest.approx(12 / 1e6)  # the provider-specific price applies
 
 
+def test_langchain_gemini_uses_google_price_without_renaming_provider(analytics):
+    register_price("gemini-2.5-flash", input_per_mtok=1.0, output_per_mtok=2.0, provider="google")
+
+    class Gemini(GenericFakeChatModel):
+        def _get_ls_params(self, stop=None, **kwargs):
+            return {**super()._get_ls_params(stop=stop, **kwargs), "ls_provider": "google_genai"}
+
+    Gemini(messages=iter([ai("hi", "gemini-2.5-flash", 10, 7)])).invoke(
+        "q", config={"callbacks": [RudderStackCallbackHandler()], "metadata": {"user_id": "u"}}
+    )
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["primary_provider"] == "gcp.gemini"
+    assert p["total_cost_usd"] == pytest.approx(24 / 1e6)
+
+
+def test_langchain_gemini_thinking_tokens_are_in_output_once(analytics):
+    message = AIMessage(
+        content="answer",
+        usage_metadata={
+            "input_tokens": 10,
+            "output_tokens": 12,
+            "total_tokens": 22,
+            "output_token_details": {"reasoning": 5},
+        },
+        response_metadata={"model_name": "gemini-2.5-flash", "finish_reason": "stop"},
+    )
+    GenericFakeChatModel(messages=iter([message])).invoke(
+        "q", config={"callbacks": [RudderStackCallbackHandler()], "metadata": {"user_id": "u"}}
+    )
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["total_output_tokens"], p["total_reasoning_tokens"], p["total_tokens"]) == (12, 5, 22)
+
+
 def _checkpointed_chat_graph(replies):
     graph_module = pytest.importorskip("langgraph.graph")
     from langgraph.checkpoint.memory import InMemorySaver
@@ -894,6 +927,28 @@ def test_model_stream_closed_early_keeps_reasoning_so_far(analytics, details):
             break
     p = analytics.one("ai_response_received")["properties"]
     assert p["response_status"] == "cancelled" and p["total_reasoning_tokens"] == 7
+
+
+def test_late_child_callback_after_parent_ended_emits_no_empty_interaction(analytics):
+    import uuid
+
+    handler = RudderStackCallbackHandler()
+    parent = uuid.uuid4()
+    handler.on_chain_start({}, {"question": "hi"}, run_id=parent, metadata={"user_id": "u"})
+    handler.on_chain_end({}, run_id=parent)
+    child = uuid.uuid4()
+    handler.on_chat_model_start(
+        {}, [[]], run_id=child, parent_run_id=parent, metadata={"ls_provider": "openai"}
+    )
+    handler.on_llm_end(type("Result", (), {"generations": [], "llm_output": None})(), run_id=child)
+    grandchild = uuid.uuid4()
+    handler.on_chat_model_start(
+        {}, [[]], run_id=grandchild, parent_run_id=child, metadata={"ls_provider": "openai"}
+    )
+    handler.on_llm_end(type("Result", (), {"generations": [], "llm_output": None})(), run_id=grandchild)
+    assert len(analytics.named("ai_response_received")) == 1
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 0
+    assert handler._runs == {}
 
 
 def test_handler_owned_interactions_are_not_classified(analytics):

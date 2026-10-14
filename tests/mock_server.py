@@ -285,14 +285,15 @@ class _Handler(BaseHTTPRequestHandler):
         headers: dict[str, str] | None = None,
     ) -> None:
         data = (sse if sse is not None else json.dumps(body if body is not None else {})).encode()
+        extra_headers = headers or {}
         self.send_response(status)
         default_type = "text/event-stream" if sse is not None else "application/json"
         self.send_header("content-type", content_type or default_type)
         self.send_header("content-length", str(len(data)))
         self.send_header("request-id", "req_mock")
-        if status in (429, 529):
+        if status in (429, 529) and not any(name.lower() == "retry-after" for name in extra_headers):
             self.send_header("retry-after", "1")
-        for name, value in (headers or {}).items():
+        for name, value in extra_headers.items():
             self.send_header(name, value)
         self.end_headers()
         self.wfile.write(data)

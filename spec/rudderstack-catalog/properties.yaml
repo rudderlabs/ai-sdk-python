@@ -81,7 +81,7 @@ spec:
       type: string
       description: Final status of the answer.
       config:
-        enum: [success, error, timeout, cancelled]
+        enum: [success, error, timeout, cancelled, paused]
     - id: trigger
       name: trigger
       type: string

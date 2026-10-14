@@ -1,0 +1,67 @@
+{
+  "synthetic": true,
+  "description": "Node.js examples/anthropic advanced route: two Messages calls with extended thinking and a one-hour prompt-cache breakpoint. The first response writes the one-hour cache; the second reads it. Synthetic: no reusable real cassette exists in the available git refs.",
+  "sources": [
+    "https://platform.claude.com/docs/en/build-with-claude/extended-thinking",
+    "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+    "https://platform.claude.com/docs/en/api/messages"
+  ],
+  "interactions": [
+    {
+      "request": { "method": "POST", "path": "/v1/messages" },
+      "response": {
+        "status": 200,
+        "headers": { "content-type": "application/json" },
+        "body": {
+          "id": "msg_advanced_write",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-5-20250929",
+          "content": [
+            { "type": "thinking", "thinking": "Add 37 and 28 to get 65.", "signature": "synthetic-thinking-signature-write" },
+            { "type": "text", "text": "37 + 28 = 65, so the customer will have 65 blue widgets." }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 18,
+            "cache_creation_input_tokens": 1200,
+            "cache_read_input_tokens": 0,
+            "cache_creation": { "ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 1200 },
+            "output_tokens": 72,
+            "output_tokens_details": { "thinking_tokens": 40 },
+            "service_tier": "standard"
+          }
+        }
+      }
+    },
+    {
+      "request": { "method": "POST", "path": "/v1/messages" },
+      "response": {
+        "status": 200,
+        "headers": { "content-type": "application/json" },
+        "body": {
+          "id": "msg_advanced_read",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-5-20250929",
+          "content": [
+            { "type": "thinking", "thinking": "The sum remains 65.", "signature": "synthetic-thinking-signature-read" },
+            { "type": "text", "text": "The customer will have 65 blue widgets." }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 18,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 1200,
+            "cache_creation": { "ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0 },
+            "output_tokens": 54,
+            "output_tokens_details": { "thinking_tokens": 30 },
+            "service_tier": "standard"
+          }
+        }
+      }
+    }
+  ]
+}

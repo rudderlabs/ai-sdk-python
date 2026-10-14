@@ -16,6 +16,7 @@ members = [
     "example-claude-agent-sdk-quickstart",
     "example-deep-agents-dogfood",
     "example-google-genai-quickstart",
+    "example-lambda-handler",
     "example-langchain-agent",
     "example-litellm-quickstart",
     "example-openai-agents",
@@ -1013,6 +1014,23 @@ requires-dist = [
     { name = "python-dotenv", specifier = "==1.2.4" },
     { name = "rudder-sdk-python", specifier = "==2.1.9" },
     { name = "rudderstack-ai", extras = ["google-genai"], editable = "." },
+]
+
+[[package]]
+name = "example-lambda-handler"
+version = "0.0.0"
+source = { virtual = "examples/lambda-handler" }
+dependencies = [
+    { name = "python-dotenv" },
+    { name = "rudder-sdk-python" },
+    { name = "rudderstack-ai", extra = ["openai"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "python-dotenv", specifier = "==1.2.4" },
+    { name = "rudder-sdk-python", specifier = "==2.1.9" },
+    { name = "rudderstack-ai", extras = ["openai"], editable = "." },
 ]
 
 [[package]]

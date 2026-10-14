@@ -1,0 +1,34 @@
+{
+  "synthetic": true,
+  "description": "Node.js examples/openai-responses: a streamed Responses function call followed through previous_response_id by an incomplete max-output-tokens response. Both calls report reasoning usage. Synthetic: written from OpenAI Responses API documented event and response shapes, not recorded.",
+  "sources": [
+    "https://platform.openai.com/docs/api-reference/responses-streaming",
+    "https://platform.openai.com/docs/guides/function-calling",
+    "https://platform.openai.com/docs/guides/conversation-state#openai-apis-for-conversation-state"
+  ],
+  "interactions": [
+    {
+      "request": { "method": "POST", "path": "/v1/responses" },
+      "response": {
+        "status": 200,
+        "headers": { "content-type": "text/event-stream" },
+        "events": [
+          { "event": "response.created", "payload": { "type": "response.created", "sequence_number": 0, "response": { "id": "resp_tool_example", "object": "response", "created_at": 1760400000, "status": "in_progress", "model": "o4-mini-2025-04-16", "output": [], "output_text": "", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "error": null, "incomplete_details": null, "instructions": null, "metadata": {}, "usage": null } } },
+          { "event": "response.output_item.added", "payload": { "type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": { "type": "function_call", "id": "fc_order_example", "call_id": "call_order_example", "name": "lookup_order", "arguments": "", "status": "in_progress" } } },
+          { "event": "response.function_call_arguments.delta", "payload": { "type": "response.function_call_arguments.delta", "sequence_number": 2, "item_id": "fc_order_example", "output_index": 0, "delta": "{\"orderId\":\"12345\"}" } },
+          { "event": "response.function_call_arguments.done", "payload": { "type": "response.function_call_arguments.done", "sequence_number": 3, "item_id": "fc_order_example", "output_index": 0, "arguments": "{\"orderId\":\"12345\"}", "name": "lookup_order" } },
+          { "event": "response.output_item.done", "payload": { "type": "response.output_item.done", "sequence_number": 4, "output_index": 0, "item": { "type": "function_call", "id": "fc_order_example", "call_id": "call_order_example", "name": "lookup_order", "arguments": "{\"orderId\":\"12345\"}", "status": "completed" } } },
+          { "event": "response.completed", "payload": { "type": "response.completed", "sequence_number": 5, "response": { "id": "resp_tool_example", "object": "response", "created_at": 1760400000, "status": "completed", "model": "o4-mini-2025-04-16", "output": [{ "type": "function_call", "id": "fc_order_example", "call_id": "call_order_example", "name": "lookup_order", "arguments": "{\"orderId\":\"12345\"}", "status": "completed" }], "output_text": "", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "error": null, "incomplete_details": null, "instructions": null, "metadata": {}, "usage": { "input_tokens": 18, "input_tokens_details": { "cached_tokens": 0 }, "output_tokens": 12, "output_tokens_details": { "reasoning_tokens": 7 }, "total_tokens": 30 } } } }
+        ]
+      }
+    },
+    {
+      "request": { "method": "POST", "path": "/v1/responses" },
+      "response": {
+        "status": 200,
+        "headers": { "content-type": "application/json" },
+        "body": { "id": "resp_incomplete_example", "object": "response", "created_at": 1760400001, "status": "incomplete", "model": "o4-mini-2025-04-16", "incomplete_details": { "reason": "max_output_tokens" }, "output": [{ "type": "message", "id": "msg_incomplete_example", "role": "assistant", "status": "incomplete", "content": [{ "type": "output_text", "text": "Order 12345 has shipped and is expected Friday.", "annotations": [], "logprobs": [] }] }], "output_text": "Order 12345 has shipped and is expected Friday.", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "error": null, "instructions": null, "metadata": {}, "usage": { "input_tokens": 12, "input_tokens_details": { "cached_tokens": 4 }, "output_tokens": 11, "output_tokens_details": { "reasoning_tokens": 5 }, "total_tokens": 23 } }
+      }
+    }
+  ]
+}

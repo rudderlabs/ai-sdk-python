@@ -50,13 +50,27 @@ SECRET_ENV = (
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",
+    "GOOGLE_API_KEY",
+    "GEMINI_API_KEY",
 )
 ROUTES = {
     "/chat/completions": "openai.chat",
     "/responses": "openai.responses",
     "/messages": "anthropic.messages",
+    ":generateContent": "google.generate",
+    ":streamGenerateContent": "google.stream",
 }
-MOCK_ROUTES = {"openai.chat": "chat", "openai.responses": "responses", "anthropic.messages": "messages"}
+ANTHROPIC_ROUTE_PATTERNS = (
+    re.compile(r"/model/[^/]+/invoke(?:-with-response-stream)?$"),
+    re.compile(r"/publishers/anthropic/models/[^/]+:(?:rawPredict|streamRawPredict)$"),
+)
+MOCK_ROUTES = {
+    "openai.chat": "chat",
+    "openai.responses": "responses",
+    "anthropic.messages": "messages",
+    "google.generate": "google.generate",
+    "google.stream": "google.stream",
+}
 
 
 # --------------------------------------------------------------------------- scrubbing
@@ -111,6 +125,8 @@ def scrub(cassette: dict[str, Any], env: Mapping[str, str]) -> dict[str, Any]:
 
 def _route(path: str) -> str | None:
     path = path.split("?", 1)[0]
+    if any(pattern.search(path) for pattern in ANTHROPIC_ROUTE_PATTERNS):
+        return "anthropic.messages"
     return next((api for suffix, api in ROUTES.items() if path.endswith(suffix)), None)
 
 
@@ -188,8 +204,45 @@ def _anthropic_usage(usage: Any) -> dict[str, int]:
         _n(_get(usage, "cache_creation_input_tokens")),
     )
     return _usage(
-        _n(_get(usage, "input_tokens")) + cached + written, _get(usage, "output_tokens"), cached, written
+        _n(_get(usage, "input_tokens")) + cached + written,
+        _get(usage, "output_tokens"),
+        cached,
+        written,
+        _get(usage, "output_tokens_details", "thinking_tokens"),
     )
+
+
+def _gemini_usage(usage: Any) -> dict[str, int]:
+    """Gemini usage; prompt includes cached tokens and thinking is billed as output."""
+    thoughts = _n(_get(usage, "thoughtsTokenCount"))
+    return _usage(
+        _n(_get(usage, "promptTokenCount")) + _n(_get(usage, "toolUsePromptTokenCount")),
+        _n(_get(usage, "candidatesTokenCount")) + thoughts,
+        _get(usage, "cachedContentTokenCount"),
+        0,
+        thoughts,
+    )
+
+
+def _gemini_fact(fact: dict[str, Any], payloads: list[Any]) -> None:
+    """Fold a Gemini body or its running-total stream chunks into a call fact."""
+    for payload in payloads:
+        if not isinstance(payload, dict):
+            continue
+        if isinstance(payload.get("error"), dict):
+            fact["status"] = "error"
+            break
+        if fact["model"] is None:
+            fact["model"] = payload.get("modelVersion")
+        candidate = _get(payload, "candidates", 0)
+        if isinstance(candidate, dict) and candidate.get("finishReason") is not None:
+            fact["finish_reason"] = candidate["finishReason"]
+        if payload.get("usageMetadata") is not None:
+            fact["usage"] = _gemini_usage(payload["usageMetadata"])
+        for part in _get(candidate, "content", "parts") or []:
+            name = _get(part, "functionCall", "name")
+            if isinstance(name, str):
+                fact["tools"].append(name)
 
 
 def _fact(api: str, response: dict[str, Any]) -> dict[str, Any]:
@@ -206,7 +259,9 @@ def _fact(api: str, response: dict[str, Any]) -> dict[str, Any]:
         return fact
     events = response.get("events")
     body = response.get("body")
-    if api == "openai.chat" and events is None:
+    if api.startswith("google."):
+        _gemini_fact(fact, [entry.get("payload") for entry in events] if events is not None else [body])
+    elif api == "openai.chat" and events is None:
         fact |= {
             "model": _get(body, "model"),
             "finish_reason": _get(body, "choices", 0, "finish_reason"),
@@ -220,12 +275,12 @@ def _fact(api: str, response: dict[str, Any]) -> dict[str, Any]:
             fact["status"] = "error"
     elif api == "openai.chat":
         payloads = [e["payload"] for e in events if isinstance(e["payload"], dict)]
-        for index, payload in enumerate(payloads):
+        for payload in payloads:
             if isinstance(payload.get("error"), dict):
                 fact["status"] = "error"
                 break
-            if index == 0:
-                fact["model"] = payload.get("model")
+            if not fact["model"] and payload.get("model"):
+                fact["model"] = payload["model"]
             if (finish := _get(payload, "choices", 0, "finish_reason")) is not None:
                 fact["finish_reason"] = finish
             if payload.get("usage") is not None:
@@ -273,13 +328,27 @@ def _fact(api: str, response: dict[str, Any]) -> dict[str, Any]:
 
 
 def provider_facts(cassette: dict[str, Any]) -> list[dict[str, Any]]:
-    """One call fact per interaction on a model route, in order."""
+    """One logical call fact per model request, collapsing provider-SDK retry transport attempts."""
     facts = []
-    for interaction in cassette["interactions"]:
-        if not (api := _route(interaction["request"]["path"])):
+    routed = [
+        (api, interaction)
+        for interaction in cassette["interactions"]
+        if (api := _route(interaction["request"]["path"]))
+    ]
+    for index, (api, interaction) in enumerate(routed):
+        response = interaction["response"]
+        next_call = routed[index + 1] if index + 1 < len(routed) else None
+        retried = (
+            response["status"] == 429
+            and response["headers"].get("retry-after") is not None
+            and next_call is not None
+            and next_call[0] == api
+            and next_call[1]["response"]["status"] < 400
+        )
+        if retried:
             continue
-        fact = _fact(api, interaction["response"])
-        served = interaction["response"]["headers"].get("x-litellm-model-name")
+        fact = _fact(api, response)
+        served = response["headers"].get("x-litellm-model-name")
         if served and api.startswith("openai."):  # the LiteLLM proxy's served deployment
             fact["model"] = served
         facts.append(fact)

@@ -66,7 +66,7 @@
       "allOf": [{ "$ref": "#/$defs/ids" }],
       "required": ["response_status"],
       "properties": {
-        "response_status": { "enum": ["success", "error", "timeout", "cancelled"] },
+        "response_status": { "enum": ["success", "error", "timeout", "cancelled", "paused"] },
         "trigger": { "enum": ["user", "system"] },
         "primary_model": { "type": "string" },
         "primary_provider": { "type": "string", "description": "OTel gen_ai.provider.name values." },

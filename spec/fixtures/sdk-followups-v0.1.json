@@ -1,0 +1,44 @@
+{
+  "fixture_version": 1,
+  "description": "Shared conformance scenarios for SDK-5591 follow-ups. Both SDKs consume these cases while preserving their existing emitted provider labels.",
+  "gemini_provider_pricing": [
+    {
+      "name": "google-genai keeps google and uses a google price",
+      "emitted_provider": "google",
+      "registered_provider": "google",
+      "price_applies": true
+    },
+    {
+      "name": "LangChain Gemini keeps gcp.gemini and uses a google price",
+      "emitted_provider": "gcp.gemini",
+      "registered_provider": "google",
+      "price_applies": true
+    }
+  ],
+  "gemini_thinking": {
+    "name": "thinking tokens are part of output tokens exactly once",
+    "usage": { "input": 10, "output": 12, "reasoning": 5, "total": 22 }
+  },
+  "late_callbacks": {
+    "name": "a child callback after its parent interaction ended opens no interaction",
+    "expected_new_interactions": 0
+  },
+  "truncated_streams": [
+    {
+      "name": "Anthropic EOF before message_stop keeps cumulative usage",
+      "provider": "anthropic",
+      "status": "error",
+      "error_type": "api_error",
+      "usage": { "input": 620, "output": 15, "cached": 0, "cache_write": 500 },
+      "priced": false
+    },
+    {
+      "name": "OpenAI Responses EOF before a terminal event keeps response usage",
+      "provider": "openai",
+      "status": "error",
+      "error_type": "api_error",
+      "usage": { "input": 300, "output": 20, "cached": 0, "reasoning": 0 },
+      "priced": false
+    }
+  ]
+}

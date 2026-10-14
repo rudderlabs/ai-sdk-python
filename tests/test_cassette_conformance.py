@@ -38,7 +38,11 @@ def test_provider_facts(case):
 
 
 def test_every_example_cassette_has_a_facts_vector():
-    named = {case["cassette"] for case in VECTORS["facts"] if isinstance(case["cassette"], str)}
+    named = {
+        case["cassette"]
+        for case in VECTORS["facts"]
+        if isinstance(case["cassette"], str) and case["cassette"].startswith("examples/")
+    }
     assert {f"examples/{p.name}" for p in (CASSETTES / "examples").glob("*.json")} == named
 
 

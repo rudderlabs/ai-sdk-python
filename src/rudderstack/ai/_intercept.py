@@ -483,8 +483,19 @@ class BaseStreamObserver(StreamObserver):
                     self.interaction.record_call(
                         provider=self.provider,
                         model=self.model,
+                        requested_model=self.requested_model,
+                        input_tokens=self.input_tokens or 0,
+                        output_tokens=self.output_tokens or 0,
+                        reasoning_tokens=self.reasoning_tokens,
+                        call_count=self.call_count,
+                        cached_input_tokens=self.cached_input_tokens,
+                        cache_write_tokens=self.cache_write_tokens,
+                        cache_write_1h_tokens=getattr(self, "cache_write_1h", 0),
+                        cost_usd=self.cost_usd,
                         response_id=self.response_id,
+                        finish_reason=self.finish_reason,
                         error_type=kind,
+                        usage_known=False,
                         started_ns=self.started_ns,
                     )
                     mark_recorded(exc)
