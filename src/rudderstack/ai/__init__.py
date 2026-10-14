@@ -14,6 +14,7 @@ Integrations (import explicitly; each needs its extra installed):
 * ``rudderstack.ai.google_genai``: :func:`~rudderstack.ai.google_genai.wrap_google_genai`
 * ``rudderstack.ai.langchain``: :class:`~rudderstack.ai.langchain.RudderStackCallbackHandler`
 * ``rudderstack.ai.claude_agent_sdk``: :func:`~rudderstack.ai.claude_agent_sdk.tracked_query`
+* ``rudderstack.ai.openai_agents``: :func:`~rudderstack.ai.openai_agents.tracked_run`
 
 Request middleware (no extra; imports no framework): ``rudderstack.ai.middleware`` for Starlette/FastAPI,
 Django and Flask, taking the browser's identity from the RudderStack JavaScript SDK's cookies.

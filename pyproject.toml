@@ -1,7 +1,7 @@
 [project]
 name = "rudderstack-ai"
 version = "0.3.0"
-description = "Automatic RudderStack AI events (spec v0.2) for OpenAI, Anthropic, Google Gen AI, LangChain and the Claude Agent SDK, plus OpenTelemetry AI tracing."
+description = "Automatic RudderStack AI events (spec v0.2) for OpenAI, the OpenAI Agents SDK, Anthropic, Google Gen AI, LangChain and the Claude Agent SDK, plus OpenTelemetry AI tracing."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE.md"]
@@ -34,13 +34,15 @@ anthropic = ["anthropic>=1.0.0,<2"]
 langchain = ["langchain-core>=1.2.0,<2"]
 claude-agent-sdk = ["claude-agent-sdk>=0.2.82,<0.3"]
 google-genai = ["google-genai>=2.0.0,<3"]
+# 0.8.4: the lowest release whose agents-as-tools trace their model calls under the tool's span.
+openai-agents = ["openai-agents>=0.8.4,<0.24"]
 # rudderstack.ai.tracing only; the rest of the package never imports OpenTelemetry.
 tracing = [
     "opentelemetry-api>=1.30.0,<2",
     "opentelemetry-sdk>=1.30.0,<2",
     "opentelemetry-exporter-otlp-proto-common>=1.30.0,<2",
 ]
-all = ["rudderstack-ai[openai,anthropic,google-genai,langchain,claude-agent-sdk,tracing]"]
+all = ["rudderstack-ai[openai,anthropic,google-genai,langchain,claude-agent-sdk,openai-agents,tracing]"]
 
 [project.urls]
 Homepage = "https://github.com/rudderlabs/ai-sdk-python"
@@ -121,6 +123,7 @@ ignore = [
 "examples/**" = ["D100", "D101", "D103", "D104", "S104"]
 "src/rudderstack/ai/_*.py" = ["D102"]
 "src/rudderstack/ai/tracing/_*.py" = ["D102"]
+"src/rudderstack/ai/openai_agents.py" = ["D102"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
