@@ -291,7 +291,8 @@ jobs:
       - name: Run examples against ${{ matrix.tier }}
         env:
           TIER: ${{ matrix.tier }}
-        run: uv run --no-sync pytest -m "$TIER" -v -rs
+        # Only this module: the litellm tier's environment lacks the other providers the suite imports.
+        run: uv run --no-sync pytest tests/e2e/test_local_models.py -m "$TIER" -v -rs
 
   conformance:
     name: Cross-SDK conformance fixture
