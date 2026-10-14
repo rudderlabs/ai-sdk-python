@@ -1,8 +1,9 @@
 name: Examples against live APIs
 
-# Optional: runs every example against the real OpenAI and Anthropic APIs when the
-# OPENAI_API_KEY / ANTHROPIC_API_KEY secrets exist (examples without their key are
-# skipped). Events go to the local mock data plane so they can be validated.
+# Optional: runs every example against the real OpenAI, Anthropic and Gemini APIs
+# when the OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY secrets exist
+# (examples without their key are skipped). Events go to the local mock data plane
+# so they can be validated.
 on:
   workflow_dispatch:
   schedule:
@@ -46,4 +47,6 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
           ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_MODEL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
         run: uv run --no-sync pytest -m live -v -rs

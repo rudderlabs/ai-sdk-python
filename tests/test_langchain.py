@@ -810,7 +810,7 @@ def test_model_and_stop_reason_from_additional_kwargs(analytics):
     assert p["primary_model"] == "kw-model" and p["finish_reason"] == "max_tokens"
 
 
-def _usage_streaming_model():
+def _usage_streaming_model(**extra_usage):
     from langchain_core.messages import AIMessageChunk
     from langchain_core.outputs import ChatGenerationChunk
 
@@ -823,6 +823,7 @@ def _usage_streaming_model():
                 "output_tokens": 1,
                 "total_tokens": 51,
                 "input_token_details": {"cache_read": 20},
+                **extra_usage,
             }
             for text, chunk_usage in (("Hel", usage), ("lo", None)):
                 chunk = ChatGenerationChunk(message=AIMessageChunk(content=text, usage_metadata=chunk_usage))
@@ -852,6 +853,25 @@ def test_model_stream_closed_early_keeps_usage_so_far(analytics):
     p = analytics.one("ai_response_received")["properties"]
     assert p["response_status"] == "cancelled" and p["llm_call_count"] == 1
     assert p["total_input_tokens"] == 50 and p["total_output_tokens"] == 1
+    assert "total_reasoning_tokens" not in p  # unreported stays absent, never 0
+
+
+@pytest.mark.parametrize(
+    "details",
+    [
+        {"output_token_details": {"reasoning": 7}},
+        {"output_token_details": {"reasoning_tokens": 7}},
+        {"output_tokens_details": {"reasoning_tokens": 7}},
+        {"completion_tokens_details": {"reasoning_tokens": 7}},
+    ],
+)
+def test_model_stream_closed_early_keeps_reasoning_so_far(analytics, details):
+    model = _usage_streaming_model(output_tokens=10, **details)
+    with ai_interaction(user_id="u"):
+        for _ in model.stream("q", config={"callbacks": [RudderStackCallbackHandler()]}):
+            break
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "cancelled" and p["total_reasoning_tokens"] == 7
 
 
 def test_handler_owned_interactions_are_not_classified(analytics):

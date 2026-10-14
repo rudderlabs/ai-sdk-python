@@ -49,7 +49,9 @@ Trigger = Literal["user", "system"]
 ActionType = Literal[
     "feedback_given", "feedback_retracted", "copied_response", "shared", "reported", "regenerated"
 ]
-Integration = Literal["openai", "anthropic", "langchain", "claude-agent-sdk", "manual", "tracing"]
+Integration = Literal[
+    "openai", "anthropic", "google-genai", "langchain", "claude-agent-sdk", "manual", "tracing"
+]
 
 _RESPONSE_STATUSES = frozenset({"success", "error", "timeout", "cancelled"})
 MANUAL: Integration = "manual"  # integration tag when no adapter recorded anything
@@ -561,6 +563,7 @@ class _Call:
     error_count: int
     input_tokens: int
     output_tokens: int
+    reasoning_tokens: int | None
     cached_input_tokens: int
     cache_write_tokens: int
     cost_usd: float | None
@@ -592,6 +595,7 @@ class _Call:
 
     def _take_usage(self, other: _Call, cost_usd: float | None) -> None:
         self.input_tokens, self.output_tokens = other.input_tokens, other.output_tokens
+        self.reasoning_tokens = other.reasoning_tokens
         self.cached_input_tokens = other.cached_input_tokens
         self.cache_write_tokens, self.cost_usd, self.usage_known = other.cache_write_tokens, cost_usd, True
 
@@ -657,6 +661,7 @@ _RESERVED_PROPERTIES = frozenset(
         "tool_call_count",
         "total_input_tokens",
         "total_output_tokens",
+        "total_reasoning_tokens",
         "total_tokens",
         "total_cached_input_tokens",
         "total_cache_write_tokens",
@@ -967,6 +972,7 @@ class Interaction:
         model: str | None,
         input_tokens: int = 0,
         output_tokens: int = 0,
+        reasoning_tokens: int | None = None,
         cached_input_tokens: int = 0,
         cache_write_tokens: int = 0,
         cache_write_1h_tokens: int = 0,
@@ -989,7 +995,9 @@ class Interaction:
             provider: OTel ``gen_ai.provider.name`` style value (``openai``, ``anthropic``...).
             model: Model that served the call.
             input_tokens: All input tokens, INCLUDING cached and cache-write tokens.
-            output_tokens: Output tokens.
+            output_tokens: Output tokens, including reasoning tokens when the provider reports them that way.
+            reasoning_tokens: Reasoning or thinking tokens (part of ``output_tokens``), or ``None`` when the
+                provider does not report them. An explicit zero is preserved.
             cached_input_tokens: Cache-read tokens (part of ``input_tokens``).
             cache_write_tokens: Cache-write tokens (part of ``input_tokens``).
             cache_write_1h_tokens: One-hour cache-write tokens (part of ``cache_write_tokens``), priced
@@ -1023,6 +1031,7 @@ class Interaction:
             model=model,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            reasoning_tokens=reasoning_tokens,
             cached_input_tokens=cached_input_tokens,
             cache_write_tokens=cache_write_tokens,
             cache_write_1h_tokens=cache_write_1h_tokens,
@@ -1073,6 +1082,7 @@ class Interaction:
         model: str | None,
         input_tokens: int = 0,
         output_tokens: int = 0,
+        reasoning_tokens: int | None = None,
         cached_input_tokens: int = 0,
         cache_write_tokens: int = 0,
         cache_write_1h_tokens: int = 0,
@@ -1118,6 +1128,9 @@ class Interaction:
                 cost_usd = float(cost_usd)  # a framework's JSON 0 is an int; the first value types the column
             input_tokens = _count(input_tokens)
             output_tokens = _count(output_tokens)
+            # Unknown stays absent; a reported 0 is kept. Never more than output, which already holds it.
+            if reasoning_tokens is not None:
+                reasoning_tokens = min(_count(reasoning_tokens), output_tokens)
             cached_input_tokens = _count(cached_input_tokens)
             cache_write_tokens = _count(cache_write_tokens)
             call_count = max(_count(call_count), 1)
@@ -1146,6 +1159,7 @@ class Interaction:
                 error_count=error_count,
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
+                reasoning_tokens=reasoning_tokens,
                 cached_input_tokens=cached_input_tokens,
                 cache_write_tokens=cache_write_tokens,
                 cost_usd=cost_usd,
@@ -1185,6 +1199,7 @@ class Interaction:
             }
         )
         optional = {
+            "reasoning_tokens": call.reasoning_tokens,
             "cost_usd": call.cost_usd,
             "response_id": response_id,
             "finish_reason": call.finish_reason,
@@ -1686,6 +1701,8 @@ class Interaction:
         if status != "cancelled" or calls:
             props["total_input_tokens"] = sum(c.input_tokens for c in calls)
             props["total_output_tokens"] = sum(c.output_tokens for c in calls)
+            if any(c.reasoning_tokens is not None for c in calls):
+                props["total_reasoning_tokens"] = sum(c.reasoning_tokens or 0 for c in calls)
             props["total_tokens"] = props["total_input_tokens"] + props["total_output_tokens"]
             props["total_cached_input_tokens"] = sum(c.cached_input_tokens for c in calls)
             props["total_cache_write_tokens"] = sum(c.cache_write_tokens for c in calls)
@@ -1747,6 +1764,8 @@ def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:
         entry["call_count"] += c.call_count
         entry["input_tokens"] += c.input_tokens
         entry["output_tokens"] += c.output_tokens
+        if c.reasoning_tokens is not None:
+            entry["reasoning_tokens"] = entry.get("reasoning_tokens", 0) + c.reasoning_tokens
         entry["cached_input_tokens"] += c.cached_input_tokens
         entry["cache_write_tokens"] += c.cache_write_tokens
         entry["error_count"] += c.error_count
@@ -2576,6 +2595,9 @@ def error_type_for_exception(exc: BaseException) -> str:
         if _error_code(current) in _RATE_LIMIT_CODES:  # e.g. a streamed Responses API error event
             return "rate_limit"
         status = getattr(current, "status_code", None) or getattr(current, "status", None)
+        if not isinstance(status, int):
+            code = getattr(current, "code", None)
+            status = code if isinstance(code, int) else status
         kind = error_type_for(type(current).__name__, status, current)
         if kind != "api_error":
             return kind

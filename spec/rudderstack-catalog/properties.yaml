@@ -164,6 +164,12 @@ spec:
       description: Output tokens of every call.
       config:
         minimum: 0
+    - id: total_reasoning_tokens
+      name: total_reasoning_tokens
+      type: integer
+      description: Provider-reported reasoning tokens, a subset of output tokens; absent when unavailable.
+      config:
+        minimum: 0
     - id: total_tokens
       name: total_tokens
       type: integer
@@ -192,6 +198,12 @@ spec:
       name: output_tokens
       type: integer
       description: Output tokens.
+      config:
+        minimum: 0
+    - id: reasoning_tokens
+      name: reasoning_tokens
+      type: integer
+      description: Provider-reported reasoning or thinking tokens, a subset of output_tokens; absent when unavailable.
       config:
         minimum: 0
     - id: cached_input_tokens

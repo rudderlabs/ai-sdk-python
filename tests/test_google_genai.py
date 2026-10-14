@@ -1,0 +1,322 @@
+"""The real google-genai client against the local mock API's scripted replies."""
+
+import itertools
+import json
+
+import pytest
+from google import genai
+from google.genai import errors, types
+
+import rudderstack.ai
+from rudderstack.ai import ai_interaction, register_price, unwrap
+from rudderstack.ai.google_genai import wrap_google_genai
+
+MODEL = "gemini-2.5-flash"
+_ids = itertools.count(1)
+
+
+_clients = []
+
+
+def client(server, vertexai=False):
+    # Kept alive: a genai.Client closes its HTTP client when it is garbage-collected.
+    made = genai.Client(vertexai=vertexai, api_key="test-key", http_options={"base_url": server.url})
+    _clients.append(made)
+    return made
+
+
+def reply(parts, usage, finish="STOP"):
+    """A GenerateContentResponse body; ``finish=None`` is a chunk before the stream's last one."""
+    candidate = {"content": {"role": "model", "parts": parts}, "index": 0}
+    if finish:
+        candidate["finishReason"] = finish
+    return {
+        "candidates": [candidate],
+        "usageMetadata": usage,
+        "modelVersion": MODEL,
+        "responseId": f"resp-{next(_ids)}",
+    }
+
+
+def as_json(body):
+    return {"json": body}
+
+
+def as_sse(*chunks):
+    return {"sse": "".join(f"data: {json.dumps(c)}\n\n" for c in chunks)}
+
+
+def weather(call_id=None):
+    call = {"name": "get_weather", "args": {"city": "Paris"}}
+    if call_id:
+        call["id"] = call_id
+    return {"functionCall": call}
+
+
+def get_weather(city: str) -> dict:
+    """Weather for a city."""
+    return {"tempC": 20}
+
+
+def test_thinking_cached_tool_use_tokens_parallel_calls_and_one_price(analytics, server):
+    register_price(
+        MODEL, input_per_mtok=0.3, output_per_mtok=2.5, cached_input_per_mtok=0.03, provider="google"
+    )
+    usage = {
+        "promptTokenCount": 40,
+        "cachedContentTokenCount": 10,
+        "toolUsePromptTokenCount": 5,
+        "candidatesTokenCount": 8,
+        "thoughtsTokenCount": 12,
+        "totalTokenCount": 65,
+    }
+    parts = [
+        {"text": "Planning the lookups", "thought": True},
+        {"text": "Checking."},
+        weather("a"),
+        weather("b"),
+    ]
+    server.script("google.generate", as_json(reply(parts, usage)))
+    with ai_interaction(user_id="u"):
+        wrap_google_genai(client(server)).models.generate_content(model=MODEL, contents="Weather?")
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["primary_provider"] == "google"
+    assert (p["total_input_tokens"], p["total_output_tokens"], p["total_tokens"]) == (45, 20, 65)
+    assert p["total_reasoning_tokens"] == 12 and p["total_cached_input_tokens"] == 10
+    assert p["tool_call_count"] == 2 and p["finish_reason"] == "tool_calls"
+    assert p["total_cost_usd"] == pytest.approx((35 * 0.3 + 10 * 0.03 + 20 * 2.5) / 1e6)
+
+
+def test_no_thoughts_means_no_reasoning_tokens(analytics, server):
+    server.script(
+        "google.generate",
+        as_json(reply([{"text": "Hi"}], {"promptTokenCount": 3, "candidatesTokenCount": 1})),
+    )
+    wrap_google_genai(client(server)).models.generate_content(model=MODEL, contents="Hi")
+    p = analytics.one("ai_response_received")["properties"]
+    assert "total_reasoning_tokens" not in p and "reasoning_tokens" not in p["usage_breakdown"][0]
+
+
+def test_stream_takes_the_last_running_total_never_the_sum(analytics, server):
+    server.script(
+        "google.stream",
+        as_sse(
+            reply(
+                [{"text": "It is "}],
+                {"promptTokenCount": 10, "candidatesTokenCount": 2, "thoughtsTokenCount": 4},
+                None,
+            ),
+            reply(
+                [{"text": "sunny."}],
+                {"promptTokenCount": 10, "candidatesTokenCount": 5, "thoughtsTokenCount": 4},
+            ),
+        ),
+    )
+    with ai_interaction(user_id="u"):
+        for _ in wrap_google_genai(client(server)).models.generate_content_stream(model=MODEL, contents="Hi"):
+            pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["llm_call_count"] == 1 and p["finish_reason"] == "stop"
+    assert (p["total_input_tokens"], p["total_output_tokens"], p["total_reasoning_tokens"]) == (10, 9, 4)
+    assert "time_to_first_token_ms" in p
+
+
+def test_vertex_chat_is_google_vertex_and_priced_from_a_google_price(analytics, server):
+    register_price(MODEL, input_per_mtok=1, output_per_mtok=2, provider="google")
+    server.script(
+        "google.generate",
+        as_json(reply([{"text": "Hi"}], {"promptTokenCount": 4, "candidatesTokenCount": 1})),
+    )
+    chat = wrap_google_genai(client(server, vertexai=True)).chats.create(model=MODEL)
+    chat.send_message("hello")  # positional, as the SDK documents it
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["primary_provider"] == "google.vertex" and p["total_cost_usd"] == pytest.approx(6 / 1e6)
+    assert server.requests[0]["_path"] == f"/v1beta1/publishers/google/models/{MODEL}:generateContent"
+
+
+def test_automatic_function_calling_counts_each_request_and_its_tools_unpriced(analytics, server):
+    rudderstack.ai.configure(event_rules={"tools": {"get_weather": "weather_checked"}})
+    register_price(MODEL, input_per_mtok=1, output_per_mtok=2, provider="google")
+    server.script(
+        "google.generate",
+        as_json(reply([weather("w1")], {"promptTokenCount": 10, "candidatesTokenCount": 3})),
+        as_json(reply([{"text": "Sunny."}], {"promptTokenCount": 20, "candidatesTokenCount": 2})),
+    )
+    with ai_interaction(user_id="u"):
+        wrap_google_genai(client(server)).models.generate_content(
+            model=MODEL, contents="Weather in Paris?", config=types.GenerateContentConfig(tools=[get_weather])
+        )
+    assert len(server.requests) == 2
+    p = analytics.one("ai_response_received")["properties"]
+    # Only the final request's usage comes back: partial, so it stays unpriced.
+    assert (p["llm_call_count"], p["tool_call_count"]) == (2, 1)
+    assert (p["total_input_tokens"], p["total_output_tokens"]) == (20, 2)
+    assert "total_cost_usd" not in p
+    assert len(analytics.named("weather_checked")) == 1
+
+
+def test_streamed_automatic_function_calling_sums_its_requests_exactly(analytics, server):
+    register_price(MODEL, input_per_mtok=1, output_per_mtok=2, provider="google")
+    server.script(
+        "google.stream",
+        as_sse(
+            reply(
+                [weather("w1")], {"promptTokenCount": 10, "candidatesTokenCount": 3, "thoughtsTokenCount": 2}
+            )
+        ),
+        as_sse(
+            reply([{"text": "Sun"}], {"promptTokenCount": 20, "candidatesTokenCount": 1}, None),
+            reply([{"text": "ny."}], {"promptTokenCount": 20, "candidatesTokenCount": 2}),
+            # a usage-only chunk after the finish still belongs to that request
+            {"usageMetadata": {"promptTokenCount": 20, "candidatesTokenCount": 2}, "modelVersion": MODEL},
+        ),
+    )
+    with ai_interaction(user_id="u"):
+        stream = wrap_google_genai(client(server)).models.generate_content_stream(
+            model=MODEL, contents="Weather in Paris?", config=types.GenerateContentConfig(tools=[get_weather])
+        )
+        chunks = list(stream)
+    assert len(server.requests) == 2
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["tool_call_count"]) == (2, 1)
+    if any(c.function_calls for c in chunks):
+        assert (p["total_input_tokens"], p["total_output_tokens"], p["total_reasoning_tokens"]) == (30, 7, 2)
+        assert p["total_cost_usd"] == pytest.approx((30 + 7 * 2) / 1e6)
+    else:  # older SDKs don't stream the function-calling request: its usage is unknown, so unpriced
+        assert (p["total_input_tokens"], p["total_output_tokens"]) == (20, 2)
+        assert "total_cost_usd" not in p
+
+
+def test_a_chat_does_not_count_earlier_tool_turns_again(analytics, server):
+    server.script(
+        "google.generate",
+        as_json(reply([weather("w1")], {"promptTokenCount": 10, "candidatesTokenCount": 3})),
+        as_json(reply([{"text": "Sunny."}], {"promptTokenCount": 20, "candidatesTokenCount": 2})),
+        as_json(reply([{"text": "You are welcome."}], {"promptTokenCount": 30, "candidatesTokenCount": 4})),
+    )
+    chat = wrap_google_genai(client(server)).chats.create(
+        model=MODEL, config=types.GenerateContentConfig(tools=[get_weather])
+    )
+    chat.send_message("Weather in Paris?")
+    chat.send_message("Thanks")
+    first, second = (e["properties"] for e in analytics.named("ai_response_received"))
+    assert (first["llm_call_count"], first["tool_call_count"]) == (2, 1)
+    assert (second["llm_call_count"], second["tool_call_count"], second["total_input_tokens"]) == (1, 0, 30)
+
+
+def test_a_chat_stream_with_automatic_function_calling_sums_its_requests(analytics, server):
+    server.script(
+        "google.stream",
+        as_sse(reply([weather("w1")], {"promptTokenCount": 10, "candidatesTokenCount": 3})),
+        as_sse(reply([{"text": "Sunny."}], {"promptTokenCount": 20, "candidatesTokenCount": 2})),
+    )
+    chat = wrap_google_genai(client(server)).chats.create(
+        model=MODEL, config=types.GenerateContentConfig(tools=[get_weather])
+    )
+    chunks = list(chat.send_message_stream("Weather in Paris?"))
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["tool_call_count"]) == (2, 1)
+    # Older SDKs don't stream the function-calling request: then only the last one's usage is known.
+    tokens = (30, 5) if any(c.function_calls for c in chunks) else (20, 2)
+    assert (p["total_input_tokens"], p["total_output_tokens"]) == tokens
+
+
+def test_a_function_response_error_key_is_a_failed_tool_call(analytics, server):
+    rudderstack.ai.configure(tool_breakdown=True)
+    server.script(
+        "google.generate",
+        as_json(reply([weather("w1")], {"promptTokenCount": 10, "candidatesTokenCount": 3})),
+        as_json(reply([{"text": "Sorry."}], {"promptTokenCount": 20, "candidatesTokenCount": 2})),
+    )
+    google = wrap_google_genai(client(server))
+    with ai_interaction(user_id="u"):
+        chat = google.chats.create(model=MODEL)
+        chat.send_message("Weather in Paris?")
+        chat.send_message(
+            [
+                types.Part(
+                    function_response=types.FunctionResponse(
+                        id="w1", name="get_weather", response={"error": "down"}
+                    )
+                )
+            ]
+        )
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["llm_call_count"] == 2
+    assert p["tool_breakdown"] == [
+        {"tool_name": "get_weather", "call_count": 1, "error_count": 1, "error_types": {"api_error": 1}}
+    ]
+
+
+def test_streamed_partial_arguments_assemble_into_one_call(analytics, server):
+    rudderstack.ai.configure(tool_breakdown=True)
+    first = {
+        "functionCall": {
+            "name": "get_weather",
+            "willContinue": True,
+            "partialArgs": [{"jsonPath": "$.city", "stringValue": "Par", "willContinue": True}],
+        }
+    }
+    rest = {"functionCall": {"partialArgs": [{"jsonPath": "$.city", "stringValue": "is"}]}}
+    server.script(
+        "google.stream",
+        as_sse(
+            reply([first], {"promptTokenCount": 4, "candidatesTokenCount": 1}, None),
+            reply([rest], {"promptTokenCount": 4, "candidatesTokenCount": 2}),
+        ),
+    )
+    with ai_interaction(user_id="u"):
+        for _ in wrap_google_genai(client(server, vertexai=True)).models.generate_content_stream(
+            model=MODEL, contents="Hi"
+        ):
+            pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["tool_call_count"] == 1 and p["tool_breakdown"] == [
+        {"tool_name": "get_weather", "call_count": 1}
+    ]
+
+
+def test_a_provider_error_is_recorded_and_reraised_unchanged(analytics, server):
+    server.script(
+        "google.generate",
+        {"status": 429, "json": {"error": {"code": 429, "message": "quota", "status": "RESOURCE_EXHAUSTED"}}},
+    )
+    with pytest.raises(errors.ClientError):
+        wrap_google_genai(client(server)).models.generate_content(model=MODEL, contents="Hi")
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "error" and p["error_type"] == "rate_limit"
+
+
+async def test_async_client_generate_and_stream(analytics, server):
+    server.script(
+        "google.generate",
+        as_json(reply([{"text": "Hi"}], {"promptTokenCount": 4, "candidatesTokenCount": 1})),
+    )
+    server.script(
+        "google.stream",
+        as_sse(
+            reply(
+                [{"text": "Hi"}], {"promptTokenCount": 6, "candidatesTokenCount": 2, "thoughtsTokenCount": 1}
+            )
+        ),
+    )
+    google = wrap_google_genai(client(server))
+    async with ai_interaction(user_id="u"):
+        await google.aio.models.generate_content(model=MODEL, contents="Hi")
+        async for _ in await google.aio.models.generate_content_stream(model=MODEL, contents="Hi"):
+            pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["total_input_tokens"], p["total_output_tokens"]) == (2, 10, 4)
+    assert p["total_reasoning_tokens"] == 1
+
+
+def test_embed_content_passes_through_untracked(analytics, server):
+    with pytest.raises(errors.APIError):  # the mock has no embeddings route
+        wrap_google_genai(client(server)).models.embed_content(model="gemini-embedding-001", contents="Hi")
+    assert [r["_path"] for r in server.requests] == ["/v1beta/models/gemini-embedding-001:batchEmbedContents"]
+    assert analytics.events == []
+
+
+def test_unwrap_returns_the_original_client(server):
+    original = client(server)
+    assert unwrap(wrap_google_genai(original)) is original

@@ -485,6 +485,7 @@
             "tool_call_count": 0,
             "total_input_tokens": 25,
             "total_output_tokens": 12,
+            "total_reasoning_tokens": 0,
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
@@ -496,6 +497,7 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "reasoning_tokens": 0,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
@@ -732,6 +734,7 @@
             "tool_call_count": 0,
             "total_input_tokens": 25,
             "total_output_tokens": 12,
+            "total_reasoning_tokens": 0,
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
@@ -743,6 +746,7 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "reasoning_tokens": 0,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
@@ -6128,6 +6132,7 @@
             "tool_call_count": 0,
             "total_input_tokens": 25,
             "total_output_tokens": 12,
+            "total_reasoning_tokens": 0,
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
@@ -6139,6 +6144,7 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "reasoning_tokens": 0,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
@@ -7165,6 +7171,7 @@
             "model": "mock-failed",
             "input_tokens": 25,
             "output_tokens": 12,
+            "reasoning_tokens": 0,
             "total_tokens": 37,
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
@@ -7195,6 +7202,7 @@
             "tool_call_count": 0,
             "total_input_tokens": 25,
             "total_output_tokens": 12,
+            "total_reasoning_tokens": 0,
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
@@ -7206,6 +7214,7 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "reasoning_tokens": 0,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
@@ -7361,6 +7370,7 @@
             "tool_call_count": 5,
             "total_input_tokens": 25,
             "total_output_tokens": 12,
+            "total_reasoning_tokens": 0,
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
@@ -7372,6 +7382,7 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "reasoning_tokens": 0,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
@@ -18552,6 +18563,7 @@
             "tool_call_count": 0,
             "total_input_tokens": 25,
             "total_output_tokens": 12,
+            "total_reasoning_tokens": 0,
             "total_tokens": 37,
             "total_cached_input_tokens": 0,
             "total_cache_write_tokens": 0,
@@ -18563,6 +18575,7 @@
                 "call_count": 1,
                 "input_tokens": 25,
                 "output_tokens": 12,
+                "reasoning_tokens": 0,
                 "total_tokens": 37,
                 "cached_input_tokens": 0,
                 "cache_write_tokens": 0,
@@ -20517,6 +20530,2424 @@
             "wrapperLibrary": {
               "specVersion": "0.2.0",
               "integration": "langchain"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "record_call_reasoning_tokens",
+      "description": "reasoning_tokens is part of output_tokens: a reported 0 is sent, a count above output is capped at output, a call without one has no field; total_reasoning_tokens sums the calls that reported one.",
+      "config": {
+        "emit_llm_calls": true
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_record_call_reasoning_tokens",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "record_call",
+              "provider": "openai",
+              "model": "gpt-4.1-mini",
+              "input_tokens": 10,
+              "output_tokens": 5,
+              "reasoning_tokens": 0,
+              "response_id": "r1"
+            },
+            {
+              "op": "record_call",
+              "provider": "openai",
+              "model": "o4-mini",
+              "input_tokens": 10,
+              "output_tokens": 5,
+              "reasoning_tokens": 9,
+              "response_id": "r2"
+            },
+            {
+              "op": "record_call",
+              "provider": "anthropic",
+              "model": "claude-haiku-4-5",
+              "input_tokens": 10,
+              "output_tokens": 5,
+              "response_id": "r3"
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_record_call_reasoning_tokens",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_record_call_reasoning_tokens",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "openai",
+            "model": "gpt-4.1-mini",
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "reasoning_tokens": 0,
+            "total_tokens": 15,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "response_id": "r1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_record_call_reasoning_tokens",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "openai",
+            "model": "o4-mini",
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "reasoning_tokens": 5,
+            "total_tokens": 15,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "response_id": "r2"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_record_call_reasoning_tokens",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "anthropic",
+            "model": "claude-haiku-4-5",
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "total_tokens": 15,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "response_id": "r3"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_record_call_reasoning_tokens",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "claude-haiku-4-5",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "llm_call_count": 3,
+            "tool_call_count": 0,
+            "total_input_tokens": 30,
+            "total_output_tokens": 15,
+            "total_reasoning_tokens": 5,
+            "total_tokens": 45,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "reasoning_tokens": 0,
+                "total_tokens": 15,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              },
+              {
+                "provider": "openai",
+                "model": "o4-mini",
+                "call_count": 1,
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "reasoning_tokens": 5,
+                "total_tokens": 15,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              },
+              {
+                "provider": "anthropic",
+                "model": "claude-haiku-4-5",
+                "call_count": 1,
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "total_tokens": 15,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "openai_chat_reasoning_tokens",
+      "description": "OpenAI completion_tokens_details.reasoning_tokens is a subset of completion_tokens: reported as reasoning_tokens, never added to output.",
+      "config": {},
+      "replies": {
+        "openai.chat": [
+          {
+            "json": {
+              "id": "chatcmpl_reasoning",
+              "object": "chat.completion",
+              "created": 1,
+              "model": "o4-mini-2025-04-16",
+              "choices": [
+                {
+                  "index": 0,
+                  "message": {
+                    "role": "assistant",
+                    "content": "Mock answer: Where is my refund?",
+                    "refusal": null
+                  },
+                  "finish_reason": "stop",
+                  "logprobs": null
+                }
+              ],
+              "usage": {
+                "prompt_tokens": 25,
+                "completion_tokens": 40,
+                "total_tokens": 65,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                },
+                "completion_tokens_details": {
+                  "reasoning_tokens": 28
+                }
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_openai_chat_reasoning_tokens",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "openai.chat",
+              "params": {
+                "model": "o4-mini",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "Where is my refund?"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_chat_reasoning_tokens",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_openai_chat_reasoning_tokens",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "o4-mini-2025-04-16",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 40,
+            "total_reasoning_tokens": 28,
+            "total_tokens": 65,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "o4-mini-2025-04-16",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 40,
+                "reasoning_tokens": 28,
+                "total_tokens": 65,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "openai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "google_generate_plain",
+      "description": "Gemini API generateContent. Input is promptTokenCount (cached content included); output is candidatesTokenCount + thoughtsTokenCount, and the thoughts are also reasoning_tokens; input + output = totalTokenCount. Priced once from a google price.",
+      "config": {
+        "emit_llm_calls": true
+      },
+      "replies": {
+        "google.generate": [
+          {
+            "json": {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [
+                      {
+                        "text": "Mock answer: Where is my refund?"
+                      }
+                    ]
+                  },
+                  "index": 0,
+                  "finishReason": "STOP"
+                }
+              ],
+              "usageMetadata": {
+                "promptTokenCount": 25,
+                "candidatesTokenCount": 8,
+                "cachedContentTokenCount": 8,
+                "thoughtsTokenCount": 4,
+                "totalTokenCount": 37
+              },
+              "modelVersion": "gemini-2.5-flash",
+              "responseId": "google-plain"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "gemini-2.5-flash",
+          "input_per_mtok": 0.3,
+          "output_per_mtok": 2.5,
+          "cached_input_per_mtok": 0.03,
+          "provider": "google"
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_google_generate_plain",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "google.generate",
+              "params": {
+                "model": "gemini-2.5-flash",
+                "contents": "Where is my refund?"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_generate_plain",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_generate_plain",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "google",
+            "model": "gemini-2.5-flash",
+            "input_tokens": 25,
+            "output_tokens": 12,
+            "reasoning_tokens": 4,
+            "total_tokens": 37,
+            "cached_input_tokens": 8,
+            "cache_write_tokens": 0,
+            "cost_usd": 0.00003534,
+            "response_id": "google-plain",
+            "finish_reason": "stop"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_generate_plain",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gemini-2.5-flash",
+            "primary_provider": "google",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_reasoning_tokens": 4,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 8,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.00003534,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "google",
+                "model": "gemini-2.5-flash",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "reasoning_tokens": 4,
+                "total_tokens": 37,
+                "cached_input_tokens": 8,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.00003534
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "google_vertex_generate_plain",
+      "description": "A Vertex AI client (vertexai: true) reports provider google.vertex, and a price registered for google applies to it.",
+      "config": {},
+      "replies": {
+        "google.generate": [
+          {
+            "json": {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [
+                      {
+                        "text": "Mock answer: Where is my refund?"
+                      }
+                    ]
+                  },
+                  "index": 0,
+                  "finishReason": "STOP"
+                }
+              ],
+              "usageMetadata": {
+                "promptTokenCount": 25,
+                "candidatesTokenCount": 8,
+                "cachedContentTokenCount": 8,
+                "thoughtsTokenCount": 4,
+                "totalTokenCount": 37
+              },
+              "modelVersion": "gemini-2.5-flash",
+              "responseId": "google-vertex"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "gemini-2.5-flash",
+          "input_per_mtok": 0.3,
+          "output_per_mtok": 2.5,
+          "cached_input_per_mtok": 0.03,
+          "provider": "google"
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_google_vertex_generate_plain",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "google.vertex.generate",
+              "params": {
+                "model": "gemini-2.5-flash",
+                "contents": "Where is my refund?"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_vertex_generate_plain",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_vertex_generate_plain",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gemini-2.5-flash",
+            "primary_provider": "google.vertex",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_reasoning_tokens": 4,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 8,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.00003534,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "google.vertex",
+                "model": "gemini-2.5-flash",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "reasoning_tokens": 4,
+                "total_tokens": 37,
+                "cached_input_tokens": 8,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.00003534
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "google_generate_stream",
+      "description": "generateContentStream: usageMetadata is a running total per chunk, so the last one is taken, never the sum.",
+      "config": {},
+      "replies": {
+        "google.stream": [
+          {
+            "sse": [
+              {
+                "data": {
+                  "candidates": [
+                    {
+                      "content": {
+                        "role": "model",
+                        "parts": [
+                          {
+                            "text": "Mock "
+                          }
+                        ]
+                      },
+                      "index": 0
+                    }
+                  ],
+                  "usageMetadata": {
+                    "promptTokenCount": 25,
+                    "candidatesTokenCount": 3,
+                    "cachedContentTokenCount": 8,
+                    "thoughtsTokenCount": 4,
+                    "totalTokenCount": 32
+                  },
+                  "modelVersion": "gemini-2.5-flash",
+                  "responseId": "google-stream"
+                }
+              },
+              {
+                "data": {
+                  "candidates": [
+                    {
+                      "content": {
+                        "role": "model",
+                        "parts": [
+                          {
+                            "text": "answer."
+                          }
+                        ]
+                      },
+                      "index": 0,
+                      "finishReason": "STOP"
+                    }
+                  ],
+                  "usageMetadata": {
+                    "promptTokenCount": 25,
+                    "candidatesTokenCount": 8,
+                    "cachedContentTokenCount": 8,
+                    "thoughtsTokenCount": 4,
+                    "totalTokenCount": 37
+                  },
+                  "modelVersion": "gemini-2.5-flash",
+                  "responseId": "google-stream"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_google_generate_stream",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "google.stream",
+              "params": {
+                "model": "gemini-2.5-flash",
+                "contents": "Where is my refund?"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_generate_stream",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_generate_stream",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gemini-2.5-flash",
+            "primary_provider": "google",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 25,
+            "total_output_tokens": 12,
+            "total_reasoning_tokens": 4,
+            "total_tokens": 37,
+            "total_cached_input_tokens": 8,
+            "total_cache_write_tokens": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "google",
+                "model": "gemini-2.5-flash",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 12,
+                "reasoning_tokens": 4,
+                "total_tokens": 37,
+                "cached_input_tokens": 8,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "google_tool_call_stop",
+      "description": "Gemini reports finishReason STOP for a function call: the call is detected from the response parts.",
+      "config": {},
+      "replies": {
+        "google.generate": [
+          {
+            "json": {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [
+                      {
+                        "functionCall": {
+                          "name": "get_weather",
+                          "args": {
+                            "city": "Paris"
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "index": 0,
+                  "finishReason": "STOP"
+                }
+              ],
+              "usageMetadata": {
+                "promptTokenCount": 25,
+                "candidatesTokenCount": 8,
+                "totalTokenCount": 33
+              },
+              "modelVersion": "gemini-2.5-flash",
+              "responseId": "google-tool"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_google_tool_call_stop",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "google.generate",
+              "params": {
+                "model": "gemini-2.5-flash",
+                "contents": "Where is my refund?"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_tool_call_stop",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_tool_call_stop",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gemini-2.5-flash",
+            "primary_provider": "google",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 1,
+            "total_input_tokens": 25,
+            "total_output_tokens": 8,
+            "total_tokens": 33,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "finish_reason": "tool_calls",
+            "usage_breakdown": [
+              {
+                "provider": "google",
+                "model": "gemini-2.5-flash",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 8,
+                "total_tokens": 33,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "google_parallel_tools",
+      "description": "Parallel function calls: every functionCall part is one tool call.",
+      "config": {},
+      "replies": {
+        "google.generate": [
+          {
+            "json": {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [
+                      {
+                        "functionCall": {
+                          "name": "get_weather",
+                          "args": {
+                            "city": "Paris"
+                          },
+                          "id": "call-1"
+                        }
+                      },
+                      {
+                        "functionCall": {
+                          "name": "get_time",
+                          "args": {
+                            "tz": "Europe/Paris"
+                          },
+                          "id": "call-2"
+                        }
+                      }
+                    ]
+                  },
+                  "index": 0,
+                  "finishReason": "STOP"
+                }
+              ],
+              "usageMetadata": {
+                "promptTokenCount": 25,
+                "candidatesTokenCount": 8,
+                "totalTokenCount": 33
+              },
+              "modelVersion": "gemini-2.5-flash",
+              "responseId": "google-tools"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_google_parallel_tools",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "google.generate",
+              "params": {
+                "model": "gemini-2.5-flash",
+                "contents": "Where is my refund?"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_parallel_tools",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_parallel_tools",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gemini-2.5-flash",
+            "primary_provider": "google",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 2,
+            "total_input_tokens": 25,
+            "total_output_tokens": 8,
+            "total_tokens": 33,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "finish_reason": "tool_calls",
+            "usage_breakdown": [
+              {
+                "provider": "google",
+                "model": "gemini-2.5-flash",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 8,
+                "total_tokens": 33,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "google_stream_tool_call",
+      "description": "A streamed function call (finishReason STOP) counts once.",
+      "config": {},
+      "replies": {
+        "google.stream": [
+          {
+            "sse": [
+              {
+                "data": {
+                  "candidates": [
+                    {
+                      "content": {
+                        "role": "model",
+                        "parts": [
+                          {
+                            "functionCall": {
+                              "name": "get_weather",
+                              "args": {
+                                "city": "Paris"
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      "index": 0,
+                      "finishReason": "STOP"
+                    }
+                  ],
+                  "usageMetadata": {
+                    "promptTokenCount": 25,
+                    "candidatesTokenCount": 8,
+                    "totalTokenCount": 33
+                  },
+                  "modelVersion": "gemini-2.5-flash",
+                  "responseId": "google-stream-tool"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_google_stream_tool_call",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "google.stream",
+              "params": {
+                "model": "gemini-2.5-flash",
+                "contents": "Where is my refund?"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_stream_tool_call",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_stream_tool_call",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gemini-2.5-flash",
+            "primary_provider": "google",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 1,
+            "total_input_tokens": 25,
+            "total_output_tokens": 8,
+            "total_tokens": 33,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "finish_reason": "tool_calls",
+            "usage_breakdown": [
+              {
+                "provider": "google",
+                "model": "gemini-2.5-flash",
+                "call_count": 1,
+                "input_tokens": 25,
+                "output_tokens": 8,
+                "total_tokens": 33,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "google_thinking_tokens",
+      "description": "thoughtsTokenCount is added to output tokens and reported as reasoning_tokens, never priced twice.",
+      "config": {},
+      "replies": {
+        "google.generate": [
+          {
+            "json": {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [
+                      {
+                        "text": "Mock answer: Where is my refund?"
+                      }
+                    ]
+                  },
+                  "index": 0,
+                  "finishReason": "STOP"
+                }
+              ],
+              "usageMetadata": {
+                "promptTokenCount": 18,
+                "candidatesTokenCount": 5,
+                "thoughtsTokenCount": 7,
+                "totalTokenCount": 30
+              },
+              "modelVersion": "gemini-2.5-flash",
+              "responseId": "google-thinking"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "gemini-2.5-flash",
+          "input_per_mtok": 0.3,
+          "output_per_mtok": 2.5,
+          "cached_input_per_mtok": 0.03,
+          "provider": "google"
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_google_thinking_tokens",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "google.generate",
+              "params": {
+                "model": "gemini-2.5-flash",
+                "contents": "Where is my refund?"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_thinking_tokens",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_thinking_tokens",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gemini-2.5-flash",
+            "primary_provider": "google",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 18,
+            "total_output_tokens": 12,
+            "total_reasoning_tokens": 7,
+            "total_tokens": 30,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.0000354,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "google",
+                "model": "gemini-2.5-flash",
+                "call_count": 1,
+                "input_tokens": 18,
+                "output_tokens": 12,
+                "reasoning_tokens": 7,
+                "total_tokens": 30,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.0000354
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "google_cached_tokens",
+      "description": "cachedContentTokenCount is inside promptTokenCount: input stays the prompt count, cached_input_tokens is the cached part, priced at the cached rate. No thoughtsTokenCount: reasoning tokens are absent.",
+      "config": {},
+      "replies": {
+        "google.generate": [
+          {
+            "json": {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [
+                      {
+                        "text": "Mock answer: Where is my refund?"
+                      }
+                    ]
+                  },
+                  "index": 0,
+                  "finishReason": "STOP"
+                }
+              ],
+              "usageMetadata": {
+                "promptTokenCount": 30,
+                "candidatesTokenCount": 6,
+                "cachedContentTokenCount": 12,
+                "totalTokenCount": 36
+              },
+              "modelVersion": "gemini-2.5-flash",
+              "responseId": "google-cache"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "gemini-2.5-flash",
+          "input_per_mtok": 0.3,
+          "output_per_mtok": 2.5,
+          "cached_input_per_mtok": 0.03,
+          "provider": "google"
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_google_cached_tokens",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "google.generate",
+              "params": {
+                "model": "gemini-2.5-flash",
+                "contents": "Where is my refund?"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_cached_tokens",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_cached_tokens",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gemini-2.5-flash",
+            "primary_provider": "google",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 30,
+            "total_output_tokens": 6,
+            "total_tokens": 36,
+            "total_cached_input_tokens": 12,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.00002076,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "google",
+                "model": "gemini-2.5-flash",
+                "call_count": 1,
+                "input_tokens": 30,
+                "output_tokens": 6,
+                "total_tokens": 36,
+                "cached_input_tokens": 12,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.00002076
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "google_tool_use_prompt_tokens",
+      "description": "toolUsePromptTokenCount (results of built-in tools fed back to the model) is input on top of promptTokenCount.",
+      "config": {},
+      "replies": {
+        "google.generate": [
+          {
+            "json": {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [
+                      {
+                        "text": "Mock answer: Where is my refund?"
+                      }
+                    ]
+                  },
+                  "index": 0,
+                  "finishReason": "STOP"
+                }
+              ],
+              "usageMetadata": {
+                "promptTokenCount": 20,
+                "candidatesTokenCount": 10,
+                "toolUsePromptTokenCount": 30,
+                "totalTokenCount": 60
+              },
+              "modelVersion": "gemini-2.5-flash",
+              "responseId": "google-tool-use"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_google_tool_use_prompt_tokens",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "google.generate",
+              "params": {
+                "model": "gemini-2.5-flash",
+                "contents": "Where is my refund?"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_tool_use_prompt_tokens",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_tool_use_prompt_tokens",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gemini-2.5-flash",
+            "primary_provider": "google",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 50,
+            "total_output_tokens": 10,
+            "total_tokens": 60,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "google",
+                "model": "gemini-2.5-flash",
+                "call_count": 1,
+                "input_tokens": 50,
+                "output_tokens": 10,
+                "total_tokens": 60,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "google_max_tokens",
+      "description": "Gemini finishReason MAX_TOKENS is finish_reason length.",
+      "config": {},
+      "replies": {
+        "google.generate": [
+          {
+            "json": {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [
+                      {
+                        "text": "Mock answer: Where is"
+                      }
+                    ]
+                  },
+                  "index": 0,
+                  "finishReason": "MAX_TOKENS"
+                }
+              ],
+              "usageMetadata": {
+                "promptTokenCount": 20,
+                "candidatesTokenCount": 10,
+                "totalTokenCount": 30
+              },
+              "modelVersion": "gemini-2.5-flash",
+              "responseId": "google-max-tokens"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_google_max_tokens",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "google.generate",
+              "params": {
+                "model": "gemini-2.5-flash",
+                "contents": "Where is my refund?"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_max_tokens",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_max_tokens",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gemini-2.5-flash",
+            "primary_provider": "google",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 20,
+            "total_output_tokens": 10,
+            "total_tokens": 30,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "finish_reason": "length",
+            "usage_breakdown": [
+              {
+                "provider": "google",
+                "model": "gemini-2.5-flash",
+                "call_count": 1,
+                "input_tokens": 20,
+                "output_tokens": 10,
+                "total_tokens": 30,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "google_response_safety",
+      "description": "A candidate stopped for safety (finishReason SAFETY, no parts) is a success with finish_reason content_filter.",
+      "config": {},
+      "replies": {
+        "google.generate": [
+          {
+            "json": {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": []
+                  },
+                  "index": 0,
+                  "finishReason": "SAFETY"
+                }
+              ],
+              "usageMetadata": {
+                "promptTokenCount": 20,
+                "totalTokenCount": 20
+              },
+              "modelVersion": "gemini-2.5-flash",
+              "responseId": "google-response-safety"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_google_response_safety",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "google.generate",
+              "params": {
+                "model": "gemini-2.5-flash",
+                "contents": "Where is my refund?"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_response_safety",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_response_safety",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gemini-2.5-flash",
+            "primary_provider": "google",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 20,
+            "total_output_tokens": 0,
+            "total_tokens": 20,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "finish_reason": "content_filter",
+            "usage_breakdown": [
+              {
+                "provider": "google",
+                "model": "gemini-2.5-flash",
+                "call_count": 1,
+                "input_tokens": 20,
+                "output_tokens": 0,
+                "total_tokens": 20,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "google_429",
+      "description": "HTTP 429 RESOURCE_EXHAUSTED is a rate_limit error.",
+      "config": {},
+      "replies": {
+        "google.generate": [
+          {
+            "status": 429,
+            "json": {
+              "error": {
+                "code": 429,
+                "message": "Resource has been exhausted (e.g. check quota).",
+                "status": "RESOURCE_EXHAUSTED"
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_google_429",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "google.generate",
+              "params": {
+                "model": "gemini-2.5-flash",
+                "contents": "Where is my refund?"
+              },
+              "expect_error": true
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_429",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_429",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "error",
+            "trigger": "user",
+            "primary_model": "gemini-2.5-flash",
+            "primary_provider": "google",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "error_type": "rate_limit",
+            "usage_breakdown": [
+              {
+                "provider": "google",
+                "model": "gemini-2.5-flash",
+                "call_count": 1,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 1
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "google_400",
+      "description": "HTTP 400 INVALID_ARGUMENT is an invalid_request error.",
+      "config": {},
+      "replies": {
+        "google.generate": [
+          {
+            "status": 400,
+            "json": {
+              "error": {
+                "code": 400,
+                "message": "Request contains an invalid argument.",
+                "status": "INVALID_ARGUMENT"
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_google_400",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "google.generate",
+              "params": {
+                "model": "gemini-2.5-flash",
+                "contents": "Where is my refund?"
+              },
+              "expect_error": true
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_400",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_400",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "error",
+            "trigger": "user",
+            "primary_model": "gemini-2.5-flash",
+            "primary_provider": "google",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "error_type": "invalid_request",
+            "usage_breakdown": [
+              {
+                "provider": "google",
+                "model": "gemini-2.5-flash",
+                "call_count": 1,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 1
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "google_403",
+      "description": "HTTP 403 PERMISSION_DENIED is an auth_error.",
+      "config": {},
+      "replies": {
+        "google.generate": [
+          {
+            "status": 403,
+            "json": {
+              "error": {
+                "code": 403,
+                "message": "Permission denied on resource project.",
+                "status": "PERMISSION_DENIED"
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_google_403",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "google.generate",
+              "params": {
+                "model": "gemini-2.5-flash",
+                "contents": "Where is my refund?"
+              },
+              "expect_error": true
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_403",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_403",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "error",
+            "trigger": "user",
+            "primary_model": "gemini-2.5-flash",
+            "primary_provider": "google",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "error_type": "auth_error",
+            "usage_breakdown": [
+              {
+                "provider": "google",
+                "model": "gemini-2.5-flash",
+                "call_count": 1,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 1
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "google_blocked_safety",
+      "description": "A prompt blocked for safety has no candidates: the call succeeds with finish_reason content_filter (from promptFeedback.blockReason).",
+      "config": {},
+      "replies": {
+        "google.generate": [
+          {
+            "json": {
+              "promptFeedback": {
+                "blockReason": "SAFETY"
+              },
+              "usageMetadata": {
+                "promptTokenCount": 9,
+                "totalTokenCount": 9
+              },
+              "modelVersion": "gemini-2.5-flash",
+              "responseId": "google-blocked"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_google_blocked_safety",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "google.generate",
+              "params": {
+                "model": "gemini-2.5-flash",
+                "contents": "Where is my refund?"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_blocked_safety",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_blocked_safety",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gemini-2.5-flash",
+            "primary_provider": "google",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 9,
+            "total_output_tokens": 0,
+            "total_tokens": 9,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "finish_reason": "content_filter",
+            "usage_breakdown": [
+              {
+                "provider": "google",
+                "model": "gemini-2.5-flash",
+                "call_count": 1,
+                "input_tokens": 9,
+                "output_tokens": 0,
+                "total_tokens": 9,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "google_code_execution",
+      "description": "Each executableCode part is a call of Gemini's hosted code execution tool: tool_call_count counts it as code_execution; finishReason STOP stays stop (no function call).",
+      "config": {
+        "emit_llm_calls": true
+      },
+      "replies": {
+        "google.generate": [
+          {
+            "json": {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [
+                      {
+                        "executableCode": {
+                          "language": "PYTHON",
+                          "code": "print(sum([2, 3, 5, 7, 11]))"
+                        }
+                      },
+                      {
+                        "codeExecutionResult": {
+                          "outcome": "OUTCOME_OK",
+                          "output": "28\n"
+                        }
+                      },
+                      {
+                        "text": "The sum is 28."
+                      }
+                    ]
+                  },
+                  "index": 0,
+                  "finishReason": "STOP"
+                }
+              ],
+              "usageMetadata": {
+                "promptTokenCount": 17,
+                "candidatesTokenCount": 44,
+                "toolUsePromptTokenCount": 38,
+                "totalTokenCount": 99
+              },
+              "modelVersion": "gemini-2.5-flash",
+              "responseId": "google-code-execution"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_google_code_execution",
+            "feature": "parity",
+            "tool_breakdown": true
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "google.generate",
+              "params": {
+                "model": "gemini-2.5-flash",
+                "contents": "Sum the first five primes with code."
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_code_execution",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_code_execution",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "google",
+            "model": "gemini-2.5-flash",
+            "input_tokens": 55,
+            "output_tokens": 44,
+            "total_tokens": 99,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "response_id": "google-code-execution",
+            "finish_reason": "stop"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_code_execution",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gemini-2.5-flash",
+            "primary_provider": "google",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 1,
+            "total_input_tokens": 55,
+            "total_output_tokens": 44,
+            "total_tokens": 99,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "google",
+                "model": "gemini-2.5-flash",
+                "call_count": 1,
+                "input_tokens": 55,
+                "output_tokens": 44,
+                "total_tokens": 99,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ],
+            "tool_breakdown": [
+              {
+                "tool_name": "code_execution",
+                "call_count": 1
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "google_stream_code_execution",
+      "description": "A streamed executableCode part counts as one code_execution tool call.",
+      "config": {},
+      "replies": {
+        "google.stream": [
+          {
+            "sse": [
+              {
+                "data": {
+                  "candidates": [
+                    {
+                      "content": {
+                        "role": "model",
+                        "parts": [
+                          {
+                            "executableCode": {
+                              "language": "PYTHON",
+                              "code": "print(sum([2, 3, 5, 7, 11]))"
+                            }
+                          }
+                        ]
+                      },
+                      "index": 0
+                    }
+                  ],
+                  "modelVersion": "gemini-2.5-flash",
+                  "responseId": "google-stream-code"
+                }
+              },
+              {
+                "data": {
+                  "candidates": [
+                    {
+                      "content": {
+                        "role": "model",
+                        "parts": [
+                          {
+                            "codeExecutionResult": {
+                              "outcome": "OUTCOME_OK",
+                              "output": "28\n"
+                            }
+                          }
+                        ]
+                      },
+                      "index": 0
+                    }
+                  ],
+                  "modelVersion": "gemini-2.5-flash",
+                  "responseId": "google-stream-code"
+                }
+              },
+              {
+                "data": {
+                  "candidates": [
+                    {
+                      "content": {
+                        "role": "model",
+                        "parts": [
+                          {
+                            "text": "The sum is 28."
+                          }
+                        ]
+                      },
+                      "index": 0,
+                      "finishReason": "STOP"
+                    }
+                  ],
+                  "usageMetadata": {
+                    "promptTokenCount": 17,
+                    "candidatesTokenCount": 44,
+                    "toolUsePromptTokenCount": 38,
+                    "totalTokenCount": 99
+                  },
+                  "modelVersion": "gemini-2.5-flash",
+                  "responseId": "google-stream-code"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_google_stream_code_execution",
+            "feature": "parity",
+            "tool_breakdown": true
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "google.stream",
+              "params": {
+                "model": "gemini-2.5-flash",
+                "contents": "Sum the first five primes with code."
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_stream_code_execution",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_stream_code_execution",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gemini-2.5-flash",
+            "primary_provider": "google",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 1,
+            "total_input_tokens": 55,
+            "total_output_tokens": 44,
+            "total_tokens": 99,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "google",
+                "model": "gemini-2.5-flash",
+                "call_count": 1,
+                "input_tokens": 55,
+                "output_tokens": 44,
+                "total_tokens": 99,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ],
+            "tool_breakdown": [
+              {
+                "tool_name": "code_execution",
+                "call_count": 1
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
             }
           }
         }

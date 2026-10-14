@@ -20,18 +20,26 @@ import anthropic
 import openai
 import pytest
 from claude_agent_sdk import Transport
+from google import genai
 from rudderstack.analytics.client import Client
 
 import rudderstack.ai
 from conftest import conformance_errors, reset
 from rudderstack.ai import ai_context, ai_interaction, ai_task, clear_prices, register_price, track_action
 from rudderstack.ai.anthropic import wrap_anthropic
+from rudderstack.ai.google_genai import wrap_google_genai
 from rudderstack.ai.openai import wrap_openai
 
 FIXTURE = json.loads(
     (pathlib.Path(__file__).resolve().parents[1] / "spec" / "fixtures" / "conformance-v0.2.json").read_text()
 )
-ROUTES = {"openai.chat": "chat", "openai.responses": "responses", "anthropic.messages": "messages"}
+ROUTES = {
+    "openai.chat": "chat",
+    "openai.responses": "responses",
+    "anthropic.messages": "messages",
+    "google.generate": "google.generate",
+    "google.stream": "google.stream",
+}
 _UUID4 = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 MINTED = {"interaction_id": _UUID4, "conversation_id": _UUID4}  # SDK-minted IDs are UUID v4
 # A parent ID shares the $intN names; within an event, interaction_id is named first.
@@ -63,12 +71,21 @@ class Driver:
         self.anthropic = wrap_anthropic(
             anthropic.AsyncAnthropic(api_key="sk-test", base_url=server.url, max_retries=0)
         )
+        self.google = wrap_google_genai(
+            genai.Client(api_key="sk-test", http_options={"base_url": server.url})
+        )
+        # Vertex AI express mode (API key, no project) needs no Google Cloud credentials.
+        self.google_vertex = wrap_google_genai(
+            genai.Client(vertexai=True, api_key="sk-test", http_options={"base_url": server.url})
+        )
         self.interactions: list[rudderstack.ai.Interaction] = []
         self.last_interaction_id: str | None = None
 
     async def close(self) -> None:
         await self.openai.close()
         await self.anthropic.close()
+        self.google.close()
+        self.google_vertex.close()
 
     async def run(self, steps: list[dict[str, Any]]) -> None:
         for step in steps:
@@ -148,6 +165,19 @@ class Driver:
                     if first_only:
                         return
                 await stream.get_final_message()
+            return
+        if api in {"google.generate", "google.vertex.generate", "google.stream", "google.vertex.stream"}:
+            client = self.google_vertex if api.startswith("google.vertex") else self.google
+            if api.endswith(".stream"):
+                result = client.models.generate_content_stream(**params)
+                for _ in result:
+                    if during:
+                        await self.run(during)
+                        during = None
+                    if first_only:
+                        break
+            else:
+                client.models.generate_content(**params)
             return
         create = {
             "openai.chat": self.openai.chat.completions.create,
