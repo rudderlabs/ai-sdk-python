@@ -259,6 +259,73 @@ def test_example_script_live(data_plane, example, needs, integration, names):
     check_script(data_plane, example, needs, integration, names, live=True)
 
 
+# examples/openai-agents replays the cassettes in spec/fixtures/cassettes, shared with the Node.js SDK.
+CASSETTES = pathlib.Path(__file__).resolve().parents[2] / "spec" / "fixtures" / "cassettes"
+AGENT_ROUTES = {
+    "openai.responses": ("responses", "/v1/responses"),
+    "openai.chat": ("chat", "/v1/chat/completions"),
+}
+
+
+def measured(actual: Any, expected: Any) -> bool:
+    """Equality where a cassette's ``"<number>"`` matches any number."""
+    if expected == "<number>":
+        return isinstance(actual, int | float) and not isinstance(actual, bool)
+    if isinstance(expected, dict):
+        return (
+            isinstance(actual, dict)
+            and actual.keys() == expected.keys()
+            and all(measured(actual[k], v) for k, v in expected.items())
+        )
+    if isinstance(expected, list):
+        return (
+            isinstance(actual, list)
+            and len(actual) == len(expected)
+            and all(measured(a, e) for a, e in zip(actual, expected, strict=True))
+        )
+    return bool(actual == expected)
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize(("mode", "api"), [("responses", "responses"), ("chat", "chat_completions")])
+def test_openai_agents_cassette(data_plane, mode, api):
+    """The triage handoff, specialist calls and tools as one interaction, field by field."""
+    cassette = json.loads((CASSETTES / f"openai-agents-triage-{mode}.json").read_text())
+    route, path = AGENT_ROUTES[cassette["route"]]
+    data_plane.reset()
+    data_plane.script(route, *(dict(reply) for reply in cassette["replies"]))
+    write_key = f"wk_openai_agents_{uuid.uuid4().hex[:6]}"
+    env = example_env(data_plane, write_key, False, "OPENAI") | {"OPENAI_AGENTS_API": api}
+    result = run_script("openai-agents", env)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    events = events_for(data_plane, write_key, 2)
+    assert [e["event"] for e in events] == ["ai_user_prompt_created", "ai_response_received"]
+    assert_valid(events, "openai-agents")
+    prompt, response = (e["properties"] for e in events)
+    for key, value in cassette["expected"].items():
+        assert measured(response.get(key), value), (key, response.get(key), value)
+    # The session ID is the conversation, on both events.
+    assert isinstance(response["conversation_id"], str)
+    assert prompt["conversation_id"] == response["conversation_id"]
+    assert (prompt["feature"], prompt["prompt_text"]) == ("support_agent", "Where is order 1234?")
+    assert [e["userId"] for e in events] == ["user_42", "user_42"]
+    # Every scripted reply was requested, through the selected API.
+    assert [r["_path"] for r in data_plane.requests] == [path] * len(cassette["replies"])
+
+
+@pytest.mark.live
+def test_openai_agents_live(data_plane):
+    write_key = f"wk_openai_agents_live_{uuid.uuid4().hex[:6]}"
+    result = run_script("openai-agents", example_env(data_plane, write_key, True, "OPENAI"))
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    events = events_for(data_plane, write_key, 2)
+    assert [e["event"] for e in events] == ["ai_user_prompt_created", "ai_response_received"]
+    assert_valid(events, "openai-agents")
+    answer = events[1]["properties"]
+    assert answer["response_status"] == "success" and answer["llm_call_count"] >= 2
+    assert {row["agent_name"] for row in answer["usage_breakdown"]} >= {"triage"}
+
+
 def check_background_agent(server: MockServer, live: bool, model: str | None = None) -> list[dict[str, Any]]:
     write_key = f"wk_background_{uuid.uuid4().hex[:6]}"
     result = run_script("background-agent", example_env(server, write_key, live, "ANTHROPIC", model=model))

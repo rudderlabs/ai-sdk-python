@@ -148,6 +148,7 @@ With `configure(tool_breakdown=True)` (or `ai_interaction(tool_breakdown=True)` 
 | Anthropic | yes: `tool_result.is_error` in the next request of the same answer | no |
 | LangChain, LangGraph, Deep Agents | yes: `on_tool_error` or a `ToolMessage` with `status="error"` | yes |
 | Claude Agent SDK | yes for client tools (`tool_result.is_error`) | yes for client tools |
+| OpenAI Agents SDK | yes for local function tools (the SDK's default failure output) | yes for local function tools |
 | Tracing (`product_events=True`) | yes: tool span status `ERROR` | yes |
 
 Hand-instrumented tools report with `interaction.record_tool_call(tool_call_ids=[...], tool_names=[...])` and `interaction.record_tool_result(tool_call_id, error=..., error_type=..., duration_ms=...)`. Tool inputs and outputs are never sent.

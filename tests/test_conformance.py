@@ -293,6 +293,86 @@ class Driver:
             if step.get("consume") == "first_chunk":
                 break
 
+    async def op_openai_agents_run(self, step: dict[str, Any]) -> None:
+        from agents import (
+            Agent,
+            GuardrailFunctionOutput,
+            InputGuardrail,
+            OpenAIProvider,
+            RunConfig,
+            SQLiteSession,
+            WebSearchTool,
+            function_tool,
+            set_trace_processors,
+            set_tracing_disabled,
+        )
+
+        from rudderstack.ai.openai_agents import (
+            register_openai_agents_tracing,
+            tracked_run,
+            tracked_run_streamed,
+        )
+
+        # Agents SDK tracing on but never exported: only RudderStack's processor.
+        set_tracing_disabled(False)
+        set_trace_processors([register_openai_agents_tracing()])
+
+        def fixture_tool(name: str) -> Any:
+            def run() -> str:
+                if name.startswith("fail_"):
+                    raise RuntimeError("tool failed")
+                return json.dumps({"tool": name, "ok": True}, separators=(",", ":"))
+
+            return function_tool(run, name_override=name, description_override="Conformance fixture tool")
+
+        async def trip(context: Any, agent: Any, input: Any) -> GuardrailFunctionOutput:
+            return GuardrailFunctionOutput(output_info=None, tripwire_triggered=True)
+
+        agents: dict[str, Any] = {}
+        # Referenced agents come later in the list, so build from the end.
+        for spec in reversed(step["agents"]):
+            tools: list[Any] = [fixture_tool(name) for name in spec.get("tools", [])]
+            tools += [WebSearchTool() for _ in spec.get("hosted_tools", [])]
+            tools += [agents[name].as_tool(name, f"Ask {name}") for name in spec.get("agent_tools", [])]
+            agents[spec["name"]] = Agent(
+                name=spec["name"],
+                instructions="Conformance fixture agent.",
+                model=spec["model"],
+                tools=tools,
+                handoffs=[agents[name] for name in spec.get("handoffs", [])],
+                input_guardrails=(
+                    [InputGuardrail(guardrail_function=trip, name="fixture_guardrail", run_in_parallel=False)]
+                    if spec.get("input_guardrail") == "trip"
+                    else []
+                ),
+            )
+        client = openai.AsyncOpenAI(api_key="sk-test", base_url=f"{self.server.url}/v1", max_retries=0)
+        kwargs: dict[str, Any] = {
+            "run_config": RunConfig(
+                model_provider=OpenAIProvider(openai_client=client, use_responses=step.get("api") != "chat")
+            )
+        }
+        if step.get("session_id"):
+            kwargs["session"] = SQLiteSession(step["session_id"])
+        start = agents[step["agents"][0]["name"]]
+        tracking = step.get("tracking", {})
+        try:
+            if step.get("stream"):
+                result = tracked_run_streamed(start, step["input"], tracking=tracking, **kwargs)
+                async for _ in result.stream_events():
+                    pass
+            else:
+                await tracked_run(start, step["input"], tracking=tracking, **kwargs)
+        except Exception:
+            if not step.get("expect_error"):
+                raise
+        else:
+            assert not step.get("expect_error"), "OpenAI Agents run was expected to raise"
+        finally:
+            if "session" in kwargs:
+                kwargs["session"].close()
+            await client.close()
+
     async def op_claude_messages(self, step: dict[str, Any]) -> None:
         import dataclasses
 

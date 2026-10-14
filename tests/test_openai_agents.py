@@ -1,0 +1,446 @@
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from typing import Any
+
+import openai
+import pytest
+from agents import (
+    Agent,
+    FunctionTool,
+    GuardrailFunctionOutput,
+    InputGuardrail,
+    Model,
+    ModelResponse,
+    OpenAIProvider,
+    RunConfig,
+    RunHooks,
+    SQLiteSession,
+    function_tool,
+    set_trace_processors,
+    set_tracing_disabled,
+)
+from agents.exceptions import InputGuardrailTripwireTriggered
+from agents.usage import Usage
+from openai.types.responses import (
+    Response,
+    ResponseCompletedEvent,
+    ResponseFunctionToolCall,
+    ResponseFunctionWebSearch,
+    ResponseOutputMessage,
+    ResponseOutputText,
+    ResponseTextDeltaEvent,
+)
+from openai.types.responses.response_usage import InputTokensDetails
+
+from conftest import Recorder
+from rudderstack.ai import ai_interaction
+from rudderstack.ai.openai import wrap_openai
+from rudderstack.ai.openai_agents import (
+    RudderStackRunHooks,
+    register_openai_agents_tracing,
+    tracked_run,
+    tracked_run_streamed,
+    tracked_run_sync,
+)
+
+TRACKING = {"user_id": "user-1", "conversation_id": "conversation-1"}
+
+
+@pytest.fixture(autouse=True)
+def tracing() -> None:
+    """Agents SDK tracing on but never exported: only RudderStack's processor."""
+    set_tracing_disabled(False)
+    set_trace_processors([register_openai_agents_tracing()])
+
+
+class ScriptedModel(Model):
+    """Returns scripted responses (or raises scripted errors) in order; streams one text delta."""
+
+    def __init__(self, *responses: ModelResponse | BaseException, name: str = "gpt-test") -> None:
+        self.responses = iter(responses)
+        self.model = name
+
+    async def get_response(self, *args: Any, **kwargs: Any) -> ModelResponse:
+        response = next(self.responses)
+        if isinstance(response, BaseException):
+            raise response
+        return response
+
+    async def stream_response(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        response = await self.get_response(*args, **kwargs)
+        yield ResponseTextDeltaEvent(
+            content_index=0,
+            delta="done",
+            item_id="msg",
+            logprobs=[],
+            output_index=0,
+            sequence_number=0,
+            type="response.output_text.delta",
+        )
+        yield ResponseCompletedEvent(
+            response=Response(
+                id=response.response_id or "resp-stream",
+                created_at=0,
+                model=self.model,
+                object="response",
+                output=response.output,
+                parallel_tool_calls=False,
+                tool_choice="auto",
+                tools=[],
+                status="completed",
+                usage={
+                    "input_tokens": response.usage.input_tokens,
+                    "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+                    "output_tokens": response.usage.output_tokens,
+                    "output_tokens_details": {"reasoning_tokens": 0},
+                    "total_tokens": response.usage.total_tokens,
+                },
+            ),
+            sequence_number=1,
+            type="response.completed",
+        )
+
+
+def usage(inp: int = 10, out: int = 4, cached: int = 3) -> Usage:
+    return Usage(
+        requests=1,
+        input_tokens=inp,
+        output_tokens=out,
+        total_tokens=inp + out,
+        input_tokens_details=InputTokensDetails.model_construct(cached_tokens=cached, cache_write_tokens=0),
+    )
+
+
+def message(rid: str, text: str = "done") -> ModelResponse:
+    return ModelResponse(
+        output=[
+            ResponseOutputMessage(
+                id=f"msg-{rid}",
+                content=[ResponseOutputText(annotations=[], text=text, type="output_text", logprobs=[])],
+                role="assistant",
+                status="completed",
+                type="message",
+            )
+        ],
+        usage=usage(),
+        response_id=rid,
+    )
+
+
+def call(rid: str, name: str, call_id: str) -> ModelResponse:
+    return ModelResponse(
+        output=[ResponseFunctionToolCall(arguments="{}", call_id=call_id, name=name, type="function_call")],
+        usage=usage(),
+        response_id=rid,
+    )
+
+
+def tool(name: str, *, fail: bool = False) -> FunctionTool:
+    def run() -> str:
+        if fail:
+            raise RuntimeError("database down")
+        return "shipped"
+
+    return function_tool(run, name_override=name)
+
+
+def provider_config(server: Any, *, wrapped: bool = False, use_responses: bool = True) -> RunConfig:
+    client = openai.AsyncOpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0)
+    return RunConfig(
+        model_provider=OpenAIProvider(
+            openai_client=wrap_openai(client) if wrapped else client, use_responses=use_responses
+        )
+    )
+
+
+async def test_single_run_reports_usage_and_agent(analytics: Recorder) -> None:
+    import rudderstack.ai
+
+    rudderstack.ai.configure(analytics=analytics.client, capture_content=True)
+    agent = Agent(name="triage", model=ScriptedModel(message("resp-1")))
+
+    result = await tracked_run(agent, "hello", tracking=TRACKING)
+
+    assert result.final_output == "done"
+    assert analytics.one("ai_user_prompt_created")["properties"]["prompt_text"] == "hello"
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["conversation_id"] == "conversation-1"
+    assert props["response_status"] == "success"
+    assert props["response_text"] == "done"
+    assert props["llm_call_count"] == 1
+    totals = (props["total_input_tokens"], props["total_output_tokens"], props["total_cached_input_tokens"])
+    assert totals == (10, 4, 3)
+    assert props["usage_breakdown"][0]["agent_name"] == "triage"
+    assert props["usage_breakdown"][0]["model"] == "gpt-test"
+    assert analytics.integrations() == ["openai-agents", "openai-agents"]
+
+
+@pytest.mark.parametrize("use_responses", [False, True])
+async def test_wrapped_client_counts_each_call_once(
+    analytics: Recorder, server: Any, use_responses: bool
+) -> None:
+    agent = Agent(name="support", model="gpt-test")
+
+    await tracked_run(
+        agent,
+        "hello",
+        tracking=TRACKING,
+        run_config=provider_config(server, wrapped=True, use_responses=use_responses),
+    )
+
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["llm_call_count"] == 1
+    assert props["usage_breakdown"][0]["agent_name"] == "support"
+    assert props["usage_breakdown"][0]["call_count"] == 1
+
+
+async def test_wrapped_client_provider_error_counted_once(analytics: Recorder, server: Any) -> None:
+    server.script("responses", {"status": 500, "json": {"error": {"message": "boom"}}})
+    agent = Agent(name="support", model="gpt-test")
+
+    with pytest.raises(openai.InternalServerError):
+        await tracked_run(agent, "hello", tracking=TRACKING, run_config=provider_config(server, wrapped=True))
+
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["response_status"], props["error_type"]) == ("error", "api_error")
+    assert props["llm_call_count"] == 1
+
+
+async def test_provider_error_maps_status_and_keeps_agent(analytics: Recorder, server: Any) -> None:
+    server.script("responses", {"status": 429, "json": {"error": {"message": "slow down"}}})
+    agent = Agent(name="support", model="gpt-test")
+
+    with pytest.raises(openai.RateLimitError):
+        await tracked_run(agent, "hello", tracking=TRACKING, run_config=provider_config(server))
+
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["response_status"], props["error_type"]) == ("error", "rate_limit")
+    assert props["usage_breakdown"][0]["agent_name"] == "support"
+    assert props["usage_breakdown"][0]["model"] == "gpt-test"
+
+
+async def test_handoff_attributes_calls_to_the_specialist(analytics: Recorder) -> None:
+    specialist = Agent(name="orders", model=ScriptedModel(message("resp-h2")))
+    triage = Agent(
+        name="triage",
+        model=ScriptedModel(call("resp-h1", "transfer_to_orders", "handoff-1")),
+        handoffs=[specialist],
+    )
+
+    await tracked_run(triage, "where is order 123?", tracking=TRACKING)
+
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["llm_call_count"] == 2
+    assert {e["agent_name"]: e["call_count"] for e in props["usage_breakdown"]} == {"triage": 1, "orders": 1}
+
+
+async def test_function_tools_record_outcome_and_duration(analytics: Recorder) -> None:
+    import rudderstack.ai
+
+    rudderstack.ai.configure(analytics=analytics.client, tool_breakdown=True)
+    agent = Agent(
+        name="orders",
+        model=ScriptedModel(
+            call("resp-t1", "lookup_order", "call-1"),
+            call("resp-t2", "cancel_order", "call-2"),
+            message("resp-t3"),
+        ),
+        tools=[tool("lookup_order"), tool("cancel_order", fail=True)],
+    )
+
+    await tracked_run(agent, "help", tracking=TRACKING)
+
+    breakdown = analytics.one("ai_response_received")["properties"]["tool_breakdown"]
+    assert [(e["tool_name"], e["call_count"], e["error_count"]) for e in breakdown] == [
+        ("cancel_order", 1, 1),
+        ("lookup_order", 1, 0),
+    ]
+    assert all(e["duration_ms"] >= 0 for e in breakdown)
+
+
+async def test_hosted_tool_counts(analytics: Recorder) -> None:
+    import rudderstack.ai
+
+    rudderstack.ai.configure(analytics=analytics.client, tool_breakdown=True)
+    response = message("resp-ws")
+    response.output.insert(
+        0,
+        ResponseFunctionWebSearch(
+            id="ws-1", status="completed", type="web_search_call", action={"type": "search", "query": "q"}
+        ),
+    )
+    agent = Agent(name="searcher", model=ScriptedModel(response))
+
+    await tracked_run(agent, "hello", tracking=TRACKING)
+
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["tool_breakdown"] == [{"tool_name": "web_search", "call_count": 1, "agent_name": "searcher"}]
+
+
+async def test_guardrail_trip_is_an_error(analytics: Recorder) -> None:
+    async def trip(context: Any, agent: Any, input: Any) -> GuardrailFunctionOutput:
+        return GuardrailFunctionOutput(output_info=None, tripwire_triggered=True)
+
+    agent = Agent(
+        name="guarded",
+        model=ScriptedModel(message("never")),
+        input_guardrails=[InputGuardrail(guardrail_function=trip, run_in_parallel=False)],
+    )
+
+    with pytest.raises(InputGuardrailTripwireTriggered):
+        await tracked_run(agent, "blocked", tracking=TRACKING)
+
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["response_status"], props["error_type"], props["llm_call_count"]) == (
+        "error",
+        "guardrail_trip",
+        0,
+    )
+
+
+async def test_stream_session_and_first_token(analytics: Recorder) -> None:
+    agent = Agent(name="streamer", model=ScriptedModel(message("resp-s")))
+    session = SQLiteSession("session-42")
+    try:
+        stream = tracked_run_streamed(agent, "hello", tracking={"user_id": "user-1"}, session=session)
+        async for _ in stream.stream_events():
+            pass
+    finally:
+        session.close()
+
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["conversation_id"] == "session-42"
+    assert props["llm_call_count"] == 1
+    assert props["time_to_first_token_ms"] >= 0
+    assert stream.final_output == "done"
+
+
+async def test_stream_joined_interaction_stays_open_until_consumed(analytics: Recorder) -> None:
+    agent = Agent(name="streamer", model=ScriptedModel(message("resp-j")))
+    async with ai_interaction(**TRACKING) as interaction:
+        stream = tracked_run_streamed(agent, "hello")
+        async for _ in stream.stream_events():
+            pass
+        assert not interaction.ended
+
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["llm_call_count"], props["total_input_tokens"]) == (1, 10)
+
+
+async def test_stream_closed_early_is_cancelled(analytics: Recorder) -> None:
+    agent = Agent(name="streamer", model=ScriptedModel(message("resp-c")))
+    stream = tracked_run_streamed(agent, "hello", tracking=TRACKING)
+    events = stream.stream_events()
+    async for _ in events:
+        break
+    await events.aclose()
+
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["response_status"], props["error_type"]) == ("cancelled", "cancelled")
+
+
+async def test_stream_cancel_is_cancelled(analytics: Recorder) -> None:
+    agent = Agent(name="streamer", model=ScriptedModel(message("resp-x")))
+    stream = tracked_run_streamed(agent, "hello", tracking=TRACKING)
+    stream.cancel()
+
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["response_status"] == "cancelled"
+
+
+async def test_tracing_disabled_still_counts_top_level_calls(analytics: Recorder) -> None:
+    agent = Agent(
+        name="triage",
+        model=ScriptedModel(call("resp-d1", "lookup_order", "call-d1"), message("resp-d2")),
+        tools=[tool("lookup_order")],
+    )
+
+    await tracked_run(agent, "hello", tracking=TRACKING, run_config=RunConfig(tracing_disabled=True))
+
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["llm_call_count"], props["total_input_tokens"]) == (2, 20)
+
+
+async def test_composes_caller_hooks_and_joins_given_interaction(analytics: Recorder) -> None:
+    seen: list[str] = []
+
+    class Hooks(RunHooks):
+        async def on_llm_start(self, *args: Any) -> None:
+            seen.append("llm_start")
+
+        async def on_llm_end(self, *args: Any) -> None:
+            seen.append("llm_end")
+
+        async def on_agent_start(self, *args: Any) -> None:
+            seen.append("agent_start")
+
+        async def on_agent_end(self, *args: Any) -> None:
+            seen.append("agent_end")
+
+        async def on_handoff(self, *args: Any) -> None:
+            seen.append("handoff")
+
+        async def on_tool_start(self, *args: Any) -> None:
+            seen.append("tool_start")
+
+        async def on_tool_end(self, *args: Any) -> None:
+            seen.append("tool_end")
+
+    specialist = Agent(
+        name="orders",
+        model=ScriptedModel(call("resp-k2", "lookup_order", "call-k"), message("resp-k3")),
+        tools=[tool("lookup_order")],
+    )
+    triage = Agent(
+        name="triage",
+        model=ScriptedModel(call("resp-k1", "transfer_to_orders", "h-1")),
+        handoffs=[specialist],
+    )
+    async with ai_interaction(**TRACKING) as interaction:
+        await tracked_run(triage, "hello", tracking={"interaction": interaction}, hooks=Hooks())
+
+    expected = {"llm_start", "llm_end", "agent_start", "agent_end", "handoff", "tool_start", "tool_end"}
+    assert expected <= set(seen)
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 3
+
+
+async def test_joined_interaction_failure_sets_its_outcome(analytics: Recorder) -> None:
+    agent = Agent(name="broken", model=ScriptedModel(RuntimeError("model down")))
+    with pytest.raises(RuntimeError):
+        async with ai_interaction(**TRACKING):
+            await tracked_run(agent, "hello")
+
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["response_status"], props["llm_call_count"]) == ("error", 1)
+    assert props["usage_breakdown"][0]["agent_name"] == "broken"
+
+
+# Runner.run_sync calls asyncio.get_event_loop_policy, deprecated on Python 3.14; not ours to fix.
+_SYNC_RUN_WARNING = pytest.mark.filterwarnings(
+    "ignore:.*get_event_loop_policy.*is deprecated:DeprecationWarning"
+)
+
+
+@_SYNC_RUN_WARNING
+def test_sync_run(analytics: Recorder) -> None:
+    agent = Agent(name="triage", model=ScriptedModel(message("resp-sync")))
+
+    result = tracked_run_sync(agent, "hello", tracking=TRACKING)
+
+    assert result.final_output == "done"
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
+
+
+@_SYNC_RUN_WARNING
+def test_sync_run_error(analytics: Recorder) -> None:
+    agent = Agent(name="broken", model=ScriptedModel(RuntimeError("model down")))
+
+    with pytest.raises(RuntimeError):
+        tracked_run_sync(agent, "hello", tracking=TRACKING)
+
+    assert analytics.one("ai_response_received")["properties"]["response_status"] == "error"
+
+
+def test_hooks_are_public() -> None:
+    assert issubclass(RudderStackRunHooks, object)

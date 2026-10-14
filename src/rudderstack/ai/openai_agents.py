@@ -1,0 +1,527 @@
+"""RudderStack product events for the OpenAI Agents SDK.
+
+Use :func:`tracked_run`, :func:`tracked_run_sync` or :func:`tracked_run_streamed` in place of
+``Runner.run``, ``Runner.run_sync`` or ``Runner.run_streamed``. Each run is one interaction (or
+reports into the active one): every model call with the agent that made it, function and hosted tool
+calls, handoffs, guardrail trips, failures and the session as ``conversation_id``.
+
+Top-level model calls come from run hooks. Calls of nested runs (agents used as tools) never reach the
+parent's hooks, so a process-wide tracing processor records them; that needs Agents SDK tracing on
+(the default).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+import weakref
+from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass, field
+from typing import Any, TypedDict
+
+from agents import Runner, add_trace_processor
+from agents.exceptions import (
+    InputGuardrailTripwireTriggered,
+    OutputGuardrailTripwireTriggered,
+    ToolInputGuardrailTripwireTriggered,
+    ToolOutputGuardrailTripwireTriggered,
+)
+from agents.lifecycle import RunHooksBase
+from agents.tracing import TracingProcessor
+
+from ._core import (
+    Interaction,
+    current_interaction,
+    error_type_for_exception,
+    safe_call,
+    start_interaction,
+    status_for_exception,
+    was_recorded,
+)
+from ._intercept import get, parse_arguments
+
+__all__ = [
+    "RudderStackAgentsTraceProcessor",
+    "RudderStackRunHooks",
+    "register_openai_agents_tracing",
+    "tracked_run",
+    "tracked_run_streamed",
+    "tracked_run_sync",
+]
+
+INTEGRATION = "openai-agents"
+# The Agents SDK's default failure text for a function tool that raised (Python and Node.js alike).
+_TOOL_ERROR_PREFIX = "An error occurred while running the tool."
+_GUARDRAIL_ERRORS = (
+    InputGuardrailTripwireTriggered,
+    OutputGuardrailTripwireTriggered,
+    ToolInputGuardrailTripwireTriggered,
+    ToolOutputGuardrailTripwireTriggered,
+)
+_TRACKING_ONLY = ("analytics", "interaction", "provider")
+
+
+def _text(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _model_name(agent: Any) -> str | None:
+    """The model the agent asked for: a name, or a model object's public ``model``."""
+    model = get(agent, "model")
+    return _text(model) or _text(get(model, "model"))
+
+
+class _UsageFields(TypedDict):
+    input_tokens: int
+    output_tokens: int
+    reasoning_tokens: int | None
+    cached_input_tokens: int
+
+
+def _usage_fields(usage: Any) -> _UsageFields:
+    details = get(usage, "output_tokens_details") or get(usage, "completion_tokens_details")
+    reasoning = get(details, "reasoning_tokens")
+    return {
+        "input_tokens": int(get(usage, "input_tokens", 0) or 0),
+        "output_tokens": int(get(usage, "output_tokens", 0) or 0),
+        # None when the provider reports no count; a reported 0 is kept.
+        "reasoning_tokens": int(reasoning) if isinstance(reasoning, int) else None,
+        "cached_input_tokens": int(get(get(usage, "input_tokens_details"), "cached_tokens", 0) or 0),
+    }
+
+
+def _finish_reason(status: Any) -> str:
+    """``stop`` for a completed response, otherwise its status (``incomplete``, ``failed``)."""
+    return str(status) if _text(status) and status != "completed" else "stop"
+
+
+def _response_id(response: Any) -> str | None:
+    """The Responses ID, or the Chat Completions ID the SDK keeps on its output items."""
+    if value := _text(get(response, "response_id")):
+        return value
+    for item in get(response, "output") or []:
+        if value := _text(get(get(item, "provider_data"), "response_id")):
+            return value
+    return None
+
+
+def _response_status(response: Any) -> Any:
+    for item in get(response, "output") or []:
+        if status := get(item, "status"):
+            return status
+    return None
+
+
+def _tool_name(item: Any) -> str | None:
+    """A function tool's name; a hosted tool's type without ``_call`` (``web_search``)."""
+    name = _text(get(item, "name")) or _text(get(item, "type"))
+    return name.removesuffix("_call") if name else None
+
+
+def _tool_calls(output: Any) -> list[Any]:
+    return [item for item in output or [] if str(get(item, "type") or "").endswith("_call")]
+
+
+def _outcome(error: BaseException) -> tuple[str, str]:
+    if isinstance(error, _GUARDRAIL_ERRORS):
+        return "error", "guardrail_trip"
+    return status_for_exception(error), error_type_for_exception(error)
+
+
+@dataclass
+class _Run:
+    """Per-run state shared by the hooks and the trace processor."""
+
+    provider: str
+    hooks: RudderStackRunHooks | None = None
+    in_flight: dict[tuple[int, int], Any] = field(default_factory=dict)
+    tool_starts: dict[str, int] = field(default_factory=dict)
+
+
+_runs: weakref.WeakKeyDictionary[Interaction, _Run] = weakref.WeakKeyDictionary()
+
+
+class RudderStackRunHooks(RunHooksBase[Any, Any]):
+    """Run hooks that report one run's model and tool calls into ``interaction``.
+
+    The run helpers create these; pass a caller's own hooks as ``hooks=`` to the helper and they
+    are called after RudderStack's.
+
+    Args:
+        interaction: The interaction to report into.
+        provider: Provider label for every model call. Defaults to ``openai``.
+        hooks: The caller's run hooks, forwarded every callback.
+    """
+
+    def __init__(self, interaction: Interaction, *, provider: str = "openai", hooks: Any = None) -> None:
+        self.interaction = interaction
+        self.provider = provider
+        self.hooks = hooks
+        self._in_flight: dict[tuple[int, int], Any] = {}
+        self._tool_starts: dict[str, int] = {}
+
+    async def _forward(self, name: str, *args: Any) -> None:
+        callback = get(self.hooks, name)
+        if callback is not None:
+            await callback(*args)
+
+    async def on_llm_start(self, context: Any, agent: Any, system_prompt: Any, input_items: Any) -> None:
+        self._in_flight[(id(context), id(agent))] = agent
+        safe_call(self.interaction.flush_prompt)
+        await self._forward("on_llm_start", context, agent, system_prompt, input_items)
+
+    async def on_llm_end(self, context: Any, agent: Any, response: Any) -> None:
+        self._in_flight.pop((id(context), id(agent)), None)
+        safe_call(self._record_response, agent, response)
+        await self._forward("on_llm_end", context, agent, response)
+
+    def _record_response(self, agent: Any, response: Any) -> None:
+        agent_name = _text(get(agent, "name"))
+        self.interaction.record_call(
+            provider=self.provider,
+            model=_model_name(agent),
+            **_usage_fields(get(response, "usage")),
+            response_id=_response_id(response),
+            finish_reason=_finish_reason(_response_status(response)),
+            usage_known=get(response, "usage") is not None,
+            agent_name=agent_name,
+            integration=INTEGRATION,
+        )
+        tools = _tool_calls(get(response, "output"))
+        if tools:
+            self.interaction.record_tool_call(
+                tool_call_ids=[_text(get(item, "call_id")) or _text(get(item, "id")) for item in tools],
+                tool_names=[_tool_name(item) for item in tools],
+                tool_args=[parse_arguments(get(item, "arguments") or get(item, "input")) for item in tools],
+                agent_name=agent_name,
+            )
+
+    async def on_agent_start(self, context: Any, agent: Any) -> None:
+        await self._forward("on_agent_start", context, agent)
+
+    async def on_agent_end(self, context: Any, agent: Any, output: Any) -> None:
+        await self._forward("on_agent_end", context, agent, output)
+
+    async def on_handoff(self, context: Any, from_agent: Any, to_agent: Any) -> None:
+        await self._forward("on_handoff", context, from_agent, to_agent)
+
+    async def on_tool_start(self, context: Any, agent: Any, tool: Any) -> None:
+        call_id = _text(get(context, "tool_call_id"))
+        if call_id:
+            safe_call(
+                self.interaction.record_tool_call,
+                tool_call_ids=[call_id],
+                tool_names=[_text(get(context, "tool_name")) or _text(get(tool, "name"))],
+                tool_args=[parse_arguments(get(context, "tool_arguments"))],
+                agent_name=_text(get(agent, "name")),
+            )
+            self._tool_starts[call_id] = time.monotonic_ns()
+        await self._forward("on_tool_start", context, agent, tool)
+
+    async def on_tool_end(self, context: Any, agent: Any, tool: Any, result: object) -> None:
+        call_id = _text(get(context, "tool_call_id"))
+        if call_id:
+            started = self._tool_starts.pop(call_id, None)
+            safe_call(
+                self.interaction.record_tool_result,
+                call_id,
+                error=isinstance(result, str) and result.startswith(_TOOL_ERROR_PREFIX),
+                duration_ms=(time.monotonic_ns() - started) / 1e6 if started is not None else None,
+                result=parse_arguments(result),
+            )
+        await self._forward("on_tool_end", context, agent, tool, result)
+
+    def fail_in_flight(self, error: BaseException) -> None:
+        """Record the model calls the run raised during, unless a wrapped client already did."""
+        agents = list(self._in_flight.values())
+        self._in_flight.clear()
+        if isinstance(error, _GUARDRAIL_ERRORS) or was_recorded(error):
+            return
+        for agent in agents:
+            self.interaction.record_call(
+                provider=self.provider,
+                model=_model_name(agent),
+                error_type=error_type_for_exception(error),
+                usage_known=False,
+                agent_name=_text(get(agent, "name")),
+                integration=INTEGRATION,
+            )
+
+
+@dataclass
+class _SpanNode:
+    parent_id: str | None
+    kind: str
+    agent_name: str | None
+    interaction: Interaction | None
+
+
+class RudderStackAgentsTraceProcessor(TracingProcessor):
+    """Records the model calls of nested runs (agents used as tools) from their trace spans.
+
+    A nested run's calls never reach the parent's run hooks: every model span below a ``function`` span
+    is recorded into the interaction that was active when it started, attributed to the nearest agent
+    span. Top-level spans are left to the hooks, so nothing counts twice. Registered process-wide by
+    the run helpers; needs Agents SDK tracing enabled (the default).
+    """
+
+    def __init__(self) -> None:
+        self._spans: dict[str, _SpanNode] = {}
+        self._traces: dict[str, set[str]] = {}
+
+    def on_trace_start(self, trace: Any) -> None:
+        pass
+
+    def on_trace_end(self, trace: Any) -> None:
+        for span_id in self._traces.pop(get(trace, "trace_id"), set()):
+            self._spans.pop(span_id, None)
+
+    def on_span_start(self, span: Any) -> None:
+        interaction = current_interaction()
+        data = get(span, "span_data")
+        kind = str(get(data, "type") or "")
+        self._spans[span.span_id] = _SpanNode(
+            parent_id=get(span, "parent_id"),
+            kind=kind,
+            agent_name=_text(get(data, "name")) if kind == "agent" else None,
+            interaction=interaction if interaction is not None and interaction in _runs else None,
+        )
+        self._traces.setdefault(get(span, "trace_id"), set()).add(span.span_id)
+
+    def on_span_end(self, span: Any) -> None:
+        safe_call(self._record, span)
+
+    def shutdown(self) -> None:
+        self._spans.clear()
+        self._traces.clear()
+
+    def force_flush(self) -> None:
+        pass
+
+    def _record(self, span: Any) -> None:
+        data = get(span, "span_data")
+        kind = get(data, "type")
+        node = self._spans.get(span.span_id)
+        interaction = node.interaction if node else None
+        run = _runs.get(interaction) if interaction is not None else None
+        if kind not in ("generation", "response") or node is None or interaction is None or run is None:
+            return
+        if interaction.ended:
+            return
+        nested = False
+        agent_name: str | None = None
+        parent_id = node.parent_id
+        while parent_id:
+            parent = self._spans.get(parent_id)
+            if parent is None:
+                break
+            nested = nested or parent.kind == "function"
+            agent_name = agent_name or parent.agent_name
+            parent_id = parent.parent_id
+        if not nested:
+            return
+        error = get(span, "error")
+        # Response spans carry the response only while sensitive trace data is on (the default).
+        response = get(data, "response")
+        usage = get(response, "usage") or get(data, "usage")
+        if not error and not usage:
+            return
+        model = _text(get(data, "model")) if kind == "generation" else _text(get(response, "model"))
+        interaction.record_call(
+            provider=run.provider,
+            model=model,
+            **_usage_fields(usage),
+            response_id=_text(get(response, "id")),
+            finish_reason=None if error else _finish_reason(get(response, "status")),
+            error_type="api_error" if error else None,
+            usage_known=usage is not None,
+            agent_name=agent_name,
+            integration=INTEGRATION,
+        )
+
+
+_processor: RudderStackAgentsTraceProcessor | None = None
+
+
+def register_openai_agents_tracing() -> RudderStackAgentsTraceProcessor:
+    """Register and return the process-wide RudderStack trace processor. Idempotent."""
+    global _processor
+    if _processor is None:
+        _processor = RudderStackAgentsTraceProcessor()
+        add_trace_processor(_processor)
+    return _processor
+
+
+class _Tracking:
+    """One tracked run: its interaction, hooks and how it ends."""
+
+    def __init__(self, input: Any, tracking: Mapping[str, Any] | None, run_kwargs: dict[str, Any]) -> None:
+        register_openai_agents_tracing()
+        options = dict(tracking or {})
+        analytics = options.get("analytics")
+        given = options.get("interaction")
+        provider = _text(options.get("provider")) or "openai"
+        active = given if given is not None else current_interaction()
+        self.owned = active is None or active.ended
+        if self.owned:
+            fields = {k: v for k, v in options.items() if k not in _TRACKING_ONLY}
+            session_id = _text(get(run_kwargs.get("session"), "session_id"))
+            fields["conversation_id"] = (
+                _text(fields.get("conversation_id")) or _text(run_kwargs.get("conversation_id")) or session_id
+            )
+            fields.setdefault("prompt_text", input if isinstance(input, str) else None)
+            fields.setdefault("classify", False)
+            interaction = start_interaction(analytics=analytics, integration=INTEGRATION, **fields)
+        else:
+            assert active is not None
+            interaction = active
+            interaction.adopt_analytics(analytics)
+            interaction.note_integration(INTEGRATION)
+        self.interaction: Interaction = interaction
+        self.hooks = RudderStackRunHooks(interaction, provider=provider, hooks=run_kwargs.get("hooks"))
+        run_kwargs["hooks"] = self.hooks
+        _runs[interaction] = _Run(provider=provider, hooks=self.hooks)
+        self._activation: Any = interaction.activate()
+        self._active = False
+        self._finished = False
+
+    def enter(self) -> None:
+        if not self._active:
+            self._activation.__enter__()
+            self._active = True
+
+    def exit(self) -> None:
+        if self._active:
+            self._activation.__exit__(None, None, None)
+            self._active = False
+
+    def cancel(self) -> None:
+        """The caller stopped the stream: a cancelled run, without failing the call in flight."""
+        if self._finished:
+            return
+        self._finished = True
+        _runs.pop(self.interaction, None)
+        safe_call(self.interaction.note_outcome, "cancelled", "cancelled")
+        if self.owned:
+            safe_call(self.interaction.end, status="cancelled", error_type="cancelled")
+
+    def finish(self, result: Any = None, error: BaseException | None = None) -> None:
+        if self._finished:
+            return
+        self._finished = True
+        _runs.pop(self.interaction, None)
+        if error is not None:
+            safe_call(self.hooks.fail_in_flight, error)
+            status, kind = _outcome(error)
+            safe_call(self.interaction.note_outcome, status, kind)
+            if self.owned:
+                safe_call(self.interaction.end, status=status, error_type=kind)
+            return
+        if self.owned:
+            output = get(result, "final_output")
+            safe_call(self.interaction.end, response_text=output if isinstance(output, str) else None)
+
+
+async def tracked_run(
+    starting_agent: Any, input: Any, *, tracking: Mapping[str, Any] | None = None, **run_kwargs: Any
+) -> Any:
+    """Run ``Runner.run`` as one RudderStack interaction and return its unmodified ``RunResult``.
+
+    Args:
+        starting_agent: The agent to start with.
+        input: The run input.
+        tracking: Interaction options (``user_id``, ``conversation_id``, ``feature``...), plus
+            ``analytics``, ``interaction`` (report into this one) and ``provider`` (default ``openai``).
+        **run_kwargs: Passed to ``Runner.run`` unchanged; ``hooks`` are composed with RudderStack's.
+    """
+    run = _Tracking(input, tracking, run_kwargs)
+    run.enter()
+    try:
+        result = await Runner.run(starting_agent, input, **run_kwargs)
+    except BaseException as error:
+        run.finish(error=error)
+        raise
+    finally:
+        run.exit()
+    run.finish(result=result)
+    return result
+
+
+def tracked_run_sync(
+    starting_agent: Any, input: Any, *, tracking: Mapping[str, Any] | None = None, **run_kwargs: Any
+) -> Any:
+    """Synchronous :func:`tracked_run`, using ``Runner.run_sync``."""
+    run = _Tracking(input, tracking, run_kwargs)
+    run.enter()
+    try:
+        result = Runner.run_sync(starting_agent, input, **run_kwargs)
+    except BaseException as error:
+        run.finish(error=error)
+        raise
+    finally:
+        run.exit()
+    run.finish(result=result)
+    return result
+
+
+class _TrackedStreamingResult:
+    """Transparent ``RunResultStreaming`` proxy that ends the interaction with the stream."""
+
+    def __init__(self, result: Any, run: _Tracking) -> None:
+        object.__setattr__(self, "_result", result)
+        object.__setattr__(self, "_run", run)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._result, name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._result, name, value)
+
+    def cancel(self, *args: Any, **kwargs: Any) -> Any:
+        value = self._result.cancel(*args, **kwargs)
+        self._run.cancel()
+        return value
+
+    async def stream_events(self) -> AsyncIterator[Any]:
+        error: BaseException | None = None
+        try:
+            async for event in self._result.stream_events():
+                if "delta" in str(get(get(event, "data"), "type") or ""):
+                    safe_call(self._run.interaction.mark_first_token)
+                yield event
+        except (GeneratorExit, asyncio.CancelledError):
+            error = _STOPPED
+            raise
+        except BaseException as exc:
+            error = exc
+            raise
+        finally:
+            if error is _STOPPED or (error is None and not get(self._result, "is_complete", False)):
+                safe_call(self._result.cancel)
+                self._run.cancel()
+            else:
+                self._run.finish(result=self._result, error=error)
+
+
+# The consumer closed or cancelled the stream before it completed.
+_STOPPED = Exception("stream stopped")
+
+
+def tracked_run_streamed(
+    starting_agent: Any, input: Any, *, tracking: Mapping[str, Any] | None = None, **run_kwargs: Any
+) -> Any:
+    """Start ``Runner.run_streamed`` as one interaction; it ends when ``stream_events()`` ends or closes.
+
+    The run's task starts inside the interaction, so its hooks report into it. Arguments as for
+    :func:`tracked_run`.
+    """
+    run = _Tracking(input, tracking, run_kwargs)
+    run.enter()
+    try:
+        result = Runner.run_streamed(starting_agent, input, **run_kwargs)
+    except BaseException as error:
+        run.finish(error=error)
+        raise
+    finally:
+        run.exit()
+    return _TrackedStreamingResult(result, run)

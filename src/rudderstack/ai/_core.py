@@ -50,7 +50,14 @@ ActionType = Literal[
     "feedback_given", "feedback_retracted", "copied_response", "shared", "reported", "regenerated"
 ]
 Integration = Literal[
-    "openai", "anthropic", "google-genai", "langchain", "claude-agent-sdk", "manual", "tracing"
+    "openai",
+    "anthropic",
+    "google-genai",
+    "langchain",
+    "claude-agent-sdk",
+    "openai-agents",
+    "manual",
+    "tracing",
 ]
 
 _RESPONSE_STATUSES = frozenset({"success", "error", "timeout", "cancelled"})

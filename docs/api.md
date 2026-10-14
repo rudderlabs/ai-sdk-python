@@ -32,6 +32,11 @@ Public names only. Every function and class has a docstring with the details; th
 | `rudderstack.ai.openai.wrap_openai` | `wrap_openai(client, *, analytics=None, provider="openai", stream_usage=None)` |
 | `rudderstack.ai.anthropic.wrap_anthropic` | `wrap_anthropic(client, *, analytics=None, provider="anthropic")` |
 | `rudderstack.ai.langchain.RudderStackCallbackHandler` | `RudderStackCallbackHandler(*, analytics=None, emit_prompt=True, trigger="user", agent_name=None)` |
+| `rudderstack.ai.openai_agents.tracked_run` | `async tracked_run(starting_agent, input, *, tracking=None, **run_kwargs)`: `Runner.run` as one interaction |
+| `rudderstack.ai.openai_agents.tracked_run_sync` | `tracked_run_sync(starting_agent, input, *, tracking=None, **run_kwargs)`: `Runner.run_sync` |
+| `rudderstack.ai.openai_agents.tracked_run_streamed` | `tracked_run_streamed(starting_agent, input, *, tracking=None, **run_kwargs)`: `Runner.run_streamed`; ends with `stream_events()` |
+| `rudderstack.ai.openai_agents.RudderStackRunHooks` | `RudderStackRunHooks(interaction, *, provider="openai", hooks=None)`: the run hooks the helpers install |
+| `rudderstack.ai.openai_agents.register_openai_agents_tracing` | `register_openai_agents_tracing()`: registers (once) and returns the trace processor that records agents used as tools |
 | `rudderstack.ai.claude_agent_sdk.tracked_query` | `tracked_query(*, prompt, options=None, transport=None, analytics=None, usage_baseline=None, **interaction_fields)` |
 | `rudderstack.ai.claude_agent_sdk.tracked_messages` | `tracked_messages(messages, *, analytics=None, prompt_text=None, usage_baseline=None, resumed=False, **interaction_fields)` |
 | `rudderstack.ai.claude_agent_sdk.record_claude_result` | `record_claude_result(result, interaction=None, *, calls_by_model=None, primary_model=None, usage_baseline=None, end=True, **interaction_fields)` |
