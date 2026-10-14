@@ -188,7 +188,11 @@ def _anthropic_usage(usage: Any) -> dict[str, int]:
         _n(_get(usage, "cache_creation_input_tokens")),
     )
     return _usage(
-        _n(_get(usage, "input_tokens")) + cached + written, _get(usage, "output_tokens"), cached, written
+        _n(_get(usage, "input_tokens")) + cached + written,
+        _get(usage, "output_tokens"),
+        cached,
+        written,
+        _get(usage, "output_tokens_details", "thinking_tokens"),
     )
 
 

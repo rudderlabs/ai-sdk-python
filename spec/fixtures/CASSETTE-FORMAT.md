@@ -56,7 +56,7 @@ Missing numbers are 0. On `openai.*` routes, a response's `x-litellm-model-name`
 | `openai.chat`, streamed | first payload's `model` | last non-null `choices[0].finish_reason` | the last non-null `usage`, as above | each `delta.tool_calls[]` entry with a `function.name` |
 | `openai.responses` | `model` | `tool_calls` when `output` has a `function_call` item, else `stop` for `status: completed`, `length` for `status: incomplete` with `incomplete_details.reason: max_output_tokens`, otherwise `status` | `input` `input_tokens`, `output` `output_tokens`, `cached` `input_tokens_details.cached_tokens`, `reasoning` `output_tokens_details.reasoning_tokens` | `output[]` items of type `function_call`: `name` |
 | `openai.responses`, streamed | as above, from the `response.completed` (or `response.incomplete` / `response.failed`) event's `response` | | | |
-| `anthropic.messages` | `model` | `stop_reason` | `input` `input_tokens + cache_read_input_tokens + cache_creation_input_tokens`, `output` `output_tokens`, `cached` `cache_read_input_tokens`, `cache_write` `cache_creation_input_tokens` | `content[]` blocks of type `tool_use`: `name` |
+| `anthropic.messages` | `model` | `stop_reason` | `input` `input_tokens + cache_read_input_tokens + cache_creation_input_tokens`, `output` `output_tokens`, `cached` `cache_read_input_tokens`, `cache_write` `cache_creation_input_tokens`, `reasoning` `output_tokens_details.thinking_tokens` | `content[]` blocks of type `tool_use`: `name` |
 | `anthropic.messages`, streamed | `message_start.message.model` | `message_delta.delta.stop_reason` | `message_start.message.usage`, each field overridden by a later `message_delta.usage` field that is present | `content_block_start` blocks of type `tool_use` |
 
 ### Expected interaction
@@ -70,6 +70,8 @@ Missing numbers are 0. On `openai.*` routes, a response's `x-litellm-model-name`
 
 `provider`, `identity`, `conversation_id`, `cost_usd`, `prompt` and `response` come from the test, not the cassette.
 
+An answer that spans processes (a LangGraph run paused at `interrupt()`, then resumed in a new process with the same `interaction_id`) has one cassette holding every process's calls in order. The calls are split among all processes' `ai_response_received` events in emission order, as above, and each process's events are checked on their own (`assertCassetteRuns` / `assert_cassette_runs`); the test sets `status` (`paused`) for the first.
+
 ## `assert_ai_events(events, expected, options?)`
 
 `events` are the events of one interaction (`ai_user_prompt_created`, `ai_response_received`, `ai_llm_call`, `ai_tool_call`, `ai_user_action`...). `expected` has the keys above; any key may be absent, which skips its check. Checks run in this order and the first failure raises an assertion error whose message starts with the property name shown in bold.
@@ -79,10 +81,10 @@ Missing numbers are 0. On `openai.*` routes, a response's `x-litellm-model-name`
 3. **interaction_id** / **conversation_id**: every event carries the response event's non-empty value (checked whatever `expected` holds); `conversation_id` also equals `expected.conversation_id`.
 4. **response_status**, **primary_provider**, **primary_model** equal `status`, `provider`, `model`. **finish_reason** equals `finish_reason` after both are lower-cased with `-` replaced by `_`.
 5. **llm_call_count** equals `llm_call_count`.
-6. **total_input_tokens**, **total_output_tokens**, **total_cached_input_tokens** equal `usage.input`, `usage.output`, `usage.cached`; **total_tokens** equals `usage.input + usage.output`. **total_reasoning_tokens** equals `usage.reasoning` and **total_cache_write_input_tokens** equals `usage.cache_write` (absent counts as 0), each only while the `ai_response_received` properties in `spec/ai-events-v0.2.schema.json` define it. `options.optional_fields`, when given, replaces the schema lookup (the test vectors always give it).
+6. **total_input_tokens**, **total_output_tokens**, **total_cached_input_tokens** equal `usage.input`, `usage.output`, `usage.cached`; **total_tokens** equals `usage.input + usage.output`. **total_reasoning_tokens** equals `usage.reasoning` and **total_cache_write_tokens** equals `usage.cache_write` (absent counts as 0), each only while the `ai_response_received` properties in `spec/ai-events-v0.2.schema.json` define it. `options.optional_fields`, when given, replaces the schema lookup (the test vectors always give it).
 7. **total_cost_usd**: with `cost_usd` a number, within `1e-9` of it; with `cost_usd: null`, absent.
-8. **usage_breakdown**, when `llm_call_count` is given and above 0: present; the rows' `call_count` sum to `llm_call_count`; with `usage` given, their `input_tokens`, `output_tokens` and `cached_input_tokens` sum to `usage.input`, `usage.output` and `usage.cached`, and their `reasoning_tokens` / `cache_write_input_tokens` (absent counts as 0) to `usage.reasoning` / `usage.cache_write` under the same rule as the totals; each row's `total_tokens` is `input_tokens + output_tokens`.
-9. **tool_call_count** equals the sum of `tools`; **tool_breakdown**, when present, has one row per tool name with `call_count` equal to its count.
+8. **usage_breakdown**, when `llm_call_count` is given and above 0: present; the rows' `call_count` sum to `llm_call_count`; with `usage` given, their `input_tokens`, `output_tokens` and `cached_input_tokens` sum to `usage.input`, `usage.output` and `usage.cached`, and their `reasoning_tokens` / `cache_write_tokens` (absent counts as 0) to `usage.reasoning` / `usage.cache_write` under the same rule as the totals; each row's `total_tokens` is `input_tokens + output_tokens`.
+9. **tool_call_count** equals the sum of `tools`; **tool_breakdown**, when present, has one row per tool name with `call_count` equal to its count. A row with `mcp_server` whose `tool_name` is not in `tools` stands for `mcp__<mcp_server>__<tool_name>` (the SDKs report an MCP tool by its own name and server).
 10. **prompt_text** / **response_text** equal `prompt` / `response` (on the prompt and response events).
 
 Local-model and live runs never assert model text: their expected values come from the recorded responses, so the checks compare the events with what the provider actually returned.

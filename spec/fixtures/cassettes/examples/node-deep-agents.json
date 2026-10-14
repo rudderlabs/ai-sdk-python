@@ -1,0 +1,282 @@
+{
+  "synthetic": false,
+  "recorded_at": "2026-10-14T08:18:25.797Z",
+  "interactions": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/messages"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "model": "claude-haiku-4-5-20251001",
+          "id": "msg_011Cg1oPzBjNEaGF2NSc512H",
+          "type": "message",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "I'll help you find out where your order 1234 is. Let me set up a plan and look that up for you."
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_019Pzfc59CT5Yqfxi2cxBYEZ",
+              "name": "write_todos",
+              "input": {
+                "todos": [
+                  {
+                    "content": "Look up order 1234 status",
+                    "status": "in_progress"
+                  },
+                  {
+                    "content": "Provide order location to user",
+                    "status": "pending"
+                  }
+                ]
+              },
+              "caller": {
+                "type": "direct"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_01GhxfT87TSftEANLgb1eJ4d",
+              "name": "task",
+              "input": {
+                "description": "Look up the status and location of order 1234. Return a concise summary of where the order is.",
+                "subagent_type": "researcher"
+              },
+              "caller": {
+                "type": "direct"
+              }
+            }
+          ],
+          "container": null,
+          "stop_reason": "tool_use",
+          "stop_sequence": null,
+          "stop_details": null,
+          "usage": {
+            "input_tokens": 3,
+            "cache_creation_input_tokens": 6504,
+            "cache_read_input_tokens": 0,
+            "cache_creation": {
+              "ephemeral_5m_input_tokens": 6504,
+              "ephemeral_1h_input_tokens": 0
+            },
+            "output_tokens": 202,
+            "service_tier": "standard",
+            "inference_geo": "not_available"
+          },
+          "diagnostics": null
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/messages"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "model": "claude-haiku-4-5-20251001",
+          "id": "msg_011Cg1oQAnws5R1mDDwHBRwS",
+          "type": "message",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "toolu_013DtUbdVEfWw47DSvxdK9jW",
+              "name": "lookup_order",
+              "input": {
+                "orderId": "1234"
+              },
+              "caller": {
+                "type": "direct"
+              }
+            }
+          ],
+          "container": null,
+          "stop_reason": "tool_use",
+          "stop_sequence": null,
+          "stop_details": null,
+          "usage": {
+            "input_tokens": 2577,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_creation": {
+              "ephemeral_5m_input_tokens": 0,
+              "ephemeral_1h_input_tokens": 0
+            },
+            "output_tokens": 56,
+            "service_tier": "standard",
+            "inference_geo": "not_available"
+          },
+          "diagnostics": null
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/messages"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "model": "claude-haiku-4-5-20251001",
+          "id": "msg_011Cg1oQFG63LgfS8zmZUKa6",
+          "type": "message",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Order 1234 is currently shipped and will arrive in 2 days."
+            }
+          ],
+          "container": null,
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "stop_details": null,
+          "usage": {
+            "input_tokens": 2664,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_creation": {
+              "ephemeral_5m_input_tokens": 0,
+              "ephemeral_1h_input_tokens": 0
+            },
+            "output_tokens": 20,
+            "service_tier": "standard",
+            "inference_geo": "not_available"
+          },
+          "diagnostics": null
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/messages"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "model": "claude-haiku-4-5-20251001",
+          "id": "msg_011Cg1oQJgiTRJqQ3RNY4ZcJ",
+          "type": "message",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Perfect! Now let me save this answer and update my progress."
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_019qTGEvkBsXN1YnCXSHbi86",
+              "name": "write_file",
+              "input": {
+                "file_path": "/answer.md",
+                "content": "Your order 1234 is currently shipped and will arrive in 2 days."
+              },
+              "caller": {
+                "type": "direct"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_019Fu3DNsDkbt8KwciGhgMZX",
+              "name": "write_todos",
+              "input": {
+                "todos": [
+                  {
+                    "content": "Look up order 1234 status",
+                    "status": "completed"
+                  },
+                  {
+                    "content": "Provide order location to user",
+                    "status": "completed"
+                  }
+                ]
+              },
+              "caller": {
+                "type": "direct"
+              }
+            }
+          ],
+          "container": null,
+          "stop_reason": "tool_use",
+          "stop_sequence": null,
+          "stop_details": null,
+          "usage": {
+            "input_tokens": 7,
+            "cache_creation_input_tokens": 309,
+            "cache_read_input_tokens": 6504,
+            "cache_creation": {
+              "ephemeral_5m_input_tokens": 309,
+              "ephemeral_1h_input_tokens": 0
+            },
+            "output_tokens": 179,
+            "service_tier": "standard",
+            "inference_geo": "not_available"
+          },
+          "diagnostics": null
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/messages"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "model": "claude-haiku-4-5-20251001",
+          "id": "msg_011Cg1oQU4XPr1ckZhUEnBcA",
+          "type": "message",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Your order 1234 is currently shipped and will arrive in 2 days."
+            }
+          ],
+          "container": null,
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "stop_details": null,
+          "usage": {
+            "input_tokens": 7,
+            "cache_creation_input_tokens": 286,
+            "cache_read_input_tokens": 6813,
+            "cache_creation": {
+              "ephemeral_5m_input_tokens": 286,
+              "ephemeral_1h_input_tokens": 0
+            },
+            "output_tokens": 21,
+            "service_tier": "standard",
+            "inference_geo": "not_available"
+          },
+          "diagnostics": null
+        }
+      }
+    }
+  ]
+}

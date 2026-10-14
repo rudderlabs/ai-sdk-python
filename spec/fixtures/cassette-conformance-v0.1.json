@@ -257,6 +257,124 @@
       "calls": [
         { "api": "anthropic.messages", "status": "success", "model": "claude-sonnet-4-5-20250929", "finish_reason": "tool_use", "usage": { "input": 500, "output": 40, "cached": 200, "cache_write": 0, "reasoning": 0 }, "tools": ["lookup_order"] }
       ]
+    },
+    {
+      "name": "anthropic thinking tokens are the call's reasoning tokens",
+      "cassette": {
+        "synthetic": true,
+        "interactions": [
+          { "request": { "method": "POST", "path": "/v1/messages" }, "response": { "status": 200, "headers": { "content-type": "application/json" }, "body": { "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-haiku-4-5-20251001", "content": [{ "type": "thinking", "thinking": "Three days.", "signature": "sig_1" }, { "type": "text", "text": "Within three days." }], "stop_reason": "end_turn", "stop_sequence": null, "usage": { "input_tokens": 30, "output_tokens": 50, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens_details": { "thinking_tokens": 30 } } } } }
+        ]
+      },
+      "calls": [
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 30, "output": 50, "cached": 0, "cache_write": 0, "reasoning": 30 }, "tools": [] }
+      ]
+    },
+    {
+      "name": "node-claude-agent-sdk-subagents: main loop, Agent call, the subagent's MCP tool call, then the answer; thinking tokens as reasoning",
+      "cassette": "examples/node-claude-agent-sdk-subagents.json",
+      "calls": [
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 3452, "output": 176, "cached": 0, "cache_write": 0, "reasoning": 65 }, "tools": ["Agent"] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 1947, "output": 132, "cached": 0, "cache_write": 0, "reasoning": 70 }, "tools": ["mcp__orders__lookup_order"] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 2145, "output": 74, "cached": 0, "cache_write": 0, "reasoning": 49 }, "tools": [] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 3852, "output": 72, "cached": 0, "cache_write": 0, "reasoning": 48 }, "tools": [] }
+      ]
+    },
+    {
+      "name": "node-cookieless-bot: a Slack mention and a cron digest",
+      "cassette": "examples/node-cookieless-bot.json",
+      "calls": [
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 33, "output": 46, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 48, "output": 55, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] }
+      ]
+    },
+    {
+      "name": "node-deep-agents: plan, task delegation to a subagent, its tool calls and file write",
+      "cassette": "examples/node-deep-agents.json",
+      "calls": [
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 6507, "output": 202, "cached": 0, "cache_write": 6504, "reasoning": 0 }, "tools": ["write_todos", "task"] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 2577, "output": 56, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": ["lookup_order"] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 2664, "output": 20, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 6820, "output": 179, "cached": 6504, "cache_write": 309, "reasoning": 0 }, "tools": ["write_file", "write_todos"] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 7106, "output": 21, "cached": 6813, "cache_write": 286, "reasoning": 0 }, "tools": [] }
+      ]
+    },
+    {
+      "name": "node-langgraph-checkpoint: plan and Send branches before interrupt(), then the resumed report",
+      "cassette": "examples/node-langgraph-checkpoint.json",
+      "calls": [
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 31, "output": 40, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 59, "output": 35, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 59, "output": 70, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 123, "output": 66, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] }
+      ]
+    },
+    {
+      "name": "node-streaming-failures-provider-error: parallel tool calls, then a stream error event",
+      "cassette": "examples/node-streaming-failures-provider-error.json",
+      "calls": [
+        { "api": "anthropic.messages", "status": "error", "model": "claude-haiku-4-5-20251001", "finish_reason": null, "usage": { "input": 652, "output": 22, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": ["lookup_customer", "lookup_order"] }
+      ]
+    },
+    {
+      "name": "node-streaming-failures: parallel tool calls in a stream the user aborts",
+      "cassette": "examples/node-streaming-failures.json",
+      "calls": [
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 652, "output": 97, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": ["lookup_customer", "lookup_order"] }
+      ]
+    },
+    {
+      "name": "python-claude-agent-sdk-subagents: main loop, Agent call, the subagent's MCP tool call, then the answer; thinking tokens as reasoning",
+      "cassette": "examples/python-claude-agent-sdk-subagents.json",
+      "calls": [
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 3434, "output": 186, "cached": 0, "cache_write": 0, "reasoning": 78 }, "tools": ["Agent"] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 2039, "output": 122, "cached": 0, "cache_write": 0, "reasoning": 59 }, "tools": ["mcp__orders__lookup_order"] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 2222, "output": 62, "cached": 0, "cache_write": 0, "reasoning": 40 }, "tools": [] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 3839, "output": 58, "cached": 0, "cache_write": 0, "reasoning": 36 }, "tools": [] }
+      ]
+    },
+    {
+      "name": "python-cookieless-bot: a Slack mention and a cron digest",
+      "cassette": "examples/python-cookieless-bot.json",
+      "calls": [
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 33, "output": 46, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 48, "output": 49, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] }
+      ]
+    },
+    {
+      "name": "python-deep-agents: plan, task delegation to a subagent, its tool calls and file write",
+      "cassette": "examples/python-deep-agents.json",
+      "calls": [
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 4994, "output": 198, "cached": 0, "cache_write": 4991, "reasoning": 0 }, "tools": ["write_todos", "task"] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 3162, "output": 57, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": ["lookup_order"] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 3256, "output": 22, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 5318, "output": 179, "cached": 4991, "cache_write": 320, "reasoning": 0 }, "tools": ["write_file", "write_todos"] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 5615, "output": 22, "cached": 5311, "cache_write": 297, "reasoning": 0 }, "tools": [] }
+      ]
+    },
+    {
+      "name": "python-langgraph-checkpoint: plan and Send branches before interrupt(), then the resumed report",
+      "cassette": "examples/python-langgraph-checkpoint.json",
+      "calls": [
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 31, "output": 65, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 84, "output": 46, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 84, "output": 102, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] },
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "end_turn", "usage": { "input": 166, "output": 76, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] }
+      ]
+    },
+    {
+      "name": "python-streaming-failures-provider-error: parallel tool calls, then a stream error event",
+      "cassette": "examples/python-streaming-failures-provider-error.json",
+      "calls": [
+        { "api": "anthropic.messages", "status": "error", "model": "claude-haiku-4-5-20251001", "finish_reason": null, "usage": { "input": 652, "output": 22, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": ["lookup_customer", "lookup_order"] }
+      ]
+    },
+    {
+      "name": "python-streaming-failures: parallel tool calls in a stream the user aborts",
+      "cassette": "examples/python-streaming-failures.json",
+      "calls": [
+        { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 652, "output": 97, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": ["lookup_customer", "lookup_order"] }
+      ]
     }
   ],
   "expected_interactions": [
@@ -342,8 +460,8 @@
       { "name": "missing reasoning tokens fail once the schema has them", "expected": { "usage": { "input": 172, "output": 31, "cached": 0, "cache_write": 0, "reasoning": 4 } }, "optional_fields": ["total_reasoning_tokens"], "error": "total_reasoning_tokens" },
       { "name": "breakdown reasoning tokens must sum too", "expected": { "usage": { "input": 172, "output": 31, "cached": 0, "cache_write": 0, "reasoning": 4 } }, "optional_fields": ["total_reasoning_tokens"], "set": { "1.properties.total_reasoning_tokens": 4 }, "error": "usage_breakdown" },
       { "name": "reasoning tokens in totals and rows pass", "expected": { "usage": { "input": 172, "output": 31, "cached": 0, "cache_write": 0, "reasoning": 4 } }, "optional_fields": ["total_reasoning_tokens"], "set": { "1.properties.total_reasoning_tokens": 4, "1.properties.usage_breakdown.0.reasoning_tokens": 4 }, "error": null },
-      { "name": "zero reasoning tokens may be absent", "optional_fields": ["total_reasoning_tokens", "total_cache_write_input_tokens"], "error": null },
-      { "name": "wrong cache-write tokens fail once the schema has them", "expected": { "usage": { "input": 172, "output": 31, "cached": 0, "cache_write": 50, "reasoning": 0 } }, "optional_fields": ["total_cache_write_input_tokens"], "error": "total_cache_write_input_tokens" },
+      { "name": "zero reasoning tokens may be absent", "optional_fields": ["total_reasoning_tokens", "total_cache_write_tokens"], "error": null },
+      { "name": "wrong cache-write tokens fail once the schema has them", "expected": { "usage": { "input": 172, "output": 31, "cached": 0, "cache_write": 50, "reasoning": 0 } }, "optional_fields": ["total_cache_write_tokens"], "error": "total_cache_write_tokens" },
       { "name": "a wrong cost fails", "set": { "1.properties.total_cost_usd": 0.0002 }, "error": "total_cost_usd" },
       { "name": "a cost within 1e-9 passes", "set": { "1.properties.total_cost_usd": 0.00011840000001 }, "error": null },
       { "name": "cost_usd null requires no cost", "expected": { "cost_usd": null }, "error": "total_cost_usd" },
@@ -357,6 +475,8 @@
       { "name": "a wrong tool_breakdown fails", "set": { "1.properties.tool_breakdown.0.call_count": 2 }, "error": "tool_breakdown" },
       { "name": "an extra tool in tool_breakdown fails", "set": { "1.properties.tool_breakdown": [{ "tool_name": "lookup_order", "call_count": 1 }, { "tool_name": "get_weather", "call_count": 0 }] }, "error": "tool_breakdown" },
       { "name": "tool_breakdown may be absent", "delete": ["1.properties.tool_breakdown"], "error": null },
+      { "name": "an MCP tool name matches the row of its tool on its server", "expected": { "tools": { "mcp__orders__lookup_order": 1 } }, "set": { "1.properties.tool_breakdown": [{ "tool_name": "lookup_order", "mcp_server": "orders", "call_count": 1 }] }, "error": null },
+      { "name": "an MCP tool name does not match a row on another server", "expected": { "tools": { "mcp__orders__lookup_order": 1 } }, "set": { "1.properties.tool_breakdown": [{ "tool_name": "lookup_order", "mcp_server": "crm", "call_count": 1 }] }, "error": "tool_breakdown" },
       { "name": "a wrong prompt_text fails", "set": { "0.properties.prompt_text": "Where is order 1?" }, "error": "prompt_text" },
       { "name": "a wrong response_text fails", "set": { "1.properties.response_text": "Shipped." }, "error": "response_text" }
     ]
