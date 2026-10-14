@@ -1,0 +1,134 @@
+{
+  "synthetic": true,
+  "description": "Gemini API replies for the google-genai example: a chat turn that calls get_weather (with thinking tokens), then the streamed answer to the function response. Written from Google's documented response shapes; replace with a recorded, scrubbed cassette once a GEMINI_API_KEY exists. totalTokenCount = promptTokenCount + candidatesTokenCount + thoughtsTokenCount (+ toolUsePromptTokenCount); streamed usageMetadata is a running total.",
+  "sources": [
+    "https://ai.google.dev/api/generate-content",
+    "https://ai.google.dev/gemini-api/docs/function-calling",
+    "https://ai.google.dev/gemini-api/docs/thinking"
+  ],
+  "interactions": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1beta/models/gemini-2.5-flash:generateContent"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=UTF-8"
+        },
+        "body": {
+          "candidates": [
+            {
+              "content": {
+                "role": "model",
+                "parts": [
+                  {
+                    "functionCall": {
+                      "name": "get_weather",
+                      "args": {
+                        "city": "Paris"
+                      }
+                    },
+                    "thoughtSignature": "c3ludGhldGljLXNpZ25hdHVyZQ=="
+                  }
+                ]
+              },
+              "finishReason": "STOP",
+              "index": 0
+            }
+          ],
+          "usageMetadata": {
+            "promptTokenCount": 62,
+            "candidatesTokenCount": 15,
+            "totalTokenCount": 125,
+            "promptTokensDetails": [
+              {
+                "modality": "TEXT",
+                "tokenCount": 62
+              }
+            ],
+            "thoughtsTokenCount": 48
+          },
+          "modelVersion": "gemini-2.5-flash",
+          "responseId": "synthetic-response-1"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "events": [
+          {
+            "payload": {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [
+                      {
+                        "text": "It is sunny"
+                      }
+                    ]
+                  },
+                  "index": 0
+                }
+              ],
+              "usageMetadata": {
+                "promptTokenCount": 105,
+                "candidatesTokenCount": 3,
+                "totalTokenCount": 108,
+                "promptTokensDetails": [
+                  {
+                    "modality": "TEXT",
+                    "tokenCount": 105
+                  }
+                ]
+              },
+              "modelVersion": "gemini-2.5-flash",
+              "responseId": "synthetic-response-2"
+            }
+          },
+          {
+            "payload": {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [
+                      {
+                        "text": " and 20 degrees in Paris right now."
+                      }
+                    ]
+                  },
+                  "finishReason": "STOP",
+                  "index": 0
+                }
+              ],
+              "usageMetadata": {
+                "promptTokenCount": 105,
+                "candidatesTokenCount": 12,
+                "totalTokenCount": 117,
+                "promptTokensDetails": [
+                  {
+                    "modality": "TEXT",
+                    "tokenCount": 105
+                  }
+                ]
+              },
+              "modelVersion": "gemini-2.5-flash",
+              "responseId": "synthetic-response-2"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

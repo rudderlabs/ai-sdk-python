@@ -6,6 +6,7 @@ Each folder is a small, runnable app that uses `rudderstack-ai` from this checko
 | --- | --- | --- |
 | [`openai-quickstart`](openai-quickstart) | `wrap_openai` | plain and streamed answers, feedback |
 | [`anthropic-quickstart`](anthropic-quickstart) | `wrap_anthropic` | a tool loop as one answer, `messages.stream()` |
+| [`google-genai-quickstart`](google-genai-quickstart) | `wrap_google_genai` | Gemini function calling and streaming as one answer |
 | [`langchain-agent`](langchain-agent) | `RudderStackCallbackHandler` | a LangChain agent run as one answer (Anthropic or OpenAI) |
 | [`deep_agents_dogfood`](deep_agents_dogfood) | `RudderStackCallbackHandler` | deterministic and opt-in live multi-agent/Deep Agents attribution checks |
 | [`claude-agent-sdk-quickstart`](claude-agent-sdk-quickstart) | `tracked_query` | SDK-reported cost, MCP tool |
@@ -27,16 +28,17 @@ Every user-facing product-events example sends both identities (`user_id` and th
 | `RUDDERSTACK_DATA_PLANE_URL` | all |
 | `ANTHROPIC_API_KEY` | Anthropic, LangChain, Claude Agent SDK, background agent, chat app |
 | `OPENAI_API_KEY` | OpenAI, LangChain (with `LLM_PROVIDER=openai`), tracing examples |
+| `GEMINI_API_KEY` | Google Gen AI quickstart |
 | `LLM_PROVIDER` | LangChain: `anthropic` or `openai`; defaults to `anthropic` when `ANTHROPIC_API_KEY` is set |
 | `PORT` | chat app (default 3000) |
 | `RUDDERSTACK_TRACING` | chat app: `1` also sends the Anthropic calls' OpenTelemetry spans |
 | `RUDDERSTACK_JS_WRITE_KEY`, `RUDDERSTACK_CONFIG_URL` | chat app page: a JavaScript source's write key (falls back to `RUDDERSTACK_WRITE_KEY`) and an optional `configUrl` |
-| `OPENAI_MODEL`, `ANTHROPIC_MODEL` | optional model override |
-| `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL` | optional; point at the local mock to run without keys |
+| `OPENAI_MODEL`, `ANTHROPIC_MODEL`, `GEMINI_MODEL` | optional model override |
+| `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `GEMINI_BASE_URL` | optional; point at the local mock to run without keys |
 
 ## Run without API keys
 
-The test suite's mock server speaks the OpenAI, Anthropic and RudderStack data plane APIs. From the repository root:
+The test suite's mock server speaks the OpenAI, Anthropic, Google Gen AI and RudderStack data plane APIs. From the repository root:
 
 ```bash
 uv sync --all-packages --all-extras

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/rudderlabs/ai-sdk-python/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rudderlabs/ai-sdk-python/actions/workflows/ci.yml)
 
-Product analytics for the AI features of a Python backend. `rudderstack-ai` observes your OpenAI, Anthropic, LangChain / LangGraph or Claude Agent SDK calls and sends the standard [AI events (spec v0.2)](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/ai-events-v0.2.schema.json) through the RudderStack client your app already uses. The Node.js package is [`@rudderstack/ai`](https://github.com/rudderlabs/ai-sdk-node); both send the same events, pinned by the shared fixtures in [`spec/fixtures`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/fixtures).
+Product analytics for the AI features of a Python backend. `rudderstack-ai` observes your OpenAI, Anthropic, Google Gen AI, LangChain / LangGraph or Claude Agent SDK calls and sends the standard [AI events (spec v0.2)](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/ai-events-v0.2.schema.json) through the RudderStack client your app already uses. The Node.js package is [`@rudderstack/ai`](https://github.com/rudderlabs/ai-sdk-node); both send the same events, pinned by the shared fixtures in [`spec/fixtures`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/fixtures).
 
 ## How it fits
 
@@ -19,7 +19,7 @@ your request handler ── ai_interaction ── wrapped client / LangChain han
 
 ## Install
 
-Python 3.12 or later. Install the extra for each library you use: `openai`, `anthropic`, `langchain` (LangChain, LangGraph, Deep Agents), `claude-agent-sdk`, and `tracing` for OpenTelemetry spans (`rudderstack.ai.tracing`).
+Python 3.12 or later. Install the extra for each library you use: `openai`, `anthropic`, `google-genai` (Gemini API or Vertex AI), `langchain` (LangChain, LangGraph, Deep Agents), `claude-agent-sdk`, and `tracing` for OpenTelemetry spans (`rudderstack.ai.tracing`).
 
 ```bash
 pip install "rudderstack-ai[openai]"  # or: uv add "rudderstack-ai[openai]"
@@ -98,6 +98,16 @@ from rudderstack.ai.anthropic import wrap_anthropic
 
 # AnthropicBedrock: provider="aws.bedrock"; AnthropicVertex: "gcp.vertex_ai"
 client = wrap_anthropic(Anthropic())
+```
+
+### Google Gen AI (Gemini and Vertex AI)
+
+```python
+from google import genai
+from rudderstack.ai.google_genai import wrap_google_genai
+
+client = wrap_google_genai(genai.Client(api_key=os.environ["GEMINI_API_KEY"]))
+vertex = wrap_google_genai(genai.Client(vertexai=True, project="my-project", location="us-central1"))
 ```
 
 ### LangChain and LangGraph
@@ -392,6 +402,7 @@ Turn on the package's logs with `logging.basicConfig()` and `logging.getLogger("
 | Python | 3.12+ | 3.12, 3.13, 3.14 |
 | `openai` | `>=2.0.0,<4` | 2.0.0 and latest |
 | `anthropic` | `>=1.0.0,<2` | 1.0.0 and latest |
+| `google-genai` | `>=2.0.0,<3` | 2.0.0 and latest |
 | `langchain-core` | `>=1.2.0,<2` | 1.2.0 and latest, with LangGraph 1.x and Deep Agents 0.7 |
 | `claude-agent-sdk` | `>=0.2.82,<0.3` | 0.2.82 and latest |
 | `opentelemetry-api` / `-sdk` / `-exporter-otlp-proto-common` | `>=1.30.0,<2` | 1.30.0 and latest |

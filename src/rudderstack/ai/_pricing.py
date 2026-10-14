@@ -124,17 +124,31 @@ def clear_prices() -> None:
         _PRICES.clear()
 
 
+_GOOGLE = frozenset({"google", "google.vertex"})
+
+
+def _provider_rank(registered: str | None, provider: str) -> int | None:
+    """The call's provider beats its alias (Gemini API and Vertex AI share prices) beats any provider."""
+    if registered == provider:
+        return 2
+    if registered in _GOOGLE and provider in _GOOGLE:
+        return 1
+    if registered is None:
+        return 0
+    return None
+
+
 def lookup_price(provider: str | None, model: str | None) -> Price | None:
-    """Find the price for a call: the longest name matching it; provider-specific wins ties."""
+    """Find the price for a call: the longest name matching it; on ties the provider, then its alias, wins."""
     if not model:
         return None
     model = model.lower()
     provider = (provider or "").lower()
     with _lock:
         candidates = [
-            ((len(key_model), key_provider is not None), price)
+            ((len(key_model), score), price)
             for (key_provider, key_model), price in _PRICES.items()
-            if (key_provider is None or key_provider == provider)
+            if (score := _provider_rank(key_provider, provider)) is not None
             and (
                 model == key_model
                 or (model.startswith(key_model) and _VERSION_SUFFIX.match(model[len(key_model) :]))

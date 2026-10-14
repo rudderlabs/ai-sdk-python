@@ -31,6 +31,16 @@ def test_provider_specific_beats_any_provider_and_other_providers_do_not_match()
     assert lookup_price("openai", "x") is None
 
 
+def test_google_and_vertex_share_prices_and_the_calls_own_provider_wins():
+    register_price("gemini-2.5-flash", input_per_mtok=1, output_per_mtok=2, provider="google")
+    assert lookup_price("google", "gemini-2.5-flash-001").output_per_mtok == 2
+    assert lookup_price("google.vertex", "gemini-2.5-flash-001").output_per_mtok == 2
+    assert lookup_price("openai", "gemini-2.5-flash") is None
+    register_price("gemini-2.5-flash", input_per_mtok=3, output_per_mtok=4, provider="google.vertex")
+    assert lookup_price("google.vertex", "gemini-2.5-flash").output_per_mtok == 4
+    assert lookup_price("google", "gemini-2.5-flash").output_per_mtok == 2
+
+
 def test_no_model_or_no_price_is_none():
     assert lookup_price("openai", None) is None
     assert estimate_cost("openai", "unknown", 10, 10) is None

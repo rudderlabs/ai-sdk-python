@@ -99,6 +99,7 @@ One per answer. Example: an OpenAI tool loop with two model calls, priced with a
 | `total_input_tokens` | Includes cached and cache-write tokens, for every provider. |
 | `total_cached_input_tokens` | Cache reads. |
 | `total_cache_write_tokens` | Cache writes. This is additive detail; writes remain included in `total_input_tokens`. |
+| `total_reasoning_tokens` | The reasoning or thinking tokens the provider reported: OpenAI `reasoning_tokens` (Chat Completions and Responses, and OpenAI-compatible gateways that send it), Gemini `thoughts_token_count`, and LangChain's reasoning counts. Part of the output tokens, so totals and cost already include them. A reported `0` is sent; a provider that reports no separate count (Anthropic, Bedrock, the Claude Agent SDK) has no field. Sums the calls that reported one. `usage_breakdown` entries and `ai_llm_response_received` carry `reasoning_tokens` by the same rule. |
 | `total_cost_usd` | Sum of the priced calls; sent only when every successful call was priced. See [Cost](#cost). |
 | `usage_breakdown` | One entry per agent, provider and model. `call_count`, the token fields and `cost_usd` sum to the matching totals; `error_count` counts failed calls, retries included. How agents are named: [multi-agent](../README.md#multi-agent). |
 | `tool_breakdown` | Opt-in; see below. |

@@ -1,12 +1,13 @@
-"""Local stand-in for the OpenAI, Anthropic and RudderStack data plane HTTP APIs.
+"""Local stand-in for the OpenAI, Anthropic, Google Gen AI and RudderStack data plane HTTP APIs.
 
 Tests and the example apps point the real SDK clients at this server (``OPENAI_BASE_URL``,
 ``ANTHROPIC_BASE_URL``, the RudderStack data plane URL), so everything above the socket is
 the real code path. Standard library only, so it runs before any dependency is installed.
 
 By default it answers like a tiny model: it calls the first tool offered when no tool result
-is in the conversation yet, otherwise it answers in text. Tests that need exact payloads queue
-them with :meth:`MockServer.script`.
+is in the conversation yet, otherwise it answers in text. Gemini requests replay
+``spec/fixtures/cassettes/google-genai.json`` in order (``mock-rate-limited`` gets a 429). Tests that
+need exact payloads queue them with :meth:`MockServer.script`.
 
 Run it standalone to try the examples without API keys::
 
@@ -24,6 +25,7 @@ import json
 import threading
 from collections import defaultdict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -33,6 +35,12 @@ OVERLOADED = "mock-overloaded"
 FAILED = "mock-failed"
 
 Script = dict[str, Any]
+# Gemini replies replay this cassette, shared byte for byte with @rudderstack/ai.
+GOOGLE_CASSETTE = json.loads(
+    (
+        Path(__file__).resolve().parents[1] / "spec" / "fixtures" / "cassettes" / "google-genai.json"
+    ).read_text()
+)
 
 
 def _sse(events: list[tuple[str | None, Any]]) -> str:
@@ -133,6 +141,7 @@ class _State:
         self.events: list[dict[str, Any]] = []
         self.ids = itertools.count(1)
         self.release = threading.Event()
+        self.cassette_turns: dict[str, int] = defaultdict(int)
 
 
 class MockServer:
@@ -174,7 +183,9 @@ class MockServer:
         self.stop()
 
     def script(self, route: str, *items: Script) -> None:
-        """Queue exact replies for ``route`` (``chat``, ``responses`` or ``messages``).
+        """Queue exact replies for ``route``.
+
+        Routes: ``chat``, ``responses``, ``messages``, ``google.generate``, ``google.stream``.
 
         Each item is ``{"json": body, "status": 200}``, ``{"sse": text}`` or ``{"hang": True}``
         (never answer, until :meth:`reset` or :meth:`stop`). ``{"sse": text, "hang_after": True}`` sends
@@ -201,6 +212,7 @@ class MockServer:
             self.state.requests.clear()
             self.state.events.clear()
             self.state.scripts.clear()
+            self.state.cassette_turns.clear()
             self.state.release.set()  # free hanging requests
             self.state.release = threading.Event()
 
@@ -308,6 +320,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, {"input_tokens": 20})
         elif path.endswith("/messages"):
             self._messages(body)
+        elif path.endswith((":generateContent", ":streamGenerateContent")):
+            self._gemini(path, stream=path.endswith(":streamGenerateContent"))
         else:
             self._send(404, {"error": {"type": "not_found", "message": path}})
 
@@ -490,6 +504,33 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, final)
             return
         self._send(200, sse=responses_sse(final))
+
+    # ------------------------------------------------------------------ Google Gen AI
+
+    def _gemini(self, path: str, *, stream: bool) -> None:
+        """Scripted replies, else the next interaction of the Google Gen AI cassette for this route."""
+        route = "google.stream" if stream else "google.generate"
+        if self._scripted(route):
+            return
+        if path.rsplit("/", 1)[-1].split(":", 1)[0] == RATE_LIMITED:
+            self._send(429, {"error": {"code": 429, "message": "slow down", "status": "RESOURCE_EXHAUSTED"}})
+            return
+        turns = [
+            i
+            for i in GOOGLE_CASSETTE["interactions"]
+            if i["request"]["path"].split("?", 1)[0].endswith(":streamGenerateContent") == stream
+        ]
+        with self.state.lock:
+            n = self.state.cassette_turns[route]
+            self.state.cassette_turns[route] += 1
+        if n >= len(turns):
+            self._send(404, {"error": {"code": 404, "message": "mock: no cassette interaction left"}})
+            return
+        response = turns[n]["response"]
+        if "events" in response:
+            self._send(response["status"], sse=_sse([(None, e["payload"]) for e in response["events"]]))
+        else:
+            self._send(response["status"], response["body"])
 
     # ------------------------------------------------------------------ Anthropic messages
 

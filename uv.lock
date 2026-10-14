@@ -14,6 +14,7 @@ members = [
     "example-chat-app",
     "example-claude-agent-sdk-quickstart",
     "example-deep-agents-dogfood",
+    "example-google-genai-quickstart",
     "example-langchain-agent",
     "example-openai-quickstart",
     "example-tracing-fastapi-chat",
@@ -782,6 +783,23 @@ requires-dist = [
     { name = "jsonschema", specifier = "==4.26.0" },
     { name = "langchain-anthropic", specifier = "==1.7.5" },
     { name = "rudderstack-ai", extras = ["langchain"], editable = "." },
+]
+
+[[package]]
+name = "example-google-genai-quickstart"
+version = "0.0.0"
+source = { virtual = "examples/google-genai-quickstart" }
+dependencies = [
+    { name = "python-dotenv" },
+    { name = "rudder-sdk-python" },
+    { name = "rudderstack-ai", extra = ["google-genai"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "python-dotenv", specifier = "==1.2.4" },
+    { name = "rudder-sdk-python", specifier = "==2.1.9" },
+    { name = "rudderstack-ai", extras = ["google-genai"], editable = "." },
 ]
 
 [[package]]
@@ -2882,6 +2900,7 @@ source = { editable = "." }
 all = [
     { name = "anthropic" },
     { name = "claude-agent-sdk" },
+    { name = "google-genai" },
     { name = "langchain-core" },
     { name = "openai" },
     { name = "opentelemetry-api" },
@@ -2893,6 +2912,9 @@ anthropic = [
 ]
 claude-agent-sdk = [
     { name = "claude-agent-sdk" },
+]
+google-genai = [
+    { name = "google-genai" },
 ]
 langchain = [
     { name = "langchain-core" },
@@ -2958,14 +2980,15 @@ test = [
 requires-dist = [
     { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=1.0.0,<2" },
     { name = "claude-agent-sdk", marker = "extra == 'claude-agent-sdk'", specifier = ">=0.2.82,<0.3" },
+    { name = "google-genai", marker = "extra == 'google-genai'", specifier = ">=2.0.0,<3" },
     { name = "langchain-core", marker = "extra == 'langchain'", specifier = ">=1.2.0,<2" },
     { name = "openai", marker = "extra == 'openai'", specifier = ">=2.0.0,<4" },
     { name = "opentelemetry-api", marker = "extra == 'tracing'", specifier = ">=1.30.0,<2" },
     { name = "opentelemetry-exporter-otlp-proto-common", marker = "extra == 'tracing'", specifier = ">=1.30.0,<2" },
     { name = "opentelemetry-sdk", marker = "extra == 'tracing'", specifier = ">=1.30.0,<2" },
-    { name = "rudderstack-ai", extras = ["openai", "anthropic", "langchain", "claude-agent-sdk", "tracing"], marker = "extra == 'all'" },
+    { name = "rudderstack-ai", extras = ["openai", "anthropic", "google-genai", "langchain", "claude-agent-sdk", "tracing"], marker = "extra == 'all'" },
 ]
-provides-extras = ["openai", "anthropic", "langchain", "claude-agent-sdk", "tracing", "all"]
+provides-extras = ["openai", "anthropic", "langchain", "claude-agent-sdk", "google-genai", "tracing", "all"]
 
 [package.metadata.requires-dev]
 dev = [

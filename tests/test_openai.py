@@ -39,6 +39,7 @@ CHAT_RESPONSE = {
         "completion_tokens": 40,
         "total_tokens": 1240,
         "prompt_tokens_details": {"cached_tokens": 1024},
+        "completion_tokens_details": {"reasoning_tokens": 8},
     },
 }
 
@@ -90,7 +91,12 @@ def stream_chunks(usage=True):
             {
                 **base,
                 "choices": [],
-                "usage": {"prompt_tokens": 25, "completion_tokens": 2, "total_tokens": 27},
+                "usage": {
+                    "prompt_tokens": 25,
+                    "completion_tokens": 2,
+                    "total_tokens": 27,
+                    "completion_tokens_details": {"reasoning_tokens": 1},
+                },
             }
         )
     return chunks
@@ -135,6 +141,7 @@ def test_chat_completion_inside_interaction(analytics, client, chat, prices):
     p = event["properties"]
     assert p["primary_model"] == "gpt-4o-mini-2024-07-18" and p["primary_provider"] == "openai"
     assert p["total_input_tokens"] == 1200 and p["total_cached_input_tokens"] == 1024
+    assert p["total_reasoning_tokens"] == 8 and p["usage_breakdown"][0]["reasoning_tokens"] == 8
     assert p["tool_call_count"] == 1 and p["finish_reason"] == "tool_calls"
     assert p["total_cost_usd"] == pytest.approx((176 * 0.15 + 1024 * 0.075 + 40 * 0.60) / 1e6)
 
@@ -155,6 +162,7 @@ def test_streaming_injects_usage_and_hides_usage_chunk(analytics, client, chat, 
     assert "".join(c.choices[0].delta.content or "" for c in chunks) == "Hello there"
     p = analytics.one("ai_response_received")["properties"]
     assert p["total_input_tokens"] == 25 and p["total_output_tokens"] == 2
+    assert p["total_reasoning_tokens"] == 1
     assert p["finish_reason"] == "stop" and "time_to_first_token_ms" in p
 
 
@@ -269,6 +277,7 @@ def test_responses_api(analytics, client, prices):
         client.responses.create(model="gpt-4.1", input="hi")
     p = analytics.one("ai_response_received")["properties"]
     assert p["primary_model"] == "gpt-4.1-2025-04-14" and p["total_input_tokens"] == 300
+    assert p["total_reasoning_tokens"] == 0  # explicit zero is known, not omitted
     assert p["total_cost_usd"] == pytest.approx((300 * 2.00 + 20 * 8.00) / 1e6)
     assert p["finish_reason"] == "stop"
 

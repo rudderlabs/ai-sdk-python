@@ -1,7 +1,7 @@
 """Run every example app end to end and validate what reached the data plane.
 
 ``-m e2e``: model APIs and the data plane are the local mock; no keys needed.
-``-m live``: real OpenAI / Anthropic APIs (keys from the environment), mock data plane, so
+``-m live``: real OpenAI / Anthropic / Gemini APIs (keys from the environment), mock data plane, so
 the emitted events can still be inspected. Examples whose key is missing are skipped.
 
 Requires the examples' dependencies: ``uv sync --all-packages --all-extras``.
@@ -42,7 +42,12 @@ def data_plane() -> Iterator[MockServer]:
 def example_env(
     server: MockServer, write_key: str, live: bool, needs: str, model: str | None = None
 ) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("OPENAI_", "ANTHROPIC_", "RUDDERSTACK_"))}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        # GOOGLE_*: the google-genai client also reads GOOGLE_API_KEY and GOOGLE_GENAI_USE_VERTEXAI.
+        if not k.startswith(("OPENAI_", "ANTHROPIC_", "GEMINI_", "GOOGLE_", "RUDDERSTACK_"))
+    }
     env |= {
         "RUDDERSTACK_WRITE_KEY": write_key,
         "RUDDERSTACK_DATA_PLANE_URL": server.url,
@@ -61,6 +66,8 @@ def example_env(
             "OPENAI_BASE_URL": server.openai_base_url,
             "ANTHROPIC_API_KEY": "sk-ant-mock",
             "ANTHROPIC_BASE_URL": server.url,
+            "GEMINI_API_KEY": "gemini-mock",
+            "GEMINI_BASE_URL": server.url,
         }
     if model:  # e.g. a mock model that always fails
         env[f"{needs}_MODEL"] = model
@@ -131,6 +138,12 @@ SCRIPTS = [
         "anthropic",
         ["ai_user_prompt_created", "ai_response_received"] * 2,
     ),
+    (
+        "google-genai-quickstart",
+        "GEMINI",
+        "google-genai",
+        ["ai_user_prompt_created", "ai_response_received"],
+    ),
     ("langchain-agent", "ANTHROPIC", "langchain", ["ai_user_prompt_created", "ai_response_received"]),
     ("langchain-agent", "OPENAI", "langchain", ["ai_user_prompt_created", "ai_response_received"]),
     (
@@ -162,11 +175,61 @@ def test_example_script(data_plane, example, needs, integration, names):
     assert all(e["anonymousId"] == ANONYMOUS_ID for e in events)
     answers = [e["properties"] for e in events if e["event"] == "ai_response_received"]
     assert all(a["response_status"] == "success" for a in answers)
-    if example in ("anthropic-quickstart", "langchain-agent", "claude-agent-sdk-quickstart"):
+    if example in (
+        "anthropic-quickstart",
+        "google-genai-quickstart",
+        "langchain-agent",
+        "claude-agent-sdk-quickstart",
+    ):
         assert answers[0]["tool_call_count"] >= 1  # the mock model always uses the tool once
         assert answers[0]["llm_call_count"] >= 2
-    if example in ("claude-agent-sdk-quickstart", "anthropic-quickstart"):
+    if example in ("claude-agent-sdk-quickstart", "anthropic-quickstart", "google-genai-quickstart"):
         assert "total_cost_usd" in answers[0]  # SDK-reported / registered price
+
+
+@pytest.mark.e2e
+def test_google_genai_example_matches_the_cassette(data_plane):
+    """Every field against spec/fixtures/cassettes/google-genai.json (synthetic until recorded)."""
+    data_plane.reset()  # replay the cassette from its first interaction
+    write_key = f"wk_google_{uuid.uuid4().hex[:6]}"
+    result = run_script("google-genai-quickstart", example_env(data_plane, write_key, False, "GEMINI"))
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert [r["_path"] for r in data_plane.requests] == [
+        "/v1beta/models/gemini-2.5-flash:generateContent",
+        "/v1beta/models/gemini-2.5-flash:streamGenerateContent",
+    ]
+    events = events_for(data_plane, write_key, 2)
+    assert [e["event"] for e in events] == ["ai_user_prompt_created", "ai_response_received"]
+    assert_valid(events, "google-genai")
+    p = events[1]["properties"]
+    # Cassette: call 1 = 62 prompt, 15 candidates + 48 thoughts; call 2 = 105 prompt, 12 candidates.
+    assert (p["response_status"], p["primary_provider"], p["primary_model"]) == (
+        "success",
+        "google",
+        "gemini-2.5-flash",
+    )
+    assert (p["finish_reason"], p["llm_call_count"], p["tool_call_count"]) == ("stop", 2, 1)
+    assert (p["total_input_tokens"], p["total_output_tokens"], p["total_tokens"]) == (167, 75, 242)
+    assert (p["total_reasoning_tokens"], p["total_cached_input_tokens"]) == (48, 0)
+    assert p["usage_breakdown"] == [
+        {
+            "provider": "google",
+            "model": "gemini-2.5-flash",
+            "call_count": 2,
+            "input_tokens": 167,
+            "output_tokens": 75,
+            "reasoning_tokens": 48,
+            "total_tokens": 242,
+            "cached_input_tokens": 0,
+            "cost_usd": pytest.approx((167 * 0.3 + 75 * 2.5) / 1e6),
+        }
+    ]
+    # The Gemini API sends no function call id, so the function response can't be tied to its call:
+    # the outcome (error_count) stays unknown.
+    assert p["tool_breakdown"] == [{"tool_name": "get_weather", "call_count": 1}]
+    assert p["response_text"] == "It is sunny and 20 degrees in Paris right now."
+    assert "time_to_first_token_ms" in p
+    assert p["total_cost_usd"] == pytest.approx((167 * 0.3 + 75 * 2.5) / 1e6)
 
 
 @pytest.mark.e2e

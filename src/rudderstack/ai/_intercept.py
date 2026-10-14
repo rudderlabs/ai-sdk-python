@@ -80,8 +80,17 @@ def build_interceptor(
     prepare_stream: Prepare | None = None,
     untracked: Callable[[dict[str, Any]], bool] | None = None,
     on_request: OnRequest | None = None,
+    is_stream: Callable[[dict[str, Any]], bool] | None = None,
+    request: Callable[[dict[str, Any]], Any] | None = None,
+    model: Callable[[dict[str, Any]], str | None] | None = None,
 ) -> Interceptor:
-    """Interceptor for a ``create``-style method (``stream=True`` returns a stream).
+    """Interceptor for provider methods, sync or async, streaming or not.
+
+    By default this is an OpenAI/Anthropic ``create``-style method where
+    ``stream=True`` returns a stream, ``model`` is a keyword argument, and the
+    request body is in ``messages`` or ``input``. Adapters with different method
+    shapes can supply the small extractor callables instead of duplicating the
+    lifecycle.
 
     ``untracked(kwargs)`` returning ``True`` passes the call through without tracking it.
     """
@@ -90,20 +99,25 @@ def build_interceptor(
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             if untracked is not None and safe_call(untracked, kwargs):
                 return original(*args, **kwargs)
-            is_stream = kwargs.get("stream") is True
-            state = safe_call(prepare_stream, kwargs) if (is_stream and prepare_stream) else None
+            stream_call = (
+                safe_call(is_stream, kwargs) if is_stream is not None else kwargs.get("stream") is True
+            )
+            state = safe_call(prepare_stream, kwargs) if (stream_call and prepare_stream) else None
             resolved = safe_call(resolve_interaction_for_call, analytics, integration)
             interaction, ephemeral = resolved if resolved else (None, False)
             if interaction is not None:
-                safe_call(interaction._note_request, request_messages(kwargs))
+                request_value = (
+                    safe_call(request, kwargs) if request is not None else request_messages(kwargs)
+                )
+                safe_call(interaction._note_request, request_value)
                 if on_request is not None:
                     safe_call(on_request, interaction, kwargs)
-            model = kwargs.get("model")
+            requested_model = safe_call(model, kwargs) if model is not None else kwargs.get("model")
             started = time.time_ns()
             try:
                 result = original(*args, **kwargs)
             except BaseException as exc:
-                record_error(interaction, ephemeral, provider, model, exc, started)
+                record_error(interaction, ephemeral, provider, requested_model, exc, started)
                 raise
             if inspect.isawaitable(result):
                 return _finish_async(
@@ -111,15 +125,23 @@ def build_interceptor(
                     interaction,
                     ephemeral,
                     provider,
-                    model,
-                    is_stream,
+                    requested_model,
+                    stream_call,
                     state,
                     on_response,
                     make_observer,
                     started,
                 )
             return _handle(
-                result, interaction, ephemeral, model, is_stream, state, on_response, make_observer, started
+                result,
+                interaction,
+                ephemeral,
+                requested_model,
+                stream_call,
+                state,
+                on_response,
+                make_observer,
+                started,
             )
 
         wrapper.__wrapped__ = original  # type: ignore[attr-defined]
@@ -316,6 +338,11 @@ class BaseStreamObserver(StreamObserver):
         self.response_id: str | None = None
         self.input_tokens: int | None = None
         self.output_tokens: int | None = None
+        self.reasoning_tokens: int | None = None
+        # Provider requests the stream spans: more with Google automatic function calling, where
+        # some of them may report no usage.
+        self.call_count = 1
+        self.usage_complete = True
         self.cached_input_tokens = 0
         self.cache_write_tokens = 0
         self.finish_reason: str | None = None
@@ -351,8 +378,10 @@ class BaseStreamObserver(StreamObserver):
             status = "cancelled"
         # Closed or abandoned before the end: a cancelled call. Its usage is at best partial,
         # so it stays unpriced rather than understating the cost.
-        usage_known = status != "cancelled" and (
-            self.input_tokens is not None or self.output_tokens is not None
+        usage_known = (
+            status != "cancelled"
+            and self.usage_complete
+            and (self.input_tokens is not None or self.output_tokens is not None)
         )
         self.interaction.record_call(
             error_type="cancelled" if status == "cancelled" else None,
@@ -360,6 +389,8 @@ class BaseStreamObserver(StreamObserver):
             model=self.model,
             input_tokens=self.input_tokens or 0,
             output_tokens=self.output_tokens or 0,
+            reasoning_tokens=self.reasoning_tokens,
+            call_count=self.call_count,
             cached_input_tokens=self.cached_input_tokens,
             cache_write_tokens=self.cache_write_tokens,
             cache_write_1h_tokens=getattr(self, "cache_write_1h", 0),

@@ -78,6 +78,7 @@ def _record_chat_completion(provider: str) -> Any:
             model=get(response, "model") or requested_model,
             input_tokens=get(usage, "prompt_tokens", 0) or 0,  # includes cached tokens
             output_tokens=get(usage, "completion_tokens", 0) or 0,
+            reasoning_tokens=get(get(usage, "completion_tokens_details"), "reasoning_tokens"),
             cached_input_tokens=get(get(usage, "prompt_tokens_details"), "cached_tokens", 0) or 0,
             response_id=get(response, "id"),
             finish_reason=get(choices[0], "finish_reason") if choices else None,
@@ -131,6 +132,7 @@ class _ChatStreamObserver(BaseStreamObserver):
         if usage is not None:
             self.input_tokens = get(usage, "prompt_tokens", 0) or 0
             self.output_tokens = get(usage, "completion_tokens", 0) or 0
+            self.reasoning_tokens = get(get(usage, "completion_tokens_details"), "reasoning_tokens")
             self.cached_input_tokens = get(get(usage, "prompt_tokens_details"), "cached_tokens", 0) or 0
         choices = get(chunk, "choices") or []
         for choice in choices:
@@ -239,6 +241,7 @@ def _record_response(provider: str) -> Any:
             model=get(response, "model") or requested_model,
             input_tokens=get(usage, "input_tokens", 0) or 0,  # includes cached tokens
             output_tokens=get(usage, "output_tokens", 0) or 0,
+            reasoning_tokens=get(get(usage, "output_tokens_details"), "reasoning_tokens"),
             cached_input_tokens=get(get(usage, "input_tokens_details"), "cached_tokens", 0) or 0,
             response_id=get(response, "id"),
             finish_reason=finish_reason,

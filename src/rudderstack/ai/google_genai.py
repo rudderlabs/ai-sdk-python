@@ -1,0 +1,468 @@
+"""Google Gen AI (``google-genai``) integration, for the Gemini API and Vertex AI.
+
+Token normalisation (spec v0.2), from ``GenerateContentResponseUsageMetadata``:
+``total_token_count = prompt_token_count + tool_use_prompt_token_count + candidates_token_count +
+thoughts_token_count``, and ``prompt_token_count`` already includes ``cached_content_token_count``.
+Input is prompt + tool-use prompt, output is candidates + thoughts, and thoughts are also reported
+as reasoning tokens, so input + output equals Google's total and nothing is priced twice.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from typing import Any, cast
+
+from ._core import AnalyticsClient, Interaction, safe_call
+from ._intercept import BaseStreamObserver, build_interceptor, get
+from ._proxy import ClientProxy, Interceptor, Path
+
+__all__ = ["wrap_google_genai"]
+
+INTEGRATION = "google-genai"
+
+
+def _field(obj: Any, snake: str, camel: str) -> Any:
+    """A field of an SDK object (snake_case) or of a raw JSON dict (camelCase)."""
+    value = get(obj, snake)
+    return get(obj, camel) if value is None else value
+
+
+def _count(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+        return 0
+    return round(value)
+
+
+@dataclass
+class _Usage:
+    input_tokens: int
+    output_tokens: int
+    reasoning_tokens: int | None
+    cached_input_tokens: int
+
+    def __add__(self, other: _Usage) -> _Usage:
+        reasoning = (
+            None
+            if self.reasoning_tokens is None and other.reasoning_tokens is None
+            else (self.reasoning_tokens or 0) + (other.reasoning_tokens or 0)
+        )
+        return _Usage(
+            self.input_tokens + other.input_tokens,
+            self.output_tokens + other.output_tokens,
+            reasoning,
+            self.cached_input_tokens + other.cached_input_tokens,
+        )
+
+
+def _sum(a: _Usage | None, b: _Usage | None) -> _Usage | None:
+    return b if a is None else a if b is None else a + b
+
+
+def _usage(usage: Any) -> _Usage | None:
+    if usage is None:
+        return None
+    thoughts = _field(usage, "thoughts_token_count", "thoughtsTokenCount")
+    return _Usage(
+        _count(_field(usage, "prompt_token_count", "promptTokenCount"))
+        + _count(_field(usage, "tool_use_prompt_token_count", "toolUsePromptTokenCount")),
+        _count(_field(usage, "candidates_token_count", "candidatesTokenCount")) + _count(thoughts),
+        None if thoughts is None else _count(thoughts),
+        _count(_field(usage, "cached_content_token_count", "cachedContentTokenCount")),
+    )
+
+
+def _parts(content: Any) -> list[Any]:
+    return list(get(content, "parts") or [])
+
+
+def _response_parts(response: Any) -> list[Any]:
+    return [
+        part for candidate in get(response, "candidates") or [] for part in _parts(get(candidate, "content"))
+    ]
+
+
+def _enum(value: Any) -> str | None:
+    raw = getattr(value, "value", value)
+    return str(raw) if raw else None
+
+
+_FINISH_REASONS = {
+    "STOP": "stop",
+    "MAX_TOKENS": "length",
+    **dict.fromkeys(
+        (
+            "SAFETY",
+            "RECITATION",
+            "BLOCKLIST",
+            "PROHIBITED_CONTENT",
+            "SPII",
+            "IMAGE_SAFETY",
+            "IMAGE_PROHIBITED_CONTENT",
+            "IMAGE_RECITATION",
+        ),
+        "content_filter",
+    ),
+}
+
+
+def _finish_reason(response: Any, called_tool: bool) -> str | None:
+    """Gemini's finish reason as a spec ``finish_reason``; unknown values pass through.
+
+    Gemini says ``STOP`` for a function call too, so a call in the parts makes it ``tool_calls``.
+    A blocked prompt (no candidates, a ``prompt_feedback.block_reason``) is ``content_filter``.
+    """
+    candidates = get(response, "candidates") or []
+    raw = _enum(_field(candidates[0], "finish_reason", "finishReason")) if candidates else None
+    if raw is None:
+        blocked = _field(_field(response, "prompt_feedback", "promptFeedback"), "block_reason", "blockReason")
+        return "content_filter" if _enum(blocked) else None
+    if raw == "STOP" and called_tool:
+        return "tool_calls"
+    return _FINISH_REASONS.get(raw, raw)
+
+
+def _has_call(parts: Iterable[Any]) -> bool:
+    return any(_function_call(part) is not None for part in parts)
+
+
+def _text(parts: Iterable[Any]) -> str:
+    """Answer text, without thought summaries."""
+    return "".join(get(part, "text") or "" for part in parts if not get(part, "thought"))
+
+
+def _function_call(part: Any) -> Any:
+    return _field(part, "function_call", "functionCall")
+
+
+def _record_function_responses(interaction: Interaction, parts: Iterable[Any]) -> None:
+    """A function response's outcome: Google's convention is an ``error`` key for a failure."""
+    for part in parts:
+        response = _field(part, "function_response", "functionResponse")
+        if response is None:
+            continue
+        body = get(response, "response") or {}
+        error = get(body, "error")
+        output = get(body, "output")
+        interaction.record_tool_result(
+            get(response, "id"),
+            error=error is not None,
+            result=error if error is not None else (body if output is None else output),
+        )
+
+
+def _request_parts(value: Any) -> list[Any]:
+    """The ``parts`` of request contents: a string, a part, a content, or a list of those."""
+    if isinstance(value, list | tuple):
+        return [part for item in value for part in _request_parts(item)]
+    if value is None or isinstance(value, str):
+        return []
+    parts = get(value, "parts")
+    return list(parts) if isinstance(parts, list) else [value]
+
+
+def _record_request(interaction: Interaction, kwargs: dict[str, Any]) -> None:
+    _record_function_responses(interaction, _request_parts(_request(kwargs)))
+
+
+def _request(kwargs: dict[str, Any]) -> Any:
+    return kwargs.get("contents", kwargs.get("message"))
+
+
+def _afc_turns(response: Any) -> list[tuple[Any, Any]]:
+    """The model turns automatic function calling ran before the final response.
+
+    They are the trailing (model ``function_call``, user ``function_response``) pairs of its
+    history. Earlier turns are the caller's own contents (chat history included) and were
+    counted when they happened.
+    """
+    return _trailing_turns(
+        list(_field(response, "automatic_function_calling_history", "automaticFunctionCallingHistory") or [])
+    )
+
+
+def _trailing_turns(history: list[Any]) -> list[tuple[Any, Any]]:
+    turns: list[tuple[Any, Any]] = []
+    i = len(history) - 2
+    while i >= 0:
+        call, result = history[i], history[i + 1]
+        if not any(_function_call(p) is not None for p in _parts(call)):
+            break
+        if not any(_field(p, "function_response", "functionResponse") is not None for p in _parts(result)):
+            break
+        turns.insert(0, (call, result))
+        i -= 2
+    return turns
+
+
+def _record_response(
+    provider: str, afc_turns: Callable[[Any], list[tuple[Any, Any]]] = _afc_turns
+) -> Callable[[Interaction, Any, str | None, int], None]:
+    def record(interaction: Interaction, response: Any, requested_model: str | None, started_ns: int) -> None:
+        usage = _usage(_field(response, "usage_metadata", "usageMetadata"))
+        turns = afc_turns(response)
+        parts = _response_parts(response)
+        interaction._note_answer(_text(parts))
+        recorded = interaction.record_call(
+            provider=provider,
+            model=_field(response, "model_version", "modelVersion") or requested_model,
+            input_tokens=usage.input_tokens if usage else 0,
+            output_tokens=usage.output_tokens if usage else 0,
+            reasoning_tokens=usage.reasoning_tokens if usage else None,
+            cached_input_tokens=usage.cached_input_tokens if usage else 0,
+            # Automatic function calling made more requests; only the last one's usage is returned.
+            call_count=len(turns) + 1,
+            usage_known=usage is not None and not turns,
+            response_id=_field(response, "response_id", "responseId"),
+            finish_reason=_finish_reason(response, _has_call(parts)),
+            started_ns=started_ns,
+        )
+        if not recorded:
+            return
+        calls = [
+            call
+            for part in [*(p for call, _ in turns for p in _parts(call)), *parts]
+            if (call := _function_call(part)) is not None
+        ]
+        if calls:
+            interaction.record_tool_call(
+                tool_call_ids=[get(c, "id") for c in calls],
+                tool_names=[get(c, "name") for c in calls],
+                tool_args=[get(c, "args") for c in calls],
+            )
+        for _, result in turns:
+            _record_function_responses(interaction, _parts(result))
+
+    return record
+
+
+def _apply_partial_arg(args: dict[str, Any], partial: Any) -> None:
+    """Sets a streamed argument at a ``$.a.b`` path; strings that continue are appended."""
+    path = _field(partial, "json_path", "jsonPath")
+    keys = path[2:].split(".") if isinstance(path, str) and path.startswith("$.") else []
+    if not keys or "" in keys:
+        return
+    value: Any = None
+    for snake, camel in (
+        ("string_value", "stringValue"),
+        ("number_value", "numberValue"),
+        ("bool_value", "boolValue"),
+    ):
+        if (value := _field(partial, snake, camel)) is not None:
+            break
+    else:
+        if _field(partial, "null_value", "nullValue") is None:
+            return
+    target = args
+    for key in keys[:-1]:
+        nxt = target.get(key)
+        if not isinstance(nxt, dict):
+            nxt = target[key] = {}
+        target = nxt
+    current = target.get(keys[-1])
+    target[keys[-1]] = current + value if isinstance(value, str) and isinstance(current, str) else value
+
+
+class _GoogleStreamObserver(BaseStreamObserver):
+    """Gemini stream usage is a running total for the request: the last value wins, never a sum.
+
+    Automatic function calling streams several requests in a row; a chunk with content after one
+    that carried a finish reason starts the next request, whose usage is added to the earlier ones.
+    Older SDK versions don't stream the requests that called a function; those come from the
+    history on later chunks, their calls counted and their usage unknown.
+    """
+
+    def __init__(self, interaction: Interaction, ephemeral: bool, model: str | None, provider: str) -> None:
+        super().__init__(interaction, ephemeral, model, provider)
+        self._done: _Usage | None = None
+        self._current: _Usage | None = None
+        self._request_finished = False
+        self._request_called_tool = False
+        self._open: int | None = None  # the tool call whose arguments are still streaming
+        self._history_turns: list[tuple[Any, Any]] = []
+
+    def on_chunk(self, chunk: Any) -> bool:
+        parts = _response_parts(chunk)
+        # A usage-only chunk after the finish still belongs to the finished request.
+        if self._request_finished and parts:
+            self._done = _sum(self._done, self._current)
+            self._current = None
+            self.call_count += 1
+            self._request_finished = False
+            self._request_called_tool = False
+        self.model = _field(chunk, "model_version", "modelVersion") or self.model
+        self.response_id = _field(chunk, "response_id", "responseId") or self.response_id
+        self._current = _usage(_field(chunk, "usage_metadata", "usageMetadata")) or self._current
+        for part in parts:
+            text = get(part, "text")
+            call = _function_call(part)
+            if text or call is not None:
+                self.interaction.mark_first_token()
+            if text and not get(part, "thought") and self.interaction._wants_text:
+                self.text_parts.append(text)
+            if call is not None:
+                self._note_call(call)
+        if _has_call(parts):
+            self._request_called_tool = True
+        reason = _finish_reason(chunk, self._request_called_tool)
+        if reason:
+            self.finish_reason = reason
+            self._request_finished = True
+        turns = _afc_turns(chunk)
+        if len(turns) > len(self._history_turns):
+            self._history_turns = turns
+        total = _sum(self._done, self._current)
+        if total is not None:
+            self.input_tokens = total.input_tokens
+            self.output_tokens = total.output_tokens
+            self.reasoning_tokens = total.reasoning_tokens
+            self.cached_input_tokens = total.cached_input_tokens
+        return True
+
+    def finish(self, status: str | None, exc: BaseException | None) -> None:
+        unseen = len(self._history_turns) + 1 - self.call_count
+        if unseen > 0:
+            for content, _ in self._history_turns[:unseen]:
+                for part in _parts(content):
+                    if (call := _function_call(part)) is not None:
+                        self.tool_call_ids.append(get(call, "id"))
+                        self.tool_names.append(get(call, "name"))
+                        self.tool_args.append(get(call, "args"))
+            self.call_count += unseen
+            self.usage_complete = False
+        super().finish(status, exc)
+
+    def _note_call(self, call: Any) -> None:
+        """Vertex can stream one call's arguments over several parts (``will_continue``).
+
+        The parts after the first carry no name and continue it; every other part is its own call.
+        """
+        args = get(call, "args")
+        if self._open is not None and not get(call, "name"):
+            index = self._open
+        else:
+            index = len(self.tool_call_ids)
+            self.tool_call_ids.append(None)
+            self.tool_names.append(None)
+            self.tool_args.append(None)
+        self.tool_call_ids[index] = self.tool_call_ids[index] or get(call, "id")
+        self.tool_names[index] = self.tool_names[index] or get(call, "name")
+        partials = _field(call, "partial_args", "partialArgs")
+        if args is None and partials:
+            prior = self.tool_args[index]
+            args = prior if isinstance(prior, dict) else {}
+            for partial in partials:
+                _apply_partial_arg(args, partial)
+        if args is not None:
+            self.tool_args[index] = args
+        self._open = index if _field(call, "will_continue", "willContinue") else None
+
+
+def _make_observer(provider: str) -> Callable[[Interaction, bool, str | None, Any], _GoogleStreamObserver]:
+    def make(interaction: Interaction, ephemeral: bool, model: str | None, _: Any) -> _GoogleStreamObserver:
+        return _GoogleStreamObserver(interaction, ephemeral, model, provider)
+
+    return make
+
+
+def _interceptor(
+    analytics: AnalyticsClient | None,
+    provider: str,
+    *,
+    stream: bool,
+    chat_model: str | None = None,
+    afc_turns: Callable[[Any], list[tuple[Any, Any]]] = _afc_turns,
+) -> Interceptor:
+    return build_interceptor(
+        provider=provider,
+        integration=INTEGRATION,
+        analytics=analytics,
+        on_response=_record_response(provider, afc_turns),
+        make_observer=_make_observer(provider),
+        on_request=_record_request,
+        is_stream=lambda _: stream,
+        request=_request,
+        model=lambda kwargs: kwargs.get("model") or chat_model,
+    )
+
+
+def _chat_method(analytics: AnalyticsClient | None, provider: str, chat: Any, *, stream: bool) -> Interceptor:
+    """A chat's ``send_message`` / ``send_message_stream``.
+
+    The chat runs automatic function calling itself, one ``generate_content`` per request with no
+    history on the final response, so its turns are the ones this call added to the chat history.
+    A positional message is passed by keyword.
+    """
+    before = [0]
+
+    def chat_turns(_: Any) -> list[tuple[Any, Any]]:
+        added = list(chat.get_history(curated=False))[before[0] :]
+        if added and get(added[-1], "role") == "model":
+            added = added[:-1]  # the final answer
+        return _trailing_turns(added)
+
+    interceptor = _interceptor(
+        analytics, provider, stream=stream, chat_model=get(chat, "_model"), afc_turns=chat_turns
+    )
+
+    def wrap(original: Callable[..., Any]) -> Callable[..., Any]:
+        tracked = interceptor(original)
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            if args and "message" not in kwargs:
+                kwargs = {"message": args[0], **kwargs}
+                args = args[1:]
+            before[0] = safe_call(lambda: len(chat.get_history(curated=False))) or 0
+            return tracked(*args, **kwargs)
+
+        call.__wrapped__ = original  # type: ignore[attr-defined]
+        call.__doc__ = original.__doc__
+        return call
+
+    return wrap
+
+
+def _chats_create(analytics: AnalyticsClient | None, provider: str) -> Interceptor:
+    def interceptor(original: Callable[..., Any]) -> Callable[..., Any]:
+        def create(*args: Any, **kwargs: Any) -> Any:
+            chat = original(*args, **kwargs)
+            methods: dict[Path, Interceptor] = {
+                ("send_message",): _chat_method(analytics, provider, chat, stream=False),
+                ("send_message_stream",): _chat_method(analytics, provider, chat, stream=True),
+            }
+            return ClientProxy(chat, methods)
+
+        create.__wrapped__ = original  # type: ignore[attr-defined]
+        create.__doc__ = original.__doc__
+        return create
+
+    return interceptor
+
+
+def wrap_google_genai[ClientT](
+    client: ClientT, *, analytics: AnalyticsClient | None = None, provider: str | None = None
+) -> ClientT:
+    """Return a tracked view of a ``google.genai.Client``, for the Gemini API or Vertex AI.
+
+    Tracks ``models.generate_content``, ``models.generate_content_stream`` and the ``send_message`` /
+    ``send_message_stream`` of chats from ``chats.create``, sync and async (``client.aio``), including
+    function calls (parallel ones and automatic function calling). ``embed_content`` and every other
+    method pass through untracked.
+
+    Args:
+        client: The client to wrap. It is not modified.
+        analytics: RudderStack client for calls made through this wrapper when no interaction or
+            context names one.
+        provider: Provider label sent as ``provider``. Defaults to ``google``, or ``google.vertex``
+            for a Vertex AI client.
+    """
+    label = provider or ("google.vertex" if getattr(client, "vertexai", False) is True else "google")
+    generate = _interceptor(analytics, label, stream=False)
+    stream = _interceptor(analytics, label, stream=True)
+    chats = _chats_create(analytics, label)
+    interceptors: dict[Path, Interceptor] = {}
+    for prefix in ((), ("aio",)):
+        interceptors[(*prefix, "models", "generate_content")] = generate
+        interceptors[(*prefix, "models", "generate_content_stream")] = stream
+        interceptors[(*prefix, "chats", "create")] = chats
+    return cast(ClientT, ClientProxy(client, interceptors))

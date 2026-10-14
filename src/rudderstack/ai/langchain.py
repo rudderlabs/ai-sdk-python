@@ -203,6 +203,23 @@ def _cache_write(details: dict[str, Any]) -> int:
     )
 
 
+def _reasoning_tokens(usage: dict[str, Any]) -> Any:
+    """A provider-exposed reasoning count, preserving an explicit zero."""
+    details = usage.get("output_token_details") or {}
+    output = usage.get("output_tokens_details") or {}
+    completion = usage.get("completion_tokens_details") or {}
+    for value in (
+        details.get("reasoning"),
+        details.get("reasoning_tokens"),
+        output.get("reasoning_tokens"),
+        completion.get("reasoning_tokens"),
+        usage.get("reasoning_tokens"),
+    ):
+        if value is not None:
+            return value
+    return None
+
+
 def _call_fields(info: _RunInfo) -> dict[str, Any]:
     """``record_call`` arguments known before the model run ends, with the usage streamed so far."""
     return {
@@ -212,6 +229,7 @@ def _call_fields(info: _RunInfo) -> dict[str, Any]:
         "started_ns": info.started_ns,
         "input_tokens": info.usage.get("input", 0),
         "output_tokens": info.usage.get("output", 0),
+        "reasoning_tokens": info.usage.get("reasoning"),
         "cached_input_tokens": info.usage.get("cache_read", 0),
         "cache_write_tokens": info.usage.get("cache_write", 0),
         "cache_write_1h_tokens": info.usage.get("cache_write_1h", 0),
@@ -479,6 +497,10 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             ("cache_write_1h", details.get("ephemeral_1h_input_tokens")),
         ):
             info.usage[key] = info.usage.get(key, 0) + (value or 0)
+        # Only a reported count: an unreported one stays absent, never 0.
+        reasoning = _reasoning_tokens(usage)
+        if reasoning is not None:
+            info.usage["reasoning"] = info.usage.get("reasoning", 0) + reasoning
 
     def on_llm_end(
         self, response: LLMResult, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
@@ -510,6 +532,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                 fields.update(
                     input_tokens=0,
                     output_tokens=0,
+                    reasoning_tokens=None,
                     cached_input_tokens=0,
                     cache_write_tokens=0,
                     cache_write_1h_tokens=0,
@@ -533,6 +556,8 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                 usage = {
                     "input_tokens": token_usage.get("prompt_tokens", 0),
                     "output_tokens": token_usage.get("completion_tokens", 0),
+                    "completion_tokens_details": token_usage.get("completion_tokens_details") or {},
+                    "reasoning_tokens": token_usage.get("reasoning_tokens"),
                 }
         details = (usage or {}).get("input_token_details") or {}
         # A provider message ID, unless LangChain minted it from the run ID.
@@ -548,6 +573,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             # usage_metadata.input_tokens already includes cache reads and writes
             input_tokens=(usage or {}).get("input_tokens", 0) or 0,
             output_tokens=(usage or {}).get("output_tokens", 0) or 0,
+            reasoning_tokens=_reasoning_tokens(usage or {}),
             cached_input_tokens=details.get("cache_read", 0) or 0,
             cache_write_tokens=_cache_write(details),
             cache_write_1h_tokens=details.get("ephemeral_1h_input_tokens", 0) or 0,
