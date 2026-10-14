@@ -43,6 +43,7 @@ CHAT_RESPONSE = {
     },
 }
 
+
 def test_provider_sdk_retry_counts_and_prices_once(analytics, server):
     register_price("gpt-4.1-mini-2025-04-14", input_per_mtok=1, output_per_mtok=2, provider="openai")
     server.script(

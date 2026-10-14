@@ -1,0 +1,17 @@
+[project]
+name = "example-anthropic-advanced"
+version = "0.0.0"
+description = "rudderstack-ai example: Anthropic extended thinking, one-hour caching, Bedrock and Vertex clients"
+requires-python = ">=3.12"
+dependencies = [
+    "rudderstack-ai[anthropic]",
+    "anthropic[bedrock,vertex]==1.12.1",
+    "rudder-sdk-python==2.1.9",
+    "python-dotenv==1.2.4",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+rudderstack-ai = { workspace = true }

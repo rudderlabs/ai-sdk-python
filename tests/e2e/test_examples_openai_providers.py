@@ -193,6 +193,7 @@ def test_azure_openai(data_plane):
     assert request["_path"] == f"/openai/deployments/{DEPLOYMENT}/chat/completions"
     assert request["model"] == DEPLOYMENT and request["stream"] is True
     assert request["stream_options"] == {"include_usage": True}
+    assert request["_headers"]["api-key"] == AZURE["AZURE_OPENAI_API_KEY"]
 
 
 @pytest.mark.live

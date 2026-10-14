@@ -378,7 +378,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, {})
             return
         with self.state.lock:
-            self.state.requests.append({**body, "_path": path})
+            self.state.requests.append(
+                {**body, "_path": path, "_headers": {k.lower(): v for k, v in self.headers.items()}}
+            )
         if path.startswith("/model/") and path.endswith(("/converse", "/converse-stream")):
             self._bedrock(path)
         elif path.endswith("/chat/completions"):
@@ -387,7 +389,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._responses(body)
         elif path.endswith("/messages/count_tokens"):
             self._send(200, {"input_tokens": 20})
-        elif path.endswith("/messages"):
+        elif path.endswith(("/messages", ":rawPredict", "/invoke")):
+            # The Anthropic SDK's Vertex (rawPredict) and Bedrock (InvokeModel) clients send Messages bodies.
             self._messages(body)
         elif path.endswith((":generateContent", ":streamGenerateContent")):
             self._gemini(path, stream=path.endswith(":streamGenerateContent"))
