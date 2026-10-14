@@ -28,7 +28,7 @@ from ._intercept import (
     get,
     parse_arguments,
 )
-from ._proxy import ClientProxy, Interceptor, Path
+from ._proxy import ClientProxy, Interceptor, Path, unwrap
 
 __all__ = ["wrap_openai"]
 
@@ -129,17 +129,15 @@ def _record_chat_completion(provider: str) -> Any:
     return on_response
 
 
-def _usage_injector(stream_usage: bool | None) -> Any:
-    rejected = False  # the host rejected stream_options: this client stops adding it
-
+def _usage_injector(stream_usage: bool | None, rejected_hosts: set[str], host: str) -> Any:
+    # Hosts that rejected stream_options: this client and its copies stop adding it there.
     def accepted() -> None:
-        nonlocal rejected
-        rejected = True
+        rejected_hosts.add(host)
 
     def inject(kwargs: dict[str, Any]) -> Any:
         """Ask for usage in the final chunk. The state is True when WE added it, so that chunk is hidden."""
         options = dict(kwargs.get("stream_options") or {})
-        if stream_usage is False or rejected or options.get("include_usage"):
+        if stream_usage is False or host in rejected_hosts or options.get("include_usage"):
             return False
         caller = dict(kwargs)
         options["include_usage"] = True
@@ -147,7 +145,13 @@ def _usage_injector(stream_usage: bool | None) -> Any:
         if stream_usage is True:
             return True
         # Some OpenAI-compatible hosts reject stream_options: never break the caller's request.
-        return Prepared(state=True, fallback_kwargs=caller, fallback_state=False, accepted=accepted)
+        return Prepared(
+            state=True,
+            fallback_kwargs=caller,
+            fallback_state=False,
+            accepted=accepted,
+            names=("stream_options", "include_usage"),
+        )
 
     return inject
 
@@ -447,14 +451,26 @@ def wrap_openai[ClientT](
         provider: ``primary_provider`` label, e.g. ``azure.ai.openai`` or ``openrouter``.
         stream_usage: Ask streamed chat completions for their usage (``stream_options.include_usage``; the
             extra chunk is hidden from you), so tokens and cost are known. Default: asked on every host; a
-            host that rejects the request (HTTP 400 or 422) gets it once more without the parameter, and this
-            client stops adding it. ``True`` always adds it (no fallback), ``False`` never does. Without it,
+            request the host rejects (HTTP 400 or 422 naming the parameter, or with no error code) is sent
+            once more without it, and once a host names it this client and its copies stop adding it there.
+            ``True`` always adds it (no fallback), ``False`` never does. Without it,
             streamed calls have no usage (unpriced).
 
     Returns:
         The instrumented client.
     """
-    inject = _usage_injector(stream_usage)
+    return _wrap(client, analytics, provider, stream_usage, set())
+
+
+def _wrap[ClientT](
+    client: ClientT,
+    analytics: AnalyticsClient | None,
+    provider: str,
+    stream_usage: bool | None,
+    rejected_hosts: set[str],
+) -> ClientT:
+    host = str(getattr(unwrap(client), "base_url", ""))
+    inject = _usage_injector(stream_usage, rejected_hosts, host)
     on_chat = _record_chat_completion(provider)
     on_response = _record_response(provider)
     common: dict[str, Any] = {"provider": provider, "integration": INTEGRATION, "analytics": analytics}
@@ -500,7 +516,7 @@ def wrap_openai[ClientT](
     )
 
     def rewrap(copy: Any) -> Any:
-        # A with_options() / copy() client may point elsewhere: decide stream usage for it again.
-        return wrap_openai(copy, analytics=analytics, provider=provider, stream_usage=stream_usage)
+        # A with_options() / copy() client (often one per request) shares what its hosts rejected.
+        return _wrap(copy, analytics, provider, stream_usage, rejected_hosts)
 
     return cast(ClientT, ClientProxy(client, interceptors, rewrap=rewrap))

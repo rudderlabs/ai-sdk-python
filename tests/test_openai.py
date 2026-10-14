@@ -770,6 +770,41 @@ def test_a_request_rejected_for_another_reason_fails_once(analytics, server, cha
     assert p["llm_call_count"] == 1 and p["error_type"] == "invalid_request"
 
 
+def test_a_coded_rejection_is_not_resent(analytics, server, chat):
+    """A content filter or an over-long prompt is not about stream_options: never send it twice."""
+    client = wrap_openai(openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0))
+    chat({"status": 400, "json": {"error": {"message": "Filtered", "code": "content_filter"}}})
+    with pytest.raises(openai.BadRequestError), ai_interaction(user_id="u"):
+        client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True)
+    assert len(server.requests) == 1
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
+
+
+def test_an_unclear_rejection_is_resent_but_usage_is_still_asked_for(analytics, server, chat):
+    """A 400 that names no parameter (an upstream glitch behind a router) must not disable usage."""
+    client = wrap_openai(openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0))
+    unclear = {"status": 400, "json": {"error": {"message": "Provider returned error"}}}
+    chat(unclear, {"sse": sse(stream_chunks(usage=False))}, {"sse": sse(stream_chunks())})
+    with ai_interaction(user_id="u"):
+        list(client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
+    list(client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
+    sent = [r.get("stream_options") for r in server.requests]
+    assert sent == [{"include_usage": True}, None, {"include_usage": True}]
+
+
+def test_copies_share_what_a_host_rejected(analytics, server, chat):
+    """Apps often call with_options() per request: each copy must not pay the rejected request again."""
+    client = wrap_openai(openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0))
+    chat(REJECTED, {"sse": sse(stream_chunks(usage=False))}, {"sse": sse(stream_chunks(usage=False))})
+    for _ in range(2):
+        list(
+            client.with_options(timeout=5).chat.completions.create(
+                model="gpt-4o-mini", messages=[], stream=True
+            )
+        )
+    assert [r.get("stream_options") for r in server.requests] == [{"include_usage": True}, None, None]
+
+
 def test_stream_usage_true_never_resends(analytics, server, chat):
     client = wrap_openai(
         openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0), stream_usage=True
