@@ -1,4 +1,4 @@
-"""Azure OpenAI through the real OpenAI SDK: a streamed answer with usage, priced by deployment mapping."""
+"""Azure OpenAI: a streamed answer from a deployment, with its token usage (stream_options.include_usage)."""
 
 import os
 import sys
@@ -9,6 +9,7 @@ import openai
 import rudderstack.analytics as rudder_analytics
 from dotenv import load_dotenv
 from openai import AzureOpenAI
+from prices import BASE_MODEL, PRICE
 
 from rudderstack.ai import ai_interaction, configure, register_price
 from rudderstack.ai.openai import wrap_openai
@@ -17,32 +18,24 @@ load_dotenv(Path(__file__).with_name(".env"))
 
 rudder_analytics.write_key = os.environ["RUDDERSTACK_WRITE_KEY"]
 rudder_analytics.dataPlaneUrl = os.environ["RUDDERSTACK_DATA_PLANE_URL"]
-DEPLOYMENT = os.environ["AZURE_OPENAI_DEPLOYMENT"]
-MODEL = os.getenv("AZURE_OPENAI_MODEL", "gpt-4o-mini")
+DEPLOYMENT = os.getenv("AZURE_OPENAI_DEPLOYMENT", "support-chat")
+base_model = os.getenv("AZURE_OPENAI_BASE_MODEL", BASE_MODEL)
 
-# Azure deployment names are arbitrary. Events keep the deployment; the mapping only picks the price.
+# Events carry the model Azure reports (the deployment's base model, e.g. gpt-4o-mini-2024-07-18).
+# The mapping prices a call by its deployment name when a response names no model.
 # Content capture is opt-in (off by default): review prompts and answers for PII before production use.
-configure(analytics=rudder_analytics, capture_content=True, azure_deployment_models={DEPLOYMENT: MODEL})
-register_price(
-    MODEL, input_per_mtok=0.15, output_per_mtok=0.6, cached_input_per_mtok=0.075, provider="azure.ai.openai"
-)
+configure(analytics=rudder_analytics, capture_content=True, azure_deployment_models={DEPLOYMENT: base_model})
+register_price(base_model, **PRICE, provider="azure.ai.openai")
 
-# AZURE_OPENAI_BASE_URL (tests and recordings) replaces the endpoint; the deployment still routes the call.
-location = (
-    {"base_url": os.environ["AZURE_OPENAI_BASE_URL"]}
-    if os.getenv("AZURE_OPENAI_BASE_URL")
-    else {"azure_endpoint": os.environ["AZURE_OPENAI_ENDPOINT"]}
+azure = AzureOpenAI(
+    api_key=os.environ["AZURE_OPENAI_API_KEY"],
+    azure_endpoint=os.environ["AZURE_OPENAI_ENDPOINT"],
+    api_version=os.getenv("AZURE_OPENAI_API_VERSION", "2024-10-21"),
+    azure_deployment=DEPLOYMENT,
 )
-client = wrap_openai(
-    AzureOpenAI(
-        api_key=os.environ["AZURE_OPENAI_API_KEY"],
-        api_version=os.getenv("OPENAI_API_VERSION", "2024-10-21"),
-        **location,
-    ),
-    provider="azure.ai.openai",
-    stream_usage=True,
-)
-QUESTION = "How long does standard shipping usually take?"
+# stream_usage asks streamed calls for their usage; Azure supports it from API version 2024-10-21.
+client = wrap_openai(azure, provider="azure.ai.openai", stream_usage=True)
+QUESTION = "Can I change the delivery address after ordering?"
 
 
 def main() -> None:
@@ -54,7 +47,7 @@ def main() -> None:
         feature="azure_openai_example",
         prompt_text=QUESTION,
     ) as interaction:
-        # The deployment as the model routes the call (/openai/deployments/<deployment>/...).
+        # With a deployment client the model field names the deployment.
         stream = client.chat.completions.create(
             model=DEPLOYMENT,
             stream=True,
@@ -69,7 +62,6 @@ def main() -> None:
                 parts.append(chunk.choices[0].delta.content)
                 print(parts[-1], end="", flush=True)
         print()
-        interaction.set_outcome("answered")
         interaction.end(response_text="".join(parts))
 
 
