@@ -1,15 +1,19 @@
 """The real LiteLLM SDK against the local mock API (its OpenAI provider, through ``api_base``)."""
 
+import importlib
 import json
 import types
 
-import litellm
 import pytest
 
 import rudderstack.ai
 from mock_server import OVERLOADED
 from rudderstack.ai import ai_interaction
 from rudderstack.ai.litellm import instrument_litellm, uninstrument_litellm
+
+# Not just "litellm": tests/litellm/ (the proxy's CI config) imports as an empty namespace package.
+pytest.importorskip("litellm.main", reason="needs the litellm dependency group (uv sync --group litellm)")
+litellm = importlib.import_module("litellm")
 
 # LiteLLM's own warnings (pydantic deprecations, its background logging coroutines), not ours.
 pytestmark = [

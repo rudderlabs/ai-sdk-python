@@ -13,4 +13,4 @@ dependencies = [
 package = false
 
 [tool.uv.sources]
-rudderstack-ai = { workspace = true }
+rudderstack-ai = { path = "../..", editable = true }

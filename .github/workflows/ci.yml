@@ -20,6 +20,8 @@ env:
   FORCE_COLOR: '1'
   OTEL_COLLECTOR_IMAGE: otel/opentelemetry-collector:0.162.0@sha256:310a800ad69ee430e7c541796852a242c9c7db97aaad4daa5ccf843c525fbdb2
 
+# LiteLLM 1.83.1+ requires openai<3 and the workspace uses openai 3, so every job but `litellm`
+# (and the litellm tier of examples-local-models) installs without the litellm and all extras.
 jobs:
   lint:
     name: Lint, format and type check
@@ -46,7 +48,7 @@ jobs:
         run: uv lock --check
 
       - name: Install
-        run: uv sync --locked --all-packages --all-extras
+        run: uv sync --locked --all-packages --all-extras --no-extra litellm --no-extra all
 
       - name: Ruff lint
         run: uv run --no-sync ruff check --output-format=github .
@@ -83,7 +85,7 @@ jobs:
           enable-cache: true
 
       - name: Install
-        run: uv sync --locked --all-extras
+        run: uv sync --locked --all-extras --no-extra litellm --no-extra all
 
       - name: Test with coverage
         run: uv run --no-sync pytest --cov --cov-report=term --cov-report=xml
@@ -215,7 +217,7 @@ jobs:
           enable-cache: true
 
       - name: Install the package and every example
-        run: uv sync --locked --all-packages --all-extras
+        run: uv sync --locked --all-packages --all-extras --no-extra litellm --no-extra all
 
       - name: Wait for the collector
         run: |
@@ -245,7 +247,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tier: [ollama, litellm]
+        include:
+          - tier: ollama
+            install: --all-packages --all-extras --no-extra litellm --no-extra all
+          # The LiteLLM SDK example needs the litellm group (openai 2); the Anthropic example the extra.
+          - tier: litellm
+            install: --no-default-groups --group litellm --extra anthropic
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
@@ -264,8 +271,12 @@ jobs:
           python-version: '3.12'
           enable-cache: true
 
-      - name: Install the package and every example
-        run: uv sync --locked --all-packages --all-extras
+      - name: Install the package and the tier's examples
+        env:
+          INSTALL: ${{ matrix.install }}
+        run: |
+          # shellcheck disable=SC2086
+          uv sync --locked $INSTALL
 
       - name: Setup Ollama
         uses: ./.github/actions/setup-ollama
@@ -304,7 +315,7 @@ jobs:
           enable-cache: true
 
       - name: Install
-        run: uv sync --locked --all-extras
+        run: uv sync --locked --all-extras --no-extra litellm --no-extra all
 
       # spec/fixtures/conformance-v0.2.json, tracing-conformance-v0.1.json and
       # tracing-product-events-v0.1.json are shared byte for byte with @rudderstack/ai.
@@ -317,3 +328,39 @@ jobs:
             echo 'LangChain conformance scenarios must not skip in this job' >&2
             exit 1
           fi
+
+  litellm:
+    # LiteLLM 1.83.1+ requires openai<3: its tests run on their own dependency group (openai 2).
+    # No conformance scenario drives the LiteLLM SDK; the proxy ones use the OpenAI client.
+    name: LiteLLM SDK (unit tests and example, openai 2)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0 (newest release on the org allow-list)
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: '3.12'
+          enable-cache: true
+
+      - name: Install the package and the litellm group only
+        run: uv sync --locked --no-default-groups --group litellm
+
+      - name: Show the LiteLLM and OpenAI versions
+        run: uv pip list | grep -Ei '^(litellm|openai) '
+
+      # The coverage gate is the LiteLLM module's own: the default jobs skip these tests.
+      - name: Unit tests and the example app end to end (mock LLM API and data plane)
+        run: |
+          uv run --no-sync pytest tests/test_litellm.py \
+            'tests/e2e/test_examples.py::test_example_script[litellm-quickstart-litellm]' \
+            -m 'not live' --cov=rudderstack.ai.litellm --cov-report=term -v -rs

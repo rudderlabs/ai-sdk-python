@@ -135,7 +135,7 @@ reply = litellm.completion(
 )
 ```
 
-Tracks `litellm.completion` / `acompletion` (sync, async, streamed), and so the frameworks built on LiteLLM (CrewAI, DSPy, smolagents). A call with `fallbacks=` is one call, from the model that answered. Cost is LiteLLM's `response_cost`, then a registered price. See [docs/integrations.md](docs/integrations.md#litellm) and the [fallback example](examples/litellm-quickstart). The Node.js SDK tracks LiteLLM through its proxy (`wrapOpenAI`), not an SDK integration; the Vercel AI Gateway is JavaScript-only (Node.js SDK).
+Tracks `litellm.completion` / `acompletion` (sync, async, streamed), and so the frameworks built on LiteLLM (CrewAI, DSPy, smolagents). A call with `fallbacks=` is one call, from the model that answered. Cost is LiteLLM's `response_cost`, then a registered price. LiteLLM 1.83.1 and later require `openai<3`, so the `litellm` extra (`>=1.88.6`) cannot be installed alongside `openai` 3; that constraint is LiteLLM's. See [docs/integrations.md](docs/integrations.md#litellm) and the [fallback example](examples/litellm-quickstart). The Node.js SDK tracks LiteLLM through its proxy (`wrapOpenAI`), not an SDK integration; the Vercel AI Gateway is JavaScript-only (Node.js SDK).
 
 ### Anthropic
 
