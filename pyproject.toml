@@ -142,10 +142,12 @@ warn_unreachable = true
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-addopts = ["--strict-markers", "--strict-config", "-ra", "-m", "not e2e and not live"]
+addopts = ["--strict-markers", "--strict-config", "-ra", "-m", "not e2e and not live and not ollama and not litellm"]
 markers = [
     "e2e: runs the example apps against the local mock LLM server and data plane",
     "live: runs the example apps against real provider APIs and a real data plane",
+    "ollama: runs the OpenAI-compatible example apps against a local Ollama model",
+    "litellm: runs the Anthropic example app through LiteLLM backed by Ollama",
     "otlp_receiver: posts emitted OTLP payloads to a real OpenTelemetry Collector (OTLP_RECEIVER_URL)",
 ]
 # Sockets of provider clients the tests drop are reclaimed by GC; the library opens none itself.

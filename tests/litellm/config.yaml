@@ -1,0 +1,11 @@
+model_list:
+  - model_name: qwen3:1.7b
+    litellm_params:
+      model: openai/qwen3:1.7b
+      api_base: http://host.docker.internal:11434/v1
+      api_key: ollama
+      extra_body:
+        reasoning_effort: none
+
+litellm_settings:
+  drop_params: true

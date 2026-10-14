@@ -1,0 +1,24 @@
+name: Setup LiteLLM
+description: Starts pinned LiteLLM in front of the local Ollama server
+inputs:
+  config:
+    description: Path of the LiteLLM config file
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Start LiteLLM
+      shell: bash
+      env:
+        CONFIG: ${{ inputs.config }}
+      run: |
+        docker run --detach --name litellm --add-host=host.docker.internal:host-gateway \
+          --publish 4000:4000 \
+          --volume "$(realpath "$CONFIG"):/app/config.yaml:ro" \
+          ghcr.io/berriai/litellm:main-v1.74.3-stable@sha256:b571379329a10bf4c2c20b3091b3b48165916646e9a0c47b219a855acf6ed3d3 \
+          --config /app/config.yaml --port 4000
+        for attempt in $(seq 1 60); do
+          if curl --fail --silent http://127.0.0.1:4000/health/readiness > /dev/null; then break; fi
+          if [ "$attempt" = 60 ]; then docker logs litellm; exit 1; fi
+          sleep 2
+        done

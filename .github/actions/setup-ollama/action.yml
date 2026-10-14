@@ -1,0 +1,31 @@
+name: Setup Ollama
+description: Installs pinned Ollama, restores the model cache, starts the server and pulls the test models
+runs:
+  using: composite
+  steps:
+    - name: Restore Ollama models
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.ollama/models
+        key: ollama-${{ runner.os }}-${{ runner.arch }}-qwen3-1.7b-nomic-embed-text-v1
+
+    - name: Install and start Ollama v0.12.11
+      shell: bash
+      run: |
+        curl --fail --show-error --silent --location --output /tmp/ollama.tgz \
+          https://github.com/ollama/ollama/releases/download/v0.12.11/ollama-linux-amd64.tgz
+        echo "fb140ea4243706d0087b0108418ee5c6f74edcebf5f14e2f289b8e36bd303d0f  /tmp/ollama.tgz" | sha256sum --check
+        # bin/ and lib/ollama (the CPU backends) together, as the official install does.
+        sudo tar --extract --gzip --file /tmp/ollama.tgz --directory /usr/local
+        OLLAMA_HOST=0.0.0.0:11434 nohup ollama serve > /tmp/ollama.log 2>&1 &
+        for attempt in $(seq 1 30); do
+          if curl --fail --silent http://127.0.0.1:11434/api/tags > /dev/null; then break; fi
+          if [ "$attempt" = 30 ]; then cat /tmp/ollama.log; exit 1; fi
+          sleep 2
+        done
+
+    - name: Pull models
+      shell: bash
+      run: |
+        ollama pull qwen3:1.7b
+        ollama pull nomic-embed-text

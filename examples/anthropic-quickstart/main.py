@@ -50,13 +50,16 @@ TOOLS: list[Any] = [
 ]
 
 
-def lookup_order(order_id: str) -> str:
+def lookup_order(order_id: str | None = None, **tool_input: Any) -> str:
+    order_id = order_id or tool_input.get("orderId")
+    if not isinstance(order_id, str):
+        return "Error: lookup_order requires an order_id."
     return f"Order {order_id} was refunded on 2026-10-01."
 
 
 def answer_with_tools(question: str) -> str:
     messages: list[Any] = [{"role": "user", "content": question}]
-    while True:
+    for _ in range(3):
         message = client.messages.create(model=MODEL, max_tokens=512, tools=TOOLS, messages=messages)
         tool_uses = [block for block in message.content if block.type == "tool_use"]
         if not tool_uses:
@@ -71,6 +74,7 @@ def answer_with_tools(question: str) -> str:
                 ],
             }
         )
+    return "I could not complete the order lookup."
 
 
 def main() -> None:

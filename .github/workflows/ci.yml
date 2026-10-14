@@ -238,6 +238,50 @@ jobs:
         if: always()
         run: docker logs otelcol
 
+  examples-local-models:
+    name: Examples against ${{ matrix.tier }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        tier: [ollama, litellm]
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: '3.12'
+          enable-cache: true
+
+      - name: Install the package and every example
+        run: uv sync --locked --all-packages --all-extras
+
+      - name: Setup Ollama
+        uses: ./.github/actions/setup-ollama
+
+      - name: Setup LiteLLM
+        if: matrix.tier == 'litellm'
+        uses: ./.github/actions/setup-litellm
+        with:
+          config: tests/litellm/config.yaml
+
+      # Each example runs behind a recording proxy; its events are checked against the recorded calls.
+      - name: Run examples against ${{ matrix.tier }}
+        env:
+          TIER: ${{ matrix.tier }}
+        run: uv run --no-sync pytest -m "$TIER" -v -rs
+
   conformance:
     name: Cross-SDK conformance fixture
     runs-on: ubuntu-latest
@@ -265,6 +309,11 @@ jobs:
       # spec/fixtures/conformance-v0.2.json, tracing-conformance-v0.1.json and
       # tracing-product-events-v0.1.json are shared byte for byte with @rudderstack/ai.
       - name: Run every scenario of the shared fixtures
-        run: >-
-          uv run --no-sync pytest tests/test_conformance.py tests/tracing/test_tracing_conformance.py
-          tests/tracing/test_tracing_product_events_conformance.py -v
+        run: |
+          set -o pipefail
+          uv run --no-sync pytest tests/test_conformance.py tests/tracing/test_tracing_conformance.py \
+            tests/tracing/test_tracing_product_events_conformance.py -v -rs 2>&1 | tee /tmp/conformance.log
+          if grep -E 'langchain.*SKIPPED|SKIPPED.*langchain' /tmp/conformance.log; then
+            echo 'LangChain conformance scenarios must not skip in this job' >&2
+            exit 1
+          fi

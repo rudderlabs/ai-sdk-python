@@ -1,0 +1,471 @@
+"""Provider cassettes: scrubbing, provider facts, replay and recording (spec/fixtures/CASSETTE-FORMAT.md)."""
+
+from __future__ import annotations
+
+import datetime
+import json
+import pathlib
+import re
+import threading
+from collections import Counter
+from collections.abc import Mapping
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+
+from mock_server import MockServer
+
+CASSETTES = pathlib.Path(__file__).resolve().parents[1] / "spec" / "fixtures" / "cassettes"
+REDACTED = "<redacted>"
+SENSITIVE_KEYS = frozenset(
+    {
+        "api_key",
+        "apikey",
+        "x_api_key",
+        "authorization",
+        "proxy_authorization",
+        "access_token",
+        "refresh_token",
+        "secret",
+        "client_secret",
+        "organization",
+        "organization_id",
+        "org_id",
+        "openai_organization",
+        "project",
+        "project_id",
+        "openai_project",
+        "request_id",
+        "x_request_id",
+    }
+)
+KEY_PATTERN = re.compile(
+    r"sk-[A-Za-z0-9_-]{16,}|org-[A-Za-z0-9]{16,}|proj_[A-Za-z0-9]{16,}|req_[A-Za-z0-9]{16,}"
+)
+SECRET_ENV = (
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+)
+ROUTES = {
+    "/chat/completions": "openai.chat",
+    "/responses": "openai.responses",
+    "/messages": "anthropic.messages",
+}
+MOCK_ROUTES = {"openai.chat": "chat", "openai.responses": "responses", "anthropic.messages": "messages"}
+
+
+# --------------------------------------------------------------------------- scrubbing
+
+
+def _scrub_value(value: Any, secrets: list[str]) -> Any:
+    if isinstance(value, dict):
+        return {
+            k: REDACTED if k.lower().replace("-", "_") in SENSITIVE_KEYS else _scrub_value(v, secrets)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_scrub_value(item, secrets) for item in value]
+    if isinstance(value, str):
+        for secret in secrets:
+            value = value.replace(secret, REDACTED)
+        return KEY_PATTERN.sub(REDACTED, value)
+    return value
+
+
+def scrub(cassette: dict[str, Any], env: Mapping[str, str]) -> dict[str, Any]:
+    """The cassette without credentials or account and request IDs; ``env`` is the process environment."""
+    secrets = [v for name in SECRET_ENV if len(v := env.get(name) or "") >= 8]
+    interactions = []
+    for interaction in cassette["interactions"]:
+        request, response = interaction["request"], interaction["response"]
+        scrubbed: dict[str, Any] = {
+            "status": response["status"],
+            "headers": {k.lower(): v for k, v in response["headers"].items() if k.lower() == "content-type"},
+        }
+        if "events" in response:
+            scrubbed["events"] = [
+                {**entry, "payload": _scrub_value(entry["payload"], secrets)} for entry in response["events"]
+            ]
+        else:
+            scrubbed["body"] = _scrub_value(response.get("body"), secrets)
+        interactions.append(
+            {
+                "request": {"method": request["method"], "path": request["path"].split("?", 1)[0]},
+                "response": scrubbed,
+            }
+        )
+    return {**cassette, "interactions": interactions}
+
+
+# --------------------------------------------------------------------------- provider facts
+
+
+def _route(path: str) -> str | None:
+    path = path.split("?", 1)[0]
+    return next((api for suffix, api in ROUTES.items() if path.endswith(suffix)), None)
+
+
+def _get(value: Any, *keys: str | int) -> Any:
+    for key in keys:
+        if isinstance(key, int):
+            value = value[key] if isinstance(value, list) and len(value) > key else None
+        else:
+            value = value.get(key) if isinstance(value, dict) else None
+    return value
+
+
+def _n(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _usage(
+    input: Any = 0, output: Any = 0, cached: Any = 0, cache_write: Any = 0, reasoning: Any = 0
+) -> dict[str, int]:
+    return {
+        "input": _n(input),
+        "output": _n(output),
+        "cached": _n(cached),
+        "cache_write": _n(cache_write),
+        "reasoning": _n(reasoning),
+    }
+
+
+def _chat_usage(usage: Any) -> dict[str, int]:
+    return _usage(
+        _get(usage, "prompt_tokens"),
+        _get(usage, "completion_tokens"),
+        _get(usage, "prompt_tokens_details", "cached_tokens"),
+        0,
+        _get(usage, "completion_tokens_details", "reasoning_tokens"),
+    )
+
+
+def _responses_fact(fact: dict[str, Any], response: Any) -> None:
+    if not isinstance(response, dict):
+        return
+    output = response.get("output") or []
+    calls = [
+        item.get("name") for item in output if isinstance(item, dict) and item.get("type") == "function_call"
+    ]
+    status = response.get("status")
+    if calls:
+        finish = "tool_calls"
+    elif status == "completed":
+        finish = "stop"
+    elif status == "incomplete" and _get(response, "incomplete_details", "reason") == "max_output_tokens":
+        finish = "length"
+    else:
+        finish = status
+    usage = response.get("usage")
+    fact |= {
+        "model": response.get("model"),
+        "finish_reason": finish,
+        "usage": _usage(
+            _get(usage, "input_tokens"),
+            _get(usage, "output_tokens"),
+            _get(usage, "input_tokens_details", "cached_tokens"),
+            0,
+            _get(usage, "output_tokens_details", "reasoning_tokens"),
+        ),
+        "tools": calls,
+    }
+    if isinstance(response.get("error"), dict):
+        fact["status"] = "error"
+
+
+def _anthropic_usage(usage: Any) -> dict[str, int]:
+    cached, written = (
+        _n(_get(usage, "cache_read_input_tokens")),
+        _n(_get(usage, "cache_creation_input_tokens")),
+    )
+    return _usage(
+        _n(_get(usage, "input_tokens")) + cached + written, _get(usage, "output_tokens"), cached, written
+    )
+
+
+def _fact(api: str, response: dict[str, Any]) -> dict[str, Any]:
+    fact: dict[str, Any] = {
+        "api": api,
+        "status": "success",
+        "model": None,
+        "finish_reason": None,
+        "usage": _usage(),
+        "tools": [],
+    }
+    if response["status"] >= 400:
+        fact["status"] = "error"
+        return fact
+    events = response.get("events")
+    body = response.get("body")
+    if api == "openai.chat" and events is None:
+        fact |= {
+            "model": _get(body, "model"),
+            "finish_reason": _get(body, "choices", 0, "finish_reason"),
+            "usage": _chat_usage(_get(body, "usage")),
+            "tools": [
+                _get(call, "function", "name")
+                for call in _get(body, "choices", 0, "message", "tool_calls") or []
+            ],
+        }
+        if isinstance(_get(body, "error"), dict):
+            fact["status"] = "error"
+    elif api == "openai.chat":
+        payloads = [e["payload"] for e in events if isinstance(e["payload"], dict)]
+        for index, payload in enumerate(payloads):
+            if isinstance(payload.get("error"), dict):
+                fact["status"] = "error"
+                break
+            if index == 0:
+                fact["model"] = payload.get("model")
+            if (finish := _get(payload, "choices", 0, "finish_reason")) is not None:
+                fact["finish_reason"] = finish
+            if payload.get("usage") is not None:
+                fact["usage"] = _chat_usage(payload["usage"])
+            for call in _get(payload, "choices", 0, "delta", "tool_calls") or []:
+                if _get(call, "function", "name"):
+                    fact["tools"].append(call["function"]["name"])
+    elif api == "openai.responses" and events is None:
+        _responses_fact(fact, body)
+    elif api == "openai.responses":
+        for entry in events:
+            payload = entry["payload"]
+            if not isinstance(payload, dict):
+                continue
+            if payload.get("type") in ("response.completed", "response.incomplete", "response.failed"):
+                _responses_fact(fact, payload.get("response"))
+            elif isinstance(payload.get("error"), dict):
+                fact["status"] = "error"
+    elif events is None:  # anthropic.messages
+        fact |= {
+            "model": _get(body, "model"),
+            "finish_reason": _get(body, "stop_reason"),
+            "usage": _anthropic_usage(_get(body, "usage")),
+            "tools": [b.get("name") for b in _get(body, "content") or [] if _get(b, "type") == "tool_use"],
+        }
+    else:
+        usage: dict[str, Any] = {}
+        for entry in events:
+            payload = entry["payload"]
+            kind = entry.get("event") or _get(payload, "type")
+            if kind == "error":
+                fact["status"] = "error"
+                break
+            if kind == "message_start":
+                fact["model"] = _get(payload, "message", "model")
+                usage = dict(_get(payload, "message", "usage") or {})
+            elif kind == "content_block_start" and _get(payload, "content_block", "type") == "tool_use":
+                fact["tools"].append(payload["content_block"].get("name"))
+            elif kind == "message_delta":
+                if (stop := _get(payload, "delta", "stop_reason")) is not None:
+                    fact["finish_reason"] = stop
+                usage |= {k: v for k, v in (_get(payload, "usage") or {}).items() if v is not None}
+        fact["usage"] = _anthropic_usage(usage)
+    return fact
+
+
+def provider_facts(cassette: dict[str, Any]) -> list[dict[str, Any]]:
+    """One call fact per interaction on a model route, in order."""
+    return [
+        _fact(api, interaction["response"])
+        for interaction in cassette["interactions"]
+        if (api := _route(interaction["request"]["path"]))
+    ]
+
+
+def expected_interactions(
+    calls: list[dict[str, Any]], responses: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Split ``calls`` among ``ai_response_received`` events by their ``llm_call_count``."""
+    expected = []
+    rest = list(calls)
+    for response in responses:
+        count = response["properties"]["llm_call_count"]
+        assert count <= len(rest), f"llm_call_count: an interaction takes {count} calls, {len(rest)} left"
+        taken, rest = rest[:count], rest[count:]
+        succeeded = [c for c in taken if c["status"] == "success"]
+        last = succeeded[-1] if succeeded else None
+        expected.append(
+            {
+                "status": "error" if taken and taken[-1]["status"] == "error" else "success",
+                "model": last and last["model"],
+                "finish_reason": last and last["finish_reason"],
+                "llm_call_count": count,
+                "usage": {k: sum(c["usage"][k] for c in taken) for k in _usage()},
+                "tools": dict(Counter(name for c in taken for name in c["tools"])),
+            }
+        )
+    assert not rest, f"llm_call_count: {len(rest)} calls taken by no interaction"
+    return expected
+
+
+# --------------------------------------------------------------------------- replay
+
+
+def read_cassette(name: str) -> dict[str, Any]:
+    """A cassette under spec/fixtures/cassettes, e.g. ``examples/python-openai-quickstart.json``."""
+    loaded: dict[str, Any] = json.loads((CASSETTES / name).read_text())
+    return loaded
+
+
+def _sse(events: list[dict[str, Any]]) -> str:
+    out = []
+    for entry in events:
+        payload = entry["payload"]
+        data = payload if isinstance(payload, str) else json.dumps(payload)
+        out.append((f"event: {entry['event']}\n" if entry.get("event") else "") + f"data: {data}\n\n")
+    return "".join(out)
+
+
+def replay_cassette(server: MockServer, cassette: dict[str, Any]) -> None:
+    """Queue every model-route interaction as an exact reply of the mock LLM server."""
+    for interaction in cassette["interactions"]:
+        api = _route(interaction["request"]["path"])
+        if api is None:
+            continue
+        response = interaction["response"]
+        item: dict[str, Any] = {
+            "status": response["status"],
+            "content_type": response["headers"]["content-type"],
+        }
+        if "events" in response:
+            item["sse"] = _sse(response["events"])
+        elif isinstance(response["body"], str):
+            item["sse"] = response["body"]  # sent as is
+        else:
+            item["json"] = response["body"]
+        server.script(MOCK_ROUTES[api], item)
+
+
+# --------------------------------------------------------------------------- recording
+
+
+def parse_sse(text: str) -> list[dict[str, Any]]:
+    """Server-sent events as cassette ``events`` entries."""
+    entries = []
+    for block in re.split(r"\r?\n\r?\n", text):
+        name, data = None, []
+        for line in block.splitlines():
+            if line.startswith("event:"):
+                name = line[6:].strip()
+            elif line.startswith("data:"):
+                data.append(line[5:].removeprefix(" "))
+        if not data:
+            continue
+        raw = "\n".join(data)
+        try:
+            payload = json.loads(raw)
+        except ValueError:
+            payload = raw
+        entries.append({"event": name, "payload": payload} if name else {"payload": payload})
+    return entries
+
+
+_HOP_HEADERS = frozenset(
+    {"host", "content-length", "transfer-encoding", "connection", "keep-alive", "accept-encoding"}
+)
+
+
+class RecordingProxy:
+    """Forwards to ``upstream`` unchanged, streams each response back as it arrives and records it.
+
+    ``override`` is ``(path_suffix, json_fields)``: merged into the JSON body of requests whose path ends
+    with the suffix, before forwarding only.
+    """
+
+    def __init__(self, upstream: str, override: tuple[str, dict[str, Any]] | None = None) -> None:
+        self.interactions: list[dict[str, Any]] = []
+        self._condition = threading.Condition()
+        self._active_requests = 0
+        proxy = self
+        http = httpx.Client(timeout=None)
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+            def _forward(self) -> None:
+                with proxy._condition:
+                    proxy._active_requests += 1
+                try:
+                    body = self.rfile.read(int(self.headers.get("content-length") or 0))
+                    if override and body and urlsplit(self.path).path.endswith(override[0]):
+                        body = json.dumps(json.loads(body) | override[1]).encode()
+                    headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP_HEADERS}
+                    headers["accept-encoding"] = "identity"
+                    request = http.build_request(
+                        self.command, upstream.rstrip("/") + self.path, headers=headers, content=body
+                    )
+                    response = http.send(request, stream=True)
+                    try:
+                        self.send_response(response.status_code)
+                        for name, value in response.headers.multi_items():
+                            if name.lower() not in _HOP_HEADERS:
+                                self.send_header(name, value)
+                        self.send_header("transfer-encoding", "chunked")
+                        self.end_headers()
+                        chunks = []
+                        for chunk in response.iter_raw():
+                            chunks.append(chunk)
+                            self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+                            self.wfile.flush()
+                        self.wfile.write(b"0\r\n\r\n")
+                        self.wfile.flush()
+                    finally:
+                        response.close()
+                    text = b"".join(chunks).decode("utf-8", errors="replace")
+                    content_type = response.headers.get("content-type", "")
+                    recorded: dict[str, Any] = {
+                        "status": response.status_code,
+                        "headers": dict(response.headers),
+                    }
+                    if content_type.startswith("text/event-stream"):
+                        recorded["events"] = parse_sse(text)
+                    else:
+                        try:
+                            recorded["body"] = json.loads(text)
+                        except ValueError:
+                            recorded["body"] = text
+                    with proxy._condition:
+                        proxy.interactions.append(
+                            {"request": {"method": self.command, "path": self.path}, "response": recorded}
+                        )
+                finally:
+                    with proxy._condition:
+                        proxy._active_requests -= 1
+                        proxy._condition.notify_all()
+
+            do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = _forward
+
+        self._http = http
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._httpd.daemon_threads = True
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+
+    @property
+    def url(self) -> str:
+        host, port = self._httpd.server_address[:2]
+        return f"http://{host!s}:{port}"
+
+    def __enter__(self) -> RecordingProxy:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._httpd.shutdown()
+        self._httpd.server_close()
+        self._http.close()
+
+    def cassette(self, env: Mapping[str, str]) -> dict[str, Any]:
+        """The scrubbed recording so far."""
+        recorded_at = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self._condition:
+            self._condition.wait_for(lambda: self._active_requests == 0)
+            interactions = list(self.interactions)
+        return scrub({"synthetic": False, "recorded_at": recorded_at, "interactions": interactions}, env)

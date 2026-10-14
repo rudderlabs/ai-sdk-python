@@ -39,6 +39,9 @@ RATE_LIMITED = "mock-rate-limited"
 INSUFFICIENT_QUOTA = "mock-insufficient-quota"  # OpenAI's 429 for an account out of credit
 OVERLOADED = "mock-overloaded"
 FAILED = "mock-failed"
+UNAUTHORIZED = "mock-unauthorized"
+FORBIDDEN = "mock-forbidden"
+STREAM_ERROR = "mock-stream-error"
 
 Script = dict[str, Any]
 # Gemini replies replay this cassette, shared byte for byte with @rudderstack/ai.
@@ -221,10 +224,16 @@ class MockServer:
 
         Each item is ``{"json": body, "status": 200}``, ``{"sse": text}`` or ``{"hang": True}``
         (never answer, until :meth:`reset` or :meth:`stop`). ``{"sse": text, "hang_after": True}`` sends
-        the events, then keeps the stream open without ending it.
+        the events, then keeps the stream open without ending it. ``content_type`` overrides the reply's.
         """
         with self.state.lock:
             self.state.scripts[route].extend(items)
+
+    @property
+    def unserved(self) -> int:
+        """Queued replies not sent yet."""
+        with self.state.lock:
+            return sum(len(queue) for queue in self.state.scripts.values())
 
     @property
     def requests(self) -> list[dict[str, Any]]:
@@ -265,12 +274,17 @@ class _Handler(BaseHTTPRequestHandler):
             raw = gzip.decompress(raw)
         return json.loads(raw) if raw else {}
 
-    def _send(self, status: int, body: Any = None, *, sse: str | None = None) -> None:
+    def _send(
+        self, status: int, body: Any = None, *, sse: str | None = None, content_type: str | None = None
+    ) -> None:
         data = (sse if sse is not None else json.dumps(body if body is not None else {})).encode()
         self.send_response(status)
-        self.send_header("content-type", "text/event-stream" if sse is not None else "application/json")
+        default_type = "text/event-stream" if sse is not None else "application/json"
+        self.send_header("content-type", content_type or default_type)
         self.send_header("content-length", str(len(data)))
         self.send_header("request-id", "req_mock")
+        if status in (429, 529):
+            self.send_header("retry-after", "1")
         self.end_headers()
         self.wfile.write(data)
 
@@ -301,9 +315,9 @@ class _Handler(BaseHTTPRequestHandler):
         if "sse" in item and item.get("hang_after"):
             self._send_open_stream(item.get("status", 200), item["sse"])
         elif "sse" in item:
-            self._send(item.get("status", 200), sse=item["sse"])
+            self._send(item.get("status", 200), sse=item["sse"], content_type=item.get("content_type"))
         else:
-            self._send(item.get("status", 200), item.get("json"))
+            self._send(item.get("status", 200), item.get("json"), content_type=item.get("content_type"))
         return True
 
     def _next_id(self) -> int:
@@ -374,6 +388,12 @@ class _Handler(BaseHTTPRequestHandler):
                     }
                 },
             )
+        elif model == UNAUTHORIZED:
+            error = {"message": "Incorrect API key provided (mock)", "type": "invalid_request_error"}
+            self._send(401, {"error": {**error, "code": "invalid_api_key"}})
+        elif model == FORBIDDEN:
+            error = {"message": "Forbidden (mock)", "type": "invalid_request_error"}
+            self._send(403, {"error": {**error, "code": "permission_denied"}})
         else:
             return False
         return True
@@ -579,6 +599,15 @@ class _Handler(BaseHTTPRequestHandler):
         if model == OVERLOADED:
             self._send(529, {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}})
             return
+        if model == UNAUTHORIZED:
+            error = {"type": "authentication_error", "message": "invalid x-api-key (mock)"}
+            self._send(401, {"type": "error", "error": error})
+            return
+        if model == FORBIDDEN:
+            self._send(
+                403, {"type": "error", "error": {"type": "permission_error", "message": "Forbidden (mock)"}}
+            )
+            return
         messages = body.get("messages") or []
         mid = f"msg_mock{self._next_id()}"
         tools = [t for t in body.get("tools") or [] if "input_schema" in t]
@@ -605,12 +634,17 @@ class _Handler(BaseHTTPRequestHandler):
             "cache_read_input_tokens": 16,
             "cache_creation_input_tokens": 8,
         }
+        thinking = (
+            [{"type": "thinking", "thinking": "I should answer concisely.", "signature": "mock-signature"}]
+            if (body.get("thinking") or {}).get("type") == "enabled"
+            else []
+        )
         message = {
             "id": mid,
             "type": "message",
             "role": "assistant",
             "model": model,
-            "content": [block],
+            "content": [*thinking, block],
             "stop_reason": stop,
             "stop_sequence": None,
             "usage": usage,
@@ -624,25 +658,59 @@ class _Handler(BaseHTTPRequestHandler):
             if block["type"] == "tool_use"
             else {"type": "text_delta", "text": block["text"]}
         )
-        events = [
-            (
-                "message_start",
-                {
-                    "type": "message_start",
-                    "message": {
-                        **message,
-                        "content": [],
-                        "stop_reason": None,
-                        "usage": {**usage, "output_tokens": 1},
-                    },
+        start: tuple[str, Any] = (
+            "message_start",
+            {
+                "type": "message_start",
+                "message": {
+                    **message,
+                    "content": [],
+                    "stop_reason": None,
+                    "usage": {**usage, "output_tokens": 1},
                 },
-            ),
+            },
+        )
+        events: list[tuple[str | None, Any]] = [start, ("ping", {"type": "ping"})]
+        if model == STREAM_ERROR:
+            error = {"type": "overloaded_error", "message": "Overloaded (mock)"}
+            self._send(200, sse=_sse([*events, ("error", {"type": "error", "error": error})]))
+            return
+        if thinking:
+            events += [
+                (
+                    "content_block_start",
+                    {
+                        "type": "content_block_start",
+                        "index": 0,
+                        "content_block": {"type": "thinking", "thinking": "", "signature": ""},
+                    },
+                ),
+                (
+                    "content_block_delta",
+                    {
+                        "type": "content_block_delta",
+                        "index": 0,
+                        "delta": {"type": "thinking_delta", "thinking": thinking[0]["thinking"]},
+                    },
+                ),
+                (
+                    "content_block_delta",
+                    {
+                        "type": "content_block_delta",
+                        "index": 0,
+                        "delta": {"type": "signature_delta", "signature": thinking[0]["signature"]},
+                    },
+                ),
+                ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+            ]
+        index = len(thinking)
+        events += [
             (
                 "content_block_start",
-                {"type": "content_block_start", "index": 0, "content_block": start_block},
+                {"type": "content_block_start", "index": index, "content_block": start_block},
             ),
-            ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": delta}),
-            ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+            ("content_block_delta", {"type": "content_block_delta", "index": index, "delta": delta}),
+            ("content_block_stop", {"type": "content_block_stop", "index": index}),
             (
                 "message_delta",
                 {
@@ -653,7 +721,7 @@ class _Handler(BaseHTTPRequestHandler):
             ),
             ("message_stop", {"type": "message_stop"}),
         ]
-        self._send(200, sse=_sse(list(events)))
+        self._send(200, sse=_sse(events))
 
     # ------------------------------------------------------------------ Bedrock Converse
 
