@@ -73,6 +73,26 @@
           }
         ]
       }
+    },
+    {
+      "name": "Gemini: a key query parameter goes with the query; GOOGLE_API_KEY and GEMINI_API_KEY values are redacted",
+      "env": { "GOOGLE_API_KEY": "google-example-key-0123456789", "GEMINI_API_KEY": "gemini-example-key-0123" },
+      "input": {
+        "interactions": [
+          {
+            "request": { "method": "POST", "path": "/v1beta/models/gemini-x:streamGenerateContent?alt=sse&key=google-example-key-0123456789", "headers": { "x-goog-api-key": "gemini-example-key-0123" } },
+            "response": { "status": 400, "headers": { "content-type": "application/json; charset=UTF-8", "x-goog-api-key": "gemini-example-key-0123" }, "body": { "error": { "code": 400, "message": "API key google-example-key-0123456789 or gemini-example-key-0123 not valid.", "status": "INVALID_ARGUMENT" } } }
+          }
+        ]
+      },
+      "output": {
+        "interactions": [
+          {
+            "request": { "method": "POST", "path": "/v1beta/models/gemini-x:streamGenerateContent" },
+            "response": { "status": 400, "headers": { "content-type": "application/json; charset=UTF-8" }, "body": { "error": { "code": 400, "message": "API key <redacted> or <redacted> not valid.", "status": "INVALID_ARGUMENT" } } }
+          }
+        ]
+      }
     }
   ],
   "facts": [
@@ -374,6 +394,57 @@
       "cassette": "examples/python-streaming-failures.json",
       "calls": [
         { "api": "anthropic.messages", "status": "success", "model": "claude-haiku-4-5-20251001", "finish_reason": "tool_use", "usage": { "input": 652, "output": 97, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": ["lookup_customer", "lookup_order"] }
+      ]
+    },
+    {
+      "name": "google-genai: Gemini generateContent function call, then a streamed answer with running-total usage",
+      "cassette": "google-genai.json",
+      "calls": [
+        { "api": "google.generate", "status": "success", "model": "gemini-3.5-flash-lite", "finish_reason": "STOP", "usage": { "input": 55, "output": 16, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": ["get_weather"] },
+        { "api": "google.stream", "status": "success", "model": "gemini-3.5-flash-lite", "finish_reason": "STOP", "usage": { "input": 99, "output": 16, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] }
+      ]
+    },
+    {
+      "name": "Gemini: streamed function calls and thinking and cached tokens from the last usageMetadata; HTTP error; streamed error payload; countTokens ignored",
+      "cassette": {
+        "synthetic": true,
+        "interactions": [
+          {
+            "request": { "method": "POST", "path": "/v1beta/models/gemini-x:streamGenerateContent" },
+            "response": {
+              "status": 200,
+              "headers": { "content-type": "text/event-stream" },
+              "events": [
+                { "payload": { "candidates": [{ "content": { "parts": [{ "text": "Let me check." }], "role": "model" }, "index": 0 }], "usageMetadata": { "promptTokenCount": 40, "candidatesTokenCount": 3, "totalTokenCount": 43 }, "modelVersion": "gemini-x-001" } },
+                { "payload": { "candidates": [{ "content": { "parts": [{ "functionCall": { "name": "search_docs", "args": { "query": "refunds" } } }, { "functionCall": { "name": "lookup_invoice", "args": { "invoiceId": "INV-42" } } }], "role": "model" }, "finishReason": "STOP", "index": 0 }], "usageMetadata": { "promptTokenCount": 40, "candidatesTokenCount": 12, "cachedContentTokenCount": 32, "thoughtsTokenCount": 7, "totalTokenCount": 59 }, "modelVersion": "gemini-x-001" } }
+              ]
+            }
+          },
+          {
+            "request": { "method": "POST", "path": "/v1beta/models/gemini-x:generateContent" },
+            "response": { "status": 429, "headers": { "content-type": "application/json" }, "body": { "error": { "code": 429, "message": "Resource exhausted", "status": "RESOURCE_EXHAUSTED" } } }
+          },
+          {
+            "request": { "method": "POST", "path": "/v1beta/models/gemini-x:streamGenerateContent" },
+            "response": {
+              "status": 200,
+              "headers": { "content-type": "text/event-stream" },
+              "events": [
+                { "payload": { "candidates": [{ "content": { "parts": [{ "text": "Partial" }], "role": "model" }, "index": 0 }], "usageMetadata": { "promptTokenCount": 10, "candidatesTokenCount": 1, "totalTokenCount": 11 }, "modelVersion": "gemini-x-001" } },
+                { "payload": { "error": { "code": 500, "message": "Internal error", "status": "INTERNAL" } } }
+              ]
+            }
+          },
+          {
+            "request": { "method": "POST", "path": "/v1beta/models/gemini-x:countTokens" },
+            "response": { "status": 200, "headers": { "content-type": "application/json" }, "body": { "totalTokens": 5 } }
+          }
+        ]
+      },
+      "calls": [
+        { "api": "google.stream", "status": "success", "model": "gemini-x-001", "finish_reason": "STOP", "usage": { "input": 40, "output": 19, "cached": 32, "cache_write": 0, "reasoning": 7 }, "tools": ["search_docs", "lookup_invoice"] },
+        { "api": "google.generate", "status": "error", "model": null, "finish_reason": null, "usage": { "input": 0, "output": 0, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] },
+        { "api": "google.stream", "status": "error", "model": "gemini-x-001", "finish_reason": null, "usage": { "input": 10, "output": 1, "cached": 0, "cache_write": 0, "reasoning": 0 }, "tools": [] }
       ]
     }
   ],

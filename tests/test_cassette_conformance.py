@@ -39,7 +39,8 @@ def test_provider_facts(case):
 
 def test_every_example_cassette_has_a_facts_vector():
     named = {case["cassette"] for case in VECTORS["facts"] if isinstance(case["cassette"], str)}
-    assert {f"examples/{p.name}" for p in (CASSETTES / "examples").glob("*.json")} == named
+    examples = {name for name in named if name.startswith("examples/")}
+    assert {f"examples/{p.name}" for p in (CASSETTES / "examples").glob("*.json")} == examples
 
 
 @pytest.mark.parametrize("case", VECTORS["expected_interactions"], ids=_ids(VECTORS["expected_interactions"]))
