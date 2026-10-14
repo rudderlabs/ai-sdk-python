@@ -411,6 +411,9 @@ class _ResponsesStreamObserver(BaseStreamObserver):
                 self.output_tokens = get(usage, "output_tokens", 0) or 0
                 self.reasoning_tokens = get(get(usage, "output_tokens_details"), "reasoning_tokens")
                 self.cached_input_tokens = get(get(usage, "input_tokens_details"), "cached_tokens", 0) or 0
+                cost = reported_cost(get(usage, "cost"))
+                if cost is not None:
+                    self.cost_usd = cost
         if kind in ("response.completed", "response.incomplete", "response.failed", "response.cancelled"):
             self.final_response = get(chunk, "response")
         elif kind == "response.output_item.added":
@@ -451,6 +454,7 @@ class _ResponsesStreamObserver(BaseStreamObserver):
                 output_tokens=self.output_tokens or 0,
                 reasoning_tokens=self.reasoning_tokens,
                 cached_input_tokens=self.cached_input_tokens,
+                cost_usd=self.cost_usd,
                 response_id=self.response_id,
                 finish_reason=self.finish_reason,
                 error_type="api_error",

@@ -323,8 +323,9 @@ jobs:
       - name: Run every scenario of the shared fixtures
         run: |
           set -o pipefail
-          uv run --no-sync pytest tests/test_conformance.py tests/tracing/test_tracing_conformance.py \
-            tests/tracing/test_tracing_product_events_conformance.py -v -rs 2>&1 | tee /tmp/conformance.log
+          uv run --no-sync pytest tests/test_conformance.py tests/test_sdk_followups_conformance.py \
+            tests/tracing/test_tracing_conformance.py tests/tracing/test_tracing_product_events_conformance.py \
+            -v -rs 2>&1 | tee /tmp/conformance.log
           if grep -E 'langchain.*SKIPPED|SKIPPED.*langchain' /tmp/conformance.log; then
             echo 'LangChain conformance scenarios must not skip in this job' >&2
             exit 1
