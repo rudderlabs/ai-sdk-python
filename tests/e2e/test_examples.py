@@ -272,6 +272,10 @@ def check_script(
 @pytest.mark.e2e
 @pytest.mark.parametrize(("example", "needs", "integration", "names"), SCRIPTS, ids=IDS)
 def test_example_script(data_plane, example, needs, integration, names):
+    if needs == "LITELLM":
+        pytest.importorskip(
+            "litellm.main", reason="needs the litellm dependency group (uv sync --group litellm)"
+        )
     events = check_script(data_plane, example, needs, integration, names, live=False)
     assert all(e["anonymousId"] == ANONYMOUS_ID for e in events)
     answers = [e["properties"] for e in events if e["event"] == "ai_response_received"]

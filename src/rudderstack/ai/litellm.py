@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextvars
 import functools
+import importlib
 import inspect
 import sys
 import threading
@@ -68,9 +69,8 @@ def _fallback_attempt() -> bool:
 def _module(module: ModuleType | None) -> ModuleType:
     if module is not None:
         return module
-    import litellm
-
-    return litellm
+    # Not `import litellm`: mypy runs without LiteLLM installed (it has its own dependency group).
+    return importlib.import_module("litellm")
 
 
 def _cache_usage(usage: Any) -> tuple[int, int]:

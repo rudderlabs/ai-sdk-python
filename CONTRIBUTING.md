@@ -7,7 +7,15 @@ Thanks for helping improve `rudderstack-ai`. This guide covers the local setup, 
 You need [uv](https://docs.astral.sh/uv/) 0.12.24 exactly: `pyproject.toml` pins it (`[tool.uv] required-version`), and an older uv refuses to run (`uv run` fails). Check with `uv --version`; Homebrew users run `brew upgrade uv`, or use `uvx uv@0.12.24 <command>` without upgrading. uv installs the right Python for you.
 
 ```bash
-uv sync --all-packages --all-extras   # package, every extra, dev tools and all examples
+uv sync --all-packages --all-extras --no-extra litellm --no-extra all   # package, every extra but LiteLLM, dev tools and all examples
+```
+
+LiteLLM 1.83.1 and later require `openai<3`, and the workspace uses openai 3, so the LiteLLM SDK has its own dependency group (with openai 2) and environment; the default suite skips its tests. Run them as the `litellm` CI job does:
+
+```bash
+UV_PROJECT_ENVIRONMENT=.venv-litellm uv sync --no-default-groups --group litellm
+UV_PROJECT_ENVIRONMENT=.venv-litellm uv run --no-sync pytest tests/test_litellm.py \
+  'tests/e2e/test_examples.py::test_example_script[litellm-quickstart-litellm]' -m 'not live' --cov=rudderstack.ai.litellm
 ```
 
 ## Checks

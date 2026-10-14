@@ -21,7 +21,8 @@ Tracked: `litellm.completion` and `litellm.acompletion` after `instrument_litell
 - Cost: `_hidden_params["response_cost"]` (LiteLLM's price, or the provider's own cost, e.g. OpenRouter's), then a registered price. Streams have no `response_cost`: `usage.cost` when the provider sends one, else a registered price.
 - Tokens: `prompt_tokens` includes cache reads (`prompt_tokens_details.cached_tokens`) and writes (`cache_creation_input_tokens`), as the spec wants. Streams report usage only with `stream_options.include_usage`: it is added when you set no `stream_options`, and the extra usage-only chunk is hidden from you.
 - Behind a LiteLLM proxy, the proxy's `x-litellm-model-name` header (`_hidden_params["additional_headers"]`) names the served deployment.
-- `instrument_litellm()` is idempotent; `uninstrument_litellm()` restores the original functions unless your code replaced them since. Tested with LiteLLM 1.83.0; the `litellm` extra allows `>=1.80.0,<2`.
+- `instrument_litellm()` is idempotent; `uninstrument_litellm()` restores the original functions unless your code replaced them since. Tested with LiteLLM 1.103.1 and 1.88.6; the `litellm` extra allows `>=1.88.6,<2`, the first release without the open LiteLLM security advisories.
+- LiteLLM 1.83.1 and later require `openai<3`, so the `litellm` extra cannot be installed alongside `openai` 3 or later. That constraint is LiteLLM's: install it with `openai` 2, or track a LiteLLM proxy through `wrap_openai` instead.
 
 ## Anthropic
 

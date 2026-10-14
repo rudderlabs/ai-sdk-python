@@ -63,7 +63,7 @@ uv run main.py
 The test suite's mock server speaks the OpenAI, Anthropic, Google Gen AI and RudderStack data plane APIs. From the repository root:
 
 ```bash
-uv sync --all-packages --all-extras
+uv sync --all-packages --all-extras --no-extra litellm --no-extra all   # litellm-quickstart has its own environment
 uv run python tests/mock_server.py --port 8787   # leave running
 ```
 

@@ -9,6 +9,8 @@ cp .env.example .env   # then fill in the real values
 uv run main.py
 ```
 
+It is not a workspace member: LiteLLM 1.83.1 and later require `openai<3`, and the other examples use openai 3. `uv run` gives it its own environment.
+
 By default it calls a LiteLLM proxy on `http://127.0.0.1:4000` in front of Ollama (`tests/litellm/config.yaml`, as CI runs it).
 
 ## Events sent
