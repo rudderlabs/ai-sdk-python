@@ -112,6 +112,14 @@ def responses_sse(final: dict[str, Any]) -> str:
                     "name": item["name"],
                 },
             ]
+        elif item["type"].endswith("_call"):
+            events.append(
+                {
+                    "type": "response.output_item.added",
+                    "output_index": index,
+                    "item": {**item, "status": "in_progress"},
+                }
+            )
         events.append({"type": "response.output_item.done", "output_index": index, "item": item})
     events.append({"type": f"response.{final['status']}", "response": final})
     return _sse([(e["type"], {**e, "sequence_number": n}) for n, e in enumerate(events)])

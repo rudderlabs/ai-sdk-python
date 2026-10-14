@@ -36,7 +36,7 @@ model runs never sees the run that ends the answer, so each model call becomes i
 
 Agent attribution: ``agent_name`` in ``usage_breakdown`` comes from run metadata
 (``agent_name`` or ``lc_agent_name``, which LangChain agents and Deep Agents subagents
-set from their ``name``) or an ``agent:<name>`` tag.
+set from their ``name``), an ``agent:<name>`` tag, or the root graph/agent run name.
 """
 
 from __future__ import annotations
@@ -262,6 +262,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         inputs: Any = None,
         *,
         model_run: bool = False,
+        run_name: Any = None,
     ) -> _RunInfo:
         self._sweep()
         with self._lock:
@@ -297,7 +298,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                 _agent_name(metadata, tags)
                 or (parent.agent_name if parent else None)
                 or self.agent_name
-                or None
+                or (str(run_name) if run_name else None)
             )
             self._runs[run_id] = info
             return info
@@ -357,7 +358,15 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Attach the run to an interaction (opening one for a root run)."""
-        safe_call(self._attach, run_id, parent_run_id, metadata, tags, inputs)
+        safe_call(
+            self._attach,
+            run_id,
+            parent_run_id,
+            metadata,
+            tags,
+            inputs,
+            run_name=kwargs.get("name"),
+        )
 
     def on_chain_end(
         self, outputs: Any, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
@@ -594,14 +603,15 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         # A tool that handles its own error returns a ToolMessage with status "error".
         # A ToolMessage wraps what the tool returned.
         result = output.content if isinstance(output, ToolMessage) else output
-        self._finish_tool(run_id, error=getattr(output, "status", None) == "error", result=result)
+        failed = getattr(output, "status", None) == "error"
+        self._finish_tool(run_id, error=failed, error_type="api_error" if failed else None, result=result)
         self._end_owned(run_id)
 
     def on_tool_error(
         self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
         """Record the failed tool call."""
-        self._finish_tool(run_id, error=True)
+        self._finish_tool(run_id, error=True, error_type=error_type_for_exception(error))
         self._end_owned(run_id, error)
 
     def _finish_tool(self, run_id: UUID, *, error: bool, **result: Any) -> None:

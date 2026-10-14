@@ -1,0 +1,17 @@
+[project]
+name = "example-deep-agents-dogfood"
+version = "0.0.0"
+description = "rudderstack-ai example: deterministic and live Deep Agents multi-agent dogfood"
+requires-python = ">=3.12"
+dependencies = [
+    "rudderstack-ai[langchain]",
+    "deepagents==0.7.23",
+    "langchain-anthropic==1.7.5",
+    "jsonschema==4.26.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+rudderstack-ai = { workspace = true }

@@ -98,8 +98,9 @@ One per answer. Example: an OpenAI tool loop with two model calls, priced with a
 | `llm_call_count`, `tool_call_count` | `tool_call_count` counts every tool the model invoked, provider-hosted ones included (Anthropic `server_tool_use` / `mcp_tool_use`, OpenAI Responses `web_search_call`, `file_search_call`, `code_interpreter_call`, `mcp_call`...). A tool call seen by two integrations counts once (by its tool call ID). |
 | `total_input_tokens` | Includes cached and cache-write tokens, for every provider. |
 | `total_cached_input_tokens` | Cache reads. |
+| `total_cache_write_tokens` | Cache writes. This is additive detail; writes remain included in `total_input_tokens`. |
 | `total_cost_usd` | Sum of the priced calls; sent only when every successful call was priced. See [Cost](#cost). |
-| `usage_breakdown` | One entry per agent, provider and model, with `call_count` and `total_tokens`. Entries sum to the totals. `agent_name` appears for agent frameworks. |
+| `usage_breakdown` | One entry per agent, provider and model. `call_count`, the token fields and `cost_usd` sum to the matching totals; `error_count` counts failed calls, retries included. How agents are named: [multi-agent](../README.md#multi-agent). |
 | `tool_breakdown` | Opt-in; see below. |
 | `intent`, `outcome`, `trace_id` | Set by your app (`set_intent()`, `set_outcome()`, `set_trace_id()`), free-form strings. With tracing, `trace_id` defaults to the trace of the first span started inside the interaction. |
 | `response_text` | Content capture only, masked. |
@@ -107,21 +108,38 @@ One per answer. Example: an OpenAI tool loop with two model calls, priced with a
 
 ## `tool_breakdown`
 
-With `configure(tool_breakdown=True)` (or `ai_interaction(tool_breakdown=True)` / `ai_task(..., tool_breakdown=True)`), `ai_response_received` carries one entry per tool name, sorted by name:
+With `configure(tool_breakdown=True)` (or `ai_interaction(tool_breakdown=True)` / `ai_task(..., tool_breakdown=True)`), `ai_response_received` carries one entry per agent, MCP server, tool and parent tool, sorted in that order:
 
 ```json
 "tool_breakdown": [
-  { "tool_name": "lookup_order", "call_count": 3, "error_count": 1, "duration_ms": 412 },
-  { "tool_name": "web_search", "call_count": 2 }
+  {
+    "agent_name": "researcher",
+    "mcp_server": "orders",
+    "tool_name": "lookup_order",
+    "parent_tool": "Task",
+    "call_count": 3,
+    "error_count": 1,
+    "error_types": {"timeout": 1},
+    "duration_ms": 412,
+    "measured_count": 2,
+    "max_duration_ms": 300
+  },
+  {"agent_name": "support", "tool_name": "web_search", "call_count": 2}
 ]
 ```
 
 | Key | Meaning |
 | --- | --- |
+| `agent_name` | Agent or subagent that made the call, when known. |
+| `mcp_server` | MCP server, when known. Flat `mcp__server__tool` names are split into server and tool (a server the integration reports separately wins). |
 | `tool_name` | Built-in OpenAI Responses tools are named by type (`web_search_call` is `web_search`); a call whose name was never seen is `unknown`. |
-| `call_count` | Calls of that tool; entries sum to `tool_call_count`. |
+| `parent_tool` | The tool that launched a Claude Agent SDK subagent (`Task` / `Agent`), on that subagent's tools. Its duration includes theirs. |
+| `call_count` | Calls of that agent/server/tool/parent identity; entries sum to `tool_call_count`. |
 | `error_count` | Calls known to have failed. Present only when the outcome of at least one call is known; never `0` for "unknown". |
-| `duration_ms` | Sum of measured execution times. Present only when every call of that tool was measured. |
+| `error_types` | Failed calls by safe fixed category: `rate_limit`, `timeout`, `cancelled`, `denied`, `auth_error`, `invalid_request`, `connection_error`, or `api_error`. Raw exception/provider text is never sent. |
+| `duration_ms` | Sum of measured execution times, even when only some calls were measured. Nested call durations are inclusive. |
+| `measured_count` | Number of calls represented by `duration_ms`; compare with `call_count` for measurement coverage. |
+| `max_duration_ms` | Slowest measured call. |
 
 | Integration | Failure observed | Duration observed |
 | --- | --- | --- |
@@ -131,7 +149,30 @@ With `configure(tool_breakdown=True)` (or `ai_interaction(tool_breakdown=True)` 
 | Claude Agent SDK | yes for client tools (`tool_result.is_error`) | yes for client tools |
 | Tracing (`product_events=True`) | yes: tool span status `ERROR` | yes |
 
-Hand-instrumented tools report with `interaction.record_tool_call(tool_call_ids=[...], tool_names=[...])` and `interaction.record_tool_result(tool_call_id, error=..., duration_ms=...)`. Tool inputs and outputs are never sent.
+Hand-instrumented tools report with `interaction.record_tool_call(tool_call_ids=[...], tool_names=[...])` and `interaction.record_tool_result(tool_call_id, error=..., error_type=..., duration_ms=...)`. Tool inputs and outputs are never sent.
+
+## Nested task rollups
+
+Each `ai_task` sends its own `ai_response_received`; nothing is added into the parent's totals, so summing every event of a run tree counts each call once. A nested task sets `parent_interaction_id` to the interaction that started it (and keeps its `conversation_id`), so `interaction_id` and `parent_interaction_id` form the tree. Per-step totals for one run, in SQL over the `ai_response_received` table:
+
+```sql
+WITH RECURSIVE run_tree AS (
+  SELECT interaction_id FROM ai_response_received WHERE interaction_id = '<root interaction_id>'
+  UNION ALL
+  SELECT r.interaction_id
+  FROM ai_response_received r
+  JOIN run_tree t ON r.parent_interaction_id = t.interaction_id
+)
+SELECT r.task_name,
+       COUNT(*)              AS runs,
+       SUM(r.total_tokens)   AS total_tokens,
+       SUM(r.total_cost_usd) AS total_cost_usd
+FROM ai_response_received r
+JOIN run_tree t ON r.interaction_id = t.interaction_id
+GROUP BY r.task_name;
+```
+
+Drop the `GROUP BY` for the whole run's total. `parent_tool` in `tool_breakdown` is nesting inside one interaction (a subagent's tools under the tool that launched it), not this cross-interaction tree.
 
 ## `ai_user_action`
 

@@ -52,6 +52,14 @@ def _write_1h(usage: Any) -> int:
     return get(get(usage, "cache_creation"), "ephemeral_1h_input_tokens", 0) or 0
 
 
+def _mcp_server(block: Any) -> str | None:
+    """An MCP server label when Anthropic exposes one separately from the tool name."""
+    if get(block, "type") != "mcp_tool_use":
+        return None
+    value = get(block, "server_name")
+    return value if isinstance(value, str) else None
+
+
 def _record_message(provider: str) -> Any:
     def on_response(
         interaction: Interaction, message: Any, requested_model: str | None, started_ns: int | None = None
@@ -79,6 +87,7 @@ def _record_message(provider: str) -> Any:
                 tool_call_ids=[get(block, "id") for block in tool_uses],
                 tool_names=[get(block, "name") for block in tool_uses],
                 tool_args=[get(block, "input") for block in tool_uses],
+                mcp_servers=[_mcp_server(block) for block in tool_uses],
             )
 
     return on_response
@@ -144,6 +153,7 @@ class _MessagesStreamObserver(BaseStreamObserver):
                 self.tool_call_ids.append(get(block, "id"))
                 self.tool_names.append(get(block, "name"))
                 self.tool_args.append(get(block, "input"))
+                self.mcp_servers.append(_mcp_server(block))
         elif kind == "content_block_delta":
             self.interaction.mark_first_token()
             delta = get(chunk, "delta")
@@ -171,7 +181,10 @@ class _MessagesStreamObserver(BaseStreamObserver):
             )
             if self.tool_call_ids:
                 self.interaction.record_tool_call(
-                    tool_call_ids=self.tool_call_ids, tool_names=self.tool_names, tool_args=self.tool_args
+                    tool_call_ids=self.tool_call_ids,
+                    tool_names=self.tool_names,
+                    tool_args=self.tool_args,
+                    mcp_servers=self.mcp_servers,
                 )
             if self.ephemeral:
                 self.interaction.end()

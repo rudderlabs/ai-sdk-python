@@ -8,7 +8,7 @@ import dataclasses
 import json
 
 import pytest
-from claude_agent_sdk import ResultMessage, Transport
+from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, Transport
 
 from rudderstack.ai import ai_context, ai_interaction
 from rudderstack.ai.claude_agent_sdk import record_claude_result, tracked_messages, tracked_query
@@ -215,6 +215,8 @@ async def test_provider_form_model_usage_matches_observed_assistant_model(analyt
             "input_tokens": 10,
             "output_tokens": 5,
             "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "error_count": 0,
             "cost_usd": 0.02,
             "total_tokens": 15,
         }
@@ -682,6 +684,100 @@ async def test_tool_breakdown_times_each_call_from_tool_use_to_tool_result(analy
     assert entries["lookup_order"]["error_count"] == 1 and entries["Task"]["error_count"] == 0
     assert entries["lookup_order"]["duration_ms"] >= 0 and entries["Task"]["duration_ms"] >= 0
     assert sum(e["call_count"] for e in p["tool_breakdown"]) == p["tool_call_count"] == 3
+
+
+async def test_task_subagent_inherits_name_from_parent_tool_use_id(analytics):
+    import rudderstack.ai
+
+    rudderstack.ai.configure(tool_breakdown=True)
+    script = [
+        assistant(
+            "task_parent",
+            MAIN,
+            [
+                {
+                    "type": "tool_use",
+                    "id": "task_1",
+                    "name": "Task",
+                    "input": {"subagent_type": "researcher", "description": "Look up the order"},
+                }
+            ],
+        ),
+        assistant(
+            "task_child",
+            SUB,
+            [{"type": "tool_use", "id": "lookup_1", "name": "lookup_order", "input": {}}],
+            parent="task_1",
+        ),
+        tool_results({"type": "tool_result", "tool_use_id": "lookup_1", "content": "ok"}, parent="task_1"),
+        tool_results({"type": "tool_result", "tool_use_id": "task_1", "content": "done"}),
+        result_frame(),
+    ]
+    async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
+        pass
+    props = analytics.one("ai_response_received")["properties"]
+    rows = {e["model"]: e for e in props["usage_breakdown"]}
+    assert rows[SUB]["agent_name"] == "researcher"
+    assert rows[SUB]["call_count"] == 1
+    tools = {e["tool_name"]: e for e in props["tool_breakdown"]}
+    assert tools["lookup_order"]["agent_name"] == "researcher"
+    assert tools["lookup_order"]["parent_tool"] == "Task"  # the launching tool, as named
+
+
+async def test_subagent_message_falls_back_to_its_own_subagent_type(analytics):
+    # The launching call was not seen; an SDK that exposes subagent_type on the message still names it.
+    async def stream():
+        message = AssistantMessage(
+            content=[TextBlock(text="helper reply")],
+            model=SUB,
+            parent_tool_use_id="task_unseen",
+            usage={"input_tokens": 5, "output_tokens": 2},
+            message_id="helper_1",
+        )
+        message.subagent_type = "critic"  # type: ignore[attr-defined]
+        yield message
+        yield ResultMessage(
+            subtype="success",
+            duration_ms=1,
+            duration_api_ms=1,
+            is_error=False,
+            num_turns=1,
+            session_id="normal_agent",
+            total_cost_usd=0.01,
+            model_usage={SUB: {**MODEL_USAGE[SUB], "inputTokens": 5, "outputTokens": 2, "costUSD": 0.01}},
+        )
+
+    async for _ in tracked_messages(stream(), user_id="u"):
+        pass
+    (row,) = analytics.one("ai_response_received")["properties"]["usage_breakdown"]
+    assert row["agent_name"] == "critic"
+    assert row["call_count"] == 1
+
+
+async def test_resumed_message_rows_count_calls_per_model_and_agent(analytics):
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    turn = {
+        **TURN2,
+        "usage": {"input_tokens": 10, "output_tokens": 5},
+        "modelUsage": {HAIKU: {**TURN2["modelUsage"][HAIKU], "inputTokens": 999, "outputTokens": 99}},
+    }
+    main = assistant(
+        "same_main",
+        HAIKU_DATED,
+        [{"type": "tool_use", "id": "task_same", "name": "Task", "input": {"subagent_type": "researcher"}}],
+    )
+    main["message"]["usage"] = {"input_tokens": 10, "output_tokens": 1}
+    child = assistant("same_child", HAIKU_DATED, [{"type": "text", "text": "child"}], parent="task_same")
+    child["message"]["usage"] = {"input_tokens": 2, "output_tokens": 3}
+    await run_turn(
+        [main, child, {**result_frame(), "num_turns": 1, **turn}], options=ClaudeAgentOptions(resume="sess_1")
+    )
+    rows = {
+        e.get("agent_name"): e for e in analytics.one("ai_response_received")["properties"]["usage_breakdown"]
+    }
+    assert rows[None]["call_count"] == 1
+    assert rows["researcher"]["call_count"] == 1
 
 
 async def test_declared_tool_events_get_input_result_and_duration(analytics):

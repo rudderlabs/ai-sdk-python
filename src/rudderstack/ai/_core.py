@@ -20,6 +20,7 @@ import threading
 import time
 import uuid
 import weakref
+from collections import Counter
 from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -183,8 +184,8 @@ def configure(
             "cache_write_per_mtok": ..., "provider": ...}}``, added to the registered prices.
         capture_content: Send prompt, response and feedback text. Off by default.
         emit_llm_calls: Also send one ``ai_llm_response_received`` per model call. Off by default.
-        tool_breakdown: Add ``tool_breakdown`` (calls, errors and duration per tool name) to
-            ``ai_response_received``. Off by default.
+        tool_breakdown: Add ``tool_breakdown`` (calls, errors and durations per agent, MCP server,
+            tool and parent tool) to ``ai_response_received``. Off by default.
         identity_from_cookies: Read ``anonymousId``, ``context.sessionId`` and a fallback ``userId``
             from the RudderStack JavaScript SDK's cookies on a request. On by default.
         redact: Masking of the opt-in text fields (prompt, response and feedback text). By default
@@ -557,9 +558,11 @@ class _Call:
     model: str | None
     agent_name: str | None
     call_count: int
+    error_count: int
     input_tokens: int
     output_tokens: int
     cached_input_tokens: int
+    cache_write_tokens: int
     cost_usd: float | None
     finish_reason: str | None
     error_type: str | None
@@ -585,10 +588,12 @@ class _Call:
         self.agent_name = self.agent_name or later.agent_name
         self.response_id = self.response_id or later.response_id
         self.finish_reason = self.finish_reason or later.finish_reason
+        self.error_count = max(self.error_count, later.error_count)
 
     def _take_usage(self, other: _Call, cost_usd: float | None) -> None:
         self.input_tokens, self.output_tokens = other.input_tokens, other.output_tokens
-        self.cached_input_tokens, self.cost_usd, self.usage_known = other.cached_input_tokens, cost_usd, True
+        self.cached_input_tokens = other.cached_input_tokens
+        self.cache_write_tokens, self.cost_usd, self.usage_known = other.cache_write_tokens, cost_usd, True
 
     def twin_distance(self, later: _Call) -> int | None:
         """How far apart two reports of possibly one call are; ``None`` when they can't be one call."""
@@ -619,12 +624,16 @@ def _same_model(a: str | None, b: str | None) -> bool:
 @dataclass
 class _ToolCall:
     name: str | None = None
+    raw_name: str | None = None
     error: bool | None = None  # None: outcome unknown
     duration_ms: float | None = None  # None: not measured
     call_id: str | None = None
     args: Any = None  # only read by a declared tool event's callbacks, never sent
     result: Any = None
     agent_name: str | None = None
+    mcp_server: str | None = None
+    parent_tool: str | None = None
+    error_type: str | None = None
     resolved: bool = False  # its outcome or result was reported
     fired: bool = False  # its declared tool event was sent
     span_matched: bool = False  # a tool span already reported this call's execution
@@ -650,6 +659,7 @@ _RESERVED_PROPERTIES = frozenset(
         "total_output_tokens",
         "total_tokens",
         "total_cached_input_tokens",
+        "total_cache_write_tokens",
         "total_cost_usd",
         "finish_reason",
         "error_type",
@@ -962,6 +972,7 @@ class Interaction:
         cache_write_1h_tokens: int = 0,
         cost_usd: float | None = None,
         call_count: int = 1,
+        error_count: int | None = None,
         agent_name: str | None = None,
         response_id: str | None = None,
         finish_reason: str | None = None,
@@ -986,6 +997,8 @@ class Interaction:
             cost_usd: Cost reported by the framework. Wins over registered prices. A failed call
                 without one stays unpriced.
             call_count: Number of calls this record stands for.
+            error_count: Failed calls this aggregate represents. Defaults to ``call_count`` when
+                ``error_type`` is set, otherwise zero.
             agent_name: Agent or subagent that made the call.
             response_id: Provider response ID, used to de-duplicate reports.
             finish_reason: Provider finish/stop reason.
@@ -1015,6 +1028,7 @@ class Interaction:
             cache_write_1h_tokens=cache_write_1h_tokens,
             cost_usd=cost_usd,
             call_count=call_count,
+            error_count=error_count,
             agent_name=agent_name,
             response_id=response_id,
             finish_reason=finish_reason,
@@ -1064,6 +1078,7 @@ class Interaction:
         cache_write_1h_tokens: int = 0,
         cost_usd: float | None = None,
         call_count: int = 1,
+        error_count: int | None = None,
         agent_name: str | None = None,
         response_id: str | None = None,
         finish_reason: str | None = None,
@@ -1105,6 +1120,10 @@ class Interaction:
             output_tokens = _count(output_tokens)
             cached_input_tokens = _count(cached_input_tokens)
             cache_write_tokens = _count(cache_write_tokens)
+            call_count = max(_count(call_count), 1)
+            error_count = min(
+                _count(call_count if error_count is None and error_type else error_count or 0), call_count
+            )
             if error_type == "cancelled":
                 cost_usd = None  # a cancelled call is never priced
             # Never send a cost the SDK doesn't know: a failed call is priced only by its framework
@@ -1120,17 +1139,19 @@ class Interaction:
                     _count(cache_write_1h_tokens),
                 )
             call = _Call(
-                provider,
-                model,
-                agent_name,
-                max(_count(call_count), 1),
-                input_tokens,
-                output_tokens,
-                cached_input_tokens,
-                cost_usd,
-                finish_reason,
-                error_type,
-                response_id,
+                provider=provider,
+                model=model,
+                agent_name=agent_name,
+                call_count=call_count,
+                error_count=error_count,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cached_input_tokens=cached_input_tokens,
+                cache_write_tokens=cache_write_tokens,
+                cost_usd=cost_usd,
+                finish_reason=finish_reason,
+                error_type=error_type,
+                response_id=response_id,
                 from_span=from_span,
                 started_ns=started,
                 ended_ns=ended,
@@ -1160,6 +1181,7 @@ class Interaction:
                 "output_tokens": call.output_tokens,
                 "total_tokens": call.input_tokens + call.output_tokens,
                 "cached_input_tokens": call.cached_input_tokens,
+                "cache_write_tokens": call.cache_write_tokens,
             }
         )
         optional = {
@@ -1192,6 +1214,9 @@ class Interaction:
         tool_names: Iterable[str | None] | None = None,
         tool_args: Iterable[Any] | None = None,
         agent_name: str | None = None,
+        mcp_servers: Iterable[str | None] | None = None,
+        parent_tools: Iterable[str | None] | None = None,
+        parent_tool: str | None = None,
         span: bool = False,
     ) -> None:
         """Count tool calls made while producing the answer.
@@ -1205,7 +1230,10 @@ class Interaction:
                 call without IDs). Used by ``tool_breakdown`` and declared tool events.
             tool_args: Arguments of each call, in the same order. Only passed to the declared tool
                 events' ``properties`` and ``when`` callbacks; never sent.
-            agent_name: Agent or subagent that made the calls, sent on their declared tool events.
+            agent_name: Agent or subagent that made the calls.
+            mcp_servers: MCP server for each call, aligned with ``tool_call_ids``.
+            parent_tools: Parent tool for each nested call, aligned with ``tool_call_ids``.
+            parent_tool: Parent tool shared by every call when ``parent_tools`` is not given.
             span: Reported by a tool span (internal). Without a provider ID, such a call is the execution
                 of the earliest call of that tool still without an outcome and not yet matched by another
                 span, so it completes that call instead of counting again.
@@ -1214,13 +1242,18 @@ class Interaction:
         with self._lock:
             names = list(tool_names) if tool_names is not None else []
             args = list(tool_args) if tool_args is not None else []
+            servers = list(mcp_servers) if mcp_servers is not None else []
+            parents = list(parent_tools) if parent_tools is not None else []
             if tool_call_ids is None:
                 ids: list[str | None] = [None] * (len(names) if tool_names is not None else _count(count))
             else:
                 ids = list(tool_call_ids)
             for i, tool_call_id in enumerate(ids):
-                name = names[i] if i < len(names) and names[i] else None
+                raw_name = names[i] if i < len(names) and names[i] else None
+                server = servers[i] if i < len(servers) and servers[i] else None
+                name, server = _normalise_tool(raw_name, server)
                 arg = args[i] if i < len(args) else None
+                parent = parents[i] if i < len(parents) and parents[i] else parent_tool or None
                 seen = self._tool_calls_by_id.get(tool_call_id) if tool_call_id else None
                 local = not tool_call_id or tool_call_id.startswith(_KEY_PREFIXES)
                 if seen is None and span and local:
@@ -1228,7 +1261,9 @@ class Interaction:
                         (
                             c
                             for c in self._tool_calls
-                            if c.name == name and not c.resolved and not c.span_matched
+                            if _same_tool_identity(c, name, agent_name, server, parent)
+                            and not c.resolved
+                            and not c.span_matched
                         ),
                         None,
                     )
@@ -1238,8 +1273,11 @@ class Interaction:
                     seen.span_matched = True
                 if seen is not None:  # already counted: a later source may know the name or args
                     seen.name = seen.name or name
+                    seen.raw_name = seen.raw_name or raw_name
                     seen.args = arg if seen.args is None else seen.args
                     seen.agent_name = seen.agent_name or agent_name or None
+                    seen.mcp_server = seen.mcp_server or server
+                    seen.parent_tool = seen.parent_tool or parent
                     if seen.resolved:  # its event may have waited for the name
                         resolved.append(seen)
                     continue
@@ -1247,7 +1285,14 @@ class Interaction:
                     tool_call_id if tool_call_id and not tool_call_id.startswith(_KEY_PREFIXES) else None
                 )
                 call = _ToolCall(
-                    name, call_id=provider_id, args=arg, agent_name=agent_name or None, span_matched=span
+                    name=name,
+                    raw_name=raw_name,
+                    call_id=provider_id,
+                    args=arg,
+                    agent_name=agent_name or None,
+                    mcp_server=server,
+                    parent_tool=parent,
+                    span_matched=span,
                 )
                 self._tool_calls.append(call)
                 if tool_call_id:  # no (or an empty) ID: always counted
@@ -1260,6 +1305,7 @@ class Interaction:
         tool_call_id: str,
         *,
         error: bool | None = None,
+        error_type: str | None = None,
         duration_ms: float | None = None,
         result: Any = _UNSET,
     ) -> bool:
@@ -1270,6 +1316,7 @@ class Interaction:
         Args:
             tool_call_id: The ID the call was counted under (:meth:`record_tool_call`).
             error: Whether the call failed; ``None`` when unknown.
+            error_type: Fixed failure category; provider or exception message text is never accepted.
             duration_ms: Measured execution time; ``None`` when not measured.
             result: What the tool returned. Only passed to the declared tool events' ``properties``
                 and ``when`` callbacks; never sent.
@@ -1284,6 +1331,10 @@ class Interaction:
             # A failure from any source sticks; the first measured duration wins (as in Node.js).
             if error is not None:
                 call.error = call.error is True or error
+            if error:  # error_type only categorises a failure, as in Node.js
+                call.error_type = call.error_type or (
+                    error_type if error_type in _TOOL_ERROR_TYPES else "api_error"
+                )
             if (
                 call.duration_ms is None
                 and duration_ms is not None
@@ -1303,7 +1354,8 @@ class Interaction:
     def _fire_tool_event(self, call: _ToolCall) -> None:
         """Send the declared tool event of one call, at most once. Never raises."""
         rules = _config.tool_rules
-        rule = rules.get(call.name) if rules and call.name else None
+        rule_name = call.raw_name or call.name
+        rule = rules.get(rule_name) if rules and rule_name else None
         if rule is None:
             return
         with self._lock:
@@ -1636,6 +1688,7 @@ class Interaction:
             props["total_output_tokens"] = sum(c.output_tokens for c in calls)
             props["total_tokens"] = props["total_input_tokens"] + props["total_output_tokens"]
             props["total_cached_input_tokens"] = sum(c.cached_input_tokens for c in calls)
+            props["total_cache_write_tokens"] = sum(c.cache_write_tokens for c in calls)
         total_cost = _priced_total(calls)
         if total_cost is not None:
             props["total_cost_usd"] = total_cost
@@ -1687,12 +1740,16 @@ def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
             },
         )
         entry["call_count"] += c.call_count
         entry["input_tokens"] += c.input_tokens
         entry["output_tokens"] += c.output_tokens
         entry["cached_input_tokens"] += c.cached_input_tokens
+        entry["cache_write_tokens"] += c.cache_write_tokens
+        entry["error_count"] += c.error_count
         members.setdefault(key, []).append(c)
     out = []
     for key, entry in groups.items():
@@ -1713,24 +1770,87 @@ UNKNOWN_TOOL = "unknown"
 """``tool_name`` of calls whose tool name was not observed."""
 
 
-def _tool_breakdown(tool_calls: list[_ToolCall]) -> list[dict[str, Any]]:
-    """One entry per tool name, sorted by name; counts sum to ``tool_call_count``.
+def _normalise_tool(name: str | None, mcp_server: str | None) -> tuple[str | None, str | None]:
+    """Split Claude-style ``mcp__server__tool`` names; explicit server metadata wins."""
+    if not name or not name.startswith("mcp__"):
+        return name, mcp_server
+    parts = name.split("__", 2)
+    if len(parts) == 3 and parts[1] and parts[2]:
+        return parts[2], mcp_server or parts[1]
+    return name, mcp_server
 
-    ``error_count`` only when some call's outcome is known (it counts known failures);
-    ``duration_ms`` only when every call was measured (a partial sum would understate it).
+
+def _same_tool_identity(
+    call: _ToolCall,
+    name: str | None,
+    agent_name: str | None,
+    mcp_server: str | None,
+    parent_tool: str | None,
+) -> bool:
+    """Whether a span-local report can complete a previously counted tool call.
+
+    A side that does not know the agent or parent still matches (wrappers rarely know them).
     """
-    groups: dict[str, list[_ToolCall]] = {}
+    return (
+        call.name == name
+        and call.mcp_server == mcp_server
+        and (not agent_name or not call.agent_name or call.agent_name == agent_name)
+        and (not parent_tool or not call.parent_tool or call.parent_tool == parent_tool)
+    )
+
+
+_TOOL_ERROR_TYPES = frozenset(
+    {
+        "rate_limit",
+        "timeout",
+        "cancelled",
+        "auth_error",
+        "invalid_request",
+        "connection_error",
+        "api_error",
+        "denied",
+    }
+)
+"""Safe tool failure categories. Free-form provider and exception messages are never emitted."""
+
+
+def _tool_sort_key(key: tuple[str | None, str | None, str, str | None]) -> tuple[bytes, ...]:
+    """JavaScript-compatible ordering by agent, MCP server, tool and parent tool."""
+    return tuple((value or "").encode("utf-16-be") for value in key)
+
+
+def _tool_breakdown(tool_calls: list[_ToolCall]) -> list[dict[str, Any]]:
+    """One entry per agent and tool identity; counts sum to ``tool_call_count``.
+
+    Durations are measured-only sums. ``measured_count`` says how many calls contributed, while
+    ``max_duration_ms`` preserves the slowest measured call. Nested durations are inclusive and
+    ``parent_tool`` identifies nested entries when an integration exposes the relationship.
+    """
+    groups: dict[tuple[str | None, str | None, str, str | None], list[_ToolCall]] = {}
     for call in tool_calls:
-        groups.setdefault(call.name or UNKNOWN_TOOL, []).append(call)
+        key = (call.agent_name, call.mcp_server, call.name or UNKNOWN_TOOL, call.parent_tool)
+        groups.setdefault(key, []).append(call)
     out = []
-    for name in sorted(groups, key=lambda n: n.encode("utf-16-be")):  # JavaScript's string order
-        members = groups[name]
+    for key in sorted(groups, key=_tool_sort_key):
+        agent_name, mcp_server, name, parent_tool = key
+        members = groups[key]
         entry: dict[str, Any] = {"tool_name": name, "call_count": len(members)}
+        if agent_name is not None:
+            entry["agent_name"] = agent_name
+        if mcp_server is not None:
+            entry["mcp_server"] = mcp_server
+        if parent_tool is not None:
+            entry["parent_tool"] = parent_tool
         if any(c.error is not None for c in members):
             entry["error_count"] = sum(1 for c in members if c.error)
+        error_types = Counter(c.error_type for c in members if c.error_type is not None)
+        if error_types:
+            entry["error_types"] = dict(sorted(error_types.items()))
         durations = [c.duration_ms for c in members if c.duration_ms is not None]
-        if len(durations) == len(members):
+        if durations:
             entry["duration_ms"] = round_half_up(sum(durations))
+            entry["max_duration_ms"] = round_half_up(max(durations))
+            entry["measured_count"] = len(durations)
         out.append(entry)
     return out
 

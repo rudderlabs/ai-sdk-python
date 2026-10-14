@@ -176,6 +176,12 @@ spec:
       description: Cache-read input tokens, a subset of the input tokens.
       config:
         minimum: 0
+    - id: total_cache_write_tokens
+      name: total_cache_write_tokens
+      type: integer
+      description: Cache-write input tokens across every call, a subset of input tokens.
+      config:
+        minimum: 0
     - id: input_tokens
       name: input_tokens
       type: integer
@@ -192,6 +198,12 @@ spec:
       name: cached_input_tokens
       type: integer
       description: Cache-read input tokens, a subset of the input tokens.
+      config:
+        minimum: 0
+    - id: cache_write_tokens
+      name: cache_write_tokens
+      type: integer
+      description: Cache-write input tokens, a subset of input tokens.
       config:
         minimum: 0
     # Costs are decimals. Absent when unknown, never a placeholder 0.
@@ -216,7 +228,7 @@ spec:
       name: tool_breakdown
       type: array
       item_types: [object]
-      description: Opt-in. Calls per tool name, sorted by tool_name; call_count sums to tool_call_count.
+      description: Opt-in. Calls per agent, MCP server, tool and parent; call_count sums to tool_call_count.
     - id: tool_name
       name: tool_name
       type: string
@@ -226,13 +238,37 @@ spec:
     - id: error_count
       name: error_count
       type: integer
-      description: Tool calls known to have failed. Absent when no call's outcome is known.
+      description: Failed model or tool calls in this breakdown entry.
       config:
         minimum: 0
+    - id: mcp_server
+      name: mcp_server
+      type: string
+      description: MCP server identity, split from a flat MCP tool name when necessary.
+    - id: parent_tool
+      name: parent_tool
+      type: string
+      description: Inclusive parent tool for a nested or sub-agent tool call.
+    - id: error_types
+      name: error_types
+      type: object
+      description: Failed tool calls by fixed category; never exception text.
     - id: duration_ms
       name: duration_ms
       type: number
-      description: Sum of measured tool execution durations. Absent unless every call was measured.
+      description: Sum of all measured tool execution durations, including partial coverage.
+      config:
+        minimum: 0
+    - id: measured_count
+      name: measured_count
+      type: integer
+      description: Tool calls whose duration contributes to duration_ms.
+      config:
+        minimum: 1
+    - id: max_duration_ms
+      name: max_duration_ms
+      type: number
+      description: Largest measured tool duration in the entry.
       config:
         minimum: 0
 

@@ -491,9 +491,31 @@ def test_tool_spans_give_outcome_and_duration(analytics: Recorder, tracer: Trace
     props = answer(analytics)
     assert props["tool_call_count"] == 4
     assert props["tool_breakdown"] == [
-        {"tool_name": "clock", "call_count": 1, "error_count": 0, "duration_ms": 7},
-        {"tool_name": "search", "call_count": 1, "error_count": 0, "duration_ms": 3},
-        {"tool_name": "weather", "call_count": 2, "error_count": 1, "duration_ms": 250},
+        {
+            "tool_name": "clock",
+            "call_count": 1,
+            "error_count": 0,
+            "duration_ms": 7,
+            "max_duration_ms": 7,
+            "measured_count": 1,
+        },
+        {
+            "tool_name": "search",
+            "call_count": 1,
+            "error_count": 0,
+            "duration_ms": 3,
+            "max_duration_ms": 3,
+            "measured_count": 1,
+        },
+        {
+            "tool_name": "weather",
+            "call_count": 2,
+            "error_count": 1,
+            "error_types": {"api_error": 1},
+            "duration_ms": 250,
+            "max_duration_ms": 200,
+            "measured_count": 2,
+        },
     ]
 
 
@@ -505,7 +527,14 @@ def test_wrapper_and_span_of_one_tool_call_count_once(analytics: Recorder, trace
     props = answer(analytics)
     assert props["tool_call_count"] == 1
     assert props["tool_breakdown"] == [
-        {"tool_name": "weather", "call_count": 1, "error_count": 0, "duration_ms": 20}
+        {
+            "tool_name": "weather",
+            "call_count": 1,
+            "error_count": 0,
+            "duration_ms": 20,
+            "max_duration_ms": 20,
+            "measured_count": 1,
+        }
     ]
 
 

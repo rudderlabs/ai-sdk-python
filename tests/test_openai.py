@@ -648,19 +648,27 @@ def test_cancelled_response_is_not_priced(analytics, client, prices):
 
 
 def test_tool_items_seen_before_a_truncated_responses_stream_are_counted(analytics, client):
+    rudderstack.ai.configure(tool_breakdown=True)
     final = {
         **RESPONSES_RESPONSE,
         "id": "resp_t",
         "output": [
-            {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "f", "arguments": "{}"}
+            {
+                "type": "mcp_call",
+                "id": "mcp_1",
+                "name": "lookup",
+                "server_label": "orders",
+                "arguments": "{}",
+            }
         ],
     }
-    events = responses_sse(final).split("event: response.function_call_arguments.done")[0]
+    events = responses_sse(final).split("event: response.output_item.done")[0]
     analytics.server.script("responses", {"sse": events})
     with ai_interaction(user_id="u"):
         list(client.responses.create(model="gpt-4.1", input="hi", stream=True))
     p = analytics.one("ai_response_received")["properties"]
     assert p["response_status"] == "error" and p["tool_call_count"] == 1
+    assert p["tool_breakdown"] == [{"tool_name": "lookup", "mcp_server": "orders", "call_count": 1}]
 
 
 def test_streamed_finish_reason_comes_from_the_first_choice(analytics, client, chat):

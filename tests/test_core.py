@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 import rudderstack.ai
-from conftest import assert_conforms
+from conftest import SCHEMA, assert_conforms
 from rudderstack.ai import (
     __version__,
     ai_context,
@@ -24,6 +24,22 @@ from rudderstack.ai._core import (
     status_for_exception,
     wrapper_context,
 )
+
+
+def test_response_token_totals_are_declared_in_the_public_schema() -> None:
+    response_props = SCHEMA["$defs"]["ai_response_received"]["properties"]
+    usage_props = SCHEMA["$defs"]["usage_entry"]["properties"]
+    for total, breakdown in {
+        "total_input_tokens": "input_tokens",
+        "total_output_tokens": "output_tokens",
+        "total_tokens": "total_tokens",
+        "total_cached_input_tokens": "cached_input_tokens",
+        "total_cache_write_tokens": "cache_write_tokens",
+    }.items():
+        assert response_props[total]["type"] == "integer"
+        assert response_props[total]["minimum"] == 0
+        assert usage_props[breakdown]["type"] == "integer"
+        assert usage_props[breakdown]["minimum"] == 0
 
 
 def test_multi_model_interaction_emits_one_event_with_breakdown(analytics, prices):
@@ -68,6 +84,7 @@ def test_multi_model_interaction_emits_one_event_with_breakdown(analytics, price
     assert p["total_input_tokens"] == 5480 and p["total_output_tokens"] == 640
     assert p["total_tokens"] == 5480 + 640
     assert p["total_cached_input_tokens"] == 3200
+    assert p["total_cache_write_tokens"] == 0
     assert p["finish_reason"] == "end_turn"
     assert p["latency_ms"] >= 0
     # totals equal the sum of the breakdown (spec rule 3)
@@ -124,7 +141,10 @@ def test_price_objects_and_cache_write_rate(analytics):
             output_tokens=0,
             cache_write_tokens=1_000_000,
         )
-    assert analytics.one("ai_response_received")["properties"]["total_cost_usd"] == pytest.approx(2.0 + 4.0)
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["total_cost_usd"] == pytest.approx(2.0 + 4.0)
+    assert p["total_cache_write_tokens"] == 1_000_000
+    assert p["usage_breakdown"][0]["cache_write_tokens"] == 1_000_000
 
 
 def test_total_cost_omitted_when_any_call_unpriced(analytics):
@@ -165,6 +185,7 @@ def test_failed_calls_do_not_hide_the_priced_total(analytics):
         interaction.record_call(provider="openai", model="m", error_type="cancelled")
     p = analytics.one("ai_response_received")["properties"]
     assert p["total_cost_usd"] == 3.0 and p["usage_breakdown"][0]["cost_usd"] == 3.0
+    assert p["usage_breakdown"][0]["error_count"] == 2
 
 
 def test_framework_cost_of_a_failed_call_is_kept(analytics):

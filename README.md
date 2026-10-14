@@ -264,7 +264,17 @@ A rule is an event name or a `ToolRule` (or a mapping with `event`, `properties`
 
 ### Tool breakdown
 
-`configure(tool_breakdown=True)` (or per run: `ai_interaction(tool_breakdown=True)`) adds one entry per tool name to `ai_response_received`: `call_count`, and `error_count` / `duration_ms` where the integration observes them. Tool names only, never inputs or outputs. Details: [docs/events.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/events.md#tool_breakdown).
+`configure(tool_breakdown=True)` (or per run: `ai_interaction(tool_breakdown=True)`) adds one entry per agent and tool identity to `ai_response_received`. Entries include measured-only duration totals, maxima and coverage, fixed error categories, MCP server/tool splits and nested `parent_tool` where integrations expose them. Tool names only, never inputs or outputs. Details: [docs/events.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/events.md#tool_breakdown).
+
+### Multi-agent
+
+`usage_breakdown` has one entry per agent, provider and model, and `tool_breakdown` one per agent, MCP server, tool and parent tool, so the same model or tool used by several agents stays apart. Agents are named by:
+
+- LangChain / LangGraph: `agent_name` / `lc_agent_name` run metadata (Deep Agents subagents set it), an `agent:<name>` tag, the parent run's agent, the handler's `agent_name`, else the root run's name (a LangGraph graph or Deep Agents agent).
+- Claude Agent SDK: a subagent's calls and tools take the `subagent_type` of the `Task` / `Agent` call that launched it, and its tools carry that call's name as `parent_tool`; main-loop calls have no `agent_name`. Each model's tokens and cost still add up to the SDK's `modelUsage`: when the streamed messages fall short of it, the difference is spread in proportion, and a model's cost is split between its agents by Claude's price ratios.
+- `record_call` and `record_tool_call`: the `agent_name` you pass.
+
+Every `usage_breakdown` entry has `cache_write_tokens` (summed in `total_cache_write_tokens`) and `error_count` (failed calls, retries included). Nested `ai_task`s report separately; roll a run tree up by `parent_interaction_id` ([query](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/events.md#nested-task-rollups)).
 
 ## Privacy
 
