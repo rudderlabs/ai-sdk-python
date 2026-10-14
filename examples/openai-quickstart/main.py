@@ -21,7 +21,8 @@ rudder_analytics.dataPlaneUrl = os.environ["RUDDERSTACK_DATA_PLANE_URL"]
 # Content capture is opt-in (off by default): review prompts and answers for PII before production use.
 configure(analytics=rudder_analytics, capture_content=True)
 
-client = wrap_openai(OpenAI())  # reads OPENAI_API_KEY, and OPENAI_BASE_URL when set
+# stream_usage: streamed answers report their tokens on any OpenAI-compatible endpoint too.
+client = wrap_openai(OpenAI(), stream_usage=True)  # reads OPENAI_API_KEY, and OPENAI_BASE_URL when set
 MODEL = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
 # Placeholder: forward the anonymousId the RudderStack JavaScript SDK set in the user's browser.
 ANONYMOUS_ID = "3f2b8c1e-7a4d-4e9b-b6c5-0d1e2f3a4b5c"

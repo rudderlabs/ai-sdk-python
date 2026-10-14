@@ -5,6 +5,10 @@
 environment), mock data plane, so the emitted events can still be inspected. Examples whose key is
 missing are skipped.
 
+The examples with a cassette (spec/fixtures/cassettes/examples/python-*.json) are also checked
+field by field: ``-m e2e`` replays the cassette; ``-m live`` and the local-model tiers record the
+run through a proxy and check the events against what the provider returned.
+
 Requires the examples' dependencies: ``uv sync --all-packages --all-extras``.
 """
 
@@ -26,10 +30,13 @@ from urllib.parse import quote
 import httpx
 import pytest
 
+from assert_events import assert_cassette_events
+from cassettes import CASSETTES, RecordingProxy, read_cassette, replay_cassette
 from conftest import conformance_errors
 from mock_server import INSUFFICIENT_QUOTA, RATE_LIMITED, MockServer
 
-EXAMPLES = pathlib.Path(__file__).resolve().parents[2] / "examples"
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+EXAMPLES = ROOT / "examples"
 TIMEOUT = 180
 ANONYMOUS_ID = "3f2b8c1e-7a4d-4e9b-b6c5-0d1e2f3a4b5c"  # the placeholder the examples forward
 
@@ -181,6 +188,45 @@ SCRIPTS = [
     ),
 ]
 IDS = [f"{s[0]}-{s[1].lower()}" for s in SCRIPTS]
+# Cassette name -> example and the provider key it runs with.
+CASSETTE_EXAMPLES = {
+    "python-openai-quickstart": ("openai-quickstart", "OPENAI"),
+    "python-anthropic-quickstart": ("anthropic-quickstart", "ANTHROPIC"),
+    "python-langchain-agent-openai": ("langchain-agent", "OPENAI"),
+}
+
+
+def event_names(example: str, needs: str) -> list[str]:
+    return next(s[3] for s in SCRIPTS if s[:2] == (example, needs))
+
+
+def check_recorded_example(
+    server: MockServer,
+    example: str,
+    needs: str,
+    upstream: str,
+    env: dict[str, str],
+    override: tuple[str, dict[str, Any]] | None = None,
+    save_as: str | None = None,
+) -> None:
+    """Run an example through a recording proxy to ``upstream``; check its events against the recording."""
+    write_key = f"wk_{example}_rec_{uuid.uuid4().hex[:6]}"
+    with RecordingProxy(upstream, override) as proxy:
+        base_url = f"{proxy.url}/v1" if needs == "OPENAI" else proxy.url
+        run_env = example_env(server, write_key, False, needs) | {f"{needs}_BASE_URL": base_url} | env
+        result = run_script(example, run_env)
+        cassette = proxy.cassette(run_env)
+    if save_as:  # written before any check, so a failed run's recording is kept too
+        path = ROOT / "artifacts" / "cassettes" / "examples" / f"{save_as}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(cassette, indent=2) + "\n")
+    assert result.returncode == 0, f"{example} failed:\n{result.stdout}\n{result.stderr}"
+    names = event_names(example, needs)
+    events = events_for(server, write_key, len(names))
+    assert [e["event"] for e in events] == names
+    for event in events:
+        assert not conformance_errors(event), (event["event"], conformance_errors(event))
+    assert_cassette_events(events, cassette, needs.lower())
 
 
 def check_script(
@@ -275,6 +321,31 @@ def test_google_genai_example_matches_the_cassette(data_plane):
     assert p["total_cost_usd"] == pytest.approx((154 * 0.3 + 32 * 2.5) / 1e6)
 
 
+def test_every_python_cassette_has_an_example():
+    assert {p.stem for p in (CASSETTES / "examples").glob("python-*.json")} == set(CASSETTE_EXAMPLES)
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("name", CASSETTE_EXAMPLES)
+def test_example_cassette(data_plane, name):
+    """The example against its cassette, replayed by the mock LLM server."""
+    example, needs = CASSETTE_EXAMPLES[name]
+    cassette = read_cassette(f"examples/{name}.json")
+    write_key = f"wk_{example}_cassette_{uuid.uuid4().hex[:6]}"
+    names = event_names(example, needs)
+    replay_cassette(data_plane, cassette)
+    try:
+        result = run_script(example, example_env(data_plane, write_key, False, needs))
+        assert result.returncode == 0, f"{example} failed:\n{result.stdout}\n{result.stderr}"
+        assert data_plane.unserved == 0, "every replayed reply is served"
+        events = events_for(data_plane, write_key, len(names))
+    finally:
+        data_plane.reset()  # drop unserved replies
+    assert [e["event"] for e in events] == names
+    assert_valid(events, events[0]["context"]["wrapperLibrary"]["integration"])
+    assert_cassette_events(events, cassette, needs.lower())
+
+
 @pytest.mark.e2e
 @pytest.mark.parametrize(("example", "needs", "integration", "names"), SCRIPTS, ids=IDS)
 def test_example_script_provider_error(data_plane, example, needs, integration, names):
@@ -295,14 +366,40 @@ def test_example_script_provider_error(data_plane, example, needs, integration, 
     assert answer["error_type"] == "rate_limit"  # every 429, insufficient_quota included
 
 
+LIVE_SCRIPTS = [s for s in SCRIPTS if s[:2] not in CASSETTE_EXAMPLES.values()]
+
+
 @pytest.mark.live
-@pytest.mark.parametrize(("example", "needs", "integration", "names"), SCRIPTS, ids=IDS)
+@pytest.mark.parametrize(
+    ("example", "needs", "integration", "names"),
+    LIVE_SCRIPTS,
+    ids=[f"{s[0]}-{s[1].lower()}" for s in LIVE_SCRIPTS],
+)
 def test_example_script_live(data_plane, example, needs, integration, names):
     check_script(data_plane, example, needs, integration, names, live=True)
 
 
-# examples/openai-agents replays the cassettes in spec/fixtures/cassettes, shared with the Node.js SDK.
-CASSETTES = pathlib.Path(__file__).resolve().parents[2] / "spec" / "fixtures" / "cassettes"
+LIVE_UPSTREAMS = {"OPENAI": "https://api.openai.com", "ANTHROPIC": "https://api.anthropic.com"}
+
+
+@pytest.mark.live
+@pytest.mark.parametrize("name", CASSETTE_EXAMPLES)
+def test_example_recorded_live(data_plane, name):
+    """The example against the live API, recorded to artifacts/cassettes/examples/<name>.json."""
+    example, needs = CASSETTE_EXAMPLES[name]
+    key = os.environ.get(f"{needs}_API_KEY")
+    if not key:
+        if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(summary, "a", encoding="utf-8") as out:
+                out.write(f"- {example} skipped: no key ({needs}_API_KEY)\n")
+        pytest.skip(f"{needs}_API_KEY not set")
+    env = {f"{needs}_API_KEY": key}
+    if os.environ.get(f"{needs}_MODEL"):
+        env[f"{needs}_MODEL"] = os.environ[f"{needs}_MODEL"]
+    check_recorded_example(data_plane, example, needs, LIVE_UPSTREAMS[needs], env, save_as=name)
+
+
+# examples/openai-agents replays the cassettes in CASSETTES, shared with the Node.js SDK.
 AGENT_ROUTES = {
     "openai.responses": ("responses", "/v1/responses"),
     "openai.chat": ("chat", "/v1/chat/completions"),

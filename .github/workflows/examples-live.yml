@@ -2,11 +2,12 @@ name: Examples against live APIs
 
 # Optional: runs every example against the real OpenAI, Anthropic, Gemini and Bedrock APIs
 # when the corresponding credentials exist (examples without credentials are skipped).
-# Events go to the local mock data plane so they can be validated.
+# Events go to the local mock data plane so they can be validated; the examples with a
+# cassette are recorded and checked against the recording (artifact: provider-cassettes).
 on:
   workflow_dispatch:
   schedule:
-    - cron: '0 7 * * 1' # every Monday at 07:00 UTC
+    - cron: '0 7 * * *' # nightly at 07:00 UTC
 
 permissions:
   contents: read
@@ -54,3 +55,13 @@ jobs:
           AWS_REGION: ${{ vars.AWS_REGION }}
           BEDROCK_MODEL_ID: ${{ vars.BEDROCK_MODEL_ID }}
         run: uv run --no-sync pytest -m live -v -rs
+
+      # Scrubbed recordings, named as spec/fixtures/cassettes: promoting one is a copy.
+      - name: Upload the recorded cassettes
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: provider-cassettes
+          path: artifacts/cassettes/**
+          if-no-files-found: ignore
+          retention-days: 7

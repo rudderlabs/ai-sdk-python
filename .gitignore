@@ -28,3 +28,6 @@ htmlcov/
 
 # Node tooling
 node_modules/
+
+# Recordings of the live and local-model example runs
+artifacts/
