@@ -29,6 +29,19 @@ Tracks `models.generate_content`, `models.generate_content_stream` and the `send
 
 OpenAI-compatible clients such as LiteLLM use `wrap_openai(...)`; their reasoning usage is read from the OpenAI-compatible token detail fields.
 
+## Amazon Bedrock (Converse)
+
+Tracked: `converse` and `converse_stream` of a boto3 `bedrock-runtime` client, for every model Converse supports. Other methods pass through. For Anthropic's own `AnthropicBedrock` client, use `wrap_anthropic(..., provider="aws.bedrock")` instead.
+
+- Events carry `provider: aws.bedrock`, the request's `modelId` as the model (an inference profile ID stays as sent; see [Cloud model IDs and pricing](../README.md#cloud-model-ids-and-pricing)), and the AWS request ID (`ResponseMetadata.RequestId`) as `response_id`.
+- Usage: Bedrock's `inputTokens` excludes the prompt cache, so `input_tokens` is `inputTokens + cacheReadInputTokens + cacheWriteInputTokens`, with cache reads also in `cached_input_tokens`. Streams take usage from the `metadata` event.
+- `stopReason` becomes `finish_reason`: `end_turn` and `stop_sequence` are `stop`, `tool_use` is `tool_calls`, `max_tokens` is `length`, `guardrail_intervened` and `content_filtered` are `content_filter`; other values pass through.
+- Tools: every `toolUse` block counts as a tool call (streamed input is assembled per content block); `toolResult` blocks you send back feed `tool_breakdown` and declared tool events (`status: "error"` counts as an error).
+- Errors: botocore's `ClientError` maps by its error code and HTTP status (`ThrottlingException` is `rate_limit`, `ValidationException` is `invalid_request`, `AccessDeniedException` is `auth_error`, `ModelTimeoutException` is `timeout`). A `converse_stream` that fails while you read it (botocore raises `EventStreamError`) or that ends without `messageStop` records a failed call. An interaction the wrapper opened for the call ends with it; your own `ai_interaction` stays open, so you can retry inside the same answer.
+- Breaking out of the stream loop or calling `response["stream"].close()` records the call as `cancelled`, with its partial tokens left unpriced.
+- The wrapper is a proxy over the boto3 client; `client.unwrapped` returns the original.
+- The Node.js SDK tracks the same calls through the v3 client's `send()` (cancelled by an `AbortSignal`); the events are the same.
+
 ## LangChain and LangGraph
 
 - Outside `ai_interaction`, the handler opens one interaction per root run (`invoke` / `stream`) with identity from `metadata` (`user_id`, `anonymous_id`, `conversation_id`, `interaction_id`, `feature`, `intent`, `trace_id`). Without `conversation_id`, LangGraph's `thread_id` is the conversation.

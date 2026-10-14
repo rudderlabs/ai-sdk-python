@@ -14,11 +14,13 @@ import math
 import pathlib
 import re
 import uuid
+from collections.abc import Iterator
 from typing import Any
 
 import anthropic
 import openai
 import pytest
+from botocore.exceptions import ClientError, EventStreamError
 from claude_agent_sdk import Transport
 from google import genai
 from rudderstack.analytics.client import Client
@@ -27,6 +29,7 @@ import rudderstack.ai
 from conftest import conformance_errors, reset
 from rudderstack.ai import ai_context, ai_interaction, ai_task, clear_prices, register_price, track_action
 from rudderstack.ai.anthropic import wrap_anthropic
+from rudderstack.ai.bedrock import wrap_bedrock
 from rudderstack.ai.google_genai import wrap_google_genai
 from rudderstack.ai.openai import wrap_openai
 
@@ -61,6 +64,50 @@ def to_reply(reply: dict[str, Any]) -> dict[str, Any]:
     return reply
 
 
+class BedrockEventStream:
+    """botocore's EventStream surface: yields the step's events, then raises its ``stream_error``."""
+
+    def __init__(self, events: list[dict[str, Any]], error: dict[str, Any] | None) -> None:
+        self.events = events
+        self.error = error
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        yield from self.events
+        if self.error is not None:
+            error = {"Code": self.error["code"], "Message": self.error["message"]}
+            raise EventStreamError({"Error": error}, "ConverseStream")
+
+    def close(self) -> None:
+        pass
+
+
+class FakeBedrock:
+    """An in-memory boto3 bedrock-runtime client answering with the current ``call`` step."""
+
+    def __init__(self) -> None:
+        self.step: dict[str, Any] = {}
+
+    def answer(self, operation: str, body: dict[str, Any]) -> dict[str, Any]:
+        if error := self.step.get("error"):
+            raise ClientError(
+                {
+                    "Error": {"Code": error["code"], "Message": error["message"]},
+                    "ResponseMetadata": {"HTTPStatusCode": error["status"]},
+                },
+                operation,
+            )
+        if "request_id" in self.step:
+            body["ResponseMetadata"] = {"RequestId": self.step["request_id"]}
+        return body
+
+    def converse(self, **kwargs: Any) -> dict[str, Any]:
+        return self.answer("Converse", dict(self.step.get("response", {})))
+
+    def converse_stream(self, **kwargs: Any) -> dict[str, Any]:
+        stream = BedrockEventStream(self.step.get("stream", []), self.step.get("stream_error"))
+        return self.answer("ConverseStream", {"stream": stream})
+
+
 class Driver:
     def __init__(self, server: Any, write_key: str) -> None:
         self.server = server
@@ -78,6 +125,9 @@ class Driver:
         self.google_vertex = wrap_google_genai(
             genai.Client(vertexai=True, api_key="sk-test", http_options={"base_url": server.url})
         )
+        self.anthropic_providers: dict[str, Any] = {}  # wrap_anthropic(provider=...) per label
+        self.bedrock_raw = FakeBedrock()
+        self.bedrock = wrap_bedrock(self.bedrock_raw)
         self.interactions: list[rudderstack.ai.Interaction] = []
         self.last_interaction_id: str | None = None
 
@@ -86,6 +136,8 @@ class Driver:
         await self.anthropic.close()
         self.google.close()
         self.google_vertex.close()
+        for client in self.anthropic_providers.values():
+            await client.close()
 
     async def run(self, steps: list[dict[str, Any]]) -> None:
         for step in steps:
@@ -179,10 +231,32 @@ class Driver:
             else:
                 client.models.generate_content(**params)
             return
+        if api == "bedrock.converse":
+            self.bedrock_raw.step = step
+            self.bedrock.converse(**params)
+            return
+        if api == "bedrock.converse_stream":
+            self.bedrock_raw.step = step
+            for _ in self.bedrock.converse_stream(**params)["stream"]:
+                if during:
+                    await self.run(during)
+                    during = None
+                if first_only:
+                    break
+            return
+        anthropic_client = self.anthropic
+        if api == "anthropic.messages" and "provider" in step:
+            provider = step["provider"]
+            if provider not in self.anthropic_providers:
+                self.anthropic_providers[provider] = wrap_anthropic(
+                    anthropic.AsyncAnthropic(api_key="sk-test", base_url=self.server.url, max_retries=0),
+                    provider=provider,
+                )
+            anthropic_client = self.anthropic_providers[provider]
         create = {
             "openai.chat": self.openai.chat.completions.create,
             "openai.responses": self.openai.responses.create,
-            "anthropic.messages": self.anthropic.messages.create,
+            "anthropic.messages": anthropic_client.messages.create,
         }[api]
         result = await create(**params)
         if params.get("stream"):
@@ -632,6 +706,7 @@ async def test_conformance(server, scenario):
         redact=config.get("redact", True),
         event_rules=event_rules(config.get("event_rules")),
         classifier=classifier_config(config),
+        azure_deployment_models=config.get("azure_deployment_models"),
     )
     for route, replies in scenario.get("replies", {}).items():
         server.script(ROUTES[route], *(to_reply(r) for r in replies))

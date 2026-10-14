@@ -19,7 +19,7 @@ your request handler ── ai_interaction ── wrapped client / LangChain han
 
 ## Install
 
-Python 3.12 or later. Install the extra for each library you use: `openai`, `anthropic`, `google-genai` (Gemini API or Vertex AI), `langchain` (LangChain, LangGraph, Deep Agents), `openai-agents` (OpenAI Agents SDK), `claude-agent-sdk`, and `tracing` for OpenTelemetry spans (`rudderstack.ai.tracing`).
+Python 3.12 or later. Install the extra for each library you use: `openai`, `anthropic`, `google-genai` (Gemini API or Vertex AI), `bedrock` (boto3 Bedrock Runtime), `langchain` (LangChain, LangGraph, Deep Agents), `openai-agents` (OpenAI Agents SDK), `claude-agent-sdk`, and `tracing` for OpenTelemetry spans (`rudderstack.ai.tracing`).
 
 ```bash
 pip install "rudderstack-ai[openai]"  # or: uv add "rudderstack-ai[openai]"
@@ -138,6 +138,15 @@ client = wrap_google_genai(genai.Client(api_key=os.environ["GEMINI_API_KEY"]))
 vertex = wrap_google_genai(genai.Client(vertexai=True, project="my-project", location="us-central1"))
 ```
 
+### Amazon Bedrock (Converse)
+
+```python
+import boto3
+from rudderstack.ai.bedrock import wrap_bedrock
+
+client = wrap_bedrock(boto3.client("bedrock-runtime", region_name="us-east-1"))
+```
+
 ### LangChain and LangGraph
 
 One callback handler covers LangChain, LangGraph and Deep Agents. Pass it in the run's `config`, not to a model's constructor (a handler that sees only model runs makes each model call its own answer, and logs a warning).
@@ -182,6 +191,24 @@ async for message in tracked_query(
 ### Tracing only
 
 If your model calls are already instrumented with OpenTelemetry (OpenLLMetry, OpenInference, the official GenAI instrumentations), `register_tracing(product_events=True)` builds the same product events from the spans, without a provider wrapper. You still open the interaction. See [Tracing](#tracing).
+
+### Cloud model IDs and pricing
+
+No prices ship with the SDK, and cloud providers name models their own way. A registered base-model price also covers:
+
+- Bedrock model IDs (provider `aws.bedrock` only): a leading cross-region inference profile (`us.`, `us-gov.`, `eu.`, `apac.`, `jp.`, `au.`, `global.`) and then the vendor prefix (`anthropic.`, `amazon.`, `meta.`...) are stripped for the lookup, so `claude-sonnet-4-5` prices `us.anthropic.claude-sonnet-4-5-20250929-v1:0` and `nova-pro` prices `amazon.nova-pro-v1:0`.
+- Vertex AI revisions: `claude-sonnet-4-5@20250929` matches `claude-sonnet-4-5` through the usual version-suffix rule.
+
+Azure OpenAI deployment names are yours to choose, so they are never guessed. Map them:
+
+```python
+from rudderstack.ai import configure, register_price
+
+register_price("gpt-4o", input_per_mtok=2.5, output_per_mtok=10)
+configure(azure_deployment_models={"support-prod": "gpt-4o"})
+```
+
+The mapping applies to calls with provider `azure.ai.openai` and only to the price lookup: events keep the deployment name. Each call replaces the previous mapping (`None` or `{}` clears it); `clear_prices()` leaves it in place. The suffix rule still never prices another model of the family: `claude-sonnet-4-5` does not price `anthropic.claude-sonnet-4-5-mini-v1:0`.
 
 ### Other frameworks
 
@@ -405,6 +432,7 @@ Every event carries `conversation_id`, `interaction_id`, `feature` when set, and
 | `redact` | built-in masking | A `(text) -> str` hook run after masking, or `False` to turn masking off. |
 | `event_rules` | none | `{"tools": {name: rule}}`: declared tool events. |
 | `classifier` | none | Intent classification: `{client, model, intents, ...}` or `{classify, ...}`. |
+| `azure_deployment_models` | none | `{deployment: model}`: price Azure OpenAI deployments as that model ([Cloud model IDs](#cloud-model-ids-and-pricing)). |
 
 `configure()` changes only the options you pass; `None` clears `analytics`, `event_rules` and `classifier`. **Prices** match a model exactly or followed by a version suffix (`-2025-04-14`, `-20251001`, `-0613`, `-v2`, `@20241022`, `-latest`): `gpt-4o` prices `gpt-4o-2024-08-06`, never `gpt-4o-mini`. The full API is in [docs/api.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/api.md); every public function has a docstring and type hints.
 
@@ -434,6 +462,7 @@ Turn on the package's logs with `logging.basicConfig()` and `logging.getLogger("
 | `langchain-core` | `>=1.2.0,<2` | 1.2.0 and latest, with LangGraph 1.x and Deep Agents 0.7 |
 | `claude-agent-sdk` | `>=0.2.82,<0.3` | 0.2.82 and latest |
 | `openai-agents` | `>=0.8.4,<0.24` | 0.8.4 and latest |
+| `boto3` / `botocore` (Bedrock) | `>=1.37.24,<2` | 1.37.24 and latest |
 | `opentelemetry-api` / `-sdk` / `-exporter-otlp-proto-common` | `>=1.30.0,<2` | 1.30.0 and latest |
 | `rudder-sdk-python` | 2.x, or any object with its `track()` signature | 2.1.9 |
 | Web frameworks (middleware) | Starlette/FastAPI, Django, Flask | Starlette 1.7, Django 6.1, Flask 3.1 |

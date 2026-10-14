@@ -1,8 +1,9 @@
 """Run every example app end to end and validate what reached the data plane.
 
 ``-m e2e``: model APIs and the data plane are the local mock; no keys needed.
-``-m live``: real OpenAI / Anthropic / Gemini APIs (keys from the environment), mock data plane, so
-the emitted events can still be inspected. Examples whose key is missing are skipped.
+``-m live``: real OpenAI / Anthropic / Gemini / Bedrock APIs (keys and AWS credentials from the
+environment), mock data plane, so the emitted events can still be inspected. Examples whose key is
+missing are skipped.
 
 Requires the examples' dependencies: ``uv sync --all-packages --all-extras``.
 """
@@ -46,7 +47,9 @@ def example_env(
         k: v
         for k, v in os.environ.items()
         # GOOGLE_*: the google-genai client also reads GOOGLE_API_KEY and GOOGLE_GENAI_USE_VERTEXAI.
-        if not k.startswith(("OPENAI_", "ANTHROPIC_", "GEMINI_", "GOOGLE_", "RUDDERSTACK_"))
+        if not k.startswith(
+            ("OPENAI_", "ANTHROPIC_", "GEMINI_", "GOOGLE_", "RUDDERSTACK_", "AWS_", "BEDROCK_")
+        )
     }
     env |= {
         "RUDDERSTACK_WRITE_KEY": write_key,
@@ -54,12 +57,22 @@ def example_env(
         "PYTHONUNBUFFERED": "1",
     }
     if live:
-        key = os.environ.get(f"{needs}_API_KEY")
-        if not key:
-            pytest.skip(f"{needs}_API_KEY not set")
-        env[f"{needs}_API_KEY"] = key
-        if os.environ.get(f"{needs}_MODEL"):
-            env[f"{needs}_MODEL"] = os.environ[f"{needs}_MODEL"]
+        if needs == "BEDROCK":
+            missing = [
+                n
+                for n in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION")
+                if not os.environ.get(n)
+            ]
+            if missing:
+                pytest.skip(f"{', '.join(missing)} not set")
+            env |= {k: v for k, v in os.environ.items() if k.startswith(("AWS_", "BEDROCK_"))}
+        else:
+            key = os.environ.get(f"{needs}_API_KEY")
+            if not key:
+                pytest.skip(f"{needs}_API_KEY not set")
+            env[f"{needs}_API_KEY"] = key
+            if os.environ.get(f"{needs}_MODEL"):
+                env[f"{needs}_MODEL"] = os.environ[f"{needs}_MODEL"]
     else:
         env |= {
             "OPENAI_API_KEY": "sk-mock",
@@ -68,9 +81,17 @@ def example_env(
             "ANTHROPIC_BASE_URL": server.url,
             "GEMINI_API_KEY": "gemini-mock",
             "GEMINI_BASE_URL": server.url,
+            # The real boto3 client against the mock's cassette replay; no local AWS config or profile.
+            "AWS_ENDPOINT_URL_BEDROCK_RUNTIME": server.url,
+            "AWS_ACCESS_KEY_ID": "mock",
+            "AWS_SECRET_ACCESS_KEY": "mock",
+            "AWS_REGION": "us-east-1",
+            "AWS_CONFIG_FILE": os.devnull,
+            "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
+            "AWS_MAX_ATTEMPTS": "1",
         }
     if model:  # e.g. a mock model that always fails
-        env[f"{needs}_MODEL"] = model
+        env["BEDROCK_MODEL_ID" if needs == "BEDROCK" else f"{needs}_MODEL"] = model
     env["LLM_PROVIDER"] = needs.lower()  # examples that support both providers use this one
     # Keep the Claude Code CLI to model calls only, without its own retries.
     env |= {
@@ -144,6 +165,12 @@ SCRIPTS = [
         "google-genai",
         ["ai_user_prompt_created", "ai_response_received"],
     ),
+    (
+        "bedrock-converse-tools-streaming",
+        "BEDROCK",
+        "bedrock",
+        ["ai_user_prompt_created", "ai_response_received"],
+    ),
     ("langchain-agent", "ANTHROPIC", "langchain", ["ai_user_prompt_created", "ai_response_received"]),
     ("langchain-agent", "OPENAI", "langchain", ["ai_user_prompt_created", "ai_response_received"]),
     (
@@ -185,6 +212,21 @@ def test_example_script(data_plane, example, needs, integration, names):
         assert answers[0]["llm_call_count"] >= 2
     if example in ("claude-agent-sdk-quickstart", "anthropic-quickstart", "google-genai-quickstart"):
         assert "total_cost_usd" in answers[0]  # SDK-reported / registered price
+    if example == "bedrock-converse-tools-streaming":
+        check_bedrock_answer(answers[0])
+
+
+def check_bedrock_answer(answer: dict[str, Any]) -> None:
+    """Field by field against spec/fixtures/cassettes/bedrock-converse.json (price 3/15/0.3/3.75)."""
+    # call 1: 412 + 1024 written = 1436 in, 54 out; call 2: 96 + 1024 read = 1120 in, 18 out.
+    assert answer["llm_call_count"] == 2 and answer["tool_call_count"] == 1
+    assert [(t["tool_name"], t["call_count"]) for t in answer["tool_breakdown"]] == [("get_weather", 1)]
+    assert answer["primary_provider"] == "aws.bedrock"
+    assert answer["primary_model"] == "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+    assert answer["finish_reason"] == "stop"
+    assert answer["total_input_tokens"] == 2556 and answer["total_output_tokens"] == 72
+    assert answer["total_cached_input_tokens"] == 1024 and answer["total_tokens"] == 2628
+    assert answer["total_cost_usd"] == 0.0067512  # 0.005886 + 0.0008652
 
 
 @pytest.mark.e2e

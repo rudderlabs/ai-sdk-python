@@ -23985,6 +23985,2284 @@
           }
         }
       ]
+    },
+    {
+      "name": "bedrock_converse_tool_use",
+      "description": "Bedrock Converse with a tool call: input_tokens adds cache reads and writes to AWS inputTokens, cost prices each part once, stopReason tool_use is finish_reason tool_calls, response_id is the AWS request ID and the inference-profile model ID is priced from the base model.",
+      "config": {
+        "emit_llm_calls": true,
+        "tool_breakdown": true
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "claude-sonnet-4-5",
+          "input_per_mtok": 3,
+          "output_per_mtok": 15,
+          "cached_input_per_mtok": 0.3,
+          "cache_write_per_mtok": 3.75
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_bedrock_tool_use",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "bedrock.converse",
+              "params": {
+                "modelId": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": [
+                      {
+                        "text": "What is the weather in Paris?"
+                      }
+                    ]
+                  }
+                ],
+                "toolConfig": {
+                  "tools": [
+                    {
+                      "toolSpec": {
+                        "name": "get_weather",
+                        "description": "Current weather for a city",
+                        "inputSchema": {
+                          "json": {
+                            "type": "object",
+                            "properties": {
+                              "city": {
+                                "type": "string"
+                              }
+                            },
+                            "required": ["city"]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "request_id": "req-bedrock-tool-use",
+              "response": {
+                "output": {
+                  "message": {
+                    "role": "assistant",
+                    "content": [
+                      {
+                        "text": "I'll check the weather in Paris."
+                      },
+                      {
+                        "toolUse": {
+                          "toolUseId": "tooluse_weather_1",
+                          "name": "get_weather",
+                          "input": {
+                            "city": "Paris"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                },
+                "stopReason": "tool_use",
+                "usage": {
+                  "inputTokens": 30,
+                  "outputTokens": 8,
+                  "totalTokens": 53,
+                  "cacheReadInputTokens": 10,
+                  "cacheWriteInputTokens": 5
+                },
+                "metrics": {
+                  "latencyMs": 420
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_tool_use",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_tool_use",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "aws.bedrock",
+            "model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "input_tokens": 45,
+            "output_tokens": 8,
+            "total_tokens": 53,
+            "cached_input_tokens": 10,
+            "cache_write_tokens": 5,
+            "cost_usd": 0.00023175,
+            "response_id": "req-bedrock-tool-use",
+            "finish_reason": "tool_calls"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_tool_use",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "primary_provider": "aws.bedrock",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 1,
+            "total_input_tokens": 45,
+            "total_output_tokens": 8,
+            "total_tokens": 53,
+            "total_cached_input_tokens": 10,
+            "total_cache_write_tokens": 5,
+            "total_cost_usd": 0.00023175,
+            "finish_reason": "tool_calls",
+            "usage_breakdown": [
+              {
+                "provider": "aws.bedrock",
+                "model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "call_count": 1,
+                "input_tokens": 45,
+                "output_tokens": 8,
+                "total_tokens": 53,
+                "cached_input_tokens": 10,
+                "cache_write_tokens": 5,
+                "error_count": 0,
+                "cost_usd": 0.00023175
+              }
+            ],
+            "tool_breakdown": [
+              {
+                "tool_name": "get_weather",
+                "call_count": 1
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "bedrock_converse_tool_result_loop",
+      "description": "Two Converse calls in one interaction: the second request sends the toolResult back with status error, so tool_breakdown shows the failure; the final end_turn is finish_reason stop.",
+      "config": {
+        "tool_breakdown": true
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "claude-sonnet-4-5",
+          "input_per_mtok": 3,
+          "output_per_mtok": 15,
+          "cached_input_per_mtok": 0.3,
+          "cache_write_per_mtok": 3.75
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_bedrock_tool_result_loop",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "bedrock.converse",
+              "params": {
+                "modelId": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": [
+                      {
+                        "text": "What is the weather in Paris?"
+                      }
+                    ]
+                  }
+                ],
+                "toolConfig": {
+                  "tools": [
+                    {
+                      "toolSpec": {
+                        "name": "get_weather",
+                        "description": "Current weather for a city",
+                        "inputSchema": {
+                          "json": {
+                            "type": "object",
+                            "properties": {
+                              "city": {
+                                "type": "string"
+                              }
+                            },
+                            "required": ["city"]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "request_id": "req-loop-1",
+              "response": {
+                "output": {
+                  "message": {
+                    "role": "assistant",
+                    "content": [
+                      {
+                        "toolUse": {
+                          "toolUseId": "tooluse_loop_1",
+                          "name": "get_weather",
+                          "input": {
+                            "city": "Paris"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                },
+                "stopReason": "tool_use",
+                "usage": {
+                  "inputTokens": 20,
+                  "outputTokens": 10,
+                  "totalTokens": 30
+                }
+              }
+            },
+            {
+              "op": "call",
+              "api": "bedrock.converse",
+              "params": {
+                "modelId": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": [
+                      {
+                        "text": "What is the weather in Paris?"
+                      }
+                    ]
+                  },
+                  {
+                    "role": "assistant",
+                    "content": [
+                      {
+                        "toolUse": {
+                          "toolUseId": "tooluse_loop_1",
+                          "name": "get_weather",
+                          "input": {
+                            "city": "Paris"
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "role": "user",
+                    "content": [
+                      {
+                        "toolResult": {
+                          "toolUseId": "tooluse_loop_1",
+                          "status": "error",
+                          "content": [
+                            {
+                              "text": "weather service unavailable"
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                ],
+                "toolConfig": {
+                  "tools": [
+                    {
+                      "toolSpec": {
+                        "name": "get_weather",
+                        "description": "Current weather for a city",
+                        "inputSchema": {
+                          "json": {
+                            "type": "object",
+                            "properties": {
+                              "city": {
+                                "type": "string"
+                              }
+                            },
+                            "required": ["city"]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "request_id": "req-loop-2",
+              "response": {
+                "output": {
+                  "message": {
+                    "role": "assistant",
+                    "content": [
+                      {
+                        "text": "Sorry, I could not get the weather for Paris."
+                      }
+                    ]
+                  }
+                },
+                "stopReason": "end_turn",
+                "usage": {
+                  "inputTokens": 50,
+                  "outputTokens": 12,
+                  "totalTokens": 82,
+                  "cacheReadInputTokens": 20,
+                  "cacheWriteInputTokens": 0
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_tool_result_loop",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_tool_result_loop",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "primary_provider": "aws.bedrock",
+            "latency_ms": "<number>",
+            "llm_call_count": 2,
+            "tool_call_count": 1,
+            "total_input_tokens": 90,
+            "total_output_tokens": 22,
+            "total_tokens": 112,
+            "total_cached_input_tokens": 20,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.000546,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "aws.bedrock",
+                "model": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "call_count": 2,
+                "input_tokens": 90,
+                "output_tokens": 22,
+                "total_tokens": 112,
+                "cached_input_tokens": 20,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.000546
+              }
+            ],
+            "tool_breakdown": [
+              {
+                "tool_name": "get_weather",
+                "call_count": 1,
+                "error_count": 1,
+                "error_types": {
+                  "api_error": 1
+                }
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "bedrock_converse_stream_tools",
+      "description": "ConverseStream: text then a toolUse block keyed by its nested contentBlockIndex, input JSON streamed in two deltas, messageStop tool_use, usage from the metadata event (cache tokens added to input), a declared tool event with the parsed arguments, and time_to_first_token_ms.",
+      "config": {
+        "emit_llm_calls": true,
+        "tool_breakdown": true,
+        "event_rules": {
+          "tools": {
+            "get_weather": {
+              "event": "weather_checked",
+              "properties_args": ["city"]
+            }
+          }
+        }
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "claude-sonnet-4-5",
+          "input_per_mtok": 3,
+          "output_per_mtok": 15,
+          "cached_input_per_mtok": 0.3,
+          "cache_write_per_mtok": 3.75
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_bedrock_stream_tools",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "bedrock.converse_stream",
+              "params": {
+                "modelId": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": [
+                      {
+                        "text": "What is the weather in Paris?"
+                      }
+                    ]
+                  }
+                ],
+                "toolConfig": {
+                  "tools": [
+                    {
+                      "toolSpec": {
+                        "name": "get_weather",
+                        "description": "Current weather for a city",
+                        "inputSchema": {
+                          "json": {
+                            "type": "object",
+                            "properties": {
+                              "city": {
+                                "type": "string"
+                              }
+                            },
+                            "required": ["city"]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "request_id": "req-stream-tools",
+              "stream": [
+                {
+                  "messageStart": {
+                    "role": "assistant"
+                  }
+                },
+                {
+                  "contentBlockDelta": {
+                    "contentBlockIndex": 0,
+                    "delta": {
+                      "text": "Checking the weather."
+                    }
+                  }
+                },
+                {
+                  "contentBlockStop": {
+                    "contentBlockIndex": 0
+                  }
+                },
+                {
+                  "contentBlockStart": {
+                    "contentBlockIndex": 1,
+                    "start": {
+                      "toolUse": {
+                        "toolUseId": "tooluse_stream_1",
+                        "name": "get_weather"
+                      }
+                    }
+                  }
+                },
+                {
+                  "contentBlockDelta": {
+                    "contentBlockIndex": 1,
+                    "delta": {
+                      "toolUse": {
+                        "input": "{\"city\":"
+                      }
+                    }
+                  }
+                },
+                {
+                  "contentBlockDelta": {
+                    "contentBlockIndex": 1,
+                    "delta": {
+                      "toolUse": {
+                        "input": "\"Paris\"}"
+                      }
+                    }
+                  }
+                },
+                {
+                  "contentBlockStop": {
+                    "contentBlockIndex": 1
+                  }
+                },
+                {
+                  "messageStop": {
+                    "stopReason": "tool_use"
+                  }
+                },
+                {
+                  "metadata": {
+                    "usage": {
+                      "inputTokens": 30,
+                      "outputTokens": 8,
+                      "totalTokens": 53,
+                      "cacheReadInputTokens": 10,
+                      "cacheWriteInputTokens": 5
+                    },
+                    "metrics": {
+                      "latencyMs": 400
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_stream_tools",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_stream_tools",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "aws.bedrock",
+            "model": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "input_tokens": 45,
+            "output_tokens": 8,
+            "total_tokens": 53,
+            "cached_input_tokens": 10,
+            "cache_write_tokens": 5,
+            "cost_usd": 0.00023175,
+            "response_id": "req-stream-tools",
+            "finish_reason": "tool_calls"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        },
+        {
+          "event": "weather_checked",
+          "userId": "user_1",
+          "properties": {
+            "city": "Paris",
+            "conversation_id": "conv_bedrock_stream_tools",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "trigger": "user",
+            "tool_name": "get_weather",
+            "tool_call_id": "tooluse_stream_1",
+            "tool_status": "unknown"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_stream_tools",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "primary_provider": "aws.bedrock",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 1,
+            "total_input_tokens": 45,
+            "total_output_tokens": 8,
+            "total_tokens": 53,
+            "total_cached_input_tokens": 10,
+            "total_cache_write_tokens": 5,
+            "total_cost_usd": 0.00023175,
+            "finish_reason": "tool_calls",
+            "usage_breakdown": [
+              {
+                "provider": "aws.bedrock",
+                "model": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "call_count": 1,
+                "input_tokens": 45,
+                "output_tokens": 8,
+                "total_tokens": 53,
+                "cached_input_tokens": 10,
+                "cache_write_tokens": 5,
+                "error_count": 0,
+                "cost_usd": 0.00023175
+              }
+            ],
+            "tool_breakdown": [
+              {
+                "tool_name": "get_weather",
+                "call_count": 1
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "bedrock_converse_stop_reasons",
+      "description": "Converse stopReason to finish_reason: max_tokens is length, guardrail_intervened and content_filtered are content_filter, stop_sequence is stop.",
+      "config": {
+        "emit_llm_calls": true
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_bedrock_stop_reasons",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "bedrock.converse",
+              "params": {
+                "modelId": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": [
+                      {
+                        "text": "Tell me a story."
+                      }
+                    ]
+                  }
+                ]
+              },
+              "response": {
+                "output": {
+                  "message": {
+                    "role": "assistant",
+                    "content": [
+                      {
+                        "text": "Once"
+                      }
+                    ]
+                  }
+                },
+                "stopReason": "max_tokens",
+                "usage": {
+                  "inputTokens": 5,
+                  "outputTokens": 1,
+                  "totalTokens": 6
+                }
+              }
+            },
+            {
+              "op": "call",
+              "api": "bedrock.converse",
+              "params": {
+                "modelId": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": [
+                      {
+                        "text": "Tell me a story."
+                      }
+                    ]
+                  }
+                ]
+              },
+              "response": {
+                "output": {
+                  "message": {
+                    "role": "assistant",
+                    "content": [
+                      {
+                        "text": "Once"
+                      }
+                    ]
+                  }
+                },
+                "stopReason": "guardrail_intervened",
+                "usage": {
+                  "inputTokens": 5,
+                  "outputTokens": 1,
+                  "totalTokens": 6
+                }
+              }
+            },
+            {
+              "op": "call",
+              "api": "bedrock.converse",
+              "params": {
+                "modelId": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": [
+                      {
+                        "text": "Tell me a story."
+                      }
+                    ]
+                  }
+                ]
+              },
+              "response": {
+                "output": {
+                  "message": {
+                    "role": "assistant",
+                    "content": [
+                      {
+                        "text": "Once"
+                      }
+                    ]
+                  }
+                },
+                "stopReason": "content_filtered",
+                "usage": {
+                  "inputTokens": 5,
+                  "outputTokens": 1,
+                  "totalTokens": 6
+                }
+              }
+            },
+            {
+              "op": "call",
+              "api": "bedrock.converse",
+              "params": {
+                "modelId": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": [
+                      {
+                        "text": "Tell me a story."
+                      }
+                    ]
+                  }
+                ]
+              },
+              "response": {
+                "output": {
+                  "message": {
+                    "role": "assistant",
+                    "content": [
+                      {
+                        "text": "Once"
+                      }
+                    ]
+                  }
+                },
+                "stopReason": "stop_sequence",
+                "usage": {
+                  "inputTokens": 5,
+                  "outputTokens": 1,
+                  "totalTokens": 6
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_stop_reasons",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_stop_reasons",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "aws.bedrock",
+            "model": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "input_tokens": 5,
+            "output_tokens": 1,
+            "total_tokens": 6,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "finish_reason": "length"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_stop_reasons",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "aws.bedrock",
+            "model": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "input_tokens": 5,
+            "output_tokens": 1,
+            "total_tokens": 6,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "finish_reason": "content_filter"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_stop_reasons",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "aws.bedrock",
+            "model": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "input_tokens": 5,
+            "output_tokens": 1,
+            "total_tokens": 6,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "finish_reason": "content_filter"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_stop_reasons",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "aws.bedrock",
+            "model": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "input_tokens": 5,
+            "output_tokens": 1,
+            "total_tokens": 6,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "finish_reason": "stop"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_stop_reasons",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "primary_provider": "aws.bedrock",
+            "latency_ms": "<number>",
+            "llm_call_count": 4,
+            "tool_call_count": 0,
+            "total_input_tokens": 20,
+            "total_output_tokens": 4,
+            "total_tokens": 24,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "aws.bedrock",
+                "model": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "call_count": 4,
+                "input_tokens": 20,
+                "output_tokens": 4,
+                "total_tokens": 24,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "bedrock_converse_errors",
+      "description": "Bedrock exceptions map to error types: ThrottlingException (429) is rate_limit, ValidationException (400) is invalid_request; each error propagates out of its interaction.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_bedrock_throttled",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "bedrock.converse",
+              "params": {
+                "modelId": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": [
+                      {
+                        "text": "Where is my refund?"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "error": {
+                "code": "ThrottlingException",
+                "status": 429,
+                "message": "Too many requests, please wait before trying again."
+              }
+            }
+          ],
+          "expect_error": true
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_bedrock_invalid",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "bedrock.converse",
+              "params": {
+                "modelId": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": [
+                      {
+                        "text": "Where is my refund?"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "error": {
+                "code": "ValidationException",
+                "status": 400,
+                "message": "The provided model identifier is invalid."
+              }
+            }
+          ],
+          "expect_error": true
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_throttled",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_throttled",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "error",
+            "trigger": "user",
+            "primary_model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "primary_provider": "aws.bedrock",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "error_type": "rate_limit",
+            "usage_breakdown": [
+              {
+                "provider": "aws.bedrock",
+                "model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "call_count": 1,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 1
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        },
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_invalid",
+            "interaction_id": "$int2",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_invalid",
+            "interaction_id": "$int2",
+            "feature": "parity",
+            "response_status": "error",
+            "trigger": "user",
+            "primary_model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "primary_provider": "aws.bedrock",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "error_type": "invalid_request",
+            "usage_breakdown": [
+              {
+                "provider": "aws.bedrock",
+                "model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "call_count": 1,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 1
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "bedrock_converse_stream_error_then_retry",
+      "description": "A ThrottlingException thrown mid-stream records a failed rate_limit call (the tool already seen still counts) but does not end the explicit interaction; the app retries with Converse in the same answer, so one ai_response_received carries both calls and succeeds.",
+      "config": {
+        "emit_llm_calls": true
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "claude-sonnet-4-5",
+          "input_per_mtok": 3,
+          "output_per_mtok": 15,
+          "cached_input_per_mtok": 0.3,
+          "cache_write_per_mtok": 3.75
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_bedrock_stream_retry",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "bedrock.converse_stream",
+              "params": {
+                "modelId": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": [
+                      {
+                        "text": "What is the weather in Paris?"
+                      }
+                    ]
+                  }
+                ],
+                "toolConfig": {
+                  "tools": [
+                    {
+                      "toolSpec": {
+                        "name": "get_weather",
+                        "description": "Current weather for a city",
+                        "inputSchema": {
+                          "json": {
+                            "type": "object",
+                            "properties": {
+                              "city": {
+                                "type": "string"
+                              }
+                            },
+                            "required": ["city"]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "request_id": "req-retry-stream",
+              "stream": [
+                {
+                  "messageStart": {
+                    "role": "assistant"
+                  }
+                },
+                {
+                  "contentBlockStart": {
+                    "contentBlockIndex": 0,
+                    "start": {
+                      "toolUse": {
+                        "toolUseId": "tooluse_retry_1",
+                        "name": "get_weather"
+                      }
+                    }
+                  }
+                },
+                {
+                  "contentBlockDelta": {
+                    "contentBlockIndex": 0,
+                    "delta": {
+                      "toolUse": {
+                        "input": "{\"city\":\"Par"
+                      }
+                    }
+                  }
+                }
+              ],
+              "stream_error": {
+                "code": "ThrottlingException",
+                "message": "Too many requests, please wait before trying again."
+              },
+              "expect_error": true
+            },
+            {
+              "op": "call",
+              "api": "bedrock.converse",
+              "params": {
+                "modelId": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": [
+                      {
+                        "text": "What is the weather in Paris?"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "request_id": "req-retry-converse",
+              "response": {
+                "output": {
+                  "message": {
+                    "role": "assistant",
+                    "content": [
+                      {
+                        "text": "It is sunny in Paris."
+                      }
+                    ]
+                  }
+                },
+                "stopReason": "end_turn",
+                "usage": {
+                  "inputTokens": 40,
+                  "outputTokens": 6,
+                  "totalTokens": 46
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_stream_retry",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_stream_retry",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "aws.bedrock",
+            "model": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "response_id": "req-retry-stream",
+            "error_type": "rate_limit"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_stream_retry",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "aws.bedrock",
+            "model": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "input_tokens": 40,
+            "output_tokens": 6,
+            "total_tokens": 46,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "cost_usd": 0.00021,
+            "response_id": "req-retry-converse",
+            "finish_reason": "stop"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_stream_retry",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "primary_provider": "aws.bedrock",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 2,
+            "tool_call_count": 1,
+            "total_input_tokens": 40,
+            "total_output_tokens": 6,
+            "total_tokens": 46,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.00021,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "aws.bedrock",
+                "model": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "call_count": 2,
+                "input_tokens": 40,
+                "output_tokens": 6,
+                "total_tokens": 46,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 1,
+                "cost_usd": 0.00021
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "bedrock_converse_stream_break",
+      "description": "The consumer stops a ConverseStream after the first event: the call is cancelled and unpriced, and so is the answer.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "claude-sonnet-4-5",
+          "input_per_mtok": 3,
+          "output_per_mtok": 15,
+          "cached_input_per_mtok": 0.3,
+          "cache_write_per_mtok": 3.75
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_bedrock_stream_break",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "bedrock.converse_stream",
+              "params": {
+                "modelId": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": [
+                      {
+                        "text": "Hello"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "request_id": "req-break",
+              "consume": "first_chunk",
+              "stream": [
+                {
+                  "messageStart": {
+                    "role": "assistant"
+                  }
+                },
+                {
+                  "contentBlockDelta": {
+                    "contentBlockIndex": 0,
+                    "delta": {
+                      "text": "Hello there."
+                    }
+                  }
+                },
+                {
+                  "contentBlockStop": {
+                    "contentBlockIndex": 0
+                  }
+                },
+                {
+                  "messageStop": {
+                    "stopReason": "end_turn"
+                  }
+                },
+                {
+                  "metadata": {
+                    "usage": {
+                      "inputTokens": 10,
+                      "outputTokens": 2,
+                      "totalTokens": 12
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_stream_break",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_stream_break",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "cancelled",
+            "trigger": "user",
+            "primary_model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "primary_provider": "aws.bedrock",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "error_type": "cancelled",
+            "usage_breakdown": [
+              {
+                "provider": "aws.bedrock",
+                "model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "call_count": 1,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 1
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "bedrock_converse_stream_no_message_stop",
+      "description": "A ConverseStream that ends without messageStop was cut off: a failed api_error call (with the AWS request ID), and the answer fails with it.",
+      "config": {
+        "emit_llm_calls": true
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_bedrock_no_message_stop",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "bedrock.converse_stream",
+              "params": {
+                "modelId": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": [
+                      {
+                        "text": "Hello"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "request_id": "req-no-stop",
+              "stream": [
+                {
+                  "messageStart": {
+                    "role": "assistant"
+                  }
+                },
+                {
+                  "contentBlockDelta": {
+                    "contentBlockIndex": 0,
+                    "delta": {
+                      "text": "Hello th"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_no_message_stop",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        },
+        {
+          "event": "ai_llm_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_no_message_stop",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "provider": "aws.bedrock",
+            "model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+            "cached_input_tokens": 0,
+            "cache_write_tokens": 0,
+            "response_id": "req-no-stop",
+            "error_type": "api_error"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_bedrock_no_message_stop",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "error",
+            "trigger": "user",
+            "primary_model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "primary_provider": "aws.bedrock",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "error_type": "api_error",
+            "usage_breakdown": [
+              {
+                "provider": "aws.bedrock",
+                "model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "call_count": 1,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 1
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "bedrock"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "anthropic_cloud_provider_pricing",
+      "description": "The Anthropic wrapper with provider aws.bedrock (inference-profile model ID) and gcp.vertex_ai (@revision model ID): both calls are priced from claude-sonnet-4-5 and keep their own provider and model in usage_breakdown.",
+      "config": {},
+      "replies": {
+        "anthropic.messages": [
+          {
+            "json": {
+              "id": "msg_bedrock_1",
+              "type": "message",
+              "role": "assistant",
+              "model": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Bedrock answer"
+                }
+              ],
+              "stop_reason": "end_turn",
+              "stop_sequence": null,
+              "usage": {
+                "input_tokens": 20,
+                "output_tokens": 4
+              }
+            }
+          },
+          {
+            "json": {
+              "id": "msg_vertex_1",
+              "type": "message",
+              "role": "assistant",
+              "model": "claude-sonnet-4-5@20250929",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Vertex answer"
+                }
+              ],
+              "stop_reason": "end_turn",
+              "stop_sequence": null,
+              "usage": {
+                "input_tokens": 30,
+                "output_tokens": 6
+              }
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "claude-sonnet-4-5",
+          "input_per_mtok": 3,
+          "output_per_mtok": 15
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_anthropic_cloud_pricing",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "anthropic.messages",
+              "provider": "aws.bedrock",
+              "params": {
+                "model": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "max_tokens": 64,
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "hello"
+                  }
+                ]
+              }
+            },
+            {
+              "op": "call",
+              "api": "anthropic.messages",
+              "provider": "gcp.vertex_ai",
+              "params": {
+                "model": "claude-sonnet-4-5@20250929",
+                "max_tokens": 64,
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "hello"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_anthropic_cloud_pricing",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_anthropic_cloud_pricing",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "claude-sonnet-4-5@20250929",
+            "primary_provider": "gcp.vertex_ai",
+            "latency_ms": "<number>",
+            "llm_call_count": 2,
+            "tool_call_count": 0,
+            "total_input_tokens": 50,
+            "total_output_tokens": 10,
+            "total_tokens": 60,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.0003,
+            "finish_reason": "end_turn",
+            "usage_breakdown": [
+              {
+                "provider": "aws.bedrock",
+                "model": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "call_count": 1,
+                "input_tokens": 20,
+                "output_tokens": 4,
+                "total_tokens": 24,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.00012
+              },
+              {
+                "provider": "gcp.vertex_ai",
+                "model": "claude-sonnet-4-5@20250929",
+                "call_count": 1,
+                "input_tokens": 30,
+                "output_tokens": 6,
+                "total_tokens": 36,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.00018
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "anthropic"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "cloud_model_id_pricing",
+      "description": "Cloud model IDs priced from base model names: Bedrock IDs with and without inference-profile prefixes (us., eu., apac., jp., global.) and a non-Anthropic vendor (amazon.nova-pro), a Vertex @revision ID, and an Azure deployment mapped with azure_deployment_models. Events keep the IDs as sent.",
+      "config": {
+        "azure_deployment_models": {
+          "support-prod": "gpt-4o"
+        }
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "claude-sonnet-4-5",
+          "input_per_mtok": 3,
+          "output_per_mtok": 15
+        },
+        {
+          "op": "register_price",
+          "model": "nova-pro",
+          "input_per_mtok": 0.8,
+          "output_per_mtok": 3.2
+        },
+        {
+          "op": "register_price",
+          "model": "gpt-4o",
+          "input_per_mtok": 2.5,
+          "output_per_mtok": 10
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_cloud_model_ids",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "record_call",
+              "provider": "aws.bedrock",
+              "model": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+              "input_tokens": 1000,
+              "output_tokens": 100
+            },
+            {
+              "op": "record_call",
+              "provider": "aws.bedrock",
+              "model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+              "input_tokens": 1000,
+              "output_tokens": 100
+            },
+            {
+              "op": "record_call",
+              "provider": "aws.bedrock",
+              "model": "eu.anthropic.claude-sonnet-4-5-20250929-v1:0",
+              "input_tokens": 1000,
+              "output_tokens": 100
+            },
+            {
+              "op": "record_call",
+              "provider": "aws.bedrock",
+              "model": "apac.anthropic.claude-sonnet-4-5-20250929-v1:0",
+              "input_tokens": 1000,
+              "output_tokens": 100
+            },
+            {
+              "op": "record_call",
+              "provider": "aws.bedrock",
+              "model": "jp.anthropic.claude-sonnet-4-5-20250929-v1:0",
+              "input_tokens": 1000,
+              "output_tokens": 100
+            },
+            {
+              "op": "record_call",
+              "provider": "aws.bedrock",
+              "model": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+              "input_tokens": 1000,
+              "output_tokens": 100
+            },
+            {
+              "op": "record_call",
+              "provider": "aws.bedrock",
+              "model": "amazon.nova-pro-v1:0",
+              "input_tokens": 1000,
+              "output_tokens": 100
+            },
+            {
+              "op": "record_call",
+              "provider": "gcp.vertex_ai",
+              "model": "claude-sonnet-4-5@20250929",
+              "input_tokens": 1000,
+              "output_tokens": 100
+            },
+            {
+              "op": "record_call",
+              "provider": "azure.ai.openai",
+              "model": "support-prod",
+              "input_tokens": 1000,
+              "output_tokens": 100
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_cloud_model_ids",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_cloud_model_ids",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "support-prod",
+            "primary_provider": "azure.ai.openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 9,
+            "tool_call_count": 0,
+            "total_input_tokens": 9000,
+            "total_output_tokens": 900,
+            "total_tokens": 9900,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.03612,
+            "usage_breakdown": [
+              {
+                "provider": "aws.bedrock",
+                "model": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "call_count": 1,
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.0045
+              },
+              {
+                "provider": "aws.bedrock",
+                "model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "call_count": 1,
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.0045
+              },
+              {
+                "provider": "aws.bedrock",
+                "model": "eu.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "call_count": 1,
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.0045
+              },
+              {
+                "provider": "aws.bedrock",
+                "model": "apac.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "call_count": 1,
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.0045
+              },
+              {
+                "provider": "aws.bedrock",
+                "model": "jp.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "call_count": 1,
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.0045
+              },
+              {
+                "provider": "aws.bedrock",
+                "model": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "call_count": 1,
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.0045
+              },
+              {
+                "provider": "aws.bedrock",
+                "model": "amazon.nova-pro-v1:0",
+                "call_count": 1,
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.00112
+              },
+              {
+                "provider": "gcp.vertex_ai",
+                "model": "claude-sonnet-4-5@20250929",
+                "call_count": 1,
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.0045
+              },
+              {
+                "provider": "azure.ai.openai",
+                "model": "support-prod",
+                "call_count": 1,
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.0035
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "cloud_model_id_not_guessed",
+      "description": "Model IDs that must stay unpriced: an Azure deployment name without a mapping, a Bedrock inference-profile ID under another provider (prefixes are only stripped for aws.bedrock), and a Bedrock ID of another model of the family (claude-sonnet-4-5-mini is not claude-sonnet-4-5).",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "claude-sonnet-4-5",
+          "input_per_mtok": 3,
+          "output_per_mtok": 15
+        },
+        {
+          "op": "register_price",
+          "model": "gpt-4o",
+          "input_per_mtok": 2.5,
+          "output_per_mtok": 10
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_cloud_model_ids_not_guessed",
+            "feature": "parity"
+          },
+          "steps": [
+            {
+              "op": "record_call",
+              "provider": "azure.ai.openai",
+              "model": "support-prod",
+              "input_tokens": 1000,
+              "output_tokens": 100
+            },
+            {
+              "op": "record_call",
+              "provider": "anthropic",
+              "model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+              "input_tokens": 1000,
+              "output_tokens": 100
+            },
+            {
+              "op": "record_call",
+              "provider": "aws.bedrock",
+              "model": "anthropic.claude-sonnet-4-5-mini-v1:0",
+              "input_tokens": 1000,
+              "output_tokens": 100
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_cloud_model_ids_not_guessed",
+            "interaction_id": "$int1",
+            "feature": "parity"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_cloud_model_ids_not_guessed",
+            "interaction_id": "$int1",
+            "feature": "parity",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "anthropic.claude-sonnet-4-5-mini-v1:0",
+            "primary_provider": "aws.bedrock",
+            "latency_ms": "<number>",
+            "llm_call_count": 3,
+            "tool_call_count": 0,
+            "total_input_tokens": 3000,
+            "total_output_tokens": 300,
+            "total_tokens": 3300,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "usage_breakdown": [
+              {
+                "provider": "azure.ai.openai",
+                "model": "support-prod",
+                "call_count": 1,
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              },
+              {
+                "provider": "anthropic",
+                "model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "call_count": 1,
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              },
+              {
+                "provider": "aws.bedrock",
+                "model": "anthropic.claude-sonnet-4-5-mini-v1:0",
+                "call_count": 1,
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "manual"
+            }
+          }
+        }
+      ]
     }
   ]
 }

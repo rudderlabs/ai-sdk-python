@@ -29,7 +29,15 @@ from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_chec
 from . import _classify
 from ._classify import Classifier
 from ._cookies import CookieIdentity, CookieSource, cookie_header, read_identity, rudderstack_cookies
-from ._pricing import Price, estimate_cost, register_prices, round_cost, round_half_up
+from ._pricing import (
+    Price,
+    estimate_cost,
+    register_prices,
+    round_cost,
+    round_half_up,
+    set_azure_deployment_models,
+    validate_azure_deployment_models,
+)
 from ._redact import mask_builtin
 from ._version import __version__
 
@@ -52,6 +60,7 @@ ActionType = Literal[
 Integration = Literal[
     "openai",
     "anthropic",
+    "bedrock",
     "google-genai",
     "langchain",
     "claude-agent-sdk",
@@ -175,6 +184,7 @@ def configure(
     *,
     analytics: AnalyticsClient | None = _UNSET,
     prices: Mapping[str, Mapping[str, Any] | Price] | None = None,
+    azure_deployment_models: Mapping[str, str] | None = _UNSET,
     capture_content: bool = _UNSET,
     emit_llm_calls: bool = _UNSET,
     tool_breakdown: bool = _UNSET,
@@ -191,6 +201,10 @@ def configure(
             adapter wins over it. Pass ``None`` to clear it.
         prices: ``{model: {"input_per_mtok": ..., "output_per_mtok": ..., "cached_input_per_mtok": ...,
             "cache_write_per_mtok": ..., "provider": ...}}``, added to the registered prices.
+        azure_deployment_models: ``{deployment_name: model}`` for Azure OpenAI deployments, whose names
+            are arbitrary: a call with provider ``azure.ai.openai`` and that deployment as its model is
+            priced as ``model``. Events keep the deployment name. Replaces the previous mapping;
+            ``None`` or ``{}`` clears it. :func:`clear_prices` leaves it in place.
         capture_content: Send prompt, response and feedback text. Off by default.
         emit_llm_calls: Also send one ``ai_llm_response_received`` per model call. Off by default.
         tool_breakdown: Add ``tool_breakdown`` (calls, errors and durations per agent, MCP server,
@@ -216,9 +230,14 @@ def configure(
             value logs a warning and leaves classification off. ``None`` turns it off.
 
     Raises:
-        TypeError: ``redact`` or a tool rule has the wrong type.
+        TypeError: ``redact``, ``azure_deployment_models`` or a tool rule has the wrong type.
         ValueError: A tool rule is invalid, e.g. its event name starts with ``ai_``.
     """
+    deployments = (
+        validate_azure_deployment_models(azure_deployment_models)
+        if azure_deployment_models is not _UNSET
+        else None
+    )
     rules = _tool_rules(event_rules) if event_rules is not _UNSET else None
     if redact is not _UNSET and not (redact is None or isinstance(redact, bool) or callable(redact)):
         raise TypeError("redact must be a callable, a bool or None")
@@ -228,6 +247,8 @@ def configure(
         _emit_warnings.clear()
     if prices:
         register_prices(prices)
+    if deployments is not None:
+        set_azure_deployment_models(deployments)
     if capture_content is not _UNSET:
         _config.capture_content = bool(capture_content)
     if emit_llm_calls is not _UNSET:
@@ -2593,7 +2614,8 @@ def error_type_for_exception(exc: BaseException) -> str:
     """Map an exception to a spec ``error_type`` (same rules as the Node.js package).
 
     An error that maps to nothing more specific than ``api_error`` follows its ``__cause__`` (a retry or
-    framework wrapper around the provider's error).
+    framework wrapper around the provider's error). botocore errors add ``response["Error"]["Code"]`` to
+    the name and ``response["ResponseMetadata"]["HTTPStatusCode"]`` as the status.
     """
     seen: set[int] = set()
     current: BaseException | None = exc
@@ -2601,11 +2623,19 @@ def error_type_for_exception(exc: BaseException) -> str:
         seen.add(id(current))
         if _error_code(current) in _RATE_LIMIT_CODES:  # e.g. a streamed Responses API error event
             return "rate_limit"
+        name = type(current).__name__
         status = getattr(current, "status_code", None) or getattr(current, "status", None)
         if not isinstance(status, int):
             code = getattr(current, "code", None)
             status = code if isinstance(code, int) else status
-        kind = error_type_for(type(current).__name__, status, current)
+        response = getattr(current, "response", None)
+        if isinstance(response, dict):
+            code = (response.get("Error") or {}).get("Code")
+            if isinstance(code, str):
+                name = f"{name} {code}"
+            if not isinstance(status, int):
+                status = (response.get("ResponseMetadata") or {}).get("HTTPStatusCode")
+        kind = error_type_for(name, status, current)
         if kind != "api_error":
             return kind
         current = current.__cause__
@@ -2634,7 +2664,7 @@ def _error_code(exc: BaseException) -> Any:
 def error_type_for(name: str, status: Any = None, exc: BaseException | None = None) -> str:
     """Map an error (class) name and HTTP status, plus the exception if any, to an ``error_type``."""
     name = name.lower()
-    if status == 429 or "ratelimit" in name:
+    if status == 429 or "ratelimit" in name or "throttling" in name:
         return "rate_limit"
     if status in (408, 504) or isinstance(exc, TimeoutError) or "timeout" in name:
         return "timeout"
@@ -2642,9 +2672,19 @@ def error_type_for(name: str, status: Any = None, exc: BaseException | None = No
         "cancel" in name or "abort" in name
     ):
         return "cancelled"
-    if status in (401, 403) or "authentication" in name or "permissiondenied" in name:
+    if (
+        status in (401, 403)
+        or "authentication" in name
+        or "permissiondenied" in name
+        or "accessdenied" in name
+    ):
         return "auth_error"
-    if status in (400, 422) or "badrequest" in name or "unprocessable" in name:
+    if (
+        status in (400, 422)
+        or "badrequest" in name
+        or "unprocessable" in name
+        or "validationexception" in name
+    ):
         return "invalid_request"
     if "connection" in name:
         return "connection_error"
