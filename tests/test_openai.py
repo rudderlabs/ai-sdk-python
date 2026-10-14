@@ -4,7 +4,7 @@ import json
 
 import openai
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 import rudderstack.ai
 from conftest import assert_conforms
@@ -266,6 +266,54 @@ def test_a_parse_cut_off_at_the_limit_fails_as_length_and_keeps_the_billed_call(
     p = analytics.one("ai_response_received")["properties"]
     assert (p["response_status"], p["error_type"], p["finish_reason"]) == ("error", "length", "length")
     assert p["total_input_tokens"] == 1200 and p["total_cost_usd"] > 0
+
+
+def test_a_filtered_parse_fails_but_the_same_answer_from_create_succeeds(analytics, client):
+    """Only an exception the app gets fails the answer: create() returns the filtered completion."""
+
+    class Answer(BaseModel):
+        text: str
+
+    reply = {**CHAT_RESPONSE, "id": "chatcmpl-cf"}
+    reply["choices"] = [
+        {"index": 0, "finish_reason": "content_filter", "message": {"role": "assistant", "content": ""}}
+    ]
+    analytics.server.script("chat", {"json": reply}, {"json": {**reply, "id": "chatcmpl-cf2"}})
+    with pytest.raises(openai.ContentFilterFinishReasonError):
+        client.chat.completions.parse(model="gpt-4o-mini", messages=[], response_format=Answer)
+    client.chat.completions.create(model="gpt-4o-mini", messages=[], response_format={"type": "json_object"})
+    parsed, created = (e["properties"] for e in analytics.named("ai_response_received"))
+    assert (parsed["response_status"], parsed["error_type"]) == ("error", "content_filter")
+    assert (created["response_status"], created["finish_reason"]) == ("success", "content_filter")
+    assert "error_type" not in created
+
+
+def test_a_responses_parse_cut_off_at_the_limit_raises_and_fails(analytics, client):
+    """responses.parse() parses truncated structured output and raises: the app gets an exception."""
+
+    class Answer(BaseModel):
+        text: str
+
+    reply = {
+        **RESPONSES_RESPONSE,
+        "id": "resp_len",
+        "status": "incomplete",
+        "incomplete_details": {"reason": "max_output_tokens"},
+        "output": [
+            {
+                "type": "message",
+                "id": "msg_len",
+                "role": "assistant",
+                "status": "incomplete",
+                "content": [{"type": "output_text", "text": '{"text": "o', "annotations": []}],
+            }
+        ],
+    }
+    analytics.server.script("responses", {"json": reply})
+    with pytest.raises(ValidationError):
+        client.responses.parse(model="gpt-4.1", input="hi", text_format=Answer)
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["response_status"], p["error_type"]) == ("error", "api_error")
 
 
 def test_chat_completions_stream_helper(analytics, client, chat, server):

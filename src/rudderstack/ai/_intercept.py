@@ -218,9 +218,10 @@ class _Call:
         completion = getattr(exc, "completion", None)
         if self.interaction is not None and completion is not None and not was_recorded(exc):
             # The OpenAI SDK's parse helpers raise on a completed (billed) call cut off or filtered:
-            # record that call with its usage; the answer fails through its finish reason.
+            # record that call with its usage; the app got an exception, so the answer fails.
             safe_call(self.on_response, self.interaction, completion, self.model, self.started, self.kwargs)
             mark_recorded(exc)
+            safe_call(self.interaction.note_outcome, "error", error_type_for_exception(exc))
             if self.ephemeral:
                 safe_call(self.interaction.end)
             return
@@ -466,8 +467,6 @@ class BaseStreamObserver(StreamObserver):
         self.mcp_servers: list[str | None] = []  # aligned with tool_call_ids when populated
         self.text_parts: list[str] = []  # the answer's text, for intent classification
         self.started_ns: int | None = None  # set by the interceptor
-        # Set when a completed call still failed the answer (a refusal, a filter, cut-off structured output).
-        self.failure: str | None = None
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
         if status == "error" and exc is not None:
@@ -517,15 +516,12 @@ class BaseStreamObserver(StreamObserver):
             started_ns=self.started_ns,
         )
         self.interaction._note_answer("".join(self.text_parts))
-        if recorded:  # a repeated response (same ID) must not add its tool calls again
-            if self.tool_call_ids:
-                self.interaction.record_tool_call(
-                    tool_call_ids=self.tool_call_ids,
-                    tool_names=self.tool_names,
-                    tool_args=self.tool_args,
-                    mcp_servers=self.mcp_servers,
-                )
-            if status != "cancelled" and self.failure:
-                self.interaction.note_outcome("error", self.failure)
+        if recorded and self.tool_call_ids:  # a repeated response (same ID) must not add its tool calls again
+            self.interaction.record_tool_call(
+                tool_call_ids=self.tool_call_ids,
+                tool_names=self.tool_names,
+                tool_args=self.tool_args,
+                mcp_servers=self.mcp_servers,
+            )
         if self.ephemeral:
             self.interaction.end()  # status derived from the recorded call
