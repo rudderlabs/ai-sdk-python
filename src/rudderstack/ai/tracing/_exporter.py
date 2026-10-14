@@ -205,8 +205,12 @@ class RudderStackSpanExporter(SpanExporter):
                     ),
                     message_id=message["messageId"],
                 )
-            except Exception:
-                logger.exception("RudderStack track call failed for span %r", span.name)
+            except Exception as exc:
+                logger.error(
+                    "RudderStack track call failed for span %r (%s)",
+                    span.name,
+                    type(exc).__name__,
+                )
                 result = SpanExportResult.FAILURE
         return result
 
@@ -216,8 +220,8 @@ class RudderStackSpanExporter(SpanExporter):
             flush = getattr(self._analytics, "flush", None)
             if flush is not None:
                 flush()
-        except Exception:
-            logger.exception("flushing the RudderStack client failed")
+        except Exception as exc:
+            logger.error("flushing the RudderStack client failed (%s)", type(exc).__name__)
             return False
         return True
 

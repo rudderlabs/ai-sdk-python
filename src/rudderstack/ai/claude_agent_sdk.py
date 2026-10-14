@@ -111,12 +111,61 @@ def _provider(label: Any) -> str:
     return _PROVIDERS.get(label, label or "anthropic")
 
 
-def _api_model_id(alias: str, seen: set[str]) -> str:
-    """The dated model ID (``<alias>-YYYYMMDD``) seen in the run for ``alias``, else ``alias``."""
+_MODEL_SUFFIX_PARTS = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"[:@][0-9a-z._-]+$",
+        r"-[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+        r"-[0-9]{8}$",
+        r"-[0-9]{3,4}$",
+        r"-v[0-9]+(?:\.[0-9]+)*$",
+        r"-latest$",
+    )
+)
+
+
+def _canonical_model_id(model: str) -> str:
+    """Provider-neutral model ID used only to match SDK usage aliases to observed calls."""
+    value = model.lower()
+    if "/" in value:  # Vertex resource IDs can end in /models/<model>
+        value = value.rsplit("/", 1)[-1]
+    # Bedrock can prefix Anthropic model IDs as anthropic.* or regional inference profiles like
+    # us.anthropic.*.
+    return re.sub(r"^(?:[a-z0-9-]+\.)*anthropic\.", "", value)
+
+
+def _canonical_model_base(model: str) -> str:
+    """A Claude family name with provider prefixes and deploy/version suffixes removed."""
+    value = _canonical_model_id(model)
+    while True:
+        for pattern in _MODEL_SUFFIX_PARTS:
+            stripped = pattern.sub("", value)
+            if stripped != value:
+                value = stripped
+                break
+        else:
+            return value
+
+
+def _model_ids_match(a: str, b: str) -> bool:
+    """Whether two provider/deployment-shaped Claude model IDs can name the same API call."""
+    return _canonical_model_base(a) == _canonical_model_base(b)
+
+
+# Tools that run a subagent (``Agent`` is the newer name of ``Task``).
+_SUBAGENT_TOOLS = frozenset({"Task", "Agent"})
+
+
+def _matching_model_id(alias: str, seen: set[str]) -> str | None:
     if alias in seen:
         return alias
-    dated = sorted(m for m in seen if re.fullmatch(re.escape(alias) + r"-\d{8}", m))
-    return dated[-1] if dated else alias
+    matches = sorted((model for model in seen if _model_ids_match(alias, model)), key=_canonical_model_id)
+    return matches[-1] if matches else None
+
+
+def _api_model_id(alias: str, seen: set[str]) -> str:
+    """The API model ID seen in the run for a ``model_usage`` alias, else ``alias``."""
+    return _matching_model_id(alias, seen) or alias
 
 
 # ResultMessage.usage / AssistantMessage.usage keys -> model_usage keys
@@ -260,6 +309,10 @@ class _Recorder:
         self.seen: set[str] = set()
         self.main_model: str | None = None
         self.turn_calls: dict[str, tuple[str, bool, dict[str, Any]]] = {}  # ID -> (model, main loop, usage)
+        # This turn's subagent tool calls, those whose model is known, and the models they ran on.
+        self.subagent_launches: set[str] = set()
+        self.subagents_resolved: set[str] = set()
+        self.subagent_models: set[str] = set()
         self.tool_started: dict[str, int] = {}  # tool_use ID -> time.monotonic_ns() it arrived
         if baseline is not None:
             self._load(baseline)
@@ -278,8 +331,14 @@ class _Recorder:
             if isinstance(message.content, list) and not (message.tool_use_result or {}).get(
                 "detachedToolCall"
             ):
+                # A finished subagent's result names the model it ran on; its calls are not streamed.
+                resolved = (message.tool_use_result or {}).get("resolvedModel")
+                if isinstance(resolved, str) and resolved:
+                    self.subagent_models.add(resolved)
                 for block in message.content:
                     if isinstance(block, ToolResultBlock):
+                        if isinstance(resolved, str) and resolved:
+                            self.subagents_resolved.add(block.tool_use_id)
                         self._tool_result(interaction, block)
             return
         if isinstance(message, StreamEvent):  # include_partial_messages
@@ -301,6 +360,8 @@ class _Recorder:
             # Streamed messages carry the stream-start usage: keep the highest output count seen.
             seen = self.turn_calls[message_id][2]
             seen["outputTokens"] = max(seen["outputTokens"], _int(get(message.usage, "output_tokens")))
+        if message.parent_tool_use_id is not None:
+            self.subagents_resolved.add(message.parent_tool_use_id)
         for block in message.content:
             # Client tools and server tools (web search, web fetch...) are both tool calls.
             if isinstance(block, ToolUseBlock) or type(block).__name__ == "ServerToolUseBlock":
@@ -312,6 +373,8 @@ class _Recorder:
                 )
                 if tool_call_id:
                     self.tool_started.setdefault(tool_call_id, time.monotonic_ns())
+                    if isinstance(block, ToolUseBlock) and block.name in _SUBAGENT_TOOLS:
+                        self.subagent_launches.add(tool_call_id)
             elif isinstance(block, TextBlock) and block.text:
                 interaction.mark_first_token()
 
@@ -332,6 +395,21 @@ class _Recorder:
         """The CLI keys model_usage by alias (``claude-haiku-4-5``): report the API's model ID instead."""
         seen = set(self.calls) | {m for m in (self.main_model, primary_model) if m}
         return _api_model_id(alias, seen)
+
+    def _is_internal_row(self, alias: str, primary_model: str | None = None) -> bool:
+        """A ``model_usage`` row is the CLI's own bookkeeping call (e.g. its small-model haiku call).
+
+        True when this turn's stream shows no assistant message and no subagent on that model.
+        Unknowable while a subagent's model is unknown, or without a stream: then every row is kept.
+        """
+        if self.standalone or not self.calls:
+            return False
+        if self.subagent_launches - self.subagents_resolved:
+            return False
+        seen = set(self.calls) | {m for m in (self.main_model, primary_model) if m}
+        if _matching_model_id(alias, seen) is not None:
+            return False
+        return not any(_model_ids_match(alias, model) for model in self.subagent_models)
 
     def record(self, interaction: Interaction, result: Any, primary_model: str | None = None) -> None:
         """Record one result's calls (this turn's part of it) into ``interaction``."""
@@ -356,6 +434,9 @@ class _Recorder:
         self.previous_cost = None if cost is None else _number(cost)
         self.calls.clear()
         self.turn_calls.clear()
+        self.subagent_launches.clear()
+        self.subagents_resolved.clear()
+        self.subagent_models.clear()
         self.main_model = None
         _remember(result, interaction.conversation_id)
 
@@ -408,6 +489,10 @@ class _Recorder:
         stop_reason = get(result, "stop_reason")
         # The main model's call is recorded last and carries the result's stop reason.
         for alias, usage in sorted(model_usage.items(), key=lambda kv: kv[0] == primary_alias):
+            # The primary row is never dropped, whatever its alias looks like.
+            if alias != primary_alias and self._is_internal_row(alias, main):
+                continue
+            model = self._api_model(alias, main)
             now, before = _totals(usage), self.previous.get(alias)
             # A counter that went down means the session was reset (e.g. /clear): start over.
             reset = (
@@ -428,7 +513,6 @@ class _Recorder:
                 )
             if not (_tokens(delta) or delta["cost"]):
                 continue  # restored from the transcript: no call this turn
-            model = self._api_model(alias, main)
             cache_read, cache_write = round_half_up(delta["cache_read"]), round_half_up(delta["cache_write"])
             interaction.record_call(
                 provider=_provider(get(usage, "provider")),
