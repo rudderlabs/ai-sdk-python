@@ -493,6 +493,30 @@ class Driver:
 
         Retriever().invoke(step["input"], config=config)
 
+    async def op_langchain_multi_prompt_run(self, step: dict[str, Any]) -> None:
+        """One model run over several prompts, as a batching integration reports it: one start, one end."""
+        from langchain_core.messages import AIMessage
+        from langchain_core.outputs import ChatGeneration, LLMResult
+
+        from rudderstack.ai.langchain import RudderStackCallbackHandler
+
+        handler = RudderStackCallbackHandler()
+        prompts = step["prompts"]
+        run_id = uuid.uuid4()
+        metadata = {"ls_provider": step.get("ls_provider", "openai"), "ls_model_name": step["model"]}
+        handler.on_chat_model_start({}, [[] for _ in prompts], run_id=run_id, metadata=metadata)
+
+        def candidates(prompt: dict[str, Any]) -> list[Any]:
+            usage = {
+                "input_tokens": prompt["input_tokens"],
+                "output_tokens": prompt["output_tokens"],
+                "total_tokens": prompt["input_tokens"] + prompt["output_tokens"],
+            }
+            message = AIMessage(content="ok", usage_metadata=usage)  # type: ignore[arg-type]
+            return [ChatGeneration(message=message) for _ in range(step.get("candidates", 1))]
+
+        handler.on_llm_end(LLMResult(generations=[candidates(p) for p in prompts]), run_id=run_id)
+
     async def op_claude_messages(self, step: dict[str, Any]) -> None:
         import dataclasses
 

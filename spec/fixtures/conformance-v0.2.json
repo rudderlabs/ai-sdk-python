@@ -17830,6 +17830,568 @@
       ]
     },
     {
+      "name": "claude_streaming_input_prompt_text_per_turn",
+      "description": "Streaming input with content capture: each turn's ai_user_prompt_created carries the text of the user message that started that turn.",
+      "config": {
+        "capture_content": true
+      },
+      "replies": {},
+      "steps": [
+        {
+          "op": "claude_messages",
+          "prompt": null,
+          "tracking": {
+            "user_id": "user_1"
+          },
+          "frames": [
+            {
+              "type": "system",
+              "subtype": "init",
+              "session_id": "sess-si-text",
+              "model": "claude-sonnet-4-5",
+              "cwd": "/work",
+              "tools": [],
+              "mcp_servers": [],
+              "permissionMode": "default",
+              "apiKeySource": "none",
+              "slash_commands": [],
+              "output_style": "default",
+              "uuid": "sess-si-text-init"
+            },
+            {
+              "type": "prompt",
+              "text": "first question"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg_t1",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-4-5-20250929",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "First answer."
+                  }
+                ],
+                "stop_reason": "end_turn",
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 100,
+                  "output_tokens": 10,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0
+                }
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-si-text",
+              "uuid": "sess-si-text-msg_t1"
+            },
+            {
+              "type": "result",
+              "subtype": "success",
+              "is_error": false,
+              "duration_ms": 1200,
+              "duration_api_ms": 1000,
+              "num_turns": 1,
+              "result": "First answer.",
+              "stop_reason": "end_turn",
+              "session_id": "sess-si-text",
+              "total_cost_usd": 0.01,
+              "usage": {
+                "input_tokens": 100,
+                "output_tokens": 10,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0
+              },
+              "modelUsage": {
+                "claude-sonnet-4-5": {
+                  "inputTokens": 100,
+                  "outputTokens": 10,
+                  "cacheReadInputTokens": 0,
+                  "cacheCreationInputTokens": 0,
+                  "webSearchRequests": 0,
+                  "contextWindow": 200000,
+                  "maxOutputTokens": 32000,
+                  "costUSD": 0.01
+                }
+              },
+              "permission_denials": [],
+              "uuid": "sess-si-text-result-1"
+            },
+            {
+              "type": "prompt",
+              "text": "second question"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg_t2",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-4-5-20250929",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Second answer."
+                  }
+                ],
+                "stop_reason": "end_turn",
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 150,
+                  "output_tokens": 20,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0
+                }
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-si-text",
+              "uuid": "sess-si-text-msg_t2"
+            },
+            {
+              "type": "result",
+              "subtype": "success",
+              "is_error": false,
+              "duration_ms": 1200,
+              "duration_api_ms": 1000,
+              "num_turns": 1,
+              "result": "Second answer.",
+              "stop_reason": "end_turn",
+              "session_id": "sess-si-text",
+              "total_cost_usd": 0.03,
+              "usage": {
+                "input_tokens": 150,
+                "output_tokens": 20,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0
+              },
+              "modelUsage": {
+                "claude-sonnet-4-5": {
+                  "inputTokens": 250,
+                  "outputTokens": 30,
+                  "cacheReadInputTokens": 0,
+                  "cacheCreationInputTokens": 0,
+                  "webSearchRequests": 0,
+                  "contextWindow": 200000,
+                  "maxOutputTokens": 32000,
+                  "costUSD": 0.03
+                }
+              },
+              "permission_denials": [],
+              "uuid": "sess-si-text-result-2"
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "$conv1",
+            "interaction_id": "$int1",
+            "prompt_text": "first question"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "$conv1",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "claude-sonnet-4-5-20250929",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 100,
+            "total_output_tokens": 10,
+            "total_tokens": 110,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.01,
+            "finish_reason": "end_turn",
+            "usage_breakdown": [
+              {
+                "provider": "anthropic",
+                "model": "claude-sonnet-4-5-20250929",
+                "call_count": 1,
+                "input_tokens": 100,
+                "output_tokens": 10,
+                "total_tokens": 110,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.01
+              }
+            ],
+            "response_text": "First answer."
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        },
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "$conv1",
+            "interaction_id": "$int2",
+            "prompt_text": "second question"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "$conv1",
+            "interaction_id": "$int2",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "claude-sonnet-4-5-20250929",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 150,
+            "total_output_tokens": 20,
+            "total_tokens": 170,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.02,
+            "finish_reason": "end_turn",
+            "usage_breakdown": [
+              {
+                "provider": "anthropic",
+                "model": "claude-sonnet-4-5-20250929",
+                "call_count": 1,
+                "input_tokens": 150,
+                "output_tokens": 20,
+                "total_tokens": 170,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.02
+              }
+            ],
+            "response_text": "Second answer."
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "claude_alias_resolves_to_latest_snapshot",
+      "description": "A modelUsage alias that matches several API model IDs seen in the turn reports the one with the latest snapshot date (code-unit order on ties), not the lexicographically last ID.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "claude_messages",
+          "prompt": "Summarise the ticket.",
+          "tracking": {
+            "user_id": "user_1",
+            "conversation_id": "conv_alias_latest"
+          },
+          "frames": [
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg_rev_old",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-3-5-sonnet@20240620",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Looking."
+                  }
+                ],
+                "stop_reason": "end_turn",
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 100,
+                  "output_tokens": 10,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0
+                }
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-alias-latest",
+              "uuid": "sess-alias-latest-msg-1"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg_rev_new",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-3-5-sonnet-v2@20241022",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Summary."
+                  }
+                ],
+                "stop_reason": "end_turn",
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 120,
+                  "output_tokens": 20,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0
+                }
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-alias-latest",
+              "uuid": "sess-alias-latest-msg-2"
+            },
+            {
+              "type": "result",
+              "subtype": "success",
+              "is_error": false,
+              "duration_ms": 900,
+              "duration_api_ms": 800,
+              "num_turns": 2,
+              "result": "Summary.",
+              "stop_reason": "end_turn",
+              "session_id": "sess-alias-latest",
+              "total_cost_usd": 0.02,
+              "usage": {
+                "input_tokens": 220,
+                "output_tokens": 30,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0
+              },
+              "modelUsage": {
+                "claude-3-5-sonnet": {
+                  "inputTokens": 220,
+                  "outputTokens": 30,
+                  "cacheReadInputTokens": 0,
+                  "cacheCreationInputTokens": 0,
+                  "costUSD": 0.02,
+                  "provider": "vertex"
+                }
+              },
+              "permission_denials": [],
+              "uuid": "sess-alias-latest-result"
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_alias_latest",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_alias_latest",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "claude-3-5-sonnet-v2@20241022",
+            "primary_provider": "gcp.vertex_ai",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 220,
+            "total_output_tokens": 30,
+            "total_tokens": 250,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "total_cost_usd": 0.02,
+            "finish_reason": "end_turn",
+            "usage_breakdown": [
+              {
+                "provider": "gcp.vertex_ai",
+                "model": "claude-3-5-sonnet-v2@20241022",
+                "call_count": 1,
+                "input_tokens": 220,
+                "output_tokens": 30,
+                "total_tokens": 250,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0,
+                "cost_usd": 0.02
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "claude_zeroed_resumed_result_no_call",
+      "description": "A resumed run without a baseline whose result is zeroed (no modelUsage, no cost, zero usage) after a streamed reply records no call in either path; the observed main model stays the primary model.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "claude_messages",
+          "prompt": "continue",
+          "options": {
+            "resume": "sess-zeroed-resumed"
+          },
+          "tracking": {
+            "user_id": "user_1",
+            "conversation_id": "conv_zeroed_resumed"
+          },
+          "frames": [
+            {
+              "type": "system",
+              "subtype": "init",
+              "session_id": "sess-zeroed-resumed",
+              "model": "claude-sonnet-4-5",
+              "cwd": "/work",
+              "tools": [],
+              "mcp_servers": [],
+              "permissionMode": "default",
+              "apiKeySource": "none",
+              "slash_commands": [],
+              "output_style": "default",
+              "uuid": "sess-zeroed-resumed-init"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "id": "msg_zr1",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-4-5-20250929",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Partial"
+                  }
+                ],
+                "stop_reason": null,
+                "stop_sequence": null,
+                "usage": {
+                  "input_tokens": 40,
+                  "output_tokens": 3,
+                  "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 0
+                }
+              },
+              "parent_tool_use_id": null,
+              "session_id": "sess-zeroed-resumed",
+              "uuid": "sess-zeroed-resumed-msg_zr1"
+            },
+            {
+              "type": "result",
+              "subtype": "error_during_execution",
+              "is_error": true,
+              "duration_ms": 1200,
+              "duration_api_ms": 1000,
+              "num_turns": 1,
+              "result": "",
+              "stop_reason": null,
+              "session_id": "sess-zeroed-resumed",
+              "total_cost_usd": 0,
+              "usage": {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0
+              },
+              "modelUsage": {},
+              "permission_denials": [],
+              "uuid": "sess-zeroed-resumed-result-1"
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_zeroed_resumed",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_zeroed_resumed",
+            "interaction_id": "$int1",
+            "response_status": "error",
+            "trigger": "user",
+            "primary_model": "claude-sonnet-4-5-20250929",
+            "primary_provider": "anthropic",
+            "latency_ms": "<number>",
+            "time_to_first_token_ms": "<number>",
+            "llm_call_count": 0,
+            "tool_call_count": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "error_type": "during_execution"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "claude-agent-sdk"
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "anthropic_stream_partial_delta",
       "description": "A message_delta that carries input_tokens but no cache fields keeps the cache counts from message_start (only non-null fields update).",
       "config": {},
@@ -19916,6 +20478,94 @@
               }
             ],
             "total_cache_write_tokens": 0
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "langchain"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "langchain_multi_prompt_run_sums_prompts",
+      "description": "One LangChain model run over two prompts (one generation list each, two candidates per prompt that repeat its usage): the call sums the prompts, counting each prompt once.",
+      "config": {},
+      "replies": {},
+      "steps": [
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_langchain_multi_prompt"
+          },
+          "steps": [
+            {
+              "op": "langchain_multi_prompt_run",
+              "model": "gpt-4.1-mini",
+              "ls_provider": "openai",
+              "candidates": 2,
+              "prompts": [
+                {
+                  "input_tokens": 10,
+                  "output_tokens": 2
+                },
+                {
+                  "input_tokens": 20,
+                  "output_tokens": 3
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_langchain_multi_prompt",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "langchain"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_langchain_multi_prompt",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gpt-4.1-mini",
+            "primary_provider": "openai",
+            "latency_ms": "<number>",
+            "llm_call_count": 1,
+            "tool_call_count": 0,
+            "total_input_tokens": 30,
+            "total_output_tokens": 5,
+            "total_tokens": 35,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "usage_breakdown": [
+              {
+                "provider": "openai",
+                "model": "gpt-4.1-mini",
+                "call_count": 1,
+                "input_tokens": 30,
+                "output_tokens": 5,
+                "total_tokens": 35,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              }
+            ]
           },
           "context": {
             "wrapperLibrary": {

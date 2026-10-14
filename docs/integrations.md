@@ -6,7 +6,7 @@ What each integration tracks, and its edge cases. Setup snippets are in the [REA
 
 Tracked: `chat.completions.create` / `parse` / `stream` (also under `beta.chat`), `responses.create` / `parse` / `stream`, `beta.responses.create`, their non-streamed `with_raw_response` forms; sync and async, streaming or not.
 
-- Streamed chat calls report usage only when the response includes it. The wrapper asks for it (`stream_options.include_usage`) on every host, including Azure, Groq, OpenRouter, Ollama and vLLM, and hides the extra chunk unless you asked for it. If a host rejects the SDK-added option with HTTP 400 or 422, the wrapper retries once without it and remembers that rejection for client copies. `stream_usage=True` always adds the option without fallback; `False` never adds it.
+- Streamed chat calls report usage only when the response includes it. The wrapper asks for it (`stream_options.include_usage`) on every host, including Azure, Groq, OpenRouter, Ollama and vLLM, and hides the extra chunk unless you asked for it. A request the host rejects with HTTP 400 or 422 that names the option or carries no error code is sent once more without it; only a rejection naming it stops the wrapper adding it for that base URL, shared with `with_options()` copies. Coded rejections (a content filter, a prompt too long) are never resent. `stream_usage=True` always adds the option without fallback; `False` never adds it.
 - Responses with only tool calls use `finish_reason: tool_calls`; `max_output_tokens` maps to `length`; refusals use `refusal`. Structured-output truncation and provider filtering preserve billed usage while surfacing the answer outcome.
 - Non-streamed `responses.create(background=True)` calls are queued but not tracked because polling/retrieval is not intercepted; streamed background responses are tracked normally.
 - The wrapper is a proxy: `isinstance(client, OpenAI)` is `False`. Pass `rudderstack.ai.unwrap(client)` to code that checks the class.
@@ -62,7 +62,7 @@ Tracked: `converse` and `converse_stream` of a boto3 `bedrock-runtime` client, f
 
 ## Node-only Vercel AI SDK
 
-The Vercel AI SDK integration exists only in `@rudderstack/ai`, because the upstream AI SDK is JavaScript-only. Its fallback-attempt, mid-stream tool, and v5/v6 usage-shape conformance scenarios do not exercise Python runtime code; Python applications should use the provider integrations above.
+The Vercel AI SDK integration exists only in `@rudderstack/ai`, because the upstream AI SDK is JavaScript-only. Its fallback attempts, tools kept on a mid-stream error, and AI SDK v5/v6/v7 usage shapes are tested in the Node.js SDK only, outside the shared fixture; Python applications use the provider integrations above.
 
 ## Streaming from a route handler
 
