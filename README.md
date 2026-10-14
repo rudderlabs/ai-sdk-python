@@ -88,7 +88,9 @@ from rudderstack.ai.openai import wrap_openai
 client = wrap_openai(AsyncOpenAI())
 ```
 
-Streamed chat calls report usage only when the response includes it. The wrapper asks for it (`stream_options.include_usage`) on api.openai.com and hides the extra chunk unless you asked for it. For a compatible endpoint that supports it, pass `stream_usage=True`; otherwise streamed calls there have no tokens or cost.
+- Streamed chat calls report usage only when the response includes it. The wrapper asks for it (`stream_options.include_usage`) on every host, including compatible endpoints (Azure, Groq, OpenRouter, Ollama, vLLM), and hides the extra chunk unless you asked for it. A host that rejects the request (HTTP 400 or 422) gets it once more as you wrote it, and that client stops adding the parameter, so a working call never breaks. `stream_usage=True` always adds it (no resend), `False` never does.
+- `finish_reason` uses Chat Completions' terms on both APIs: a Responses output with only tool calls is `tool_calls`, `incomplete` at `max_output_tokens` is `length`, a refusal is `refusal`. A refusal or a content filter fails the answer (`response_status: error`, `error_type` `refusal` / `content_filter`), and so does structured output (`parse()`, or a JSON schema / JSON mode `response_format` / `text.format`) cut off at `length`; the call keeps its tokens and cost, since it is billed. Plain text cut off at the limit is a success.
+- The wrapper is a proxy: `isinstance(client, OpenAI)` is `False`. Pass `rudderstack.ai.unwrap(client)` to code that checks the class.
 
 ### OpenAI Agents SDK
 
@@ -166,7 +168,11 @@ result = graph.invoke(
 )
 ```
 
-Outside `ai_interaction`, the handler opens one interaction per root run (`invoke` / `stream`) with identity from `metadata` (`user_id`, `anonymous_id`, `conversation_id`, `interaction_id`, `feature`, `intent`, `trace_id`). Without `conversation_id`, LangGraph's `thread_id` is the conversation.
+- Outside `ai_interaction`, the handler opens one interaction per root run (`invoke` / `stream`) with identity from `metadata` (`user_id`, `anonymous_id`, `conversation_id`, `interaction_id`, `feature`, `intent`, `trace_id`). Without `conversation_id`, LangGraph's `thread_id` is the conversation.
+- With a checkpointer, each `invoke` is one turn; resuming an interrupted graph (`Command(resume=...)`) opens a new interaction without a prompt event.
+- A wrapped OpenAI or Anthropic client called directly from a graph node cannot see the handler's interaction. Wrap the run in `ai_interaction` to join them (that also turns on classification, which handler-opened interactions skip).
+- `usage_breakdown[].agent_name` comes from the `agent_name` / `lc_agent_name` metadata (LangChain agents and Deep Agents subagents set it) or an `agent:<name>` tag. Providers are reported with their OpenTelemetry names (`aws.bedrock`, `gcp.vertex_ai`, `azure.ai.openai`...).
+- A model run's usage is summed over its prompts. A stream the consumer stops or a cancelled run is a cancelled call that keeps the tokens streamed so far (summed over chunks, as LangChain merges them), unpriced.
 
 ### Claude Agent SDK
 
@@ -275,7 +281,7 @@ It works as `with`, `async with` or a decorator (`@ai_task("nightly-digest")`, s
 
 - **Actor vs beneficiary.** The actor is the system: `userId` stays unset (`anonymousId: ai_system`), and the request's identity and cookies are never used, so machine activity never counts as a person's. Put the customer in `account_id` and the person the work is for in `on_behalf_of`. Spans inside a task never carry the person's identity either.
 - **Chaining.** Inside another interaction or task, a task is chained to it: `parent_interaction_id` and `conversation_id` are the current interaction's, and `trigger_source` defaults to `agent`. Pass `parent_interaction_id="..."` to link a run started elsewhere (e.g. from a queue message), or `None` to start a new chain.
-- **Flush.** A task that is not chained flushes on exit (`async with` awaits it), so a cron job or Lambda delivers its events before it stops. Pass `flush=False` in a long-lived worker and flush at shutdown; `flush=True` makes a chained task flush too.
+- **Flush.** A task that is not chained to a running interaction flushes on exit (`async with` awaits it), so a cron job or Lambda delivers its events before it stops. Pass `flush=False` in a long-lived worker and flush at shutdown; `flush=True` makes a chained task flush too.
 - **Classification** is off for tasks; `ai_task(..., classify=True)` turns it on, and the task waits for the label before flushing (inside an event loop, use `async with` for that).
 
 ## Product signals
@@ -445,7 +451,7 @@ Turn on the package's logs with `logging.basicConfig()` and `logging.getLogger("
 | No events, warning "no RudderStack client" | `configure(analytics=...)` was not called before the first event. |
 | Events missing in a script, worker or Lambda | The process exited before the client's queue was sent: `flush()`. |
 | Every model call is its own `ai_response_received` | Calls run outside `ai_interaction`: in a thread pool (use `propagate`), in a stream that outlives the interaction (use `bind()`; a warning names the interaction), or with the LangChain handler on a model instead of the run config. |
-| No cost | No price registered for the model, or the name does not match ([Configuration](#configuration)). Streamed calls to a compatible endpoint need `wrap_openai(..., stream_usage=True)`. |
+| No cost | No price registered for the model, or the name does not match ([Configuration](#configuration)). A compatible endpoint that rejects `stream_options` sends no usage for streamed calls. |
 | Cost column holds whole numbers | The warehouse created it as an integer: [docs/events.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/events.md#warehouse-column-types). |
 | No `ai_interaction_classified` | The interaction was opened by an integration, the answer did not succeed, or an async client ran without an event loop (warning). |
 | Prompt event arrives late | It is held until the first model call starts, so it carries that call's integration tag. |
@@ -467,6 +473,18 @@ Turn on the package's logs with `logging.basicConfig()` and `logging.getLogger("
 | `rudder-sdk-python` | 2.x, or any object with its `track()` signature | 2.1.9 |
 | Web frameworks (middleware) | Starlette/FastAPI, Django, Flask | Starlette 1.7, Django 6.1, Flask 3.1 |
 
+<<<<<<< HEAD
+=======
+Known limitations:
+
+- Not tracked: OpenAI `with_streaming_response`, a streamed `with_raw_response` call and a non-streamed `responses.create(background=True)` (only queued; polling is not intercepted). Use `record_call` for those.
+- A structured `responses.parse()` call cut off at the token limit raises while parsing, before the SDK returns the response: it is recorded as a failed call without its tokens.
+- A streamed LangChain `ChatOpenAI` call has no `response_id` (langchain-openai replaces it with a run ID).
+- With claude-agent-sdk versions whose `ResultMessage` lacks `terminal_reason`, an aborted run is reported as a success.
+- The `.stream()` helpers are observed through a private attribute of the SDK; if a future SDK renames it, calls still work but go untracked (CI's latest-versions job catches it).
+- Platform differences from the Node.js SDK: no Vercel AI SDK (JavaScript only); `flush()` is sync with an async `aflush()`; the Claude Agent SDK's Python parser drops `mcp_tool_use` blocks before the SDK sees them.
+
+>>>>>>> a355bcf (fix: align core recording and LangChain usage across SDKs (SDK-5584 part 1))
 ## Upgrading from 0.2.0
 
 No API was removed. Behaviour changes:
@@ -476,7 +494,6 @@ No API was removed. Behaviour changes:
 - **Cost rounding** is half-up at 8 decimals, like the Node.js SDK (0.2.0 rounded half-to-even): about 1% of values differ by 1e-8.
 - **LangChain providers** use OpenTelemetry names: `amazon_bedrock` → `aws.bedrock`, `google_vertexai` → `gcp.vertex_ai`, `google_genai` → `gcp.gemini`, `azure` → `azure.ai.openai`. Update prices registered with `provider=` and dashboards grouped by provider.
 - **Tracing identity** (`user.id`, `rudderstack.anonymous_id`) is added only to AI spans, and never to spans inside `ai_task`.
-- **OpenAI streamed chat** asks for usage only on api.openai.com; pass `stream_usage=True` for a compatible endpoint that supports it.
 - **`ai_task` chained inside another interaction** no longer flushes by default (`flush=True` restores it).
 - A missing RudderStack client logs a warning (once) instead of a debug message; `end(status=...)` with an invalid status derives the status and warns instead of dropping the event.
 - **Deprecated** (still working, removed in 1.0): `Interaction.adopt_analytics`, `note_integration`, `flush_prompt`, `record_span_call`, `note_outcome`, `mark_first_token`, `track_stream`, `untrack_stream`; `start_interaction(integration=...)`; and from `rudderstack.ai.tracing`: `AnalyticsClient`, `__version__`, the `CONTENT_*` constants, `is_content_attribute`, `is_content_event`.

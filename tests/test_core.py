@@ -1235,3 +1235,43 @@ def test_an_unspecific_error_follows_its_cause():
     outer.__cause__ = TimeoutError("read timed out")
     assert error_type_for_exception(outer) == "timeout"
     assert error_type_for_exception(RuntimeError("plain")) == "api_error"
+
+
+def test_an_unspecific_error_follows_a_retry_wrapper_or_the_error_it_handled():
+    """Retry wrappers raise their own error: follow it to the provider's (parity with Node's lastError)."""
+    import tenacity
+
+    from rudderstack.ai import error_type_for_exception
+
+    limited = Exception("rate limited")
+    limited.status_code = 429  # type: ignore[attr-defined]
+    attempt = tenacity.Future(3)
+    attempt.set_exception(limited)
+    assert error_type_for_exception(tenacity.RetryError(attempt)) == "rate_limit"
+
+    class GaveUp(Exception):
+        pass
+
+    def give_up(suppress: bool) -> BaseException:
+        try:
+            try:
+                raise TimeoutError("read timed out")
+            except TimeoutError:
+                if suppress:
+                    raise GaveUp("retries exhausted") from None
+                raise GaveUp("retries exhausted")  # noqa: B904 - an implicit __context__ is the case under test
+        except GaveUp as exc:
+            return exc
+
+    assert error_type_for_exception(give_up(suppress=False)) == "timeout"
+    assert error_type_for_exception(give_up(suppress=True)) == "api_error"
+
+
+@pytest.mark.parametrize(
+    ("name", "kind"),
+    [("LengthFinishReasonError", "length"), ("ContentFilterFinishReasonError", "content_filter")],
+)
+def test_parse_helper_finish_errors_name_the_reason(name, kind):
+    from rudderstack.ai import error_type_for_exception
+
+    assert error_type_for_exception(type(name, (Exception,), {})()) == kind
