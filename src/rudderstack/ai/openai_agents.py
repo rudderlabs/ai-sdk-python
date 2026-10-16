@@ -22,9 +22,9 @@ import time
 import weakref
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, TypedDict
+from typing import Any, TypedDict, cast
 
-from agents import Runner, add_trace_processor
+from agents import Agent, Runner, RunResult, RunResultStreaming, add_trace_processor
 from agents.exceptions import (
     InputGuardrailTripwireTriggered,
     OutputGuardrailTripwireTriggered,
@@ -176,11 +176,13 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
             await callback(*args)
 
     async def on_llm_start(self, context: Any, agent: Any, system_prompt: Any, input_items: Any) -> None:
+        """Note the model call in flight, then forward."""
         _put_bounded(self._in_flight, (id(context), id(agent)), agent, _MAX_PENDING)
         safe_call(self.interaction.flush_prompt)
         await self._forward("on_llm_start", context, agent, system_prompt, input_items)
 
     async def on_llm_end(self, context: Any, agent: Any, response: Any) -> None:
+        """Record the model call and the tools it asked for, then forward."""
         self._in_flight.pop((id(context), id(agent)), None)
         safe_call(self._record_response, agent, response)
         await self._forward("on_llm_end", context, agent, response)
@@ -208,15 +210,19 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
             )
 
     async def on_agent_start(self, context: Any, agent: Any) -> None:
+        """Forward to the caller's hooks."""
         await self._forward("on_agent_start", context, agent)
 
     async def on_agent_end(self, context: Any, agent: Any, output: Any) -> None:
+        """Forward to the caller's hooks."""
         await self._forward("on_agent_end", context, agent, output)
 
     async def on_handoff(self, context: Any, from_agent: Any, to_agent: Any) -> None:
+        """Forward to the caller's hooks."""
         await self._forward("on_handoff", context, from_agent, to_agent)
 
     async def on_tool_start(self, context: Any, agent: Any, tool: Any) -> None:
+        """Record the tool call and start timing it, then forward."""
         call_id = _text(get(context, "tool_call_id"))
         if call_id:
             safe_call(
@@ -230,6 +236,7 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         await self._forward("on_tool_start", context, agent, tool)
 
     async def on_tool_end(self, context: Any, agent: Any, tool: Any, result: object) -> None:
+        """Record the tool's outcome and duration, then forward."""
         call_id = _text(get(context, "tool_call_id"))
         if call_id:
             started = self._tool_starts.pop(call_id, None)
@@ -293,13 +300,15 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
         self._traces: dict[str, set[str]] = {}
 
     def on_trace_start(self, trace: Any) -> None:
-        pass
+        """Nothing to do: spans are tracked as they start."""
 
     def on_trace_end(self, trace: Any) -> None:
+        """Forget the trace's spans."""
         for span_id in self._traces.pop(get(trace, "trace_id"), set()):
             self._spans.pop(span_id, None)
 
     def on_span_start(self, span: Any) -> None:
+        """Remember a span of a tracked run, for its children's attribution."""
         safe_call(self._start, span)
 
     def _start(self, span: Any) -> None:
@@ -325,14 +334,16 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
         self._traces[trace_id].add(span.span_id)
 
     def on_span_end(self, span: Any) -> None:
+        """Record a nested run's model call from its span."""
         safe_call(self._record, span)
 
     def shutdown(self) -> None:
+        """Forget every span."""
         self._spans.clear()
         self._traces.clear()
 
     def force_flush(self) -> None:
-        pass
+        """Nothing to flush: calls are recorded as spans end."""
 
     def _record(self, span: Any) -> None:
         data = get(span, "span_data")
@@ -479,8 +490,8 @@ class _Tracking:
 
 
 async def tracked_run(
-    starting_agent: Any, input: Any, *, tracking: Mapping[str, Any] | None = None, **run_kwargs: Any
-) -> Any:
+    starting_agent: Agent[Any], input: Any, *, tracking: Mapping[str, Any] | None = None, **run_kwargs: Any
+) -> RunResult:
     """Run ``Runner.run`` as one RudderStack interaction and return its unmodified ``RunResult``.
 
     Args:
@@ -506,8 +517,8 @@ async def tracked_run(
 
 
 def tracked_run_sync(
-    starting_agent: Any, input: Any, *, tracking: Mapping[str, Any] | None = None, **run_kwargs: Any
-) -> Any:
+    starting_agent: Agent[Any], input: Any, *, tracking: Mapping[str, Any] | None = None, **run_kwargs: Any
+) -> RunResult:
     """Synchronous :func:`tracked_run`, using ``Runner.run_sync``."""
     run = _tracking(input, tracking, run_kwargs)
     if run is None:
@@ -568,8 +579,8 @@ _STOPPED = Exception("stream stopped")
 
 
 def tracked_run_streamed(
-    starting_agent: Any, input: Any, *, tracking: Mapping[str, Any] | None = None, **run_kwargs: Any
-) -> Any:
+    starting_agent: Agent[Any], input: Any, *, tracking: Mapping[str, Any] | None = None, **run_kwargs: Any
+) -> RunResultStreaming:
     """Start ``Runner.run_streamed`` as one interaction; it ends when ``stream_events()`` ends or closes.
 
     The run's task starts inside the interaction, so its hooks report into it. Arguments as for
@@ -586,7 +597,7 @@ def tracked_run_streamed(
         raise
     finally:
         run.exit()
-    return _TrackedStreamingResult(result, run)
+    return cast(RunResultStreaming, _TrackedStreamingResult(result, run))  # a transparent proxy
 
 
 def rudderstack_mcp_tool_meta(

@@ -144,7 +144,6 @@ ignore = [
 "examples/**" = ["D100", "D101", "D103", "D104", "S104"]
 "src/rudderstack/ai/_*.py" = ["D102"]
 "src/rudderstack/ai/tracing/_*.py" = ["D102"]
-"src/rudderstack/ai/openai_agents.py" = ["D102"]
 
 [tool.ruff.lint.isort]
 # tests/litellm/ (the LiteLLM proxy's CI config) would otherwise make the litellm package first-party.

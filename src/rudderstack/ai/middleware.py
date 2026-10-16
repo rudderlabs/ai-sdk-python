@@ -85,7 +85,7 @@ class DjangoAIContextMiddleware:
 _FLASK_SCOPE = "_rudderstack_ai_context"
 
 
-def init_flask(app: Any) -> Any:
+def init_flask[AppT](app: AppT) -> AppT:
     """Register ``before_request`` / ``teardown_request`` hooks on a Flask app (or blueprint).
 
     Returns:
@@ -110,6 +110,7 @@ def init_flask(app: Any) -> Any:
         except ValueError:  # torn down in another contextvars context; the request's context ends anyway
             logger.debug("rudderstack.ai: could not reset the request context", exc_info=True)
 
-    app.before_request(enter)
-    app.teardown_request(leave)
+    flask_app: Any = app  # a Flask app or blueprint; Flask is not a dependency
+    flask_app.before_request(enter)
+    flask_app.teardown_request(leave)
     return app
