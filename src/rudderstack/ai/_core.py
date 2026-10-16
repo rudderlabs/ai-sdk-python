@@ -345,19 +345,19 @@ def flush(timeout: float | None = None) -> bool:
         timeout: Seconds to wait for classifications still running (default: the classifier's timeout
             plus one second); those still running then are dropped.
 
+    Each client flush is waited for at most :data:`CLIENT_FLUSH_TIMEOUT` seconds.
+
     Returns:
-        ``True`` when every classification finished in time.
+        ``True`` when every classification and every client flush finished in time.
     """
     done = _classify.wait(_default_wait() if timeout is None else timeout)
-    _flush_clients()
-    return done
+    return _flush_clients() and done
 
 
 async def aflush(timeout: float | None = None) -> bool:  # noqa: ASYNC109 - same signature as flush()
     """Async :func:`flush`: await pending classifications, then flush every client the SDK used."""
     done = await _classify.await_pending(_default_wait() if timeout is None else timeout)
-    _flush_clients()
-    return done
+    return await asyncio.to_thread(_flush_clients) and done
 
 
 def _running_loop() -> bool:
@@ -395,20 +395,47 @@ def note_client(analytics: Any) -> None:
                 _strong_clients.append(analytics)
 
 
-def _flush_clients() -> None:
-    with _clients_lock:
-        clients = [*_clients, *_strong_clients]
-    for client in clients:
-        _flush_client(client)
+# Longest wait for client flushes, in seconds. rudder-sdk-python's flush() waits for its queue with no
+# overall limit, so a hung data plane would never let flush() / ai_task return; the flush itself goes on.
+CLIENT_FLUSH_TIMEOUT = 10.0
 
 
-def _flush_client(analytics: AnalyticsClient | None) -> None:
-    client_flush = getattr(analytics, "flush", None)
-    if callable(client_flush):
+def _flush_in_thread(
+    client_flush: Callable[[], Any], on_done: Callable[[Any], None] | None = None
+) -> threading.Thread:
+    """Run a client's ``flush()`` on a daemon thread, so waiting for it can stop at a deadline."""
+
+    def run() -> None:
+        result = None
         try:
-            client_flush()
+            result = client_flush()
         except Exception as exc:
             logger.debug("rudderstack.ai: flush failed (%s)", type(exc).__name__)
+        if on_done is not None:
+            on_done(result)
+
+    worker = threading.Thread(target=run, name="rudderstack-ai-flush", daemon=True)
+    worker.start()
+    return worker
+
+
+def _warn_flush_timeout() -> None:
+    _warn_emit("flush_timeout", "analytics flush did not finish in time; not waiting")
+
+
+def _flush_clients() -> bool:
+    """Flush every remembered client at once; ``False`` when one is still flushing at the deadline."""
+    with _clients_lock:
+        clients = [*_clients, *_strong_clients]
+    flushes = [f for f in (getattr(c, "flush", None) for c in clients) if callable(f)]
+    workers = [_flush_in_thread(f) for f in flushes]
+    deadline = time.monotonic() + CLIENT_FLUSH_TIMEOUT
+    for worker in workers:
+        worker.join(max(0.0, deadline - time.monotonic()))
+    if any(worker.is_alive() for worker in workers):
+        _warn_flush_timeout()
+        return False
+    return True
 
 
 _suppressed: contextvars.ContextVar[bool] = contextvars.ContextVar("rudderstack_ai_suppressed", default=False)
@@ -2576,7 +2603,13 @@ class AITask:
             else:
                 for work in (run.interaction._classification, run.interaction._evaluation):
                     _classify.wait_one(work, _default_wait())
-        pending = self._client_flush(run)
+        result: list[Any] = []
+        worker = _flush_in_thread(lambda: self._client_flush(run), result.append)
+        worker.join(CLIENT_FLUSH_TIMEOUT)
+        if worker.is_alive():
+            _warn_flush_timeout()
+            return
+        pending = result[0] if result else None
         if inspect.isawaitable(pending):  # an async flush() can't be awaited from `with`
             if inspect.iscoroutine(pending):
                 pending.close()
@@ -2585,12 +2618,26 @@ class AITask:
     async def _flush_async(self, run: _TaskRun) -> None:
         await _classify.await_one(run.interaction._classification, _default_wait())
         await _classify.await_one(run.interaction._evaluation, _default_wait())
-        pending = self._client_flush(run)
-        if inspect.isawaitable(pending):
-            try:
-                await pending
-            except Exception:
-                logger.debug("rudderstack.ai: flush failed", exc_info=True)
+        try:
+            async with asyncio.timeout(CLIENT_FLUSH_TIMEOUT):
+                if inspect.iscoroutinefunction(getattr(run.interaction.analytics, "flush", None)):
+                    pending = self._client_flush(run)
+                else:  # a sync flush() blocks: wait for it off the event loop
+                    loop = asyncio.get_running_loop()
+                    finished: asyncio.Future[Any] = loop.create_future()
+
+                    def settle(value: Any) -> None:
+                        with contextlib.suppress(RuntimeError):  # the loop closed meanwhile
+                            loop.call_soon_threadsafe(lambda: finished.done() or finished.set_result(value))
+
+                    _flush_in_thread(lambda: self._client_flush(run), settle)
+                    pending = await finished
+                if inspect.isawaitable(pending):
+                    await pending
+        except TimeoutError:
+            _warn_flush_timeout()
+        except Exception:
+            logger.debug("rudderstack.ai: flush failed", exc_info=True)
 
     def _enter(self) -> Interaction:
         run = self._open()
