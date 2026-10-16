@@ -62,6 +62,7 @@ from claude_agent_sdk.types import (
 from ._core import (
     AnalyticsClient,
     Interaction,
+    PauseReason,
     ResponseStatus,
     Trigger,
     current_context,
@@ -342,17 +343,41 @@ def _input_side(usage: Any) -> float:
     return sum(_number(get(usage, key)) for key in _USAGE_KEYS if key != "output_tokens")
 
 
-def _status(result: Any) -> tuple[ResponseStatus, str | None]:
+# Runs stopped at a cap: incomplete, not failed.
+_CAPS = frozenset({"max_turns", "max_budget_usd"})
+
+
+def _status(result: Any) -> tuple[ResponseStatus, str | None, PauseReason | None]:
     if str(get(result, "terminal_reason") or "").startswith("aborted"):
-        return "cancelled", "cancelled"
+        return "cancelled", "cancelled", None
+    if get(result, "terminal_reason") == "tool_deferred" or get(result, "deferred_tool_use"):
+        # A PreToolUse hook deferred a tool: the run waits for its result outside the loop.
+        return "paused", None, "deferred_tool"
     if not get(result, "is_error"):
-        return "success", None
+        return "success", None, None
     subtype = str(get(result, "subtype") or "")
     if subtype.startswith("error_"):
         kind = subtype.removeprefix("error_") or "api_error"
     else:  # e.g. subtype "success" with a failed final API call
         kind = _HTTP_ERRORS.get(get(result, "api_error_status") or 0, "api_error")
-    return ("timeout" if "timeout" in kind else "error"), kind
+    if kind in _CAPS:
+        return "incomplete", kind, None
+    return ("timeout" if "timeout" in kind else "error"), kind, None
+
+
+def _main_loop_extras(result: Any) -> dict[str, Any]:
+    """Tier, server tool runs and 1-hour cache writes: only the main loop's ``result.usage`` has them."""
+    usage = get(result, "usage") or {}
+    calls = {
+        key.removesuffix("_requests"): _int(n)
+        for key, n in (get(usage, "server_tool_use") or {}).items()
+        if key.endswith("_requests") and _number(n) > 0
+    }
+    return {
+        "service_tier": "fast" if get(usage, "speed") == "fast" else get(usage, "service_tier"),
+        "server_tool_calls": calls or None,
+        "cache_write_1h_tokens": _int(get(get(usage, "cache_creation"), "ephemeral_1h_input_tokens")),
+    }
 
 
 _FRESH: Any = object()  # no earlier cost known to subtract: the result's total is this run's
@@ -698,6 +723,7 @@ class _Recorder:
                         call_count=group.calls,
                         agent_name=group.agent_name,
                         finish_reason=stop_reason if group.main and alias == primary_alias else None,
+                        **(_main_loop_extras(result) if group.main and alias == primary_alias else {}),
                     )
                 continue
             cache_read, cache_write = round_half_up(delta["cache_read"]), round_half_up(delta["cache_write"])
@@ -713,6 +739,7 @@ class _Recorder:
                 cost_usd=None if delta["cost"] is None else round_cost(delta["cost"]),
                 call_count=self.calls.get(model, 1),
                 finish_reason=stop_reason if alias == primary_alias else None,
+                **(_main_loop_extras(result) if alias == primary_alias else {}),
             )
         if not model_usage:
             # No per-model data (older or crashed runs): fall back to the main-loop usage.
@@ -737,6 +764,7 @@ class _Recorder:
                 call_count=turns,
                 finish_reason=stop_reason,
                 usage_known=any(_number(get(usage, key)) for key in _USAGE_KEYS),
+                **_main_loop_extras(result),
             )
         primary = main or (self._api_model(top) if top else None)
         if primary:
@@ -769,6 +797,7 @@ class _Recorder:
                 call_count=group.calls,
                 agent_name=group.agent_name,
                 finish_reason=stop_reason if group is main else None,
+                **(_main_loop_extras(result) if group is main else {}),
             )
         if primary:
             interaction.set_primary_model(primary, _provider(providers.get(primary)))
@@ -800,14 +829,15 @@ class _Recorder:
 
 def _conclude(interaction: Interaction, result: Any, end: bool) -> dict[str, Any] | None:
     """End the interaction with the result's status, or leave a failure for the caller's ``end()``."""
-    status, error_type = _status(result)
+    status, error_type, pause_reason = _status(result)
     if not end:
         if status != "success":
-            interaction.note_outcome(status, error_type)
+            interaction.note_outcome(status, error_type, pause_reason)
         return None
     return interaction.end(
         status=status,
         error_type=error_type,
+        pause_reason=pause_reason,
         response_text=get(result, "result") if status == "success" else None,  # on errors it holds the error
     )
 

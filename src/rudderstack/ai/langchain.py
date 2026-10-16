@@ -467,7 +467,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             # The graph waits for a human: the answer is paused unless a later call answers it.
             info = self._runs.get(run_id)
             if info is not None:
-                safe_call(info.interaction.note_outcome, "paused")
+                safe_call(info.interaction.note_outcome, "paused", None, "human_input")
         self._end_owned(run_id, error)
 
     # ------------------------------------------------------------ model calls

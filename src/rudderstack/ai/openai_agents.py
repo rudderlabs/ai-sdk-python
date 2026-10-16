@@ -8,14 +8,18 @@ calls, handoffs, guardrail trips, failures and the session as ``conversation_id`
 Top-level model calls come from run hooks. Calls of nested runs (agents used as tools) never reach the
 parent's hooks, so a process-wide tracing processor records them; that needs Agents SDK tracing on
 (the default).
+
+Pass :func:`rudderstack_mcp_tool_meta` as an MCP server's ``tool_meta_resolver`` so the server can join its
+``mcp_tool_called`` events to the calling answer.
 """
 
 from __future__ import annotations
 
 import asyncio
+import inspect
 import time
 import weakref
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, TypedDict
 
@@ -39,11 +43,14 @@ from ._core import (
     was_recorded,
 )
 from ._intercept import get, parse_arguments
+from ._mcp_meta import mcp_meta
+from .openai import server_tool_calls
 
 __all__ = [
     "RudderStackAgentsTraceProcessor",
     "RudderStackRunHooks",
     "register_openai_agents_tracing",
+    "rudderstack_mcp_tool_meta",
     "tracked_run",
     "tracked_run_streamed",
     "tracked_run_sync",
@@ -186,6 +193,7 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
             usage_known=get(response, "usage") is not None,
             agent_name=agent_name,
             integration=INTEGRATION,
+            server_tool_calls=server_tool_calls(get(response, "output")),
         )
         tools = _tool_calls(get(response, "output"))
         if tools:
@@ -337,6 +345,8 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
             usage_known=usage is not None,
             agent_name=agent_name,
             integration=INTEGRATION,
+            service_tier=_text(get(response, "service_tier")),
+            server_tool_calls=server_tool_calls(get(response, "output")),
         )
 
 
@@ -416,6 +426,12 @@ class _Tracking:
             safe_call(self.interaction.note_outcome, status, kind)
             if self.owned:
                 safe_call(self.interaction.end, status=status, error_type=kind)
+            return
+        if get(result, "interruptions"):
+            # Tool calls wait for approval: the run resumes later from its RunState.
+            safe_call(self.interaction.note_outcome, "paused", None, "approval")
+            if self.owned:
+                safe_call(self.interaction.end, status="paused", pause_reason="approval")
             return
         if self.owned:
             output = get(result, "final_output")
@@ -525,3 +541,29 @@ def tracked_run_streamed(
     finally:
         run.exit()
     return _TrackedStreamingResult(result, run)
+
+
+def rudderstack_mcp_tool_meta(
+    resolver: Callable[[Any], Any] | None = None,
+) -> Callable[[Any], Any]:
+    """An MCP server ``tool_meta_resolver`` that joins the server's events to the tracked run.
+
+    It adds ``com.rudderstack/interaction_id`` (and a W3C ``traceparent`` when an OpenTelemetry span is
+    active) to the ``_meta`` of each ``tools/call`` made inside a tracked run. Keys from ``resolver``, the
+    app's own, win. Example:
+    ``MCPServerStreamableHttp(params, tool_meta_resolver=rudderstack_mcp_tool_meta())``.
+
+    Args:
+        resolver: Your own ``tool_meta_resolver``, sync or async.
+    """
+
+    async def resolve(context: Any) -> dict[str, Any] | None:
+        existing = resolver(context) if resolver is not None else None
+        if inspect.isawaitable(existing):
+            existing = await existing
+        interaction = current_interaction()
+        tracked = interaction is not None and interaction in _runs and not interaction.ended
+        meta = safe_call(mcp_meta, interaction if tracked else None, existing)
+        return meta if meta is not None else existing
+
+    return resolve

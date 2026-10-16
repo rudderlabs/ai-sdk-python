@@ -221,7 +221,8 @@ class _Call:
             # record that call with its usage; the app got an exception, so the answer fails.
             safe_call(self.on_response, self.interaction, completion, self.model, self.started, self.kwargs)
             mark_recorded(exc)
-            safe_call(self.interaction.note_outcome, "error", error_type_for_exception(exc))
+            # Cut off at the output-token limit: incomplete; filtered: error.
+            safe_call(self.interaction.note_outcome, status_for_exception(exc), error_type_for_exception(exc))
             if self.ephemeral:
                 safe_call(self.interaction.end)
             return
@@ -464,6 +465,8 @@ class BaseStreamObserver(StreamObserver):
         self.cached_input_tokens = 0
         self.cache_write_tokens = 0
         self.cost_usd: Any = None
+        self.service_tier: str | None = None  # as the provider reports it; the core normalises it
+        self.server_tool_calls: dict[str, int] | None = None  # billed per call, by kind
         self.finish_reason: str | None = None
         self.tool_call_ids: list[str | None] = []
         self.tool_names: list[str | None] = []  # aligned with tool_call_ids
@@ -494,6 +497,8 @@ class BaseStreamObserver(StreamObserver):
                         error_type=kind,
                         usage_known=False,
                         started_ns=self.started_ns,
+                        service_tier=self.service_tier,
+                        server_tool_calls=self.server_tool_calls,
                     )
                     mark_recorded(exc)
                 if self.tool_call_ids:  # tools the model invoked before the stream failed
@@ -531,6 +536,8 @@ class BaseStreamObserver(StreamObserver):
             finish_reason=self.finish_reason,
             usage_known=usage_known,
             started_ns=self.started_ns,
+            service_tier=self.service_tier,
+            server_tool_calls=self.server_tool_calls,
         )
         self.interaction._note_answer("".join(self.text_parts))
         if recorded and self.tool_call_ids:  # a repeated response (same ID) must not add its tool calls again

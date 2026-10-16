@@ -304,4 +304,4 @@ def test_events_validate_against_the_schema(analytics):
     with ai_interaction(cookies=BROWSER, conversation_id="c1") as turn:
         turn.record_call(provider="openai", model="gpt-4o-mini", input_tokens=1, output_tokens=1)
     assert analytics.events and not analytics.invalid()
-    assert rudderstack.ai.SPEC_VERSION == "0.2.0"
+    assert rudderstack.ai.SPEC_VERSION == "0.3.0"

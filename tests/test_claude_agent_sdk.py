@@ -10,6 +10,7 @@ import json
 import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, Transport
 
+import rudderstack.ai
 from rudderstack.ai import ai_context, ai_interaction
 from rudderstack.ai.claude_agent_sdk import record_claude_result, tracked_messages, tracked_query
 
@@ -293,7 +294,7 @@ async def test_error_result_inside_caller_interaction_sets_its_status(analytics)
         async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script)):
             pass
     p = analytics.one("ai_response_received")["properties"]
-    assert p["response_status"] == "error" and p["error_type"] == "max_turns"
+    assert p["response_status"] == "incomplete" and p["error_type"] == "max_turns"
 
 
 async def test_early_close_inside_caller_interaction_is_cancelled(analytics):
@@ -319,7 +320,7 @@ async def test_tracked_query_error_result(analytics):
     async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
         pass
     p = analytics.one("ai_response_received")["properties"]
-    assert p["response_status"] == "error" and p["error_type"] == "max_turns"
+    assert p["response_status"] == "incomplete" and p["error_type"] == "max_turns"
 
 
 async def test_api_error_status_on_success_subtype(analytics):
@@ -422,7 +423,7 @@ def test_record_result_standalone_error(analytics):
     )
     record_claude_result(message, user_id="u", feature="agent")
     p = analytics.one("ai_response_received")["properties"]
-    assert p["response_status"] == "error" and p["error_type"] == "max_turns"
+    assert p["response_status"] == "incomplete" and p["error_type"] == "max_turns"
     assert p["primary_model"] == MAIN  # highest-cost model fallback
     assert analytics.integrations() == ["claude-agent-sdk"]
 
@@ -1211,3 +1212,47 @@ async def test_resumed_tracked_messages_of_a_known_session_use_its_last_result(a
         pass
     _, turn2 = (e["properties"] for e in analytics.named("ai_response_received"))
     assert turn2["total_cost_usd"] == pytest.approx(0.02)
+
+
+async def test_a_budget_cap_is_incomplete(analytics):
+    script = [*SCRIPT[:1], result_frame(is_error=True, subtype="error_max_budget_usd")]
+    async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
+        pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["response_status"], p["error_type"]) == ("incomplete", "max_budget_usd")
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"terminal_reason": "tool_deferred"},
+        {"deferred_tool_use": {"id": "toolu_9", "name": "deploy", "input": {}}},
+    ],
+)
+async def test_a_deferred_tool_pauses_the_answer(analytics, extra):
+    script = [*SCRIPT[:1], result_frame(**extra)]
+    with ai_interaction(user_id="u"):
+        async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script)):
+            pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["response_status"], p["pause_reason"]) == ("paused", "deferred_tool")
+    assert "error_type" not in p
+
+
+async def test_main_loop_tier_web_searches_and_one_hour_writes(analytics):
+    rudderstack.ai.configure(emit_llm_calls=True)
+    usage = {
+        "input_tokens": 50,
+        "output_tokens": 900,
+        "service_tier": "standard",
+        "server_tool_use": {"web_search_requests": 3},
+        "cache_creation_input_tokens": 400,
+        "cache_creation": {"ephemeral_1h_input_tokens": 100},
+    }
+    script = [*SCRIPT[:-1], result_frame(usage=usage)]
+    async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
+        pass
+    calls = [e["properties"] for e in analytics.named("ai_llm_response_received")]
+    main = [c for c in calls if c.get("server_tool_call_count")]
+    assert len(main) == 1
+    assert (main[0]["service_tier"], main[0]["server_tool_call_count"]) == ("standard", 3)

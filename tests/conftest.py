@@ -31,6 +31,7 @@ SPEC_EVENTS = {
     "ai_user_action",
     "ai_llm_response_received",
     "ai_interaction_classified",
+    "ai_interaction_scored",
 }
 
 
@@ -114,6 +115,8 @@ def reset() -> None:
         redact=None,
         event_rules=None,
         classifier=None,
+        evaluator=None,
+        server_feedback=True,
         azure_deployment_models=None,
     )
     _pricing.clear_prices()

@@ -52,6 +52,23 @@ def _write_1h(usage: Any) -> int:
     return get(get(usage, "cache_creation"), "ephemeral_1h_input_tokens", 0) or 0
 
 
+def _tier(usage: Any) -> str | None:
+    """``usage.service_tier``; fast mode is reported in ``usage.speed``."""
+    return "fast" if get(usage, "speed") == "fast" else get(usage, "service_tier")
+
+
+def server_tool_calls(usage: Any) -> dict[str, int] | None:
+    """``usage.server_tool_use`` counts by kind: ``web_search_requests`` becomes ``web_search``."""
+    found = get(usage, "server_tool_use")
+    counts = found if isinstance(found, dict) else getattr(found, "__dict__", None) or {}
+    out = {
+        str(key).removesuffix("_requests"): int(n)
+        for key, n in counts.items()
+        if str(key).endswith("_requests") and isinstance(n, int | float) and not isinstance(n, bool) and n > 0
+    }
+    return out or None
+
+
 def _thinking_tokens(usage: Any) -> int | None:
     """Extended thinking: the thinking part of ``output_tokens``."""
     value = get(get(usage, "output_tokens_details"), "thinking_tokens")
@@ -92,6 +109,8 @@ def _record_message(provider: str) -> Any:
             finish_reason=get(message, "stop_reason"),
             usage_known=usage is not None,
             started_ns=started_ns,
+            service_tier=_tier(usage),
+            server_tool_calls=server_tool_calls(usage),
         )
         if tool_uses:
             interaction.record_tool_call(
@@ -146,6 +165,8 @@ class _MessagesStreamObserver(BaseStreamObserver):
             self.output_tokens = value
         if get(usage, "cache_creation") is not None:
             self.cache_write_1h = _write_1h(usage)
+        self.service_tier = _tier(usage) or self.service_tier
+        self.server_tool_calls = server_tool_calls(usage) or self.server_tool_calls
         thinking = _thinking_tokens(usage)
         if thinking is not None:
             self.reasoning_tokens = thinking

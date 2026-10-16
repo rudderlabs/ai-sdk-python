@@ -59,6 +59,29 @@ def _chat_tool_arguments(tool_call: Any) -> Any:
 _INCOMPLETE = {"max_output_tokens": "length"}
 
 
+def _tier(response: Any) -> Any:
+    return get(response, "service_tier")
+
+
+# Hosted tools OpenAI bills per call; function, custom, MCP and computer calls are not.
+SERVER_TOOLS = {
+    "web_search_call": "web_search",
+    "file_search_call": "file_search",
+    "code_interpreter_call": "code_interpreter",
+    "image_generation_call": "image_generation",
+}
+
+
+def server_tool_calls(output: Any) -> dict[str, int] | None:
+    """Per-call billed hosted tools of a Responses output, by kind."""
+    counts: dict[str, int] = {}
+    for item in output or []:
+        kind = SERVER_TOOLS.get(str(get(item, "type") or ""))
+        if kind:
+            counts[kind] = counts.get(kind, 0) + 1
+    return counts or None
+
+
 def _record_chat_tool_results(interaction: Interaction, kwargs: dict[str, Any]) -> None:
     """Results of this interaction's tool calls, from the ``tool`` messages the next request sends back.
 
@@ -165,6 +188,7 @@ def _record_chat_completion(provider: str) -> Any:
             finish_reason=finish_reason,
             usage_known=usage is not None,
             started_ns=started_ns,
+            service_tier=_tier(response),
         )
         if not recorded:  # a repeated response (same ID) must not add its tool calls again
             return
@@ -227,6 +251,7 @@ class _ChatStreamObserver(BaseStreamObserver):
     def on_chunk(self, chunk: Any) -> bool:
         self.model = get(chunk, "model") or self.model
         self.response_id = get(chunk, "id") or self.response_id
+        self.service_tier = _tier(chunk) or self.service_tier
         usage = get(chunk, "usage")
         if usage is not None:
             self.input_tokens = get(usage, "prompt_tokens", 0) or 0
@@ -371,6 +396,8 @@ def _record_response(provider: str) -> Any:
             # A cancelled response keeps its tokens but stays unpriced, like any cancelled call.
             usage_known=usage is not None and status != "cancelled",
             started_ns=started_ns,
+            service_tier=_tier(response),
+            server_tool_calls=server_tool_calls(output),
         )
         if not recorded:  # a repeated response (same ID) must not add its tool calls again
             return
@@ -405,6 +432,7 @@ class _ResponsesStreamObserver(BaseStreamObserver):
         if response is not None:
             self.model = get(response, "model") or self.model
             self.response_id = get(response, "id") or self.response_id
+            self.service_tier = _tier(response) or self.service_tier
         if kind in ("response.completed", "response.incomplete", "response.failed", "response.cancelled"):
             self.final_response = get(chunk, "response")
         elif kind == "response.output_item.added":

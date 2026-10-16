@@ -31,32 +31,58 @@ from ._classify import Classifier
 from ._cookies import CookieIdentity, CookieSource, cookie_header, read_identity, rudderstack_cookies
 from ._pricing import (
     Price,
-    estimate_cost,
+    price_call,
     register_prices,
     round_cost,
     round_half_up,
     set_azure_deployment_models,
     validate_azure_deployment_models,
 )
-from ._providers import routed_model, router_vendor
+from ._providers import normalize_service_tier, routed_model, router_vendor
 from ._redact import mask_builtin
 from ._version import __version__
 
 logger = logging.getLogger("rudderstack.ai")
 
-SPEC_VERSION = "0.2.0"
+SPEC_VERSION = "0.3.0"
 """Version of the AI events spec the emitted events follow."""
 
 WRAPPER_NAME = "rudderstack-ai"
 SYSTEM_ANONYMOUS_ID = "ai_system"
 ACTION_TYPES = frozenset(
-    {"feedback_given", "feedback_retracted", "copied_response", "shared", "reported", "regenerated"}
+    {
+        "feedback_given",
+        "feedback_retracted",
+        "copied_response",
+        "shared",
+        "reported",
+        "regenerated",
+        "accepted",
+        "rejected",
+        "edited",
+        "clicked_through",
+    }
 )
 
-ResponseStatus = Literal["success", "error", "timeout", "cancelled", "paused"]
+ResponseStatus = Literal["success", "error", "timeout", "cancelled", "paused", "incomplete"]
+PauseReason = Literal["approval", "human_input", "deferred_tool", "auth_required", "other"]
+Surface = Literal[
+    "web", "mobile", "slack", "teams", "email", "chatgpt_app", "claude_app", "ide", "api", "other"
+]
+AttachmentType = Literal["image", "audio", "video", "pdf", "file"]
+Evaluator = Literal["model", "code", "human"]
 Trigger = Literal["user", "system"]
 ActionType = Literal[
-    "feedback_given", "feedback_retracted", "copied_response", "shared", "reported", "regenerated"
+    "feedback_given",
+    "feedback_retracted",
+    "copied_response",
+    "shared",
+    "reported",
+    "regenerated",
+    "accepted",
+    "rejected",
+    "edited",
+    "clicked_through",
 ]
 Integration = Literal[
     "openai",
@@ -66,11 +92,26 @@ Integration = Literal[
     "langchain",
     "claude-agent-sdk",
     "openai-agents",
+    "litellm",
     "manual",
     "tracing",
 ]
 
-_RESPONSE_STATUSES = frozenset({"success", "error", "timeout", "cancelled", "paused"})
+_RESPONSE_STATUSES = frozenset({"success", "error", "timeout", "cancelled", "paused", "incomplete"})
+_PAUSE_REASONS = frozenset({"approval", "human_input", "deferred_tool", "auth_required", "other"})
+_SURFACES = frozenset(
+    {"web", "mobile", "slack", "teams", "email", "chatgpt_app", "claude_app", "ide", "api", "other"}
+)
+_ATTACHMENT_TYPES = ("image", "audio", "video", "pdf", "file")
+_EVALUATORS = frozenset({"model", "code", "human"})
+# error_types of a run stopped at a cap: its response_status is incomplete.
+_CAP_ERRORS = frozenset({"length", "max_turns", "max_budget_usd"})
+# A last call that finished like this decides the status, though the call itself succeeded (and is billed).
+_FINISH_OUTCOMES: dict[str, tuple[ResponseStatus, str]] = {
+    "length": ("incomplete", "length"),
+    "content_filter": ("error", "content_filter"),
+}
+EXPLANATION_CHARS = 280
 MANUAL: Integration = "manual"  # integration tag when no adapter recorded anything
 
 T = TypeVar("T")
@@ -126,6 +167,8 @@ class _Config:
     redact: Callable[[str], str] | bool = True
     tool_rules: dict[str, ToolRule] | None = None
     classifier: Classifier | None = None
+    evaluator: _classify.EvaluateFn | None = None
+    server_feedback: bool = True
 
 
 @dataclass(frozen=True)
@@ -161,8 +204,10 @@ def _tool_rules(event_rules: Mapping[str, Any] | None) -> dict[str, ToolRule] | 
             raise TypeError(f"tool rule {name!r} must be an event name, a mapping or a ToolRule")
         if not isinstance(rule.event, str) or not rule.event.strip():
             raise ValueError(f"tool rule {name!r} needs an event name")
-        if rule.event.startswith("ai_"):
-            raise ValueError(f"tool rule {name!r}: event names starting with ai_ are reserved for the spec")
+        if rule.event.startswith(("ai_", "mcp_")):
+            raise ValueError(
+                f"tool rule {name!r}: event names starting with ai_ or mcp_ are reserved for the spec"
+            )
         for key in ("properties", "when"):
             if getattr(rule, key) is not None and not callable(getattr(rule, key)):
                 raise TypeError(f"tool rule {name!r}: {key} must be callable")
@@ -193,6 +238,8 @@ def configure(
     redact: Callable[[str], str] | bool | None = _UNSET,
     event_rules: Mapping[str, Any] | None = _UNSET,
     classifier: Classifier | Mapping[str, Any] | None = _UNSET,
+    evaluator: _classify.EvaluateFn | None = _UNSET,
+    server_feedback: bool = _UNSET,
 ) -> None:
     """Set process-wide defaults. Only the arguments you pass change.
 
@@ -221,7 +268,8 @@ def configure(
             (``"memory_captured"``) or ``{"event": ..., "properties": fn, "when": fn}``, where
             ``properties(args, result)`` returns the event's custom properties and ``when(args, result)``
             filters calls. Every call of the tool sends the event once, when its result is known or
-            when the interaction ends. Names starting with ``ai_`` are reserved. ``None`` clears them.
+            when the interaction ends. Names starting with ``ai_`` or ``mcp_`` are reserved. ``None``
+            clears them.
         classifier: Intent classification: a :class:`Classifier` or a mapping with ``client``, ``model``,
             ``intents`` and optional ``outcomes``, ``intent_summary`` and ``timeout_ms``; or with your own
             ``classify`` function (``(turn) -> {"intent", "outcome", "intent_summary"?}``, sync or async)
@@ -229,10 +277,18 @@ def configure(
             (:func:`ai_interaction`, :func:`start_interaction`; an ``ai_task`` only when it opts in) that
             succeeds is labelled in the background and sends one ``ai_interaction_classified``. An invalid
             value logs a warning and leaves classification off. ``None`` turns it off.
+        evaluator: Production evaluation: your function ``(turn) -> score | [score, ...] | None``, sync or
+            async, given an :class:`EvaluationTurn`. A score is a mapping with ``evaluation_name``,
+            ``evaluator`` (``model``, ``code`` or ``human``), ``score_value`` and/or ``score_label``, and
+            optional ``sampled`` and ``explanation``. Every answer that succeeds is scored in the background
+            after it is sent, one ``ai_interaction_scored`` per score; an invalid score is dropped with a
+            warning. Its own model calls are never tracked. ``None`` turns it off.
+        server_feedback: Send ``ai_user_action`` from :func:`track_action`. ``False`` when the browser
+            sends its own copy (``source: client``) and you want no server copy. On by default.
 
     Raises:
-        TypeError: ``redact``, ``azure_deployment_models`` or a tool rule has the wrong type.
-        ValueError: A tool rule is invalid, e.g. its event name starts with ``ai_``.
+        TypeError: ``redact``, ``azure_deployment_models``, ``evaluator`` or a tool rule has the wrong type.
+        ValueError: A tool rule is invalid, e.g. its event name starts with ``ai_`` or ``mcp_``.
     """
     deployments = (
         validate_azure_deployment_models(azure_deployment_models)
@@ -240,6 +296,8 @@ def configure(
         else None
     )
     rules = _tool_rules(event_rules) if event_rules is not _UNSET else None
+    if evaluator is not _UNSET and evaluator is not None and not callable(evaluator):
+        raise TypeError("evaluator must be a function (turn) -> score(s)")
     if redact is not _UNSET and not (redact is None or isinstance(redact, bool) or callable(redact)):
         raise TypeError("redact must be a callable, a bool or None")
     if analytics is not _UNSET:
@@ -269,6 +327,10 @@ def configure(
         except (ValueError, TypeError) as exc:
             _config.classifier = None
             logger.warning("rudderstack.ai: classifier %s; intent classification is off", exc)
+    if evaluator is not _UNSET:
+        _config.evaluator = evaluator
+    if server_feedback is not _UNSET:
+        _config.server_feedback = bool(server_feedback)
 
 
 def flush(timeout: float | None = None) -> bool:
@@ -308,7 +370,10 @@ def _running_loop() -> bool:
 def _default_wait() -> float:
     """The classifier's timeout plus one second, in seconds."""
     classifier = _config.classifier
-    return (classifier.timeout_ms if classifier is not None else _classify.DEFAULT_TIMEOUT_MS) / 1000 + 1
+    timeout = classifier.timeout_ms if classifier is not None else _classify.DEFAULT_TIMEOUT_MS
+    if _config.evaluator is not None:
+        timeout = max(timeout, _classify.EVALUATE_TIMEOUT_MS)
+    return timeout / 1000 + 1
 
 
 # Every client events went through, so one flush() covers clients passed to wrappers and contexts too.
@@ -450,6 +515,25 @@ class AIContext:
     """The request's RudderStack cookies, read by each interaction (see ``identity_from_cookies``)."""
     identity_from_cookies: bool | None = None
     """Set inside an interaction that overrides the global ``identity_from_cookies``."""
+    surface: str | None = None
+    """Where the user met the AI (``web``, ``slack``...), on every event."""
+    request_state: RequestState | None = None
+    """Set by the request middleware: whether the client went away."""
+
+
+class RequestState:
+    """What the request middleware observed about the request (internal)."""
+
+    def __init__(self) -> None:
+        self.disconnected = False
+
+
+def valid_surface(surface: Any) -> str | None:
+    """``surface`` when it is a spec value; otherwise ``None``, with a warning for a set one."""
+    if surface is None or surface == "" or surface in _SURFACES:
+        return cast("str | None", surface or None)
+    _warn_emit("invalid_surface", "invalid surface %r; not sent", surface)
+    return None
 
 
 def _cookie_source(request: Any, cookies: CookieSource | None) -> CookieSource | None:
@@ -506,6 +590,7 @@ def ai_context(
     on_behalf_of: str | None = None,
     request: Any = None,
     cookies: CookieSource | None = None,
+    surface: Surface | None = None,
 ) -> Iterator[AIContext]:
     """Set identity and conversation once, at the top of a request handler.
 
@@ -526,6 +611,8 @@ def ai_context(
             mapping). Interactions take ``anonymousId``, ``context.sessionId`` and a fallback ``userId``
             from its RudderStack JavaScript SDK cookies; explicit values win.
         cookies: The same cookies as a raw ``Cookie`` header or a name → value map, instead of ``request``.
+        surface: Where the user met the AI: ``web``, ``mobile``, ``slack``, ``teams``, ``email``,
+            ``chatgpt_app``, ``claude_app``, ``ide``, ``api`` or ``other``. Sent on every event.
 
     Yields:
         The effective :class:`AIContext`.
@@ -543,6 +630,7 @@ def ai_context(
             "account_id": account_id,
             "on_behalf_of": on_behalf_of,
             "cookies": _cookie_source(request, cookies),
+            "surface": surface,  # validated where it is read
         }.items()
         if v is not None
     }
@@ -550,6 +638,16 @@ def ai_context(
     token = _ctx_var.set(current)
     try:
         yield current
+    finally:
+        _ctx_var.reset(token)
+
+
+@contextlib.contextmanager
+def request_state(state: RequestState) -> Iterator[None]:
+    """Let interactions in the block see whether the request's client went away (internal, middleware)."""
+    token = _ctx_var.set(replace(_ctx_var.get() or AIContext(), request_state=state))
+    try:
+        yield
     finally:
         _ctx_var.reset(token)
 
@@ -600,6 +698,10 @@ class _Call:
     finish_reason: str | None
     error_type: str | None
     response_id: str | None = None
+    cache_write_1h_tokens: int = 0
+    service_tier: str | None = None
+    server_tool_call_count: int = 0
+    server_tool_cost_usd: float | None = None  # fees of its server-tool calls, when priced; part of cost_usd
     # Wall-clock window, to match one call reported by both a wrapper and a span (tracing product_events).
     from_span: bool = False
     started_ns: int = 0
@@ -618,6 +720,7 @@ class _Call:
         if self.cost_usd is None and self.error_type is None:
             self.cost_usd = later.cost_usd
         self.model = self.model or later.model
+        self.service_tier = self.service_tier or later.service_tier
         self.requested_model = self.requested_model or later.requested_model
         self.agent_name = self.agent_name or later.agent_name
         self.response_id = self.response_id or later.response_id
@@ -629,6 +732,10 @@ class _Call:
         self.reasoning_tokens = other.reasoning_tokens
         self.cached_input_tokens = other.cached_input_tokens
         self.cache_write_tokens, self.cost_usd, self.usage_known = other.cache_write_tokens, cost_usd, True
+        self.cache_write_1h_tokens = other.cache_write_1h_tokens
+        self.service_tier = other.service_tier or self.service_tier
+        self.server_tool_call_count = other.server_tool_call_count
+        self.server_tool_cost_usd = other.server_tool_cost_usd
 
     def twin_distance(self, later: _Call) -> int | None:
         """How far apart two reports of possibly one call are; ``None`` when they can't be one call."""
@@ -712,6 +819,13 @@ _RESERVED_PROPERTIES = frozenset(
         "trigger_source",
         "task_name",
         "parent_interaction_id",
+        "source",
+        "surface",
+        "pause_reason",
+        "client_disconnected",
+        "attachment_count",
+        "attachment_types",
+        "trigger_event_id",
     }
 )
 
@@ -778,6 +892,8 @@ class Interaction:
         trigger_source: Why the run started (``schedule``, ``webhook``, ``agent``...).
         task_name: The job or task being run.
         parent_interaction_id: The interaction that started this one.
+        trigger_event_id: The ID of the update that started the run (e.g. an MCP Events ``event_id``).
+        surface: Where the user met the AI (``web``, ``slack``...).
         capture_content: Whether prompt and response text are sent.
         tool_breakdown: Whether ``tool_breakdown`` is sent.
         integration: The first adapter that reported into this interaction.
@@ -808,6 +924,8 @@ class Interaction:
         cookies: CookieSource | None = None,
         identity_from_cookies: bool | None = None,
         classify: bool | None = None,
+        surface: Surface | None = None,
+        trigger_event_id: str | None = None,
     ) -> None:
         ctx = _ctx_var.get() or AIContext()
         # Explicit values > the context's > JavaScript SDK cookies (the interaction's, else the context's).
@@ -830,6 +948,9 @@ class Interaction:
         self.trigger_source = trigger_source
         self.task_name = task_name
         self.parent_interaction_id = parent_interaction_id
+        self.trigger_event_id = trigger_event_id
+        # An explicit value wins, even an invalid one (then none is sent), as the interaction's own context.
+        self.surface = valid_surface(surface if surface is not None else ctx.surface)
         self.capture_content = _config.capture_content if capture_content is None else capture_content
         self.tool_breakdown = _config.tool_breakdown if tool_breakdown is None else tool_breakdown
         # Classified by default when a person asked (trigger "user"), never for background runs.
@@ -848,7 +969,9 @@ class Interaction:
         self._seen_response_ids: set[tuple[str, str]] = set()
         self._tool_calls: list[_ToolCall] = []
         self._tool_calls_by_id: dict[str, _ToolCall] = {}
-        self._outcome_hint: tuple[ResponseStatus, str | None, int] | None = None
+        self._outcome_hint: tuple[ResponseStatus, str | None, int, str | None] | None = None
+        self._request_state = ctx.request_state
+        self._client_disconnected = False
         self._primary: tuple[str | None, str | None, int] | None = None
         self._pending_prompt: dict[str, Any] | None = None
         self._prompt_time: datetime | None = None
@@ -864,6 +987,7 @@ class Interaction:
         self._request_messages: Any = None
         self._answer_text: str | None = None
         self._classification: _classify.Handle | None = None
+        self._evaluation: _classify.Handle | None = None
         _open_interactions[self.id] = self
 
     def __repr__(self) -> str:
@@ -925,9 +1049,11 @@ class Interaction:
         if self.feature:
             props["feature"] = self.feature
         run = {
+            "surface": self.surface,
             "account_id": self.account_id,
             "on_behalf_of": self.on_behalf_of,
             "trigger_source": self.trigger_source,
+            "trigger_event_id": self.trigger_event_id,
             "task_name": self.task_name,
             "parent_interaction_id": self.parent_interaction_id,
         }
@@ -958,7 +1084,14 @@ class Interaction:
 
     # ---------------------------------------------------------------- reporting API
 
-    def emit_prompt(self, *, input_method: str | None = None, prompt_text: str | None = None) -> None:
+    def emit_prompt(
+        self,
+        *,
+        input_method: str | None = None,
+        prompt_text: str | None = None,
+        attachment_count: int | None = None,
+        attachment_types: Iterable[AttachmentType | str] | None = None,
+    ) -> None:
         """Queue ``ai_user_prompt_created``.
 
         It is held until the first model call starts (or the interaction ends), so it goes
@@ -968,11 +1101,15 @@ class Interaction:
         Args:
             input_method: How the prompt was entered, e.g. ``text`` or ``voice``.
             prompt_text: The prompt. Sent only with content capture on.
+            attachment_count: Files the user attached to the prompt.
+            attachment_types: Kinds attached: ``image``, ``audio``, ``video``, ``pdf`` or ``file`` (any
+                other document), each sent once. Never file names or content.
         """
         props = self._base_properties()
         self._note_prompt(prompt_text)
         if input_method:
             props["input_method"] = input_method
+        props.update(_attachments(attachment_count, attachment_types))
         if prompt_text is not None and self.capture_content:
             masked = mask_text(prompt_text)
             if masked is not None:
@@ -1020,6 +1157,8 @@ class Interaction:
         ended_ns: int | None = None,
         output_text: str | None = None,
         integration: str | None = None,
+        service_tier: str | None = None,
+        server_tool_calls: Mapping[str, int] | None = None,
     ) -> bool:
         """Report one model call, or ``call_count`` calls aggregated.
 
@@ -1053,6 +1192,10 @@ class Interaction:
             ended_ns: When the call ended (``time.time_ns()``); default: now.
             output_text: The call's answer text, given to a configured classifier (never sent).
             integration: Your adapter's name for ``context.wrapperLibrary.integration`` (first wins).
+            service_tier: The tier the provider reports (``default``, ``flex``, ``priority``, ``batch``...),
+                normalised to ``batch``, ``flex``, ``standard``, ``fast`` or ``other``. Registered prices
+                apply its multiplier.
+            server_tool_calls: Provider-hosted tool calls billed per call, by kind: ``{"web_search": 2}``.
 
         Returns:
             ``False`` when the call was already reported or the interaction has ended.
@@ -1080,6 +1223,8 @@ class Interaction:
             usage_known=usage_known,
             started_ns=started_ns,
             ended_ns=ended_ns,
+            service_tier=service_tier,
+            server_tool_calls=server_tool_calls,
         )
 
     def record_span_call(
@@ -1133,8 +1278,11 @@ class Interaction:
         started_ns: int | None = None,
         ended_ns: int | None = None,
         from_span: bool = False,
+        service_tier: str | None = None,
+        server_tool_calls: Mapping[str, int] | None = None,
     ) -> bool:
         self.flush_prompt()  # a call recorded by hand counts as the first call too
+        tier = normalize_service_tier(provider, service_tier)
         provider = router_vendor(provider, model)
         requested_model = routed_model(requested_model, model)
         agent_name, finish_reason = agent_name or None, finish_reason or None  # "" is absent
@@ -1171,6 +1319,9 @@ class Interaction:
                 reasoning_tokens = min(_count(reasoning_tokens), output_tokens)
             cached_input_tokens = _count(cached_input_tokens)
             cache_write_tokens = _count(cache_write_tokens)
+            cache_write_1h_tokens = min(_count(cache_write_1h_tokens), cache_write_tokens)
+            server_tools = {str(k): n for k, v in (server_tool_calls or {}).items() if (n := _count(v))}
+            server_tool_cost: float | None = None
             call_count = max(_count(call_count), 1)
             error_count = min(
                 _count(call_count if error_count is None and error_type else error_count or 0), call_count
@@ -1180,15 +1331,19 @@ class Interaction:
             # Never send a cost the SDK doesn't know: a failed call is priced only by its framework
             # (a warehouse types a column from its first value, and 0 makes it integer).
             if cost_usd is None and error_type is None and usage_known:
-                cost_usd = estimate_cost(
+                priced = price_call(
                     provider,
                     model,
                     input_tokens,
                     output_tokens,
                     cached_input_tokens,
                     cache_write_tokens,
-                    _count(cache_write_1h_tokens),
+                    cache_write_1h_tokens,
+                    service_tier=tier,
+                    server_tool_calls=server_tools,
                 )
+                if priced is not None:
+                    cost_usd, server_tool_cost = priced
             call = _Call(
                 provider=provider,
                 model=model,
@@ -1205,6 +1360,10 @@ class Interaction:
                 finish_reason=finish_reason,
                 error_type=error_type,
                 response_id=response_id,
+                cache_write_1h_tokens=cache_write_1h_tokens,
+                service_tier=tier,
+                server_tool_call_count=sum(server_tools.values()),
+                server_tool_cost_usd=server_tool_cost,
                 from_span=from_span,
                 started_ns=started,
                 ended_ns=ended,
@@ -1240,6 +1399,10 @@ class Interaction:
         optional = {
             "reasoning_tokens": call.reasoning_tokens,
             "requested_model": call.requested_model,
+            "cache_write_1h_tokens": call.cache_write_1h_tokens or None,
+            "service_tier": call.service_tier,
+            "server_tool_call_count": call.server_tool_call_count or None,
+            "server_tool_cost_usd": call.server_tool_cost_usd,
             "cost_usd": call.cost_usd,
             "response_id": response_id,
             "finish_reason": call.finish_reason,
@@ -1249,17 +1412,27 @@ class Interaction:
         props.update({k: v for k, v in optional.items() if v is not None})
         self._send("ai_llm_response_received", props)
 
-    def note_outcome(self, status: ResponseStatus, error_type: str | None = None) -> None:
+    def note_outcome(
+        self, status: ResponseStatus, error_type: str | None = None, pause_reason: PauseReason | None = None
+    ) -> None:
         """Record how the work so far ended, for an interaction someone else will end.
 
         Used by adapters that run inside a caller's interaction (e.g. a failed Claude Agent SDK
         run). It sets the status of :meth:`end` unless a call is recorded afterwards, so the
-        last step still decides.
+        last step still decides. ``pause_reason`` says what a ``paused`` run waits for.
 
         Deprecated: internal (adapters only), removed in 1.0.
         """
         with self._lock:
-            self._outcome_hint = (status, error_type, len(self._calls))
+            self._outcome_hint = (status, error_type, len(self._calls), pause_reason)
+
+    def note_client_disconnected(self) -> None:
+        """Record that the request closed or the stream was aborted before the answer finished.
+
+        Deprecated: internal (adapters and middleware only), removed in 1.0.
+        """
+        if not self._ending:
+            self._client_disconnected = True
 
     def record_tool_call(
         self,
@@ -1460,8 +1633,11 @@ class Interaction:
 
     @property
     def _wants_text(self) -> bool:
-        """Whether prompt, messages and answer text are kept for intent classification."""
-        return self.classify and not self._ended and _config.classifier is not None
+        """Whether prompt, messages and answer text are kept for intent classification or evaluation."""
+        if self._ended:
+            return False
+        classify = self.classify and _config.classifier is not None
+        return classify or _config.evaluator is not None
 
     def _note_prompt(self, text: str | None) -> None:
         """Keep the prompt for intent classification, also when no prompt event is sent (never sent)."""
@@ -1554,16 +1730,24 @@ class Interaction:
                 yield item
         except GeneratorExit:
             # The client went away: release whatever the source holds (an HTTP stream, a file).
+            self.note_client_disconnected()
             closer = getattr(iterator, "close", None)
             if closer is not None:
                 safe_call(closer)
             self.end(status="cancelled")
             raise
         except BaseException as exc:
-            self.end(status=status_for_exception(exc), error_type=error_type_for_exception(exc))
+            self._end_failed(exc)
             raise
         else:
             self.end()
+
+    def _end_failed(self, exc: BaseException) -> None:
+        """End on an exception from the bound stream; a cancellation is the consumer going away."""
+        kind = error_type_for_exception(exc)
+        if kind == "cancelled":
+            self.note_client_disconnected()
+        self.end(status=status_for_exception(exc), error_type=kind)
 
     async def _bind_async(self, stream: AsyncIterable[T]) -> AsyncIterator[T]:
         iterator: AsyncIterator[T] | None = None
@@ -1579,6 +1763,7 @@ class Interaction:
                     _interaction_var.reset(token)
                 yield item
         except GeneratorExit:
+            self.note_client_disconnected()
             closer = getattr(iterator, "aclose", None)
             if closer is not None:
                 try:
@@ -1588,7 +1773,7 @@ class Interaction:
             self.end(status="cancelled")
             raise
         except BaseException as exc:
-            self.end(status=status_for_exception(exc), error_type=error_type_for_exception(exc))
+            self._end_failed(exc)
             raise
         else:
             self.end()
@@ -1601,17 +1786,26 @@ class Interaction:
         response_text: str | None = None,
         trace_id: str | None = None,
         extra_properties: Mapping[str, Any] | None = None,
+        pause_reason: PauseReason | None = None,
+        client_disconnected: bool | None = None,
     ) -> dict[str, Any] | None:
         """Emit ``ai_response_received``. Only the first call emits; later calls are no-ops.
 
         Args:
             status: Override the status. By default the last call decides: a failed retry
-                followed by success is ``success``; a failed final call is ``error`` or ``timeout``.
+                followed by success is ``success``; a failed final call is ``error`` or ``timeout``;
+                a last call cut off at the output-token limit (``finish_reason`` ``length``) is
+                ``incomplete``. ``paused``: the run waits for something outside it (see
+                ``pause_reason``). ``incomplete``: it stopped at a cap; ``error_type`` names it.
             error_type: Error category for a non-success status.
             response_text: The answer. Sent only with content capture on.
             trace_id: Shortcut for :meth:`set_trace_id`.
             extra_properties: Custom properties added to the event. SDK-owned names (``response_status``,
                 ``response_text``, ``total_cost_usd``...) are ignored, so they can't override computed values.
+            pause_reason: What a ``paused`` run waits for: ``approval``, ``human_input``,
+                ``deferred_tool``, ``auth_required`` or ``other`` (the default). Ignored unless paused.
+            client_disconnected: ``True`` when the client went away (request closed, stream aborted) before
+                the answer finished.
 
         Returns:
             The emitted properties, or ``None`` when already ended.
@@ -1622,6 +1816,10 @@ class Interaction:
         with self._lock:
             if self._ending:
                 return None
+            if client_disconnected is True:
+                self._client_disconnected = True
+            if self._request_state is not None and self._request_state.disconnected:
+                self._client_disconnected = True
             self._ending = True
             open_streams, self._open_streams = self._open_streams, []
         # Close out streams still open (e.g. an async stream abandoned with `break`) before
@@ -1646,15 +1844,50 @@ class Interaction:
             self._fire_tool_event(call)
         self._tool_events_closed = True
         try:
-            computed = self._build_response_properties(status, error_type, response_text)
+            computed = self._build_response_properties(status, error_type, response_text, pause_reason)
             extras = {k: v for k, v in (extra_properties or {}).items() if k not in _RESERVED_PROPERTIES}
             props = {**extras, **computed}
         except Exception:
             logger.debug("rudderstack.ai: failed to build response event", exc_info=True)
             return None
         self._send("ai_response_received", props)
+        self._evaluate_after(props["response_status"], response_text)
         self._classify_after(props["response_status"], response_text)
         return props
+
+    def _turn(self, classifier: Classifier | None, response_text: str | None) -> _classify.Turn:
+        with self._lock:
+            tool_names = [c.name for c in self._tool_calls if c.name]
+        return _classify.build_turn(
+            self.id,
+            self.conversation_id,
+            self._prompt_text,
+            response_text if response_text is not None else self._answer_text,
+            self._request_messages,
+            tool_names,
+            classifier,
+        )
+
+    def _evaluate_after(self, status: str, response_text: str | None) -> None:
+        """Score this interaction in the background with the configured evaluator. Never raises or blocks."""
+        evaluator = _config.evaluator
+        if evaluator is None or status != "success":
+            return
+        try:
+            turn = _classify.evaluation_turn(self._turn(None, response_text))
+
+            def send(scores: list[Any]) -> None:
+                for item in scores:
+                    props = _score_properties(item, self.capture_content)
+                    if isinstance(props, str):
+                        logger.warning("rudderstack.ai: ai_interaction_scored dropped: %s", props)
+                    else:
+                        base = {**self._base_properties(), "trigger": self.trigger}
+                        self._send(_classify.SCORED_EVENT, {**base, **props})
+
+            self._evaluation = _classify.schedule_evaluation(self, evaluator, turn, send)
+        except Exception:
+            logger.debug("rudderstack.ai: failed to start evaluation", exc_info=True)
 
     def _classify_after(self, status: str, response_text: str | None) -> None:
         """Start this interaction's classification in the background. Never raises or blocks."""
@@ -1663,17 +1896,7 @@ class Interaction:
         if classifier is None or not self.classify or status != "success":
             return
         try:
-            with self._lock:
-                tool_names = [c.name for c in self._tool_calls if c.name]
-            turn = _classify.build_turn(
-                self.id,
-                self.conversation_id,
-                self._prompt_text,
-                response_text if response_text is not None else self._answer_text,
-                self._request_messages,
-                tool_names,
-                classifier,
-            )
+            turn = self._turn(classifier, response_text)
             if not turn.prompt and not turn.answer:
                 _classify.warn_once(
                     "no_text", "classification needs prompt or answer text; interaction %s skipped", self.id
@@ -1693,7 +1916,11 @@ class Interaction:
             self._prompt_text = self._request_messages = self._answer_text = None
 
     def _build_response_properties(
-        self, status: str | None, error_type: str | None, response_text: str | None
+        self,
+        status: str | None,
+        error_type: str | None,
+        response_text: str | None,
+        pause_reason: str | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             calls = list(self._calls)
@@ -1701,12 +1928,16 @@ class Interaction:
         successful = [c for c in calls if c.error_type is None]
         hint = self._outcome_hint
         if status is None and hint is not None and hint[2] == len(calls):
-            status, error_type = hint[0], error_type or hint[1]
+            status, error_type, pause_reason = hint[0], error_type or hint[1], pause_reason or hint[3]
         if status is None:
             last_error = calls[-1].error_type if calls else None
+            finished = _FINISH_OUTCOMES.get(calls[-1].finish_reason or "") if calls else None
             if last_error is not None:
                 status = last_error if last_error in ("timeout", "cancelled") else "error"
+                status = "incomplete" if last_error in _CAP_ERRORS else status
                 error_type = error_type or last_error
+            elif finished is not None:
+                status, error_type = finished[0], error_type or finished[1]
             else:
                 status = "success"
         if status == "cancelled":
@@ -1714,7 +1945,14 @@ class Interaction:
 
         props = self._base_properties()
         props["response_status"] = status
+        if status == "paused":
+            if pause_reason is not None and pause_reason not in _PAUSE_REASONS:
+                _warn_emit("invalid_pause_reason", "invalid pause reason %r; sent as other", pause_reason)
+                pause_reason = None
+            props["pause_reason"] = pause_reason or "other"
         props["trigger"] = self.trigger
+        if self._client_disconnected:
+            props["client_disconnected"] = True
 
         primary: tuple[str | None, str | None] | None = None
         override = self._primary
@@ -1783,10 +2021,10 @@ def _priced_total(calls: list[_Call]) -> float | None:
 
 
 def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:
-    groups: dict[tuple[str | None, str | None, str | None, str | None], dict[str, Any]] = {}
-    members: dict[tuple[str | None, str | None, str | None, str | None], list[_Call]] = {}
+    groups: dict[tuple[str | None, ...], dict[str, Any]] = {}
+    members: dict[tuple[str | None, ...], list[_Call]] = {}
     for c in calls:
-        key = (c.agent_name, c.provider, c.model, c.requested_model)
+        key: tuple[str | None, ...] = (c.agent_name, c.provider, c.model, c.requested_model, c.service_tier)
         entry = groups.setdefault(
             key,
             {
@@ -1809,13 +2047,25 @@ def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:
             entry["reasoning_tokens"] = entry.get("reasoning_tokens", 0) + c.reasoning_tokens
         entry["cached_input_tokens"] += c.cached_input_tokens
         entry["cache_write_tokens"] += c.cache_write_tokens
+        if c.cache_write_1h_tokens:
+            entry["cache_write_1h_tokens"] = entry.get("cache_write_1h_tokens", 0) + c.cache_write_1h_tokens
+        if c.service_tier is not None:
+            entry["service_tier"] = c.service_tier
+        if c.server_tool_call_count:
+            entry["server_tool_call_count"] = (
+                entry.get("server_tool_call_count", 0) + c.server_tool_call_count
+            )
         entry["error_count"] += c.error_count
         members.setdefault(key, []).append(c)
     out = []
-    for key, entry in groups.items():
-        cost = _priced_total(members[key])
+    for group, entry in groups.items():
+        cost = _priced_total(members[group])
         if cost is not None:
             entry["cost_usd"] = cost
+        # Fees only when every call that used server tools had them priced.
+        used = [c for c in members[group] if c.server_tool_call_count]
+        if used and all(c.server_tool_cost_usd is not None for c in used):
+            entry["server_tool_cost_usd"] = round_cost(sum(c.server_tool_cost_usd or 0.0 for c in used))
         if entry["agent_name"] is None:
             entry.pop("agent_name")
         if entry["requested_model"] is None:
@@ -1947,6 +2197,10 @@ def start_interaction(
     cookies: CookieSource | None = None,
     identity_from_cookies: bool | None = None,
     classify: bool | None = None,
+    surface: Surface | None = None,
+    trigger_event_id: str | None = None,
+    attachment_count: int | None = None,
+    attachment_types: Iterable[AttachmentType | str] | None = None,
 ) -> Interaction:
     """Create an interaction without activating it, for frameworks with their own lifecycle hooks.
 
@@ -1985,6 +2239,12 @@ def start_interaction(
         identity_from_cookies: Override the global ``identity_from_cookies`` setting.
         classify: Classify this interaction when a classifier is configured. Default: on when
             ``trigger`` is ``user``.
+        surface: Where the user met the AI: ``web``, ``mobile``, ``slack``, ``teams``, ``email``,
+            ``chatgpt_app``, ``claude_app``, ``ide``, ``api`` or ``other``. Falls back to :func:`ai_context`.
+        trigger_event_id: The ID of the update that started the run, e.g. the ``event_id`` of an MCP
+            Events delivery (with ``trigger_source="mcp_event"``).
+        attachment_count: Files the user attached to the prompt (prompt event).
+        attachment_types: Kinds attached: ``image``, ``audio``, ``video``, ``pdf``, ``file``.
 
     Returns:
         The new :class:`Interaction`.
@@ -2012,9 +2272,16 @@ def start_interaction(
         cookies=cookies,
         identity_from_cookies=identity_from_cookies,
         classify=classify,
+        surface=surface,
+        trigger_event_id=trigger_event_id,
     )
     if emit_prompt and trigger == "user":
-        interaction.emit_prompt(input_method=input_method, prompt_text=prompt_text)
+        interaction.emit_prompt(
+            input_method=input_method,
+            prompt_text=prompt_text,
+            attachment_count=attachment_count,
+            attachment_types=attachment_types,
+        )
     else:
         interaction._note_prompt(prompt_text)
     return interaction
@@ -2096,6 +2363,10 @@ def ai_interaction(
     cookies: CookieSource | None = None,
     identity_from_cookies: bool | None = None,
     classify: bool | None = None,
+    surface: Surface | None = None,
+    trigger_event_id: str | None = None,
+    attachment_count: int | None = None,
+    attachment_types: Iterable[AttachmentType | str] | None = None,
 ) -> Iterator[Interaction]:
     """Track one prompt and its answer. Every instrumented model call inside is aggregated.
 
@@ -2136,6 +2407,12 @@ def ai_interaction(
         identity_from_cookies: Override the global ``identity_from_cookies`` setting.
         classify: Classify this interaction when a classifier is configured. Default: on when
             ``trigger`` is ``user``.
+        surface: Where the user met the AI: ``web``, ``mobile``, ``slack``, ``teams``, ``email``,
+            ``chatgpt_app``, ``claude_app``, ``ide``, ``api`` or ``other``. Falls back to :func:`ai_context`.
+        trigger_event_id: The ID of the update that started the run, e.g. the ``event_id`` of an MCP
+            Events delivery (with ``trigger_source="mcp_event"``).
+        attachment_count: Files the user attached to the prompt (prompt event).
+        attachment_types: Kinds attached: ``image``, ``audio``, ``video``, ``pdf``, ``file``.
 
     Yields:
         The active :class:`Interaction`.
@@ -2165,6 +2442,10 @@ def ai_interaction(
         cookies=cookies,
         identity_from_cookies=identity_from_cookies,
         classify=classify,
+        surface=surface,
+        trigger_event_id=trigger_event_id,
+        attachment_count=attachment_count,
+        attachment_types=attachment_types,
     )
     # The body sees the interaction's own values (as the Node.js SDK does), e.g. for track_action inside it.
     own: dict[str, Any] = {
@@ -2176,6 +2457,7 @@ def ai_interaction(
         "context": context,
         "cookies": _cookie_source(request, cookies),
         "identity_from_cookies": identity_from_cookies,
+        "surface": surface,
     }
     body = replace(_ctx_var.get() or AIContext(), **{k: v for k, v in own.items() if v is not None})
     with _run_context(interaction, body), interaction.activate():
@@ -2257,6 +2539,7 @@ class AITask:
             conversation_id=interaction.conversation_id,
             account_id=interaction.account_id,
             on_behalf_of=interaction.on_behalf_of,
+            surface=interaction.surface,
         )
         return _TaskRun(interaction, body, chained)
 
@@ -2281,7 +2564,7 @@ class AITask:
             return None
 
     def _flush_sync(self, run: _TaskRun) -> None:
-        handle = run.interaction._classification
+        handle = run.interaction._classification or run.interaction._evaluation
         if handle is not None and not handle.done():  # its own label goes out with this flush
             if _running_loop():
                 # Blocking here would stall every request on the loop.
@@ -2290,7 +2573,8 @@ class AITask:
                     "wait for its classification; use `async with ai_task(...)`"
                 )
             else:
-                _classify.wait_one(handle, _default_wait())
+                for work in (run.interaction._classification, run.interaction._evaluation):
+                    _classify.wait_one(work, _default_wait())
         pending = self._client_flush(run)
         if inspect.isawaitable(pending):  # an async flush() can't be awaited from `with`
             if inspect.iscoroutine(pending):
@@ -2299,6 +2583,7 @@ class AITask:
 
     async def _flush_async(self, run: _TaskRun) -> None:
         await _classify.await_one(run.interaction._classification, _default_wait())
+        await _classify.await_one(run.interaction._evaluation, _default_wait())
         pending = self._client_flush(run)
         if inspect.isawaitable(pending):
             try:
@@ -2435,6 +2720,8 @@ def ai_task(
     context: Mapping[str, Any] | None = None,
     tool_breakdown: bool | None = None,
     classify: bool = False,
+    surface: Surface | None = None,
+    trigger_event_id: str | None = None,
 ) -> AITask:
     """Track one background run (a scheduled job, webhook handler, queue worker or sub-agent).
 
@@ -2474,6 +2761,10 @@ def ai_task(
         tool_breakdown: Override the global ``tool_breakdown`` setting.
         classify: Classify this run when a classifier is configured. Off by default: no person typed a
             prompt. With ``flush``, exit waits for the classification before flushing.
+        surface: Where the run's output is met (``slack``, ``email``, ``api``...). Falls back to
+            :func:`ai_context`.
+        trigger_event_id: The ID of the update that started the run, e.g. the ``event_id`` of an MCP
+            Events delivery (with ``trigger_source="mcp_event"``).
 
     Returns:
         An :class:`AITask`; entering it yields the active :class:`Interaction`.
@@ -2494,6 +2785,8 @@ def ai_task(
         "context": context,
         "tool_breakdown": tool_breakdown,
         "classify": classify,
+        "surface": surface,
+        "trigger_event_id": trigger_event_id,
     }
     return AITask(task_name, flush, parent_interaction_id, options)
 
@@ -2510,19 +2803,25 @@ def track_action(
     context: Mapping[str, Any] | None = None,
     account_id: str | None = None,
     on_behalf_of: str | None = None,
+    surface: Surface | None = None,
 ) -> None:
     """Emit ``ai_user_action`` server-side, e.g. from a feedback endpoint.
 
     The event is dropped with a warning when no ``conversation_id`` is given or in context,
     since the spec requires it. ``feedback_text`` in ``action_details`` is sent only with
-    content capture on.
+    content capture on. Nothing is sent with ``configure(server_feedback=False)``.
 
     Args:
-        action_type: ``feedback_given``, ``feedback_retracted``, ``copied_response``, ``shared``, ``reported``
-            or ``regenerated``. ``feedback_retracted`` clears the interaction's feedback.
+        action_type: ``feedback_given``, ``feedback_retracted``, ``copied_response``, ``shared``,
+            ``reported``, ``regenerated``, ``accepted``, ``rejected``, ``edited`` (the user kept an AI
+            suggestion unchanged, discarded it, or kept it after changing it) or ``clicked_through`` (opened
+            something from the
+            answer; ``card_kind`` and ``target_type`` in ``action_details``). ``feedback_retracted`` clears
+            the interaction's feedback.
         interaction_id: The ``interaction_id`` of the answer acted on.
         conversation_id: Conversation ID. Falls back to :func:`ai_context`.
-        action_details: e.g. ``{"feedback_type": "thumbs", "feedback_value": False}``.
+        action_details: e.g. ``{"feedback_type": "thumbs", "feedback_value": False}``, or
+            ``{"card_kind": "source_card", "target_type": "doc"}`` (never a URL).
         user_id: RudderStack ``userId``. Falls back to :func:`ai_context`, then its cookies.
         anonymous_id: RudderStack ``anonymousId``. Falls back to :func:`ai_context`, then its cookies.
         analytics: RudderStack client. Falls back to :func:`ai_context`, then :func:`configure`.
@@ -2530,7 +2829,10 @@ def track_action(
             ``wrapperLibrary`` here is nested inside ours.
         account_id: Customer, workspace or tenant of the run acted on. Falls back to :func:`ai_context`.
         on_behalf_of: The human the run acted on was for. Falls back to :func:`ai_context`.
+        surface: Where the user acted (``web``, ``slack``...). Falls back to :func:`ai_context`.
     """
+    if not _config.server_feedback:
+        return
     try:
         if action_type not in ACTION_TYPES:
             logger.warning("rudderstack.ai: non-standard action_type %r", action_type)
@@ -2544,7 +2846,11 @@ def track_action(
             "interaction_id": interaction_id,
             "action_type": action_type,
         }
-        run = {"account_id": account_id or ctx.account_id, "on_behalf_of": on_behalf_of or ctx.on_behalf_of}
+        run = {
+            "account_id": account_id or ctx.account_id,
+            "on_behalf_of": on_behalf_of or ctx.on_behalf_of,
+            "surface": valid_surface(surface) or valid_surface(ctx.surface),
+        }
         props.update({k: v for k, v in run.items() if v})
         if action_details:
             details = dict(action_details)
@@ -2560,8 +2866,8 @@ def track_action(
                 else:
                     details["feedback_text"] = masked
             # The spec types these as strings: drop a wrong-typed value rather than send an invalid event.
-            for key in ("feedback_type", "feedback_text"):
-                if key in details and not isinstance(details[key], str):
+            for key in ("feedback_type", "feedback_text", "card_kind", "target_type"):
+                if key in details and not (isinstance(details[key], str) and details[key]):
                     logger.warning("rudderstack.ai: action_details.%s must be a string; dropped", key)
                     details.pop(key)
             if details:  # absent, never empty
@@ -2578,6 +2884,154 @@ def track_action(
         )
     except Exception:
         logger.debug("rudderstack.ai: failed to track action", exc_info=True)
+
+
+def track_score(
+    *,
+    interaction_id: str,
+    evaluation_name: str,
+    evaluator: Evaluator,
+    score_value: float | None = None,
+    score_label: str | None = None,
+    conversation_id: str | None = None,
+    sampled: bool | None = None,
+    explanation: str | None = None,
+    user_id: str | None = None,
+    anonymous_id: str | None = None,
+    feature: str | None = None,
+    surface: Surface | None = None,
+    trigger: Trigger | None = None,
+    account_id: str | None = None,
+    on_behalf_of: str | None = None,
+    analytics: AnalyticsClient | None = None,
+    context: Mapping[str, Any] | None = None,
+) -> None:
+    """Emit ``ai_interaction_scored`` for a score from elsewhere: a human review, an offline judge.
+
+    One event per score. Never raises: a score that can't be made conformant (no ``interaction_id`` or
+    ``conversation_id``, no ``evaluation_name``, an invalid ``evaluator``, or neither a finite
+    ``score_value`` nor a ``score_label``) is dropped with a warning.
+
+    Args:
+        interaction_id: The ``interaction_id`` of the answer scored.
+        evaluation_name: What was scored, e.g. ``groundedness``.
+        evaluator: ``model`` (an LLM judge), ``code`` (a deterministic check) or ``human``.
+        score_value: The numeric score.
+        score_label: The label, e.g. ``pass``.
+        conversation_id: The answer's conversation. Falls back to :func:`ai_context`.
+        sampled: ``True`` when the interaction was picked by sampling rather than scored every time.
+        explanation: Why the score was given. Sent only with content capture on, masked and capped at 280
+            characters. Treat as personal data.
+        user_id: RudderStack ``userId``. Falls back to :func:`ai_context`, then its cookies.
+        anonymous_id: RudderStack ``anonymousId``. Falls back to :func:`ai_context`, then its cookies.
+        feature: The answer's AI feature. Falls back to :func:`ai_context`.
+        surface: Where the user met the AI. Falls back to :func:`ai_context`.
+        trigger: ``user`` or ``system``: who started the scored answer.
+        account_id: Customer, workspace or tenant. Falls back to :func:`ai_context`.
+        on_behalf_of: The human who owns the work scored. Falls back to :func:`ai_context`.
+        analytics: RudderStack client. Falls back to :func:`ai_context`, then :func:`configure`.
+        context: The event's ``context``, replacing the :func:`ai_context` one.
+    """
+    try:
+        ctx = _ctx_var.get() or AIContext()
+        conversation_id = conversation_id or ctx.conversation_id
+        if not interaction_id or not conversation_id:
+            logger.warning(
+                "rudderstack.ai: ai_interaction_scored dropped: interaction_id and conversation_id required"
+            )
+            return
+        active = _interaction_var.get()
+        capture = active.capture_content if active is not None else _config.capture_content
+        score = {
+            "evaluation_name": evaluation_name,
+            "score_value": score_value,
+            "score_label": score_label,
+            "evaluator": evaluator,
+            "sampled": sampled,
+            "explanation": explanation,
+        }
+        props = _score_properties(score, capture)
+        if isinstance(props, str):
+            logger.warning("rudderstack.ai: ai_interaction_scored dropped: %s", props)
+            return
+        base: dict[str, Any] = {"conversation_id": conversation_id, "interaction_id": interaction_id}
+        scope = {
+            "feature": feature or ctx.feature,
+            "surface": valid_surface(surface) or valid_surface(ctx.surface),
+            "account_id": account_id or ctx.account_id,
+            "on_behalf_of": on_behalf_of or ctx.on_behalf_of,
+            "trigger": trigger if trigger in ("user", "system") else None,
+        }
+        base.update({k: v for k, v in scope.items() if v})
+        cookie = _cookie_identity(ctx.cookies, ctx.identity_from_cookies)
+        _emit(
+            analytics or ctx.analytics or _config.analytics,
+            _classify.SCORED_EVENT,
+            user_id or ctx.user_id or _cookie_user(cookie, anonymous_id or ctx.anonymous_id),
+            anonymous_id or ctx.anonymous_id or cookie.anonymous_id,
+            {**base, **props},
+            integration=MANUAL,
+            context=_with_session(context if context is not None else ctx.context, cookie.session_id),
+        )
+    except Exception:
+        logger.debug("rudderstack.ai: failed to track a score", exc_info=True)
+
+
+def _score_properties(score: Any, capture: bool) -> dict[str, Any] | str:
+    """One score as event properties, or why it can't be sent."""
+    item: Mapping[str, Any] = score if isinstance(score, Mapping) else {}
+    name, kind = item.get("evaluation_name"), item.get("evaluator")
+    if not isinstance(name, str) or not name:
+        return "evaluation_name is required"
+    if not isinstance(kind, str) or kind not in _EVALUATORS:
+        return "evaluator must be model, code or human"
+    value = item.get("score_value")
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        value = None
+    label = item.get("score_label")
+    label = label if isinstance(label, str) and label else None
+    if value is None and label is None:
+        return "score_value or score_label is required"
+    props: dict[str, Any] = {"evaluation_name": name}
+    if value is not None:
+        props["score_value"] = value
+    if label is not None:
+        props["score_label"] = label
+    props["evaluator"] = kind
+    if isinstance(item.get("sampled"), bool):
+        props["sampled"] = item["sampled"]
+    explanation = _explanation(item.get("explanation")) if capture else None
+    if explanation:
+        props["explanation"] = explanation
+    return props
+
+
+def _explanation(text: Any) -> str | None:
+    """``explanation`` as sent: masked, then capped at 280 characters; ``None`` when masking fails."""
+    if not isinstance(text, str):
+        return None
+    masked = mask_text(text)
+    if masked is None:
+        return None
+    return masked.strip()[:EXPLANATION_CHARS].strip() or None
+
+
+def _attachments(count: Any, types: Any) -> dict[str, Any]:
+    """``attachment_count`` and ``attachment_types``, as sent.
+
+    A 0 count is kept, an invalid one left out. Known kinds, anything else as ``file``, each kind once.
+    """
+    out: dict[str, Any] = {}
+    attached = _count(count)
+    if attached or (count == 0 and not isinstance(count, bool)):
+        out["attachment_count"] = attached
+    if types is not None and not isinstance(types, str | bytes | Mapping):
+        kinds = [
+            t.lower() if t.lower() in _ATTACHMENT_TYPES else "file" for t in types if isinstance(t, str) and t
+        ]
+        if kinds:
+            out["attachment_types"] = list(dict.fromkeys(kinds))
+    return out
 
 
 def resolve_interaction_for_call(
@@ -2724,6 +3178,8 @@ def error_type_for(name: str, status: Any = None, exc: BaseException | None = No
         return "invalid_request"
     if "connection" in name:
         return "connection_error"
+    if "maxturnsexceeded" in name:  # OpenAI Agents SDK
+        return "max_turns"
     # The OpenAI SDK's parse helpers raise these on a completed (billed) call: name the finish reason.
     if "lengthfinishreason" in name:
         return "length"
@@ -2755,6 +3211,8 @@ def status_for_exception(exc: BaseException) -> ResponseStatus:
         return "timeout"
     if kind == "cancelled":
         return "cancelled"
+    if kind in _CAP_ERRORS:  # a run stopped at a cap: max turns, the output-token limit
+        return "incomplete"
     return "error"
 
 

@@ -444,3 +444,80 @@ def test_sync_run_error(analytics: Recorder) -> None:
 
 def test_hooks_are_public() -> None:
     assert issubclass(RudderStackRunHooks, object)
+
+
+async def test_a_tool_waiting_for_approval_pauses_the_answer(analytics: Recorder) -> None:
+    def deploy() -> str:
+        return "deployed"
+
+    agent = Agent(
+        name="ops",
+        model=ScriptedModel(call("resp-a1", "deploy", "call-a"), message("resp-a2")),
+        tools=[function_tool(deploy, name_override="deploy", needs_approval=True)],
+    )
+
+    result = await tracked_run(agent, "ship it", tracking=TRACKING)
+
+    assert result.interruptions
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["response_status"], props["pause_reason"]) == ("paused", "approval")
+
+
+async def test_max_turns_is_incomplete(analytics: Recorder) -> None:
+    from agents.exceptions import MaxTurnsExceeded
+
+    agent = Agent(
+        name="loop",
+        model=ScriptedModel(call("resp-m1", "lookup", "call-m1"), call("resp-m2", "lookup", "call-m2")),
+        tools=[tool("lookup")],
+    )
+
+    with pytest.raises(MaxTurnsExceeded):
+        await tracked_run(agent, "loop", tracking=TRACKING, max_turns=1)
+
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["response_status"], props["error_type"]) == ("incomplete", "max_turns")
+
+
+async def test_hosted_web_searches_are_billed_per_call(analytics: Recorder) -> None:
+    import rudderstack.ai
+
+    rudderstack.ai.configure(analytics=analytics.client, emit_llm_calls=True)
+    response = message("resp-ws2")
+    response.output.insert(
+        0,
+        ResponseFunctionWebSearch(
+            id="ws-2", status="completed", type="web_search_call", action={"type": "search", "query": "q"}
+        ),
+    )
+
+    await tracked_run(Agent(name="searcher", model=ScriptedModel(response)), "hi", tracking=TRACKING)
+
+    assert analytics.one("ai_llm_response_received")["properties"]["server_tool_call_count"] == 1
+
+
+async def test_mcp_tool_meta_joins_calls_made_inside_a_tracked_run(analytics: Recorder) -> None:
+    from rudderstack.ai.openai_agents import rudderstack_mcp_tool_meta
+
+    seen: list[Any] = []
+
+    async def mine(context: Any) -> dict[str, Any]:
+        return {"tenant": "acme"}
+
+    resolve = rudderstack_mcp_tool_meta(mine)
+
+    async def capture() -> None:
+        seen.append(await resolve(None))
+
+    class Capturing(ScriptedModel):
+        async def get_response(self, *args: Any, **kwargs: Any) -> ModelResponse:
+            await capture()
+            return await super().get_response(*args, **kwargs)
+
+    agent = Agent(name="mcp", model=Capturing(message("resp-mcp")), tools=[tool("lookup")])
+    await tracked_run(agent, "hi", tracking=TRACKING)
+
+    interaction_id = analytics.one("ai_response_received")["properties"]["interaction_id"]
+    assert seen == [{"com.rudderstack/interaction_id": interaction_id, "tenant": "acme"}]
+    assert await resolve(None) == {"tenant": "acme"}  # outside a run: the app's keys only
+    assert await rudderstack_mcp_tool_meta()(None) is None

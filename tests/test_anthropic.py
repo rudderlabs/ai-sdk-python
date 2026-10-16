@@ -500,3 +500,57 @@ async def test_the_async_beta_tool_runner_is_tracked(analytics, async_client, se
         )
         await runner.until_done()
     assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 2
+
+
+def test_service_tier_web_searches_and_one_hour_writes_are_reported(analytics, client, messages):
+    rudderstack.ai.configure(
+        emit_llm_calls=True,
+        prices={
+            "claude-sonnet-4-5": {
+                "input_per_mtok": 3,
+                "output_per_mtok": 15,
+                "tier_multipliers": {"batch": 0.5},
+                "server_tool_per_call": {"web_search": 0.01},
+            }
+        },
+    )
+    usage = {
+        **MESSAGE["usage"],
+        "cache_read_input_tokens": 0,
+        "cache_creation_input_tokens": 300,
+        "cache_creation": {"ephemeral_1h_input_tokens": 100, "ephemeral_5m_input_tokens": 200},
+        "service_tier": "batch",
+        "server_tool_use": {"web_search_requests": 2, "web_fetch_requests": 0},
+    }
+    messages({"json": {**MESSAGE, "usage": usage}})
+    with ai_interaction(user_id="u"):
+        client.messages.create(model="claude-test", max_tokens=100, messages=[])
+    call = analytics.one("ai_llm_response_received")["properties"]
+    assert (call["service_tier"], call["cache_write_1h_tokens"]) == ("batch", 100)
+    assert (call["server_tool_call_count"], call["server_tool_cost_usd"]) == (2, 0.02)
+    assert call["cost_usd"] == pytest.approx(((380 + 300) * 3 + 430 * 15) / 1e6 * 0.5 + 0.02)
+    [entry] = analytics.one("ai_response_received")["properties"]["usage_breakdown"]
+    assert entry["service_tier"] == "batch"
+
+
+def test_priority_tier_is_other_and_fast_mode_is_fast(analytics, client, messages):
+    rudderstack.ai.configure(emit_llm_calls=True)
+    priority = {**MESSAGE["usage"], "service_tier": "priority"}
+    fast = {**MESSAGE["usage"], "service_tier": "standard", "speed": "fast"}
+    messages({"json": {**MESSAGE, "usage": priority}}, {"json": {**MESSAGE, "id": "msg_02", "usage": fast}})
+    with ai_interaction(user_id="u"):
+        client.messages.create(model="m", max_tokens=10, messages=[])
+        client.messages.create(model="m", max_tokens=10, messages=[])
+    tiers = [e["properties"]["service_tier"] for e in analytics.named("ai_llm_response_received")]
+    assert tiers == ["other", "fast"]
+
+
+def test_streamed_service_tier_and_web_searches(analytics, client, messages):
+    rudderstack.ai.configure(emit_llm_calls=True)
+    messages(
+        {"sse": sse_events(delta_usage={"output_tokens": 15, "server_tool_use": {"web_search_requests": 1}})}
+    )
+    with ai_interaction(user_id="u"):
+        list(client.messages.create(model="m", max_tokens=10, messages=[], stream=True))
+    call = analytics.one("ai_llm_response_received")["properties"]
+    assert call["server_tool_call_count"] == 1

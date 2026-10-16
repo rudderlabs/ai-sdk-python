@@ -1,4 +1,4 @@
-"""Cross-SDK conformance: run every scenario of spec/fixtures/conformance-v0.2.json.
+"""Cross-SDK conformance: run every scenario of spec/fixtures/conformance-v0.3.json.
 
 The fixture is shared byte for byte with the Node.js SDK (@rudderstack/ai); its format is
 described next to it in spec/fixtures/FIXTURE-FORMAT.md. Each scenario runs
@@ -28,14 +28,22 @@ from rudderstack.analytics.client import Client
 
 import rudderstack.ai
 from conftest import conformance_errors, reset
-from rudderstack.ai import ai_context, ai_interaction, ai_task, clear_prices, register_price, track_action
+from rudderstack.ai import (
+    ai_context,
+    ai_interaction,
+    ai_task,
+    clear_prices,
+    register_price,
+    track_action,
+    track_score,
+)
 from rudderstack.ai.anthropic import wrap_anthropic
 from rudderstack.ai.bedrock import wrap_bedrock
 from rudderstack.ai.google_genai import wrap_google_genai
 from rudderstack.ai.openai import wrap_openai
 
 FIXTURE = json.loads(
-    (pathlib.Path(__file__).resolve().parents[1] / "spec" / "fixtures" / "conformance-v0.2.json").read_text()
+    (pathlib.Path(__file__).resolve().parents[1] / "spec" / "fixtures" / "conformance-v0.3.json").read_text()
 )
 ROUTES = {
     "openai.chat": "chat",
@@ -137,6 +145,7 @@ class Driver:
         self.bedrock = wrap_bedrock(self.bedrock_raw)
         self.interactions: list[rudderstack.ai.Interaction] = []
         self.last_interaction_id: str | None = None
+        self.last_conversation_id: str | None = None
 
     async def close(self) -> None:
         await self.openai.close()
@@ -155,6 +164,7 @@ class Driver:
             with ai_interaction(**step.get("options", {})) as interaction:
                 self.interactions.append(interaction)
                 self.last_interaction_id = interaction.id
+                self.last_conversation_id = interaction.conversation_id
                 try:
                     await self.run(step["steps"])
                 finally:
@@ -171,6 +181,7 @@ class Driver:
             async with ai_task(step["task_name"], **step.get("options", {})) as interaction:
                 self.interactions.append(interaction)
                 self.last_interaction_id = interaction.id
+                self.last_conversation_id = interaction.conversation_id
                 try:
                     await self.run(step["steps"])
                 finally:
@@ -308,6 +319,9 @@ class Driver:
             response_text=step.get("response_text"),
             extra_properties=step.get("extra_properties"),
             status=step.get("status"),
+            error_type=step.get("error_type"),
+            pause_reason=step.get("pause_reason"),
+            client_disconnected=step.get("client_disconnected"),
         )
 
     async def op_record_call(self, step: dict[str, Any]) -> None:
@@ -340,6 +354,15 @@ class Driver:
         if options.get("interaction_id") == "$last":
             options["interaction_id"] = self.last_interaction_id
         track_action(options.pop("action_type"), **options)
+
+    async def op_track_score(self, step: dict[str, Any]) -> None:
+        options = dict(step["options"])
+        for key in ("interaction_id", "conversation_id"):
+            if options.get(key) == "$last":
+                options[key] = (
+                    self.last_interaction_id if key == "interaction_id" else self.last_conversation_id
+                )
+        track_score(**options)
 
     async def op_register_price(self, step: dict[str, Any]) -> None:
         price = {k: v for k, v in step.items() if k != "op"}
@@ -817,6 +840,20 @@ def classifier_config(config: dict[str, Any]) -> dict[str, Any] | None:
     return {**{k: v for k, v in spec.items() if k in ("intents", "outcomes")}, "classify": classify}
 
 
+def evaluator_config(config: dict[str, Any]) -> Any:
+    """The fixture's evaluator: its scores for every turn, or it raises (see FIXTURE-FORMAT.md)."""
+    spec = config.get("evaluator")
+    if spec is None:
+        return None
+
+    def evaluate(turn: Any) -> Any:
+        if spec == "throw":
+            raise RuntimeError("evaluator failed")
+        return [dict(score) for score in spec["scores"]]
+
+    return evaluate
+
+
 @pytest.mark.filterwarnings("ignore:The model .* is deprecated:DeprecationWarning")  # fixture model names
 @pytest.mark.parametrize("scenario", FIXTURE["scenarios"], ids=[s["name"] for s in FIXTURE["scenarios"]])
 async def test_conformance(server, scenario):
@@ -833,6 +870,8 @@ async def test_conformance(server, scenario):
         redact=config.get("redact", True),
         event_rules=event_rules(config.get("event_rules")),
         classifier=classifier_config(config),
+        evaluator=evaluator_config(config),
+        server_feedback=config.get("server_feedback", True),
         azure_deployment_models=config.get("azure_deployment_models"),
     )
     for route, replies in scenario.get("replies", {}).items():
