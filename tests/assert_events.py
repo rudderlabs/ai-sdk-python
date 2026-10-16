@@ -9,7 +9,7 @@ from typing import Any
 
 from cassettes import expected_interactions, provider_facts
 
-SCHEMA = pathlib.Path(__file__).resolve().parents[1] / "spec" / "ai-events-v0.2.schema.json"
+SCHEMA = pathlib.Path(__file__).resolve().parents[1] / "spec" / "ai-events-v0.3.schema.json"
 # The identity every example forwards.
 IDENTITY = {"user_id": "user_42", "anonymous_id": "3f2b8c1e-7a4d-4e9b-b6c5-0d1e2f3a4b5c"}
 # Usage totals checked only while the schema defines them, with their breakdown row and usage keys.

@@ -48,7 +48,7 @@ CI also runs the suite in an environment without the `tracing` extra (`-e '.[ope
 
 ## How the tests work
 
-Nothing above the network is mocked. [`tests/mock_server.py`](tests/mock_server.py) is a small HTTP server that speaks the OpenAI (Chat Completions, Responses), Anthropic (Messages) and RudderStack data plane (`/v1/batch`) APIs. Tests point the real provider SDK clients and a real `rudderstack.analytics` client at it, and every event that reaches the data plane is validated against [`spec/ai-events-v0.2.schema.json`](spec/ai-events-v0.2.schema.json). A test fails if any spec event is invalid.
+Nothing above the network is mocked. [`tests/mock_server.py`](tests/mock_server.py) is a small HTTP server that speaks the OpenAI (Chat Completions, Responses), Anthropic (Messages) and RudderStack data plane (`/v1/batch`) APIs. Tests point the real provider SDK clients and a real `rudderstack.analytics` client at it, and every event that reaches the data plane is validated against [`spec/ai-events-v0.3.schema.json`](spec/ai-events-v0.3.schema.json). A test fails if any spec event is invalid.
 
 - Queue exact provider replies with `server.script("chat" | "responses" | "messages", {"json": ...} | {"sse": ...} | {"hang": True})`; otherwise the server answers like a tiny model that calls the first offered tool once.
 - The Claude Agent SDK unit tests drive the real `query()` with a scripted CLI transport; the example's e2e test runs the bundled Claude Code CLI against the mock server.
@@ -95,7 +95,7 @@ src/rudderstack/ai/      the package (no rudderstack/__init__.py: implicit names
   _proxy.py, _intercept.py  client and stream proxies shared by the provider wrappers
   openai.py, anthropic.py, langchain.py, claude_agent_sdk.py  integrations
   tracing/               OpenTelemetry span exporter and processor (the `tracing` extra)
-spec/                    AI events v0.2 and ai_otel_span v0.1 JSON Schemas and their conformance fixtures (shared with the Node.js SDK)
+spec/                    AI events v0.3 and ai_otel_span v0.1 JSON Schemas and their conformance fixtures (shared with the Node.js SDK)
 tests/                   unit tests, mock server, tracing tests (tests/tracing), e2e tests for the examples (tests/e2e)
 examples/                runnable apps (uv workspace members)
 scripts/check-dist.sh    distribution checks used by CI and the publish workflow

@@ -1,6 +1,6 @@
 # Events reference
 
-All events are RudderStack `track` calls. The JSON Schema is [`spec/ai-events-v0.2.schema.json`](../spec/ai-events-v0.2.schema.json); [`spec/rudderstack-catalog/`](../spec/rudderstack-catalog) holds the same events as a RudderStack data catalog and tracking plan. The Node.js SDK sends identical events, pinned by [`spec/fixtures/conformance-v0.2.json`](../spec/fixtures/conformance-v0.2.json).
+All events are RudderStack `track` calls. The JSON Schema is [`spec/ai-events-v0.3.schema.json`](../spec/ai-events-v0.3.schema.json); [`spec/rudderstack-catalog/`](../spec/rudderstack-catalog) holds the same events as a RudderStack data catalog and tracking plan. The Node.js SDK sends identical events, pinned by [`spec/fixtures/conformance-v0.2.json`](../spec/fixtures/conformance-v0.2.json).
 
 - [Common properties](#common-properties)
 - [`ai_user_prompt_created`](#ai_user_prompt_created)

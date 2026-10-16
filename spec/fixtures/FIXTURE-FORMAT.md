@@ -110,7 +110,7 @@ Then compare:
 - Numbers by value with a relative tolerance of 1e-9 (`0` equals `0.0`); with `"exact_numbers": true` on the scenario, numbers must be exactly equal.
 - Everything else strictly.
 
-Each emitted event must also validate against `spec/ai-events-v0.2.schema.json` (the drivers' usual schema check); a declared tool event (a name not starting with `ai_`, carrying `tool_status`) against `$defs/declared_tool_event`.
+Each emitted event must also validate against `spec/ai-events-v0.3.schema.json` (the drivers' usual schema check); a declared tool event (a name not starting with `ai_`, carrying `tool_status`) against `$defs/declared_tool_event`.
 
 ## Rules the expected events encode
 

@@ -19,7 +19,7 @@ from jsonschema import Draft202012Validator
 from rudderstack.ai import ai_interaction, configure
 
 ROOT = Path(__file__).resolve().parents[2]
-SCHEMA = json.loads((ROOT / "spec" / "ai-events-v0.2.schema.json").read_text())
+SCHEMA = json.loads((ROOT / "spec" / "ai-events-v0.3.schema.json").read_text())
 SPEC_EVENTS = {
     "ai_user_prompt_created",
     "ai_response_received",
