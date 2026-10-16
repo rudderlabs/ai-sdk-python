@@ -48,7 +48,7 @@ register_price(
 )
 
 # Opt-in OpenTelemetry tracing (RUDDERSTACK_TRACING=1): the Anthropic calls' spans go to RudderStack as
-# ai_otel_span events, joined to the AI events by trace_id and interaction_id. RUDDERSTACK_PRODUCT_EVENTS=1
+# ai_otel_span events, joined to the AI events by interaction_id. RUDDERSTACK_PRODUCT_EVENTS=1
 # also builds the AI events from those spans (a call the wrapper reports too is counted once), and
 # RUDDERSTACK_WRAP_CLIENT=0 leaves the client unwrapped, so the AI events come from the spans alone.
 tracing = None

@@ -104,7 +104,8 @@ def _started_attributes(case: dict[str, Any], exporter: RudderStackSpanExporter)
                 trace_id=spec.get("traceId"),
             )
             stack.enter_context(interaction.activate())
-        RudderStackSpanProcessor(exporter, processor="simple").on_start(span)
+        link = case.get("linkTraceId", False)
+        RudderStackSpanProcessor(exporter, processor="simple", link_trace_id=link).on_start(span)
     if "expectedInteractionTraceId" in case:
         assert interaction.trace_id == case["expectedInteractionTraceId"]
     return dict(span.attributes or {})

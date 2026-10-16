@@ -145,7 +145,7 @@ def assert_valid(events: list[dict[str, Any]], integration: str) -> None:
     for event in events:
         assert not conformance_errors(event), (event["event"], conformance_errors(event))
         tag = event["context"]["wrapperLibrary"]
-        assert tag["name"] == "rudderstack-ai" and tag["specVersion"] == "0.2.0"
+        assert tag["name"] == "rudderstack-ai" and tag["specVersion"] == "0.3.0"
         assert tag["integration"] == (integration if event["event"] != "ai_user_action" else "manual")
         assert event["context"]["library"]["name"] == "analytics-python"
         # The examples forward both identities and turn content capture on.
@@ -527,7 +527,7 @@ def check_background_agent(server: MockServer, live: bool, model: str | None = N
     child, run = (e["properties"] for e in events)
     for event in events:
         assert not conformance_errors(event), (event["event"], conformance_errors(event))
-        assert event["context"]["wrapperLibrary"]["specVersion"] == "0.2.0"
+        assert event["context"]["wrapperLibrary"]["specVersion"] == "0.3.0"
         # The actor of a background run is the system; the human it works for is on_behalf_of.
         assert event.get("userId") is None and event["anonymousId"] == "ai_system"
         p = event["properties"]
@@ -716,7 +716,7 @@ TRACING = {"RUDDERSTACK_TRACING": "1"}
 
 
 def check_chat_app_join(events: list[dict[str, Any]], integration: str = "anthropic") -> None:
-    """Spans and AI events of each answer share the trace and the interaction."""
+    """Spans and AI events of each answer share the interaction; trace_id stays the app's (none here)."""
     from tracing_support import validate_event  # imports OpenTelemetry
 
     spans = [e for e in events if e["event"] == "ai_otel_span"]
@@ -732,7 +732,7 @@ def check_chat_app_join(events: list[dict[str, Any]], integration: str = "anthro
     by_interaction = {s["properties"]["interaction_id"]: s["properties"] for s in spans}
     for answer in answers:
         span = by_interaction[answer["interaction_id"]]
-        assert answer["trace_id"] == span["trace_id"]
+        assert "trace_id" not in answer
         assert span["conversation_id"] == answer["conversation_id"]
 
 
