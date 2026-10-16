@@ -101,7 +101,7 @@ jobs:
   extras:
     # The extras are ranges: test both ends. Lowest leaves out the test-only frameworks
     # (LangGraph, Deep Agents), whose own floors would lift langchain-core above ours.
-    # The last entry installs every extra but tracing: the package must not need OpenTelemetry.
+    # all leaves out tracing, so the first two add it; the last entry runs without OpenTelemetry.
     name: Extras [${{ matrix.extras }}] at ${{ matrix.resolution }} versions (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
@@ -111,11 +111,11 @@ jobs:
           - resolution: lowest-direct
             python-version: '3.12'
             groups: --group test
-            extras: all
+            extras: all,tracing
           - resolution: highest
             python-version: '3.14'
             groups: --group test --group frameworks
-            extras: all
+            extras: all,tracing
           - resolution: highest
             python-version: '3.12'
             groups: --group test --group frameworks
@@ -318,7 +318,7 @@ jobs:
       - name: Install
         run: uv sync --locked --all-extras --no-extra litellm --no-extra all
 
-      # spec/fixtures/conformance-v0.2.json, tracing-conformance-v0.1.json and
+      # spec/fixtures/conformance-v0.3.json, tracing-conformance-v0.1.json and
       # tracing-product-events-v0.1.json are shared byte for byte with @rudderstack/ai.
       - name: Run every scenario of the shared fixtures
         run: |
