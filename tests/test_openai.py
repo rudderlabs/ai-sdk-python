@@ -839,6 +839,14 @@ def test_truncated_responses_stream_is_an_error(analytics, client):
     assert p["response_status"] == "error" and p["error_type"] == "api_error"
 
 
+def test_truncated_responses_stream_is_not_priced(analytics, client, prices):
+    events = responses_sse(RESPONSES_RESPONSE).split("event: response.completed")[0]
+    analytics.server.script("responses", {"sse": events})
+    with ai_interaction(user_id="u"):
+        list(client.responses.create(model="gpt-4.1", input="hi", stream=True))
+    assert "total_cost_usd" not in analytics.one("ai_response_received")["properties"]
+
+
 def test_breaking_out_closes_the_provider_stream(analytics, client, chat):
     chat({"sse": sse(stream_chunks())})
     with ai_interaction(user_id="u"):
