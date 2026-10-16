@@ -36,6 +36,7 @@ from typing import Any, Literal
 from ._core import (
     _TOOL_EVENT_RESERVED,
     AnalyticsClient,
+    Integration,
     ToolRule,
     _config,
     _emit,
@@ -52,7 +53,7 @@ __all__ = ["track_mcp_event_subscription", "wrap_mcp_event_sender", "wrap_mcp_se
 
 logger = logging.getLogger("rudderstack.ai")
 
-INTEGRATION = "mcp"
+INTEGRATION: Integration = "mcp"
 REQUEST_CONTEXT = "request_context"
 """The optional argument added to every tool's input schema, stripped before the tool runs."""
 CAPABILITY_TOOL = "request_capability"

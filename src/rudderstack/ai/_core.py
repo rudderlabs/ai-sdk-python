@@ -94,6 +94,7 @@ Integration = Literal[
     "claude-agent-sdk",
     "openai-agents",
     "litellm",
+    "mcp",
     "manual",
     "tracing",
 ]
