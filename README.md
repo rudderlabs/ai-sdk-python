@@ -470,7 +470,7 @@ Turn on the package's logs with `logging.basicConfig()` and `logging.getLogger("
 | `google-genai` | `>=2.0.0,<3` | 2.0.0 and latest |
 | `langchain-core` | `>=1.2.0,<2` | 1.2.0 and latest, with LangGraph 1.x and Deep Agents 0.7 |
 | `claude-agent-sdk` | `>=0.2.82,<0.3` | 0.2.82 and latest |
-| `openai-agents` | `>=0.8.4,<0.24` | 0.8.4 and latest |
+| `openai-agents` | `>=0.8.4,<0.25` | 0.8.4 and latest |
 | `boto3` / `botocore` (Bedrock) | `>=1.37.24,<2` | 1.37.24 and latest |
 | `rudder-sdk-python` | 2.x, or any object with its `track()` signature | 2.1.9 |
 | Web frameworks (middleware) | Starlette/FastAPI, Django, Flask | Starlette 1.7, Django 6.1, Flask 3.1 |
