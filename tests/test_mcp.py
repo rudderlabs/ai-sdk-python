@@ -12,6 +12,7 @@ import logging
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -145,6 +146,83 @@ async def test_client_seen_keys_on_client_oauth_client_and_user(local_analytics)
         await c.list_tools()
         await c.list_tools()
     assert [e["userId"] for e in local_analytics.named("mcp_client_seen")] == ["u1", "u2"]
+
+
+async def test_client_seen_on_2026_07_28_only_after_a_request_succeeds(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with client(server, "2026-07-28") as c:
+        with pytest.raises(MCPError):
+            await c.read_resource("nowhere://x")
+        with pytest.raises(MCPError):
+            await c.get_prompt("no_such_prompt", {})
+        assert not local_analytics.named("mcp_client_seen")  # failed requests: not seen yet
+        await c.call_tool("add", {"a": 1, "b": 2})
+    assert local_analytics.names() == [
+        "mcp_resource_read",
+        "mcp_prompt_used",
+        "mcp_tool_called",
+        "mcp_client_seen",
+    ]
+
+
+# --------------------------------------------------------------------------- state per server name
+
+
+async def test_servers_with_one_name_share_the_window_and_counters(local_analytics):
+    first, second = build_server(), build_server()
+    wrap_mcp_server(first, analytics=local_analytics.client)
+    wrap_mcp_server(second, analytics=local_analytics.client)
+    meta = {INTERACTION: "run-1"}
+    async with client(first, "2026-07-28") as c:
+        await c.call_tool("add", {"a": 1, "b": 2}, meta=meta)
+    async with client(second, "2026-07-28") as c:
+        await c.call_tool("add", {"a": 1, "b": 2}, meta=meta)
+    assert len(local_analytics.named("mcp_client_seen")) == 1
+    calls = props(local_analytics, "mcp_tool_called")
+    assert [(c["call_index"], c["retry_count"]) for c in calls] == [(0, 0), (1, 1)]
+    assert middleware(first).state is middleware(second).state
+
+
+async def test_a_server_rebuilt_per_request_keeps_counting(local_analytics):
+    meta = {INTERACTION: "run-2"}
+    for args in ({"a": 1, "b": 2}, {"a": 2, "b": 3}, {"a": 1, "b": 2}):
+        server = wrap_mcp_server(build_server(), analytics=local_analytics.client)
+        async with client(server, "2026-07-28") as c:
+            await c.call_tool("add", args, meta=meta)
+    calls = props(local_analytics, "mcp_tool_called")
+    assert [(c["call_index"], c["retry_count"]) for c in calls] == [(0, 0), (1, 0), (2, 1)]
+    assert len(local_analytics.named("mcp_client_seen")) == 1
+
+
+async def test_servers_with_different_names_stay_separate(local_analytics):
+    meta = {INTERACTION: "run-3"}
+    for name in ("workspace-mcp", "billing-mcp"):
+        server = wrap_mcp_server(build_server(name), analytics=local_analytics.client)
+        async with client(server, "2026-07-28") as c:
+            await c.call_tool("add", {"a": 1, "b": 2}, meta=meta)
+    seen = props(local_analytics, "mcp_client_seen")
+    assert sorted(s["server_name"] for s in seen) == ["billing-mcp", "workspace-mcp"]
+    calls = props(local_analytics, "mcp_tool_called")
+    assert [(c["server_name"], c["call_index"], c["retry_count"]) for c in calls] == [
+        ("workspace-mcp", 0, 0),
+        ("billing-mcp", 0, 0),
+    ]
+
+
+async def test_wrapping_again_keeps_the_state_and_replaces_the_options(local_analytics, make_client):
+    other = make_client()
+    server = wrap_mcp_server(build_server(), analytics=local_analytics.client)
+    meta = {INTERACTION: "run-4"}
+    async with client(server, "2026-07-28") as c:
+        await c.call_tool("add", {"a": 1, "b": 2}, meta=meta)
+    wrap_mcp_server(server, analytics=other.client)
+    async with client(server, "2026-07-28") as c:
+        await c.call_tool("add", {"a": 1, "b": 2}, meta=meta)
+    assert local_analytics.names() == ["mcp_tool_called", "mcp_client_seen"]
+    (call,) = props(other, "mcp_tool_called")  # the new options' client; no second mcp_client_seen
+    assert (call["call_index"], call["retry_count"]) == (1, 1)
+    assert not other.named("mcp_client_seen")
 
 
 # --------------------------------------------------------------------------- mcp_tool_called
@@ -492,6 +570,21 @@ async def test_elicitation_on_2025(local_analytics):
     assert names.index("mcp_elicitation_completed") < names.index("mcp_tool_called")
 
 
+async def test_elicitations_on_one_session_are_credited_to_their_own_call(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with client(server, "legacy", elicitation_callback=accept) as c:
+        await c.call_tool("create_audience", {}, meta={INTERACTION: "ia-first"})
+        await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: "ia-between"})
+        await c.call_tool("create_audience", {}, meta={INTERACTION: "ia-second"})
+    calls = {c["interaction_id"]: c for c in props(local_analytics, "mcp_tool_called")}
+    elicited = props(local_analytics, "mcp_elicitation_completed")
+    assert [(e["interaction_id"], e["request_id"]) for e in elicited] == [
+        ("ia-first", calls["ia-first"]["request_id"]),
+        ("ia-second", calls["ia-second"]["request_id"]),
+    ]
+
+
 async def test_elicitation_on_2026_input_required(local_analytics, clock):
     server = build_server()
     wrap_mcp_server(server, analytics=local_analytics.client)
@@ -521,7 +614,7 @@ async def test_elicitation_retry_reaching_another_process(local_analytics):
     wrap_mcp_server(server, analytics=local_analytics.client)
     async with client(server, "2026-07-28", elicitation_callback=accept) as c:
         first = await c.session.call_tool("create_audience", {}, allow_input_required=True)
-        middleware(server)._pending = rmcp._Lru(10)  # forget it, as another process would
+        middleware(server).state.pending.clear()  # forget it, as another process would
         key = next(iter(first.input_requests or {}))
         await c.call_tool(
             "create_audience",
@@ -766,6 +859,23 @@ async def test_identify_without_a_token_and_when_it_fails(local_analytics):
     assert local_analytics.one("mcp_tool_called")["anonymousId"] == "ai_system"
 
 
+@pytest.mark.parametrize("mode", ERAS)
+async def test_identify_raising_sends_anonymously_even_with_a_token(local_analytics, mode):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, identify=lambda auth: 1 / 0)
+    reset = auth_context_var.set(AuthenticatedUser(token()))
+    try:
+        async with client(server, mode) as c:
+            await c.call_tool("add", {"a": 1, "b": 2})
+    finally:
+        auth_context_var.reset(reset)
+    for event in local_analytics.named("mcp_client_seen") + local_analytics.named("mcp_tool_called"):
+        assert "userId" not in event or event["userId"] is None
+        assert event["anonymousId"] == "ai_system"
+        assert not {"oauth_client_id", "token_scopes", "account_id"} & set(event["properties"])
+    assert local_analytics.one("mcp_client_seen")["properties"]["auth_method"] == "oauth"
+
+
 # --------------------------------------------------------------------------- robustness
 
 
@@ -790,7 +900,7 @@ async def test_uses_the_configured_client(local_analytics):
     wrap_mcp_server(server)
     async with client(server, "2026-07-28") as c:
         await c.call_tool("add", {"a": 1, "b": 2})
-    assert local_analytics.names() == ["mcp_client_seen", "mcp_tool_called"]
+    assert local_analytics.names() == ["mcp_tool_called", "mcp_client_seen"]  # seen once it succeeded
 
 
 def test_wrapping_again_replaces_the_options():
@@ -842,7 +952,7 @@ def test_transport_detection():
 
 
 def test_invalid_argument_names():
-    listing = rmcp._Listing(None)
+    listing = rmcp._Listing()
     schema = {
         "type": "object",
         "properties": {"limit": {"type": "integer", "maximum": 10}, "tags": {"type": "array"}},
@@ -970,7 +1080,7 @@ def test_subscription_changes_and_expiry(local_analytics):
     assert "ttl_ms" not in changes[-1]
     users = [e.get("userId") for e in local_analytics.named("mcp_event_subscription_changed")]
     assert users == ["oauth|8812"] * 4 + [None, "oauth|8812"]
-    middleware(server)._expiries["sub_1"].cancel()
+    assert rmcp._expiries.cancel(("workspace-mcp", "sub_1"))
 
 
 async def test_event_sender_async(local_analytics):
@@ -1046,8 +1156,55 @@ def test_mcp_events_off(local_analytics, caplog, monkeypatch):
         assert deliver({"subscription_id": "s", "event_name": "e", "event_id": "x"}) == {"http_status": 200}
     assert local_analytics.events == []
     assert caplog.text.count("mcp_events=True") == 2  # once per helper
-    with pytest.raises(ValueError, match="subscription action"):
+
+
+def test_mcp_events_with_an_invalid_action_or_missing_ids_send_nothing(local_analytics, caplog):
+    server = wrap_mcp_server(build_server(), analytics=local_analytics.client, mcp_events=True)
+    deliver = wrap_mcp_event_sender(server, lambda delivery: {"http_status": 200})
+    with caplog.at_level(logging.WARNING, logger="rudderstack.ai"):
         track_mcp_event_subscription(server, action="deleted", subscription_id="s", event_name="e")  # type: ignore[arg-type]
+        track_mcp_event_subscription(server, action="created", subscription_id=" ", event_name="e")
+        track_mcp_event_subscription(server, action="created", subscription_id="s", event_name="")
+        assert deliver({"subscription_id": "s", "event_name": "e"}) == {"http_status": 200}
+    assert local_analytics.events == []
+    assert caplog.text.count("nothing sent") == 4
+
+
+def test_delivery_without_occurred_at_has_no_latency(local_analytics):
+    server = wrap_mcp_server(build_server(), analytics=local_analytics.client, mcp_events=True)
+    deliver = wrap_mcp_event_sender(server, lambda delivery: {"http_status": 200})
+    deliver({"subscription_id": "s", "event_name": "e", "event_id": "x"})
+    (acked,) = props(local_analytics, "mcp_event_delivered")
+    assert acked["delivery_status"] == "acknowledged" and "delivery_latency_ms" not in acked
+
+
+def test_expiries_are_bounded_and_share_one_thread():
+    expiries = rmcp._Expiries(limit=2)
+    fired: list[str] = []
+    for sid in ("a", "b", "c"):
+        expiries.schedule(("srv", sid), 30, lambda sid=sid: fired.append(sid))
+    assert ("srv", "a") not in expiries  # the oldest went first
+    assert ("srv", "b") in expiries and ("srv", "c") in expiries
+    expiries.schedule(("srv", "now"), 0, lambda: fired.append("now"))
+    deadline = time.monotonic() + 5
+    while not fired:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    assert fired == ["now"]
+    assert [t.name for t in threading.enumerate()].count("rudderstack-ai-mcp-expiry") <= 2
+    expiries.clear()
+
+
+async def test_name_lists_are_capped(local_analytics):
+    server = build_lowlevel()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    args = {f"k{i:03d}" + "x" * 100: i for i in range(150)}
+    async with client(server, "legacy") as c:
+        await c.call_tool("echo", {"text": "hi", **args})
+    (call,) = props(local_analytics, "mcp_tool_called")
+    assert len(call["argument_keys"]) == rmcp.LIST_MAX_ITEMS
+    assert all(len(k) <= rmcp.LABEL_MAX_CHARS for k in call["argument_keys"])
+    assert rmcp._names(["  ", "a" * 80, 7]) == ["a" * 64, "7"]
 
 
 def test_mcp_events_identity_through_identify(local_analytics):
@@ -1070,5 +1227,7 @@ def test_mcp_events_identity_through_identify(local_analytics):
     for server in (sync, broken, later):
         track_mcp_event_subscription(server, action="revoked", subscription_id="x", event_name="e", auth=auth)
     events = local_analytics.named("mcp_event_subscription_changed")
-    assert [e["userId"] for e in events] == ["u:s1", "s1", "s1"]  # async identify can't run here: the token's
+    # identify raised: anonymous; async identify can't run here: the token's subject.
+    assert [e.get("userId") for e in events] == ["u:s1", None, "s1"]
+    assert events[1]["anonymousId"] == "ai_system"
     assert events[0]["properties"]["account_id"] == "acme"

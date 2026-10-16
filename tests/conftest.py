@@ -125,6 +125,10 @@ def reset() -> None:
     claude = sys.modules.get("rudderstack.ai.claude_agent_sdk")  # sessions remembered across results
     if claude is not None:
         claude._sessions.clear()
+    mcp = sys.modules.get("rudderstack.ai.mcp")  # server state lives per process, by server name
+    if mcp is not None:
+        mcp._states.clear()
+        mcp._expiries.clear()
 
 
 @pytest.fixture(scope="session")

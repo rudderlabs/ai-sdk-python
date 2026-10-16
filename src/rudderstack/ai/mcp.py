@@ -1,4 +1,4 @@
-"""MCP server integration: :func:`wrap_mcp_server` for the official ``mcp`` package (v2).
+"""MCP server integration: :func:`wrap_mcp_server` for the official ``mcp`` package (v2 and v1).
 
 Example:
     >>> from mcp.server.mcpserver import MCPServer
@@ -9,15 +9,17 @@ Example:
 One call adds a server middleware, so every client and every tool call becomes a spec event without
 touching a tool: ``mcp_client_seen``, ``mcp_tool_called``, ``mcp_elicitation_completed``,
 ``mcp_resource_read``, ``mcp_prompt_used``, declared tool events and, opt-in, ``mcp_capability_requested``
-and the experimental MCP Events pair. It works on both protocol eras the package serves: the 2025-06-18
-``initialize`` handshake and the stateless 2026-07-28 per-request envelope. Never tool arguments,
-resource contents, prompt text or results: names, sizes and counts only.
+and the experimental MCP Events pair. On ``mcp`` 2.x it works on both protocol eras the package serves:
+the 2025-06-18 ``initialize`` handshake and the stateless 2026-07-28 per-request envelope. ``mcp`` 1.x
+(``FastMCP`` and its low-level ``Server``) serves the handshake versions only; see ``_mcp_v1``. Never tool
+arguments, resource contents, prompt text or results: names, sizes and counts only.
 
 The ``mcp`` package is imported lazily: this module imports without it.
 """
 
 from __future__ import annotations
 
+import contextvars
 import functools
 import hashlib
 import inspect
@@ -31,7 +33,7 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from ._core import (
     _TOOL_EVENT_RESERVED,
@@ -71,6 +73,9 @@ META_CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
 ID_MAX_CHARS = 256
 """Cap for IDs and names read off the wire (interaction_id, trace_id, session ID, client name)."""
 LABEL_MAX_CHARS = 64
+"""Cap for labels and for each name in a list (argument keys, scopes, capabilities)."""
+LIST_MAX_ITEMS = 100
+"""Cap for the number of names in a list."""
 TEXT_MAX_CHARS = 200
 """Cap for the opt-in agent-written text: call_reason and capability_detail."""
 
@@ -117,10 +122,12 @@ _MCP_RESERVED = _TOOL_EVENT_RESERVED | {
 }
 
 # In-memory state bounds: the oldest entries go first.
+_MAX_SERVERS = 1_000
 _MAX_SCOPES = 10_000
 _MAX_CALLS_PER_SCOPE = 1_000
 _MAX_CLIENTS = 50_000
 _MAX_PENDING = 10_000
+_MAX_EXPIRIES = 10_000
 _PENDING_TTL_S = 3600.0
 _LISTING_REFRESH_S = 60.0
 
@@ -253,10 +260,15 @@ def _mapping(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
 
 
+def _names(values: Any) -> list[str]:
+    """Names off the wire (argument keys, scopes, capabilities): each capped, at most ``LIST_MAX_ITEMS``."""
+    names = [name for value in values if (name := _cap(str(value), LABEL_MAX_CHARS)) is not None]
+    return names[:LIST_MAX_ITEMS]
+
+
 def _capability_names(capabilities: Any) -> list[str] | None:
     raw = _mapping(_wire(capabilities))
-    names = [str(k) for k, v in raw.items() if v is not None]
-    return names or None
+    return _names(k for k, v in raw.items() if v is not None) or None
 
 
 def _trace_id(meta: Mapping[str, Any]) -> str | None:
@@ -327,6 +339,9 @@ class _Lru[K, V]:
     def pop(self, key: K) -> V | None:
         return self._data.pop(key, None)
 
+    def clear(self) -> None:
+        self._data.clear()
+
     def __len__(self) -> int:
         return len(self._data)
 
@@ -358,11 +373,14 @@ class _Pending:
 # --------------------------------------------------------------------------- the listing cache
 
 
+# ``fetch(method, api, key)``: one page of the server's own listing ("tools/list", "list_tools", "tools").
+_Fetch = Callable[[str, str, str], Awaitable[list[Any]]]
+
+
 class _Listing:
     """Tool input schemas and resource names, read from the server's own listings."""
 
-    def __init__(self, server: Any) -> None:
-        self._server = server
+    def __init__(self) -> None:
         self._tools: dict[str, Any] = {}
         self._resources: dict[str, str] = {}
         self._templates: dict[str, Any] = {}  # uri_template -> parsed template (or None)
@@ -376,24 +394,22 @@ class _Listing:
             if isinstance(tool.get("name"), str):
                 self._tools[tool["name"]] = tool.get("inputSchema")
 
-    async def tool_schema(self, ctx: Any, name: str) -> Mapping[str, Any] | None:
+    async def tool_schema(self, fetch: _Fetch, name: str) -> Mapping[str, Any] | None:
         if name not in self._tools and self._stale(self._tools_at):
             self._tools_at = _now()
-            self.remember_tools(await self._list(ctx, "tools/list", "list_tools", "tools"))
+            self.remember_tools(await fetch("tools/list", "list_tools", "tools"))
         schema = self._tools.get(name)
         return schema if isinstance(schema, Mapping) else None
 
-    async def resource_name(self, ctx: Any, uri: str) -> str:
+    async def resource_name(self, fetch: _Fetch, uri: str) -> str:
         found = self._match(uri)
         if found is None and self._stale(self._resources_at):
             self._resources_at = _now()
-            for item in await self._list(ctx, "resources/list", "list_resources", "resources"):
+            for item in await fetch("resources/list", "list_resources", "resources"):
                 item = _mapping(_wire(item))
                 if isinstance(item.get("uri"), str):
                     self._resources[item["uri"]] = _cap(item.get("name")) or "unknown"
-            listed = await self._list(
-                ctx, "resources/templates/list", "list_resource_templates", "resourceTemplates"
-            )
+            listed = await fetch("resources/templates/list", "list_resource_templates", "resourceTemplates")
             for item in listed:
                 template = _mapping(_wire(item)).get("uriTemplate")
                 if isinstance(template, str) and template not in self._templates:
@@ -452,31 +468,53 @@ class _Listing:
     def _stale(at: float | None) -> bool:
         return at is None or _now() - at >= _LISTING_REFRESH_S
 
-    async def _list(self, ctx: Any, method: str, api: str, key: str) -> list[Any]:
-        """One page of a listing: ``MCPServer``'s public API, else the low-level server's handler."""
-        try:
-            lister = getattr(self._server, api, None)
-            if _is_mcp_server(self._server) and callable(lister):
-                return list(await lister())
-            entry = self._server.get_request_handler(method)
-            if entry is None:
-                return []
-            result = _mapping(_wire(await entry.handler(ctx, entry.params_type.model_validate({}))))
-            items = result.get(key)
-            return items if isinstance(items, list) else []
-        except Exception:
-            logger.debug("rudderstack.ai: could not read %s", method, exc_info=True)
-            return []
-
 
 def _parse_template(template: str) -> Any:
     try:
         from mcp.shared.uri_template import UriTemplate
-
+    except ImportError:  # mcp 1.x: FastMCP's own matching, each {name} one path segment
+        pattern = re.escape(template).replace(r"\{", "(?P<").replace(r"\}", r">[^/]+)")
+        try:
+            return re.compile(pattern + r"\Z")
+        except re.error:
+            logger.debug("rudderstack.ai: unparsable resource template %s", template, exc_info=True)
+            return None
+    try:
         return UriTemplate.parse(template)
     except Exception:
         logger.debug("rudderstack.ai: unparsable resource template %s", template, exc_info=True)
         return None
+
+
+@dataclass
+class _ServerState:
+    """What the process learns about one server name, shared by every server wrapped under that name."""
+
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    seen: _Lru[tuple[str | None, str | None, str | None], float] = field(
+        default_factory=lambda: _Lru(_MAX_CLIENTS)
+    )
+    scopes: _Lru[tuple[str, str], _Scope] = field(default_factory=lambda: _Lru(_MAX_SCOPES))
+    pending: _Lru[tuple[str, str, str, str | None], _Pending] = field(
+        default_factory=lambda: _Lru(_MAX_PENDING)
+    )
+    listing: _Listing = field(default_factory=_Listing)
+    middleware: _Middleware | None = None
+    """The latest wrap's middleware: its options send the expiries."""
+
+
+# Keyed by server name, not instance: a server rebuilt per request, or wrapped again, keeps its state.
+_states: _Lru[str, _ServerState] = _Lru(_MAX_SERVERS)
+_states_lock = threading.Lock()
+
+
+def _state_for(name: str) -> _ServerState:
+    with _states_lock:
+        state = _states.get(name)
+        if state is None:
+            state = _ServerState()
+            _states.set(name, state)
+        return state
 
 
 def _is_mcp_server(server: Any) -> bool:
@@ -551,6 +589,11 @@ def _rule_result(result: Mapping[str, Any]) -> Any:
     return None
 
 
+def _method(request: Any) -> Any:
+    """An outgoing request's method; mcp 1.x wraps it in a ``ServerRequest`` root model."""
+    return getattr(getattr(request, "root", request), "method", None)
+
+
 def _args_hash(args: Mapping[str, Any]) -> str:
     text = json.dumps(args, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
     return hashlib.sha256(text.encode()).hexdigest()
@@ -571,6 +614,9 @@ class _ToolCall:
 
 class _Middleware:
     """``mcp`` server middleware ``(ctx, call_next)``: observes, never changes an outcome."""
+
+    handshake_seen = True
+    """``mcp_client_seen`` at ``initialize``; ``mcp`` 1.x never routes it here: it reports at each request."""
 
     def __init__(
         self,
@@ -598,12 +644,10 @@ class _Middleware:
         self.mcp_events = mcp_events
         self.server_name = _cap(getattr(server, "name", None)) or "mcp-server"
         self.server_version = _cap(getattr(server, "version", None))
-        self.listing = _Listing(server)
-        self._lock = threading.Lock()
-        self._seen: _Lru[tuple[str | None, str | None, str | None], float] = _Lru(_MAX_CLIENTS)
-        self._scopes: _Lru[tuple[str, str], _Scope] = _Lru(_MAX_SCOPES)
-        self._pending: _Lru[tuple[str, str, str, str | None], _Pending] = _Lru(_MAX_PENDING)
-        self._expiries: dict[str, threading.Timer] = {}
+        self.state = _state_for(self.server_name)
+        self.state.middleware = self
+        self.listing = self.state.listing
+        self._lock = self.state.lock
         self._handlers: dict[str, Callable[[Any, Any, _Request], Awaitable[Any]]] = {
             "initialize": self._initialize,
             "tools/list": self._tools_list,
@@ -616,6 +660,22 @@ class _Middleware:
     def capture_content(self) -> bool:
         return _config.capture_content if self._capture_content is None else self._capture_content
 
+    async def _list(self, ctx: Any, method: str, api: str, key: str) -> list[Any]:
+        """One page of a listing: ``MCPServer``'s public API, else the low-level server's handler."""
+        try:
+            lister = getattr(self.server, api, None)
+            if _is_mcp_server(self.server) and callable(lister):
+                return list(await lister())
+            entry = self.server.get_request_handler(method)
+            if entry is None:
+                return []
+            result = _mapping(_wire(await entry.handler(ctx, entry.params_type.model_validate({}))))
+            items = result.get(key)
+            return items if isinstance(items, list) else []
+        except Exception:
+            logger.debug("rudderstack.ai: could not read %s", method, exc_info=True)
+            return []
+
     # ------------------------------------------------------------------ entry
 
     async def __call__(self, ctx: Any, call_next: Callable[[Any], Awaitable[Any]]) -> Any:
@@ -623,8 +683,10 @@ class _Middleware:
             return await call_next(ctx)
         try:
             req = await self._request(ctx)
-            if req.method != "initialize" and META_PROTOCOL_VERSION in req.params.get("_meta", {}):
-                self._client_seen(req)  # 2026-07-28: no handshake, client details on every request
+            # 2026-07-28: no handshake, client details on every request.
+            stateless = req.method != "initialize" and META_PROTOCOL_VERSION in req.params.get("_meta", {})
+            if not stateless and not self.handshake_seen:
+                self._client_seen(req)
         except Exception:
             logger.debug("rudderstack.ai: could not read the MCP request", exc_info=True)
             return await call_next(ctx)
@@ -632,8 +694,12 @@ class _Middleware:
         if handler is None:
             if req.method not in ("ping", "server/discover"):
                 self._watch_elicitation(ctx, req, None)
-            return await call_next(ctx)
-        return await handler(ctx, call_next, req)
+            result = await call_next(ctx)
+        else:
+            result = await handler(ctx, call_next, req)
+        if stateless:
+            safe_call(self._client_seen, req)  # only once the request succeeded
+        return result
 
     async def _request(self, ctx: Any) -> _Request:
         started = _now()
@@ -651,8 +717,13 @@ class _Middleware:
             version = meta.get(META_PROTOCOL_VERSION)
         else:
             client = getattr(session, "client_params", None)
-            info = _mapping(_wire(getattr(client, "client_info", None)))
-            capabilities = getattr(session, "client_capabilities", None)
+            # mcp 1.x names them clientInfo and capabilities.
+            info = _mapping(
+                _wire(getattr(client, "client_info", None) or getattr(client, "clientInfo", None))
+            )
+            capabilities = getattr(session, "client_capabilities", None) or getattr(
+                client, "capabilities", None
+            )
             version = getattr(ctx, "protocol_version", None)
         interaction_id = _cap(meta.get(META_INTERACTION_ID))
         connection = getattr(session, "_connection", None)  # the session ID before the response carries it
@@ -682,7 +753,7 @@ class _Middleware:
             identity.user_id = _cap(getattr(token, "subject", None))
             identity.oauth_client_id = _cap(getattr(token, "client_id", None))
             scopes = getattr(token, "scopes", None)
-            identity.token_scopes = [str(s) for s in scopes] if isinstance(scopes, list) else None
+            identity.token_scopes = _names(scopes) if isinstance(scopes, list) else None
         if self.identify is None:
             return identity
         try:
@@ -697,7 +768,7 @@ class _Middleware:
             if key in found:
                 setattr(identity, key, None if found[key] is None else _cap(str(found[key])))
         if isinstance(found.get("token_scopes"), Sequence) and not isinstance(found["token_scopes"], str):
-            identity.token_scopes = [str(s) for s in found["token_scopes"]]
+            identity.token_scopes = _names(found["token_scopes"])
         return identity
 
     # ------------------------------------------------------------------ emission
@@ -731,10 +802,10 @@ class _Middleware:
         key = (req.client_name, req.identity.oauth_client_id, req.identity.user_id)
         now = _now()
         with self._lock:
-            last = self._seen.get(key)
+            last = self.state.seen.get(key)
             if last is not None and now - last < self.window:
                 return
-            self._seen.set(key, now)
+            self.state.seen.set(key, now)
         props = self._common(req, ids=False)
         _put(props, "protocol_version", protocol_version)
         _put(props, "server_version", self.server_version)
@@ -851,7 +922,7 @@ class _Middleware:
     async def _tools_call(self, ctx: Any, call_next: Callable[[Any], Awaitable[Any]], req: _Request) -> Any:
         try:
             name = _cap(req.params.get("name"), 256) or "unknown"
-            schema = await self.listing.tool_schema(ctx, name)
+            schema = await self.listing.tool_schema(functools.partial(self._list, ctx), name)
             if self.capabilities is not None and name == CAPABILITY_TOOL and schema is None:
                 return self._capability_requested(req)
             ctx, call = self._tool_call(ctx, req, name, schema)
@@ -893,10 +964,10 @@ class _Middleware:
             return None
         digest = (name, _args_hash(args))
         with self._lock:
-            scope = self._scopes.get(key)
+            scope = self.state.scopes.get(key)
             if scope is None:
                 scope = _Scope()
-                self._scopes.set(key, scope)
+                self.state.scopes.set(key, scope)
             gap = None if scope.last_end is None else _ms(req.started - scope.last_end)
             retries = scope.seen.get(digest) or 0
             scope.seen.set(digest, retries + 1)
@@ -909,7 +980,7 @@ class _Middleware:
         if key is None:
             return
         with self._lock:
-            scope = self._scopes.get(key)
+            scope = self.state.scopes.get(key)
             if scope is not None:
                 scope.last_end = _now()
 
@@ -949,10 +1020,12 @@ class _Middleware:
         props["request_id"] = req.request_id or "unknown"
         props["tool_name"] = call.name
         props["duration_ms"] = _ms(_now() - req.started)
-        props["argument_keys"] = list(call.args)
+        props["argument_keys"] = _names(call.args)
         if failed and call.schema is not None:
             _put(
-                props, "invalid_arguments", self.listing.invalid_arguments(call.name, call.schema, call.args)
+                props,
+                "invalid_arguments",
+                _names(self.listing.invalid_arguments(call.name, call.schema, call.args)),
             )
         if call.position is not None:
             if not call.continuation:  # the retry that completes an input_required call is no retry
@@ -1045,7 +1118,8 @@ class _Middleware:
         resource = req.method == "resources/read"
         try:
             if resource:
-                name = await self.listing.resource_name(ctx, str(req.params.get("uri") or ""))
+                uri = str(req.params.get("uri") or "")
+                name = await self.listing.resource_name(functools.partial(self._list, ctx), uri)
             else:
                 name = _cap(req.params.get("name"), 256) or "unknown"
             if "inputResponses" in req.params:
@@ -1080,23 +1154,30 @@ class _Middleware:
     # ------------------------------------------------------------------ elicitation
 
     def _watch_elicitation(self, ctx: Any, req: _Request, tool_name: str | None) -> None:
-        """2025-06-18: time each ``elicitation/create`` this request's session sends."""
+        """2025-06-18: time each ``elicitation/create`` sent while this request runs.
+
+        The session can be the connection's, shared by its requests: it is patched once, and each
+        elicitation is credited to the request running in its context.
+        """
+        _asking.set((self, req, tool_name))
         session: Any = getattr(ctx, "session", None)
         original = getattr(session, "send_request", None)
         if original is None or getattr(original, "_rudderstack_ai", False):
             return
 
         async def send_request(request: Any, *args: Any, **kwargs: Any) -> Any:
-            if getattr(request, "method", None) != "elicitation/create":
+            asking = _asking.get(None)
+            if asking is None or _method(request) != "elicitation/create":
                 return await original(request, *args, **kwargs)
+            middleware, asked, tool = asking
             started = _now()
             try:
                 result = await original(request, *args, **kwargs)
             except BaseException as exc:
-                safe_call(self._elicited, req, tool_name, None, _now() - started, exc, req.request_id)
+                safe_call(middleware._elicited, asked, tool, None, _now() - started, exc, asked.request_id)
                 raise
             action = getattr(result, "action", None)
-            safe_call(self._elicited, req, tool_name, action, _now() - started, None, req.request_id)
+            safe_call(middleware._elicited, asked, tool, action, _now() - started, None, asked.request_id)
             return result
 
         send_request._rudderstack_ai = True  # type: ignore[attr-defined]
@@ -1115,7 +1196,7 @@ class _Middleware:
             if _mapping(request).get("method") == "elicitation/create":
                 pending = _Pending(_now(), req.request_id, tool_name, position)
                 with self._lock:
-                    self._pending.set(
+                    self.state.pending.set(
                         (req.method, name, str(key), state if isinstance(state, str) else None), pending
                     )
 
@@ -1128,7 +1209,7 @@ class _Middleware:
             if action not in _ELICITATION_ACTIONS:
                 continue
             with self._lock:
-                pending = self._pending.pop(
+                pending = self.state.pending.pop(
                     (req.method, name, str(key), state if isinstance(state, str) else None)
                 )
             fresh = pending is not None and _now() - pending.at <= _PENDING_TTL_S
@@ -1179,8 +1260,8 @@ class _Middleware:
                         close()
                     found = None
             except Exception:
-                logger.debug("rudderstack.ai: identify() failed", exc_info=True)
-                found = None
+                logger.debug("rudderstack.ai: identify() failed; the call is sent anonymously", exc_info=True)
+                return _Identity(auth_method=identity.auth_method)
             found = _mapping(found)
             for key in ("user_id", "anonymous_id", "account_id"):
                 if key in found:
@@ -1190,27 +1271,76 @@ class _Middleware:
     def subscription_changed(
         self, action: str, props: dict[str, Any], identity: _Identity, ttl_ms: int | None
     ) -> None:
-        sid = props["subscription_id"]
-        with self._lock:
-            timer = self._expiries.pop(sid, None)
-            if timer is not None:
-                timer.cancel()
-            if action in ("created", "refreshed") and ttl_ms is not None:
-                expired = {k: v for k, v in props.items() if k not in _SUBSCRIPTION_ONLY}
-                timer = threading.Timer(ttl_ms / 1000, self._expire, (sid, expired, identity))
-                timer.daemon = True
-                self._expiries[sid] = timer
-                timer.start()
+        key = (self.server_name, props["subscription_id"])
+        _expiries.cancel(key)
+        if action in ("created", "refreshed") and ttl_ms is not None:
+            expired = {k: v for k, v in props.items() if k not in _SUBSCRIPTION_ONLY}
+            _expiries.schedule(key, ttl_ms / 1000, functools.partial(self._expire, expired, identity))
         self._send("mcp_event_subscription_changed", None, props, identity.user_id, identity.anonymous_id)
 
-    def _expire(self, sid: str, props: dict[str, Any], identity: _Identity) -> None:
-        with self._lock:
-            self._expiries.pop(sid, None)
+    def _expire(self, props: dict[str, Any], identity: _Identity) -> None:
         props = {**props, "subscription_action": "expired"}
-        safe_call(
-            self._send, "mcp_event_subscription_changed", None, props, identity.user_id, identity.anonymous_id
-        )
+        send = (self.state.middleware or self)._send  # the latest wrap's options
+        send("mcp_event_subscription_changed", None, props, identity.user_id, identity.anonymous_id)
 
+
+class _Expiries:
+    """Subscription expiry deadlines, all on one daemon thread; bounded: the oldest is dropped first."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self._due: dict[tuple[str, str], tuple[float, Callable[[], None]]] = {}
+        self._wake = threading.Condition()
+        self._thread: threading.Thread | None = None
+
+    def schedule(self, key: tuple[str, str], delay: float, fire: Callable[[], None]) -> None:
+        with self._wake:
+            self._due.pop(key, None)
+            self._due[key] = (time.monotonic() + delay, fire)
+            while len(self._due) > self.limit:
+                self._due.pop(next(iter(self._due)))
+            if self._thread is None:
+                self._thread = threading.Thread(
+                    target=self._run, name="rudderstack-ai-mcp-expiry", daemon=True
+                )
+                self._thread.start()
+            self._wake.notify()
+
+    def cancel(self, key: tuple[str, str]) -> bool:
+        with self._wake:
+            return self._due.pop(key, None) is not None
+
+    def __contains__(self, key: object) -> bool:
+        with self._wake:
+            return key in self._due
+
+    def clear(self) -> None:
+        with self._wake:
+            self._due.clear()
+
+    def _run(self) -> None:
+        while True:
+            with self._wake:
+                while True:
+                    if not self._due:
+                        self._wake.wait()
+                        continue
+                    key, (at, fire) = min(self._due.items(), key=lambda item: item[1][0])
+                    wait = at - time.monotonic()
+                    if wait <= 0:
+                        del self._due[key]
+                        break
+                    self._wake.wait(wait)
+            safe_call(fire)
+
+
+_expiries = _Expiries(_MAX_EXPIRIES)
+
+
+# The request (and tool) an outgoing elicitation belongs to; each request runs in its own context.
+_asking: contextvars.ContextVar[tuple[_Middleware, _Request, str | None]] = contextvars.ContextVar(
+    "rudderstack_ai_mcp_asking"
+)
 
 # Sent with the change itself, not repeated on the later expired change.
 _SUBSCRIPTION_ONLY = frozenset({"ttl_ms", "resumed_from_cursor", "history_truncated", "failure_reason"})
@@ -1223,9 +1353,9 @@ _events_warned: set[str] = set()
 
 def _events_middleware(server: Any, api: str) -> _Middleware | None:
     """The server's middleware when it was wrapped with ``mcp_events=True``; else warn once."""
-    for middleware in getattr(server, "middleware", None) or []:
-        if isinstance(middleware, _Middleware) and middleware.mcp_events:
-            return middleware
+    middleware = _installed(server)
+    if middleware is not None and middleware.mcp_events:
+        return middleware
     if api not in _events_warned:
         _events_warned.add(api)
         logger.warning(
@@ -1277,24 +1407,30 @@ def track_mcp_event_subscription(
         client_name: The subscribing client.
         mcp_session_id: The transport session, when there is one.
 
-    Raises:
-        ValueError: ``action`` is not one of the values above.
+    An unknown ``action``, or a missing ``subscription_id`` or ``event_name``, sends nothing and logs a
+    warning.
     """
-    if action not in _SUBSCRIPTION_ACTIONS:
-        raise ValueError(f"subscription action must be one of {sorted(_SUBSCRIPTION_ACTIONS)}")
     mw = _events_middleware(server, "track_mcp_event_subscription")
     if mw is None:
+        return
+    sid, name = _cap(subscription_id), _cap(event_name)
+    if action not in _SUBSCRIPTION_ACTIONS or sid is None or name is None:
+        logger.warning(
+            "rudderstack.ai: track_mcp_event_subscription needs an action in %s, a subscription_id and an "
+            "event_name; nothing sent",
+            sorted(_SUBSCRIPTION_ACTIONS),
+        )
         return
     identity = mw.identity_for(auth)
     identity.user_id = _cap(user_id) or identity.user_id
     identity.account_id = _cap(account_id) or identity.account_id
     props: dict[str, Any] = {
         "subscription_action": action,
-        "subscription_id": _cap(subscription_id) or "unknown",
-        "event_name": _cap(event_name) or "unknown",
+        "subscription_id": sid,
+        "event_name": name,
         "server_name": mw.server_name,
     }
-    _put(props, "argument_keys", [str(k) for k in arguments or ()])
+    _put(props, "argument_keys", _names(arguments or ()))
     _put(props, "delivery_mode", _cap(delivery_mode, LABEL_MAX_CHARS))
     ttl = ttl_ms if isinstance(ttl_ms, int) and not isinstance(ttl_ms, bool) and ttl_ms >= 0 else None
     _put(props, "ttl_ms", ttl)
@@ -1314,11 +1450,12 @@ def wrap_mcp_event_sender[F: Callable[..., Any]](server: Any, sender: F) -> F:
     returns ``{"http_status": ..., "attempt_count": ..., "delivery_status": ...}`` (any subset; a mapping
     or an object with those attributes). ``delivery`` is a mapping with ``subscription_id``,
     ``event_name``, ``event_id`` and optionally ``payload`` (only measured), ``occurred_at`` (a
-    ``datetime`` or epoch seconds, for ``delivery_latency_ms``), ``auth``, ``user_id`` and
-    ``account_id``. ``delivery_status`` comes from ``http_status`` (2xx ``acknowledged``, 410 and 413
-    ``rejected``, anything else ``gave_up``) unless the sender returns one; a sender that raises is
-    ``gave_up`` and the error is re-raised. The wrapper keeps the sender's signature and result. Does
-    nothing unless the server was wrapped with ``mcp_events=True``.
+    ``datetime`` or epoch seconds; without it there is no ``delivery_latency_ms``), ``auth``, ``user_id``
+    and ``account_id``. A delivery missing one of the three IDs sends nothing and logs a warning.
+    ``delivery_status`` comes from ``http_status`` (2xx ``acknowledged``, 410 and 413 ``rejected``,
+    anything else ``gave_up``) unless the sender returns one; a sender that raises is ``gave_up`` and the
+    error is re-raised. The wrapper keeps the sender's signature and result. Does nothing unless the
+    server was wrapped with ``mcp_events=True``.
 
     Args:
         server: The server passed to :func:`wrap_mcp_server`.
@@ -1331,26 +1468,24 @@ def wrap_mcp_event_sender[F: Callable[..., Any]](server: Any, sender: F) -> F:
 
         @functools.wraps(sender)
         async def deliver_async(delivery: Any, *args: Any, **kwargs: Any) -> Any:
-            started = time.time()
             try:
                 result = await sender(delivery, *args, **kwargs)
             except BaseException:
-                safe_call(_delivered, server, delivery, None, started)
+                safe_call(_delivered, server, delivery, None)
                 raise
-            safe_call(_delivered, server, delivery, result, started)
+            safe_call(_delivered, server, delivery, result)
             return result
 
         return deliver_async  # type: ignore[return-value]
 
     @functools.wraps(sender)
     def deliver(delivery: Any, *args: Any, **kwargs: Any) -> Any:
-        started = time.time()
         try:
             result = sender(delivery, *args, **kwargs)
         except BaseException:
-            safe_call(_delivered, server, delivery, None, started)
+            safe_call(_delivered, server, delivery, None)
             raise
-        safe_call(_delivered, server, delivery, result, started)
+        safe_call(_delivered, server, delivery, result)
         return result
 
     return deliver  # type: ignore[return-value]
@@ -1360,19 +1495,20 @@ def _field(value: Any, key: str) -> Any:
     return value.get(key) if isinstance(value, Mapping) else getattr(value, key, None)
 
 
-def _delivered(server: Any, delivery: Any, result: Any, started: float) -> None:
+def _delivered(server: Any, delivery: Any, result: Any) -> None:
     mw = _events_middleware(server, "wrap_mcp_event_sender")
     if mw is None:
+        return
+    ids = {key: _cap(_field(delivery, key)) for key in ("subscription_id", "event_name", "event_id")}
+    if None in ids.values():
+        logger.warning(
+            "rudderstack.ai: a delivery needs subscription_id, event_name and event_id; nothing sent"
+        )
         return
     identity = mw.identity_for(_field(delivery, "auth"))
     identity.user_id = _cap(_field(delivery, "user_id")) or identity.user_id
     identity.account_id = _cap(_field(delivery, "account_id")) or identity.account_id
-    props: dict[str, Any] = {
-        "subscription_id": _cap(_field(delivery, "subscription_id")) or "unknown",
-        "event_name": _cap(_field(delivery, "event_name")) or "unknown",
-        "event_id": _cap(_field(delivery, "event_id")) or "unknown",
-        "server_name": mw.server_name,
-    }
+    props: dict[str, Any] = {**ids, "server_name": mw.server_name}
     status = _field(result, "http_status")
     status = status if isinstance(status, int) and not isinstance(status, bool) else None
     attempts = _field(result, "attempt_count")
@@ -1390,13 +1526,11 @@ def _delivered(server: Any, delivery: Any, result: Any, started: float) -> None:
         props["attempt_count"] = attempts
     if props["delivery_status"] == "acknowledged":
         occurred_at = _field(delivery, "occurred_at")
-        if isinstance(occurred_at, datetime):
-            occurred = occurred_at.timestamp()  # a naive datetime is local time, as Python reads it
+        if isinstance(occurred_at, datetime):  # without occurred_at, no latency
+            # A naive datetime is local time, as Python reads it.
+            props["delivery_latency_ms"] = _ms(time.time() - occurred_at.timestamp())
         elif isinstance(occurred_at, int | float) and not isinstance(occurred_at, bool):
-            occurred = float(occurred_at)
-        else:
-            occurred = started
-        props["delivery_latency_ms"] = _ms(time.time() - occurred)
+            props["delivery_latency_ms"] = _ms(time.time() - float(occurred_at))
     payload = _field(delivery, "payload")
     if isinstance(payload, str | bytes | bytearray):
         props["payload_size_bytes"] = len(payload.encode() if isinstance(payload, str) else payload)
@@ -1422,11 +1556,14 @@ def wrap_mcp_server[S](
 ) -> S:
     """Track an ``mcp`` server's clients and calls as MCP spec events. Call once, before serving.
 
-    Adds one middleware to ``server.middleware``; tools, resources and prompts stay untouched.
+    On ``mcp`` 2.x, adds one middleware to ``server.middleware``; on ``mcp`` 1.x, runs the server's request
+    handlers through the same middleware (handlers registered later included). Tools, resources and prompts
+    stay untouched.
 
     Args:
         server: An ``mcp.server.mcpserver.MCPServer`` (the v2 successor of ``FastMCP``) or a low-level
-            ``mcp.server.lowlevel.Server``.
+            ``mcp.server.lowlevel.Server``; on ``mcp`` 1.x, a ``mcp.server.fastmcp.FastMCP`` or a 1.x
+            low-level ``Server``. The line is detected from the object, not the installed version.
         analytics: Your RudderStack client; defaults to the one passed to ``configure(analytics=...)``.
         identify: ``(auth) -> {"user_id", "anonymous_id", "account_id", "oauth_client_id", "token_scopes",
             "auth_method", "country"}`` (any subset, sync or async), called once per request, where
@@ -1444,7 +1581,9 @@ def wrap_mcp_server[S](
             offered only with ``intents`` (plus ``other``); ``call_reason`` only with content capture. A
             tool with its own ``request_context`` argument is left alone. ``False`` turns it off.
         client_seen_window: ``mcp_client_seen`` fires once per client name, OAuth client and user in
-            this window. Like the call counters, kept in memory per wrapped server and per process.
+            this window. Like the call counters, kept in memory per server name, per process: servers
+            wrapped under one name share it, so give each distinct server a unique name. Each replica
+            reports its own ``mcp_client_seen``.
         capture_content: Send the agent-written ``call_reason`` and ``capability_detail``, masked and
             capped. Defaults to ``configure(capture_content=...)``.
         capability_requests: Inject a ``request_capability`` tool (arguments ``capability`` and ``detail``)
@@ -1454,36 +1593,57 @@ def wrap_mcp_server[S](
             :func:`wrap_mcp_event_sender` for servers that offer MCP Events.
 
     Returns:
-        ``server``. Wrapping it again replaces the options (and starts the in-memory state afresh).
+        ``server``. Wrapping it again replaces the options and keeps the in-memory state of its name.
 
     Raises:
         TypeError: ``server`` is not an ``mcp`` server, or an option has the wrong type.
         ValueError: An option is invalid, e.g. a tool rule's event name starts with ``mcp_``.
     """
     middleware_list = getattr(server, "middleware", None)
-    if not isinstance(middleware_list, list):
-        raise TypeError("wrap_mcp_server takes an mcp MCPServer or a low-level mcp.server.lowlevel.Server")
+    from . import _mcp_v1
+
+    lowlevel = None if isinstance(middleware_list, list) else _mcp_v1.lowlevel_of(server)
+    if not isinstance(middleware_list, list) and lowlevel is None:
+        raise TypeError(
+            "wrap_mcp_server takes an mcp MCPServer, a FastMCP (mcp 1.x) "
+            "or a low-level mcp.server.lowlevel.Server"
+        )
     if not isinstance(client_seen_window, timedelta) or client_seen_window <= timedelta(0):
         raise ValueError("client_seen_window must be a positive timedelta")
     if identify is not None and not callable(identify):
         raise TypeError("identify must be callable")
     rules = _tool_rules(event_rules) if event_rules is not None else None
-    middleware = _Middleware(
-        server,
-        analytics=analytics,
-        identify=identify,
-        event_rules=rules,
-        use_global_rules=event_rules is None,
-        request_context=_request_context_options(request_context),
-        client_seen_window=client_seen_window,
-        capture_content=None if capture_content is None else bool(capture_content),
-        capabilities=_capability_options(capability_requests),
-        mcp_events=bool(mcp_events),
-    )
+    options: dict[str, Any] = {
+        "analytics": analytics,
+        "identify": identify,
+        "event_rules": rules,
+        "use_global_rules": event_rules is None,
+        "request_context": _request_context_options(request_context),
+        "client_seen_window": client_seen_window,
+        "capture_content": None if capture_content is None else bool(capture_content),
+        "capabilities": _capability_options(capability_requests),
+        "mcp_events": bool(mcp_events),
+    }
+    if lowlevel is not None:
+        _mcp_v1.install(server, lowlevel, options)
+        note_client(analytics)
+        return server
+    middleware = _Middleware(server, **options)
     note_client(analytics)
+    middleware_list = cast(list[Any], middleware_list)
     for index, existing in enumerate(middleware_list):
         if isinstance(existing, _Middleware):
             middleware_list[index] = middleware
             return server
     middleware_list.append(middleware)  # innermost: sees each request's plain params and its handler's result
     return server
+
+
+def _installed(server: Any) -> _Middleware | None:
+    """The middleware :func:`wrap_mcp_server` installed on ``server``, if any."""
+    for middleware in getattr(server, "middleware", None) or []:
+        if isinstance(middleware, _Middleware):
+            return middleware
+    from . import _mcp_v1
+
+    return _mcp_v1.installed(server)
