@@ -492,6 +492,10 @@ Turn on the package's logs with `logging.basicConfig()` and `logging.getLogger("
 | `rudder-sdk-python` | 2.x, or any object with its `track()` signature | 2.1.9 |
 | Web frameworks (middleware) | Starlette/FastAPI, Django, Flask | Starlette 1.7, Django 6.1, Flask 3.1 |
 
+## Upgrading from 0.4.0
+
+- `google` (Gemini API) and `google.vertex` (Vertex AI) prices are now separate. If your Vertex AI calls relied on a price registered for `google`, also register it with `provider="google.vertex"`. A `google` price still prices LangChain's `gcp.gemini`, and a `google.vertex` price `gcp.vertex_ai` ([Cloud model IDs and pricing](#cloud-model-ids-and-pricing)).
+
 ## Upgrading from 0.2.0
 
 No API was removed. Behaviour changes:
