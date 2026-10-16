@@ -10,3 +10,17 @@ uv run main.py
 Run the server alone for your own client: `uv run server.py` (stdio) or `uv run server.py --http --port 8000` (Streamable HTTP at `/mcp`).
 
 Over stdio there is no OAuth token, so `identify` reports the local user (`MCP_USER_ID`, default `user_42`) and workspace; behind OAuth it maps the verified token.
+
+## Test
+
+From the repository root. Against the mock data plane, asserting every event field by field and against the v0.3 schema (CI):
+
+```bash
+uv run pytest -m e2e tests/e2e/test_examples_mcp.py::test_mcp_server_example
+```
+
+Against your data plane (skipped, with the missing names, when either variable is unset):
+
+```bash
+RUDDERSTACK_WRITE_KEY=<write-key> RUDDERSTACK_DATA_PLANE_URL=<data-plane-url> uv run pytest -m live 'tests/e2e/test_examples_mcp.py::test_mcp_server_example_live[mcp-server]'
+```
