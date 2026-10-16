@@ -54,10 +54,12 @@ def schema_errors(event_name: str, properties: dict[str, Any]) -> list[str]:
 def conformance_errors(event: dict[str, Any]) -> list[str]:
     """Schema errors plus the identity rule, for one RudderStack message."""
     name = event.get("event") or ""
-    if name in SPEC_EVENTS:
+    integration = ((event.get("context") or {}).get("wrapperLibrary") or {}).get("integration")
+    if name in SPEC_EVENTS or name.startswith("mcp_"):
         errors = schema_errors(name, event["properties"])
     elif not name.startswith("ai_") and "tool_status" in event["properties"]:
-        errors = schema_errors("declared_tool_event", event["properties"])
+        declared = "mcp_declared_tool_event" if integration == "mcp" else "declared_tool_event"
+        errors = schema_errors(declared, event["properties"])
     else:
         errors = []
     if not (event.get("userId") or event.get("anonymousId")):

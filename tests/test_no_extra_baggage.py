@@ -18,6 +18,7 @@ INTEGRATIONS = {
     "rudderstack.ai.anthropic": "anthropic",
     "rudderstack.ai.langchain": "langchain_core",
     "rudderstack.ai.claude_agent_sdk": "claude_agent_sdk",
+    "rudderstack.ai.mcp": "mcp",
 }
 EXTRA_HINT = "pip install 'rudderstack-ai[tracing]'"
 

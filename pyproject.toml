@@ -40,13 +40,15 @@ google-genai = ["google-genai>=2.0.0,<3"]
 openai-agents = ["openai-agents>=0.8.4,<0.25"]
 # 1.88.6: the first release without the open LiteLLM security advisories (GHSA-3cv6-jpf6-8222 and older).
 litellm = ["litellm>=1.88.6,<2"]
+# rudderstack.ai.mcp: the official MCP Python SDK v2 (protocol 2025-06-18 and 2026-07-28).
+mcp = ["mcp==2.2.0"]
 # rudderstack.ai.tracing only; the rest of the package never imports OpenTelemetry.
 tracing = [
     "opentelemetry-api>=1.30.0,<2",
     "opentelemetry-sdk>=1.30.0,<2",
     "opentelemetry-exporter-otlp-proto-common>=1.30.0,<2",
 ]
-all = ["rudderstack-ai[openai,anthropic,bedrock,google-genai,langchain,claude-agent-sdk,openai-agents,litellm]"]
+all = ["rudderstack-ai[openai,anthropic,bedrock,google-genai,langchain,claude-agent-sdk,openai-agents,litellm,mcp]"]
 
 [project.urls]
 Homepage = "https://github.com/rudderlabs/ai-sdk-python"
