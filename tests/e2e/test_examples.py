@@ -518,57 +518,6 @@ def test_openai_agents_live(data_plane):
     assert {row["agent_name"] for row in answer["usage_breakdown"]} >= {"triage"}
 
 
-@pytest.mark.e2e
-@pytest.mark.parametrize("transport", ["stdio", "http"])
-def test_claude_agent_sdk_mcp_transports(data_plane, tmp_path, transport):
-    """A real local MCP server over stdio or Streamable HTTP; its tool call carries mcp_server."""
-    example = "claude-agent-sdk-quickstart"
-    write_key = f"wk_claude_mcp_{transport}_{uuid.uuid4().hex[:6]}"
-    env = example_env(data_plane, write_key, False, "ANTHROPIC") | {
-        "MCP_TRANSPORT": transport,
-        "CLAUDE_CONFIG_DIR": str(tmp_path),
-    }
-    server = None
-    if transport == "http":
-        server = subprocess.Popen(
-            [sys.executable, "mcp_server.py", "http"],
-            cwd=EXAMPLES / example,
-            env=env | {"MCP_HTTP_PORT": "0"},
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-        )
-        assert server.stdout is not None
-        line = server.stdout.readline()
-        assert line.startswith("MCP_HTTP_URL="), line
-        env["MCP_HTTP_URL"] = line.split("=", 1)[1].strip()
-        port = int(env["MCP_HTTP_URL"].rsplit(":", 1)[1].split("/", 1)[0])
-        deadline = time.monotonic() + 30
-        while True:  # listening once uvicorn is up
-            try:
-                socket.create_connection(("127.0.0.1", port), timeout=1).close()
-                break
-            except OSError:
-                assert server.poll() is None and time.monotonic() < deadline, "MCP server did not start"
-                time.sleep(0.1)
-    try:
-        result = run_script(example, env)
-    finally:
-        if server is not None:
-            server.terminate()
-            server.wait(timeout=30)
-    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
-    events = events_for(data_plane, write_key, 2)
-    assert [e["event"] for e in events] == ["ai_user_prompt_created", "ai_response_received"]
-    assert_valid(events, "claude-agent-sdk")
-    answer = events[1]["properties"]
-    assert (answer["response_status"], answer["primary_provider"]) == ("success", "anthropic")
-    assert (answer["tool_call_count"], answer["llm_call_count"]) == (1, 2)
-    rows = [(r["tool_name"], r.get("mcp_server"), r["call_count"]) for r in answer["tool_breakdown"]]
-    assert rows == [("lookup_order", "orders", 1)]
-    assert answer["total_cost_usd"] > 0
-
-
 def check_background_agent(server: MockServer, live: bool, model: str | None = None) -> list[dict[str, Any]]:
     write_key = f"wk_background_{uuid.uuid4().hex[:6]}"
     result = run_script("background-agent", example_env(server, write_key, live, "ANTHROPIC", model=model))

@@ -1,4 +1,4 @@
-"""Agent framework examples (LangGraph, Deep Agents, Claude Agent SDK subagents) end to end.
+"""Agent framework examples (LangGraph, Deep Agents, Claude Agent SDK subagents and MCP) end to end.
 
 ``-m e2e`` replays each example's cassette (spec/fixtures/cassettes/examples/python-<example>.json)
 through the mock LLM server; ``-m live`` runs it against the real API through the recording proxy and
@@ -10,14 +10,19 @@ from __future__ import annotations
 
 import json
 import os
+import socket
+import subprocess
+import sys
 import tempfile
+import time
 import uuid
 from collections import Counter
 from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
-from test_examples import ROOT, events_for, example_env, run_script
+from test_examples import EXAMPLES, ROOT, events_for, example_env, run_script
 
 from assert_events import IDENTITY, assert_ai_events, assert_cassette_runs
 from cassettes import RecordingProxy, expected_interactions, provider_facts, read_cassette, replay_cassette
@@ -29,6 +34,7 @@ AGENT_CASSETTES: set[str] = {
     "python-langgraph-checkpoint",
     "python-deep-agents",
     "python-claude-agent-sdk-subagents",
+    "python-claude-agent-sdk-mcp",
 }
 
 
@@ -466,3 +472,100 @@ def test_claude_subagents_live(data_plane: MockServer) -> None:
     path.write_text(json.dumps(cassette, indent=2) + "\n")  # kept for promotion, also when a check fails
     assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
     _claude_subagents_check(events_for(data_plane, write_key, 2), cassette)
+
+
+# ---------------------------------------------------------------- Claude Agent SDK over MCP
+
+_MCP_EXAMPLE = "claude-agent-sdk-quickstart"
+
+
+@contextmanager
+def _mcp_transport(env: dict[str, str], transport: str) -> Iterator[dict[str, str]]:
+    """The example's env for ``transport``; over HTTP, with the local MCP server it connects to running."""
+    if transport == "stdio":  # the SDK starts mcp_server.py itself
+        yield env | {"MCP_TRANSPORT": "stdio"}
+        return
+    server = subprocess.Popen(
+        [sys.executable, "mcp_server.py", "http"],
+        cwd=EXAMPLES / _MCP_EXAMPLE,
+        env=env | {"MCP_HTTP_PORT": "0"},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    try:
+        assert server.stdout is not None
+        line = server.stdout.readline()
+        assert line.startswith("MCP_HTTP_URL="), line
+        url = line.split("=", 1)[1].strip()
+        port = int(url.rsplit(":", 1)[1].split("/", 1)[0])
+        deadline = time.monotonic() + 30
+        while True:  # listening once uvicorn is up
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                break
+            except OSError:
+                assert server.poll() is None and time.monotonic() < deadline, "MCP server did not start"
+                time.sleep(0.1)
+        yield env | {"MCP_TRANSPORT": "http", "MCP_HTTP_URL": url}
+    finally:
+        server.terminate()
+        server.wait(timeout=30)
+
+
+def _claude_mcp_check(events: list[dict[str, Any]], cassette: dict[str, Any]) -> None:
+    assert [e["event"] for e in events] == ["ai_user_prompt_created", "ai_response_received"]
+    for event in events:
+        assert not conformance_errors(event), (event["event"], conformance_errors(event))
+        assert event["context"]["wrapperLibrary"]["integration"] == "claude-agent-sdk"
+    (expected,) = expected_interactions(provider_facts(cassette), events[1:])
+    # The Claude Agent SDK integration reports no reasoning tokens (its modelUsage has no thinking split).
+    usage = expected["usage"] | {"reasoning": 0}
+    # `mcp__orders__lookup_order` matches the `lookup_order` row whose mcp_server is `orders`.
+    assert_ai_events(events, expected | {"usage": usage, "identity": IDENTITY, "provider": "anthropic"})
+    # Content capture is on; the cost is the SDK's own estimate.
+    prompt, answer = (e["properties"] for e in events)
+    assert prompt.get("prompt_text") and answer.get("response_text"), events
+    assert answer["total_cost_usd"] > 0
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("transport", ["stdio", "http"])
+def test_claude_mcp_matches_its_recording(data_plane: MockServer, transport: str) -> None:
+    """A real local MCP server over stdio or Streamable HTTP; both send the model the same requests."""
+    cassette = read_cassette("examples/python-claude-agent-sdk-mcp.json")
+    write_key = f"wk_claude_mcp_{transport}_{uuid.uuid4().hex[:6]}"
+    replay_cassette(data_plane, cassette)
+    try:
+        with _mcp_transport(_claude_env(data_plane, write_key), transport) as env:
+            result = run_script(_MCP_EXAMPLE, env)
+        assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+        assert data_plane.unserved == 0, "every replayed reply is served"
+        events = events_for(data_plane, write_key, 2)
+    finally:
+        data_plane.reset()  # drop unserved replies
+    _claude_mcp_check(events, cassette)
+
+
+@pytest.mark.live
+def test_claude_mcp_live(data_plane: MockServer) -> None:
+    """The MCP example over stdio against the live API, recorded to artifacts/cassettes/examples/."""
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
+        if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(summary, "a", encoding="utf-8") as out:
+                out.write(f"- {_MCP_EXAMPLE} skipped: no key (ANTHROPIC_API_KEY)\n")
+        pytest.skip("skipped: no key (ANTHROPIC_API_KEY)")
+    write_key = f"wk_claude_mcp_live_{uuid.uuid4().hex[:6]}"
+    with RecordingProxy("https://api.anthropic.com") as proxy:
+        env = _claude_env(data_plane, write_key) | {"ANTHROPIC_API_KEY": key, "ANTHROPIC_BASE_URL": proxy.url}
+        if os.environ.get("ANTHROPIC_MODEL"):
+            env["ANTHROPIC_MODEL"] = os.environ["ANTHROPIC_MODEL"]
+        with _mcp_transport(env, "stdio") as run_env:
+            result = run_script(_MCP_EXAMPLE, run_env)
+        cassette = proxy.cassette(env)
+    path = ROOT / "artifacts" / "cassettes" / "examples" / "python-claude-agent-sdk-mcp.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(cassette, indent=2) + "\n")  # kept for promotion, also when a check fails
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    _claude_mcp_check(events_for(data_plane, write_key, 2), cassette)

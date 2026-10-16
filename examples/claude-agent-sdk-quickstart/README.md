@@ -39,4 +39,5 @@ The SDK runs its bundled Claude Code CLI, which reads `ANTHROPIC_API_KEY` (and `
 
 ## Test without keys
 
-`uv run pytest tests/e2e/test_examples.py -m e2e -k claude_agent_sdk_mcp` (from the repository root) runs both transports against the mock LLM server and mock data plane.
+- `uv run pytest tests/e2e/test_examples_agents.py -m e2e -k claude_mcp` (from the repository root) runs both transports against `spec/fixtures/cassettes/examples/python-claude-agent-sdk-mcp.json`, a recording of a real run, replayed by the mock LLM server, with a mock data plane, and checks every event field against the recorded calls, including `mcp_server: "orders"` on the tool.
+- `-m live` (nightly, when `ANTHROPIC_API_KEY` is set) runs it over stdio against the real API through the recording proxy and checks the events against that recording.
