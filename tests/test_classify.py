@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
 import threading
 import time
 from typing import Any
@@ -686,3 +689,64 @@ def test_classify_and_a_model_are_exclusive(analytics, caplog):
 def test_the_top_level_classify_option_is_gone():
     with pytest.raises(TypeError):
         rudderstack.ai.configure(classify=labels())  # type: ignore[call-arg]
+
+
+# ------------------------------------------------------------------ process lifecycle
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+@pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
+def test_classification_works_in_a_forked_child():
+    # An in-memory client: macOS's proxy lookup in requests crashes in a forked child.
+    events: list[str] = []
+
+    class Client:
+        def track(self, **kwargs: Any) -> None:
+            events.append(kwargs["event"])
+
+    rudderstack.ai.configure(analytics=Client(), classifier={"classify": labels()})
+
+    def classified_count() -> int:
+        assert rudderstack.ai.flush(5)
+        return events.count("ai_interaction_classified")
+
+    with ai_interaction(user_id="u", prompt_text="before the fork"):
+        pass
+    assert classified_count() == 1  # the parent's workers exist when it forks
+    with _classify.pending.lock:  # held at fork time: the child must not inherit it held
+        pid = os.fork()
+    if pid == 0:  # the child: a fresh pool and lock, or this would deadlock
+        code = 1
+        try:
+            with ai_interaction(user_id="u", prompt_text="in the child"):
+                pass
+            code = 0 if classified_count() == 2 else 1
+        finally:
+            os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0
+
+
+HANGING_CLASSIFIER = """
+import threading
+import rudderstack.ai
+from rudderstack.ai import ai_interaction
+
+class Client:
+    def track(self, **kwargs):
+        pass
+
+def classify(turn):
+    threading.Event().wait()  # never returns
+
+rudderstack.ai.configure(analytics=Client(), classifier={"classify": classify, "timeout_ms": 100})
+with ai_interaction(user_id="u", prompt_text="hi"):
+    pass
+rudderstack.ai.flush()
+"""
+
+
+def test_a_hanging_sync_classify_never_blocks_process_exit():
+    started = time.monotonic()
+    subprocess.run([sys.executable, "-c", HANGING_CLASSIFIER], check=True, timeout=20)
+    assert time.monotonic() - started < 15

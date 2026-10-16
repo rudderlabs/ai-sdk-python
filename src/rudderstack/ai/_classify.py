@@ -15,6 +15,8 @@ import inspect
 import json
 import logging
 import math
+import os
+import queue
 import re
 import threading
 import time
@@ -601,6 +603,49 @@ def event_properties(
 # --------------------------------------------------------------------------- scheduling
 
 
+class _DaemonPool:
+    """Up to ``workers`` daemon threads for sync classify / evaluate calls.
+
+    Not a ``ThreadPoolExecutor``: its threads are joined at interpreter exit, so one hung sync classifier
+    would keep the process from ever exiting. Daemon workers end with the process.
+    """
+
+    def __init__(self, workers: int) -> None:
+        self._workers = workers
+        self._queue: queue.SimpleQueue[
+            tuple[concurrent.futures.Future[Any], Callable[..., Any], tuple[Any, ...]]
+        ]
+        self._queue = queue.SimpleQueue()
+        self._lock = threading.Lock()
+        self._started = 0
+        self._idle = 0
+
+    def submit(self, fn: Callable[..., Any], *args: Any) -> concurrent.futures.Future[Any]:
+        future: concurrent.futures.Future[Any] = concurrent.futures.Future()
+        self._queue.put((future, fn, args))
+        with self._lock:
+            if self._idle == 0 and self._started < self._workers:
+                self._started += 1
+                threading.Thread(
+                    target=self._work, name=f"rudderstack-ai-classifier_{self._started}", daemon=True
+                ).start()
+        return future
+
+    def _work(self) -> None:
+        while True:
+            with self._lock:
+                self._idle += 1
+            future, fn, args = self._queue.get()
+            with self._lock:
+                self._idle -= 1
+            if not future.set_running_or_notify_cancel():
+                continue
+            try:
+                future.set_result(fn(*args))
+            except BaseException as exc:  # handed to the future, like ThreadPoolExecutor
+                future.set_exception(exc)
+
+
 class _Pending:
     """Classifications in flight or queued, so ``flush()`` can wait for them and the cap can drop work."""
 
@@ -608,7 +653,7 @@ class _Pending:
         self.lock = threading.Lock()
         self.futures: set[concurrent.futures.Future[Any]] = set()
         self.tasks: set[asyncio.Task[Any]] = set()
-        self.executor: concurrent.futures.ThreadPoolExecutor | None = None
+        self.executor: _DaemonPool | None = None
         self.semaphores: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
             weakref.WeakKeyDictionary()
         )
@@ -618,6 +663,16 @@ class _Pending:
 
 
 pending = _Pending()
+
+
+def _reset_after_fork() -> None:
+    """In a forked child the parent's workers are gone and its lock may be held: start afresh."""
+    global pending
+    pending = _Pending()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_after_fork)
 
 Handle = concurrent.futures.Future[Any] | asyncio.Task[Any]
 """One scheduled classification."""
@@ -733,9 +788,7 @@ def _submit[R](
             task.add_done_callback(_forget_task)
             return task
         if pending.executor is None:
-            pending.executor = concurrent.futures.ThreadPoolExecutor(
-                MAX_IN_FLIGHT, thread_name_prefix="rudderstack-ai-classifier"
-            )
+            pending.executor = _DaemonPool(MAX_IN_FLIGHT)
         future = pending.executor.submit(context.run, _run_thread, work, timeout, finish, what)
         pending.futures.add(future)
     # Outside the lock: a future that is already done runs the callback here, and it takes the lock.
