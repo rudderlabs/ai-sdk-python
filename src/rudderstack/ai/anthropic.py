@@ -9,7 +9,7 @@ Tracked: ``messages.create`` (incl. ``stream=True``), ``messages.parse``, the
 ``messages.stream()`` helper, and the same three under ``beta.messages``, plus every model call
 of ``beta.messages.tool_runner()``; sync and async.
 
-Token normalisation (spec v0.2): Anthropic reports cache reads and writes separately
+Token normalisation (spec v0.3): Anthropic reports cache reads and writes separately
 from ``input_tokens``. Events report ``input_tokens`` as the total (uncached + cache
 read + cache write) so totals mean the same for every provider; cache reads are also
 counted in ``cached_input_tokens``.

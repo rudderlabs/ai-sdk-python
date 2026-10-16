@@ -410,7 +410,7 @@ def handler(event: object, context: object) -> object:  # AWS Lambda
         rudderstack.ai.flush()  # inside an event loop: await rudderstack.ai.aflush()
 ```
 
-`flush()` waits for pending classifications (up to the classifier timeout plus a second), then flushes every RudderStack client the SDK has used: the configured one and those passed to contexts, interactions, wrappers and tracing. It returns `False` when a classification was still running. A non-chained `ai_task` flushes for you. For a long-lived worker or web app, flush once at shutdown (FastAPI lifespan, `atexit.register(rudderstack.ai.flush)`). With tracing, also call `tracing.force_flush()` (or use `processor="simple"`), since spans wait in the span processor's batch.
+`flush()` waits for pending classifications (up to the classifier timeout plus a second), then flushes every RudderStack client the SDK has used: the configured one and those passed to contexts, interactions, wrappers and tracing. It waits at most 10 seconds for the clients, so a data plane that never answers cannot hang the handler, and returns `False` when a classification or a client flush did not finish in time. A non-chained `ai_task` flushes for you, with the same limit. For a long-lived worker or web app, flush once at shutdown (FastAPI lifespan, `atexit.register(rudderstack.ai.flush)`). With tracing, also call `tracing.force_flush()` (or use `processor="simple"`), since spans wait in the span processor's batch.
 
 ## Events
 
@@ -475,7 +475,7 @@ Turn on the package's logs with `logging.basicConfig()` and `logging.getLogger("
 | `rudder-sdk-python` | 2.x, or any object with its `track()` signature | 2.1.9 |
 | Web frameworks (middleware) | Starlette/FastAPI, Django, Flask | Starlette 1.7, Django 6.1, Flask 3.1 |
 
-## Upgrading to spec v0.3
+## Upgrading from 0.4.0 to 0.5.0
 
 Events now carry `specVersion: "0.3.0"`. What changes in your data:
 
