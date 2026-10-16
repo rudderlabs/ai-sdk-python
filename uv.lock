@@ -48,6 +48,7 @@ members = [
     "example-langchain-agent",
     "example-langgraph-checkpoint",
     "example-litellm-proxy",
+    "example-mcp-server",
     "example-openai-agents",
     "example-openai-quickstart",
     "example-openai-responses",
@@ -1317,6 +1318,23 @@ requires-dist = [
     { name = "python-dotenv", specifier = "==1.2.4" },
     { name = "rudder-sdk-python", specifier = "==2.1.9" },
     { name = "rudderstack-ai", extras = ["openai"], editable = "." },
+]
+
+[[package]]
+name = "example-mcp-server"
+version = "0.0.0"
+source = { virtual = "examples/mcp-server" }
+dependencies = [
+    { name = "python-dotenv" },
+    { name = "rudder-sdk-python" },
+    { name = "rudderstack-ai", extra = ["mcp"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "python-dotenv", specifier = "==1.2.4" },
+    { name = "rudder-sdk-python", specifier = "==2.1.9" },
+    { name = "rudderstack-ai", extras = ["mcp"], editable = "." },
 ]
 
 [[package]]
