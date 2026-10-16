@@ -5,15 +5,31 @@ A scheduled job with no user waiting on it: `ai_task("alert-triage")` triages al
 ## Run
 
 ```bash
-cp .env.example .env   # then fill in the real values
-uv run main.py
+cp .env.example .env    # ANTHROPIC_API_KEY, RUDDERSTACK_WRITE_KEY, RUDDERSTACK_DATA_PLANE_URL; optionally ANTHROPIC_MODEL
+uv run python main.py
 ```
 
-## Events sent
+## Test without keys
 
-| Event | Count | Notes |
+```bash
+uv run pytest tests/e2e/test_examples.py -m e2e -k background_agent
+```
+
+From the repository root: the script runs against the mock LLM server (`tests/mock_server.py`) and the mock data plane, and both events are checked against the conformance schema. A second test rate-limits the model (429): both runs report the error and are flushed before the script exits with code 1.
+
+## Validate
+
+| Event | When | Key properties to check |
 | --- | --- | --- |
-| `ai_response_received` | 1 | the sub-task: `task_name: alert-summary`, `parent_interaction_id` = the run's `interaction_id`, `trigger_source: agent`, the run's `conversation_id`, `account_id` and `on_behalf_of` |
-| `ai_response_received` | 1 | the run: `task_name: alert-triage`, `trigger_source: schedule`, `account_id: acme-workspace`, `on_behalf_of: user_42`, `outcome: resolved` |
+| `ai_response_received` | The sub-task ends (sent first) | `task_name: alert-summary`, `trigger_source: agent`, `parent_interaction_id` = the run's `interaction_id`, the run's `conversation_id`, `account_id: acme-workspace`, `on_behalf_of: user_42`, `response_text` |
+| `ai_response_received` | The run ends | `task_name: alert-triage`, `trigger_source: schedule`, no `parent_interaction_id`, `account_id: acme-workspace`, `on_behalf_of: user_42`, `outcome: resolved`, `llm_call_count: 1`, `total_cost_usd` |
 
-All events have `trigger: system` and `anonymousId: ai_system`.
+Both: `trigger: system`, no `userId`, `anonymousId: ai_system`, `context.wrapperLibrary.integration: anthropic`. On a provider error both have `response_status: error` and `error_type: rate_limit`.
+
+Against the real API, with the mock data plane (skipped without `ANTHROPIC_API_KEY`):
+
+```bash
+uv run pytest tests/e2e/test_examples.py -m live -k background_agent
+```
+
+Content capture is on, so events carry answer text. The library default is off: review for PII before enabling it in production.

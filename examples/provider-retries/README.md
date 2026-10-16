@@ -19,7 +19,11 @@ From the repository root: the mock LLM server answers with a 429 first, then the
 
 ## Validate
 
-After a retry, `ai_response_received` has `response_status: success`, `llm_call_count: 1`, the answering reply's tokens, and `total_cost_usd` priced once. With the retries used up, it has `response_status: error` and `error_type: rate_limit`, and the script exits with code 1.
+| Event | When | Key properties to check |
+| --- | --- | --- |
+| `ai_user_prompt_created` | The question | `feature: provider_retries_example`, `prompt_text` |
+| `ai_response_received` | Answer after a retried 429 | `response_status: success`, `llm_call_count: 1`, the answering reply's tokens, `total_cost_usd` priced once |
+| `ai_response_received` | Retries used up (three 429s) | `response_status: error`, `error_type: rate_limit`, `llm_call_count: 1`; the script exits with code 1 |
 
 Against the real API, through the recording proxy, with the events checked against that recording (skipped without `ANTHROPIC_API_KEY`; a real run is usually not throttled):
 

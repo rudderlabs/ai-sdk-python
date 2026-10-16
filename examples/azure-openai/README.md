@@ -15,11 +15,15 @@ uv run python main.py
 uv run pytest tests/e2e/test_examples_openai_providers.py -m e2e -k azure_openai
 ```
 
-From the repository root: replays `spec/fixtures/cassettes/examples/node-azure-openai.json` (including Azure's leading prompt-filter chunk with an empty model) through the real `AzureOpenAI` client and checks every event field and the cost against it.
+From the repository root: replays `spec/fixtures/cassettes/examples/node-azure-openai.json` (including Azure's leading prompt-filter chunk with an empty model) through the real `AzureOpenAI` client and checks every event field and the cost against it. A second test answers with a 429 `insufficient_quota` and checks the error event.
 
 ## Validate
 
-`ai_response_received` has `primary_provider: azure.ai.openai`, the base model Azure reports as `primary_model`, the streamed call's tokens, and `total_cost_usd` from the base model's price.
+| Event | When | Key properties to check |
+| --- | --- | --- |
+| `ai_user_prompt_created` | The question | `feature: azure_openai_example`, `prompt_text` |
+| `ai_response_received` | The streamed answer | `primary_provider: azure.ai.openai`, `primary_model` is the base model Azure reports (not the deployment name), the streamed call's tokens, `total_cost_usd` from the base model's price |
+| `ai_response_received` | 429 from Azure | `response_status: error`, `error_type: rate_limit`; the script exits with code 1 |
 
 Against your Azure resource, through the recording proxy, with the events checked against that recording (skipped without `AZURE_OPENAI_API_KEY` and `AZURE_OPENAI_ENDPOINT`):
 

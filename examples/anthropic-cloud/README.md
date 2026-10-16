@@ -18,11 +18,15 @@ uv run python main.py
 uv run pytest tests/e2e/test_examples_anthropic.py -m e2e -k anthropic_cloud
 ```
 
-From the repository root: replays `spec/fixtures/cassettes/examples/node-anthropic-cloud-bedrock.json` and `node-anthropic-cloud-vertex.json` (shared with the Node.js SDK) through the mock LLM server, once per cloud, and checks every event field and the cost against them.
+From the repository root: replays `spec/fixtures/cassettes/examples/node-anthropic-cloud-bedrock.json` and `node-anthropic-cloud-vertex.json` (shared with the Node.js SDK) through the mock LLM server, once per cloud, and checks every event field and the cost against them. A third test answers Vertex with 429s until the client's retries are used up and checks the error event.
 
 ## Validate
 
-Each question sends `ai_user_prompt_created` and `ai_response_received`. Check that `primary_provider` and `usage_breakdown[].provider` are `aws.bedrock` or `gcp.vertex_ai`, `primary_model` is the cloud model ID (`us.anthropic.claude-haiku-4-5-...` or `claude-haiku-4-5@...`), and `total_cost_usd` is set from the `claude-haiku-4-5` price.
+| Event | When | Key properties to check |
+| --- | --- | --- |
+| `ai_user_prompt_created` | Each of the two questions | `feature: anthropic_cloud_example`, `prompt_text` |
+| `ai_response_received` | Plain answer, then streamed answer | `primary_provider` and `usage_breakdown[].provider` are `aws.bedrock` or `gcp.vertex_ai`; `primary_model` is the cloud model ID (`us.anthropic.claude-haiku-4-5-...` or `claude-haiku-4-5@...`); `total_cost_usd` from the `claude-haiku-4-5` price |
+| `ai_response_received` | Retries used up (429s) | `response_status: error`, `error_type: rate_limit`; the script exits with code 1 |
 
 Against the real clouds, through the recording proxy, with the events checked against that recording (skipped without each cloud's credentials):
 
