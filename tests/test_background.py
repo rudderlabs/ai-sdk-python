@@ -7,8 +7,7 @@ from typing import Any
 import pytest
 
 import rudderstack.ai
-from rudderstack.ai import _core
-from rudderstack.ai import ai_context, ai_interaction, ai_task, current_interaction, track_action
+from rudderstack.ai import _core, ai_context, ai_interaction, ai_task, current_interaction, track_action
 
 FIELDS = {
     "account_id": "acct_1",

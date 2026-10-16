@@ -2626,9 +2626,13 @@ class AITask:
                     loop = asyncio.get_running_loop()
                     finished: asyncio.Future[Any] = loop.create_future()
 
+                    def resolve(value: Any) -> None:
+                        if not finished.done():
+                            finished.set_result(value)
+
                     def settle(value: Any) -> None:
                         with contextlib.suppress(RuntimeError):  # the loop closed meanwhile
-                            loop.call_soon_threadsafe(lambda: finished.done() or finished.set_result(value))
+                            loop.call_soon_threadsafe(resolve, value)
 
                     _flush_in_thread(lambda: self._client_flush(run), settle)
                     pending = await finished
