@@ -1,9 +1,10 @@
 """The MCP examples end to end: real servers over stdio and Streamable HTTP, on both protocol eras.
 
-``-m e2e``: ``examples/mcp-server`` and ``examples/mcp-server-lowlevel`` drive their ``server.py`` as an AI
-client would; ``examples/openai-agents-mcp`` runs an agent (scripted mock model) against
-``examples/mcp-server``. The server processes send their events to the mock data plane, where each one is
-validated against the v0.3 schema.
+``-m e2e``: ``examples/mcp-server``, ``examples/mcp-server-lowlevel`` and (in the ``mcp1`` group, ``mcp``
+1.x) ``examples/mcp-server-fastmcp-v1`` drive their ``server.py`` as an AI client would;
+``examples/openai-agents-mcp`` runs an agent (scripted mock model) against ``examples/mcp-server``. The
+server processes send their events to the mock data plane, where each one is validated against the v0.3
+schema.
 
 ``-m live``: each example against the real data plane in ``RUDDERSTACK_WRITE_KEY`` /
 ``RUDDERSTACK_DATA_PLANE_URL`` (the agent also against the OpenAI API); skipped without them.
@@ -179,6 +180,63 @@ def test_mcp_server_lowlevel_example(data_plane):
     assert [(p["prompt_name"], p["tool_status"]) for p in prompts] == [("triage_failure", "success")] * 4
 
 
+# ---------------------------------------------------------------- examples/mcp-server-fastmcp-v1
+
+# Per session (2: stdio and Streamable HTTP, both on the 2025-11-25 handshake), in order.
+FASTMCP_V1_SESSION = [
+    "mcp_tool_called",  # list_models
+    "mcp_elicitation_completed",
+    "mcp_tool_called",  # create_audience
+    "audience_created",
+    "mcp_resource_read",
+    "mcp_prompt_used",
+    "mcp_capability_requested",
+]
+
+
+@pytest.mark.e2e
+def test_mcp_server_fastmcp_v1_example(data_plane):
+    pytest.importorskip("mcp.server.fastmcp", reason="needs mcp 1.x (the mcp1 dependency group)")
+    write_key = f"wk_mcp_v1_{uuid.uuid4().hex[:6]}"
+    result = run_script("mcp-server-fastmcp-v1", example_env(data_plane, write_key, False, "MCP"))
+    assert result.returncode == 0, f"mcp-server-fastmcp-v1 failed:\n{result.stdout}\n{result.stderr}"
+    expected = len(FASTMCP_V1_SESSION) * 2 + 2  # one mcp_client_seen per server process
+    events = events_for(data_plane, write_key, expected)
+    names = [e["event"] for e in events]
+    assert Counter(names) == Counter(FASTMCP_V1_SESSION * 2 + ["mcp_client_seen"] * 2), names
+    assert_mcp_events(events, "models-mcp")
+
+    seen = [e["properties"] for e in events if e["event"] == "mcp_client_seen"]
+    assert sorted((s["transport"], s["protocol_version"]) for s in seen) == [
+        ("stdio", "2025-11-25"),
+        ("streamable_http", "2025-11-25"),
+    ]
+    assert all((s["client_name"], s["client_version"]) == ("example-agent", "1.0.0") for s in seen)
+    http = next(s for s in seen if s["transport"] == "streamable_http")
+    assert http["mcp_session_id"]
+
+    calls = [e["properties"] for e in events if e["event"] == "mcp_tool_called"]
+    for call in calls:
+        assert (call["tool_status"], call["protocol_version"]) == ("success", "2025-11-25")
+        assert len(call["trace_id"]) == 32
+        assert "prj_1" not in str(call)  # arguments and results are never sent
+    listed = [c for c in calls if c["tool_name"] == "list_models"]
+    assert all(
+        (c["intent"], c["user_sentiment"], c["result_paginated"]) == ("debug_model", "negative", True)
+        for c in listed
+    )
+    assert all(c["argument_keys"] == ["project_id"] for c in listed)
+    created = [c for c in calls if c["tool_name"] == "create_audience"]
+    assert all(c["call_index"] == 1 for c in created)
+
+    elicited = [e["properties"] for e in events if e["event"] == "mcp_elicitation_completed"]
+    assert all((e["elicitation_action"], e["tool_name"]) == ("accept", "create_audience") for e in elicited)
+    reads = [e["properties"] for e in events if e["event"] == "mcp_resource_read"]
+    assert all(r["resource_name"] == "models://{model_id}" for r in reads)
+    asked = [e["properties"] for e in events if e["event"] == "mcp_capability_requested"]
+    assert all(a["capability"] == "bulk_export" for a in asked)
+
+
 # ---------------------------------------------------------------- examples/openai-agents-mcp
 
 AGENT_QUESTIONS = ["ws_1", "ws_2"]  # the workspace each of the example's two questions asks about
@@ -298,6 +356,12 @@ def run_live(example: str, *needs: str) -> None:
 @pytest.mark.parametrize("example", ["mcp-server", "mcp-server-lowlevel"])
 def test_mcp_server_example_live(example):
     run_live(example)
+
+
+@pytest.mark.live
+def test_mcp_server_fastmcp_v1_example_live():
+    pytest.importorskip("mcp.server.fastmcp", reason="needs mcp 1.x (the mcp1 dependency group)")
+    run_live("mcp-server-fastmcp-v1")
 
 
 @pytest.mark.live
