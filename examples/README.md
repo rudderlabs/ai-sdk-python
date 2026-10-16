@@ -9,6 +9,7 @@ Each folder is a small, runnable app that uses `rudderstack-ai` from this checko
 | [`azure-openai`](azure-openai) | `wrap_openai(provider="azure.ai.openai")` | `AzureOpenAI`: a deployment, streamed usage, the base model Azure reports |
 | [`openrouter-quickstart`](openrouter-quickstart) | `wrap_openai(provider="openrouter")` | a streamed answer through OpenRouter: its `usage.cost`, the served model's vendor |
 | [`litellm-quickstart`](litellm-quickstart) | `instrument_litellm` | the LiteLLM SDK with `fallbacks=`: one call from the model that answered, `requested_model` |
+| [`litellm-proxy`](litellm-proxy) | `wrap_openai(provider="litellm")` | a LiteLLM proxy model group that fails over: one call from the served deployment (`x-litellm-model-name`), the proxy's cost, `requested_model` |
 | [`anthropic-quickstart`](anthropic-quickstart) | `wrap_anthropic` | a tool loop as one answer, `messages.stream()` |
 | [`anthropic-thinking-cache`](anthropic-thinking-cache) | `wrap_anthropic` | extended thinking (reasoning tokens) and a one-hour prompt cache: a write, then a read, priced at their own rates |
 | [`anthropic-cloud`](anthropic-cloud) | `wrap_anthropic` | `AnthropicBedrock` and `AnthropicVertex`: `aws.bedrock` / `gcp.vertex_ai`, one price for their model IDs |
@@ -23,10 +24,13 @@ Each folder is a small, runnable app that uses `rudderstack-ai` from this checko
 | [`claude-agent-sdk-quickstart`](claude-agent-sdk-quickstart) | `tracked_query` | SDK-reported cost; a tool on a real local MCP server over stdio or Streamable HTTP, reported with `mcp_server` |
 | [`claude-agent-sdk-subagents`](claude-agent-sdk-subagents) | `tracked_query` | the main agent delegates to a declared subagent: its calls, MCP tool and `parent_tool: Agent` |
 | [`cookieless-bot`](cookieless-bot) | `wrap_anthropic` + `ai_interaction` / `ai_task` | Slack-style and cron handlers with explicit identity and conversation IDs |
+| [`record-call`](record-call) | `ai_interaction` + `record_call` | manual instrumentation of a provider no wrapper covers (Cohere over plain HTTP): tokens, finish reason, a registered price; an unpriced failed call |
 | [`streaming-failures`](streaming-failures) | `wrap_anthropic` | a streamed answer the user aborts and one the provider fails: tokens and parallel tool calls seen so far are kept, unpriced |
 | [`background-agent`](background-agent) | `ai_task` + `wrap_anthropic` | a scheduled job with a nested sub-task: no user identity, `account_id` / `on_behalf_of`, parent chaining, flush on exit |
 | [`lambda-handler`](lambda-handler) | `wrap_openai` + `flush` / `aflush` | synchronous and asynchronous Lambda handlers that preserve response and classification events before the runtime freezes |
 | [`chat-app`](chat-app) | `wrap_anthropic` + FastAPI + RudderStack JavaScript SDK | full-stack chat: `AIContextMiddleware` reads the browser SDK's cookies (`anonymousId`, `context.sessionId`), streaming with `bind()`, thumbs feedback; with `RUDDERSTACK_TRACING=1`, OpenTelemetry spans joined to the answers by `trace_id` and `interaction_id` |
+| [`django-middleware`](django-middleware) | `wrap_openai` + `DjangoAIContextMiddleware` | a Django view: identity (`anonymousId`, `context.sessionId`, fallback `userId`) from the browser SDK's cookies |
+| [`flask-middleware`](flask-middleware) | `wrap_openai` + `init_flask` | a Flask route: identity (`anonymousId`, `context.sessionId`, fallback `userId`) from the browser SDK's cookies |
 | [`tracing-openai`](tracing-openai) | `register_tracing` + `opentelemetry-instrumentation-openai-v2` | tracing only: plain and streamed chat completions as `ai_otel_span` events |
 | [`tracing-langchain-openinference`](tracing-langchain-openinference) | `register_tracing` + OpenInference LangChain | tracing only: a chain as one trace, `user.id` / `session.id` via `using_attributes` |
 | [`tracing-fastapi-chat`](tracing-fastapi-chat) | `register_tracing` + openai-v2 + FastAPI | tracing only: per-request identity via baggage, HTTP spans filtered out, flush on shutdown |
@@ -52,8 +56,11 @@ Every user-facing product-events example sends both identities (`user_id` and th
 | `GOOGLE_API_KEY` | Deep Agents (the Gemini researcher; `langchain-google-genai` falls back to `GEMINI_API_KEY`) |
 | `OPENROUTER_API_KEY` | OpenRouter quickstart |
 | `LITELLM_BASE_URL`, `LITELLM_MODEL`, `LITELLM_FALLBACK_MODEL` | LiteLLM quickstart (default: a LiteLLM proxy on 127.0.0.1:4000) |
+| `LITELLM_BASE_URL`, `LITELLM_API_KEY`, `LITELLM_MODEL` | LiteLLM proxy (default: `http://127.0.0.1:4000/v1`, model group `unavailable-model`) |
+| `COHERE_API_KEY` | record call (optional `COHERE_BASE_URL`) |
 | `LLM_PROVIDER` | LangChain: `anthropic` or `openai`; defaults to `anthropic` when `ANTHROPIC_API_KEY` is set |
 | `PORT` | chat app (default 3000) |
+| `PORT` | Django middleware (default 8000), Flask middleware (default 5000) |
 | `RUDDERSTACK_TRACING` | chat app: `1` also sends the Anthropic calls' OpenTelemetry spans |
 | `RUDDERSTACK_JS_WRITE_KEY`, `RUDDERSTACK_CONFIG_URL` | chat app page: a JavaScript source's write key (falls back to `RUDDERSTACK_WRITE_KEY`) and an optional `configUrl` |
 | `OPENAI_MODEL`, `ANTHROPIC_MODEL`, `GEMINI_MODEL` | optional model override |

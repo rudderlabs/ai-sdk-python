@@ -1,0 +1,17 @@
+[project]
+name = "example-django-middleware"
+version = "0.0.0"
+description = "rudderstack-ai example: Django with DjangoAIContextMiddleware (identity from the browser SDK's cookies)"
+requires-python = ">=3.12"
+dependencies = [
+    "rudderstack-ai[openai]",
+    "django==6.1.1",
+    "rudder-sdk-python==2.1.9",
+    "python-dotenv==1.2.4",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+rudderstack-ai = { workspace = true }
