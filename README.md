@@ -19,7 +19,7 @@ your request handler ── ai_interaction ── wrapped client / LangChain han
 
 ## Install
 
-Python 3.12 or later. Install the extra for each library you use: `openai`, `anthropic`, `google-genai` (Gemini API or Vertex AI), `bedrock` (boto3 Bedrock Runtime), `langchain` (LangChain, LangGraph, Deep Agents), `openai-agents` (OpenAI Agents SDK), `claude-agent-sdk`, `litellm` (LiteLLM SDK), and `tracing` for OpenTelemetry spans (`rudderstack.ai.tracing`).
+Python 3.12 or later. Install the extra for each library you use: `openai`, `anthropic`, `google-genai` (Gemini API or Vertex AI), `bedrock` (boto3 Bedrock Runtime), `langchain` (LangChain, LangGraph, Deep Agents), `openai-agents` (OpenAI Agents SDK), `claude-agent-sdk`, `litellm` (LiteLLM SDK), `mcp` (MCP servers built on the official `mcp` package), and `tracing` for OpenTelemetry spans (`rudderstack.ai.tracing`).
 
 ```bash
 pip install "rudderstack-ai[openai]"  # or: uv add "rudderstack-ai[openai]"
@@ -298,6 +298,40 @@ It works as `with`, `async with` or a decorator (`@ai_task("nightly-digest")`, s
 - **Chaining.** Inside another interaction or task, a task is chained to it: `parent_interaction_id` and `conversation_id` are the current interaction's, and `trigger_source` defaults to `agent`. Pass `parent_interaction_id="..."` to link a run started elsewhere (e.g. from a queue message), or `None` to start a new chain.
 - **Flush.** A task that is not chained to a running interaction flushes on exit (`async with` awaits it), so a cron job or Lambda delivers its events before it stops. Pass `flush=False` in a long-lived worker and flush at shutdown; `flush=True` makes a chained task flush too.
 - **Classification** is off for tasks; `ai_task(..., classify=True)` turns it on, and the task waits for the label before flushing (inside an event loop, use `async with` for that).
+
+## MCP servers
+
+Agents are the users of an MCP server. `wrap_mcp_server` (the `mcp` extra) adds one middleware to an `mcp` v2 server, `MCPServer` (formerly `FastMCP`) or the low-level `Server`, so every calling client and every tool call becomes a spec event, attributed to the signed-in customer, without touching a tool:
+
+```python
+from mcp.server.mcpserver import MCPServer
+import rudderstack.analytics as rudder_analytics
+from rudderstack.ai.mcp import wrap_mcp_server
+
+server = MCPServer("workspace-mcp", version="1.4.0")
+# ... @server.tool(), @server.resource(), @server.prompt() as usual
+
+wrap_mcp_server(
+    server,
+    analytics=rudder_analytics,
+    # auth is the verified OAuth AccessToken (None without auth); userId defaults to its subject.
+    identify=lambda auth: {"account_id": auth.claims["workspace_id"]} if auth else None,
+    event_rules={"tools": {"create_audience": "audience_created"}},  # also a product event
+    request_context={"intents": ["debug_delivery", "build_audience"]},
+)
+server.run("streamable-http")
+```
+
+| Event | When |
+| --- | --- |
+| `mcp_client_seen` | First request per client name, OAuth client and user in `client_seen_window` (24 h): at `initialize` on 2025-06-18, on any request on 2026-07-28 |
+| `mcp_tool_called` | Every `tools/call`: status, error type, duration, argument names (never values), invalid arguments, retries, result size and content types (never the result) |
+| `mcp_elicitation_completed` | The user answered (or did not) a question the server asked: `elicitation/create` on 2025-06-18, an `input_required` round on 2026-07-28 |
+| `mcp_resource_read`, `mcp_prompt_used` | Every `resources/read` (by template or name, never a URI with IDs) and `prompts/get` |
+| `mcp_capability_requested` | Opt-in (`capability_requests={"capabilities": ["bulk_export"]}`): the agent called the injected `request_capability` tool |
+| `mcp_event_subscription_changed`, `mcp_event_delivered` | Experimental, opt-in (`mcp_events=True`): `track_mcp_event_subscription` and `wrap_mcp_event_sender` |
+
+Both protocol eras work with the same code: the 2025-06-18 `initialize` handshake and the stateless 2026-07-28 envelope. A calling agent joins its calls to its own answer by sending `com.rudderstack/interaction_id` and W3C `traceparent` in the request's `_meta`; no other `_meta` key is read. Each tool's input schema gets an optional `request_context` (intent from your list, user sentiment), stripped before the tool runs. See [docs/mcp.md](docs/mcp.md) for every option and [`examples/mcp-server`](examples/mcp-server) for a server over stdio and Streamable HTTP.
 
 ## Product signals
 
