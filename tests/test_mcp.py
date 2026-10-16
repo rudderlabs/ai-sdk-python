@@ -1045,25 +1045,27 @@ def test_subscription_changes_and_expiry(local_analytics):
         server, action="created", subscription_id="sub_2", ttl_ms=50, auth=auth, **common
     )
     track_mcp_event_subscription(
-        server, action="refreshed", subscription_id="sub_3", ttl_ms=50, auth=auth, **common
+        server, action="refreshed", subscription_id="sub_3", ttl_ms=60_000, auth=auth, **common
     )
     track_mcp_event_subscription(server, action="unsubscribed", subscription_id="sub_3", auth=auth, **common)
+    assert ("workspace-mcp", "sub_3") not in rmcp._expiries  # unsubscribed: its expiry is cancelled
     track_mcp_event_subscription(
         server, action="callback_failed", subscription_id="sub_4", failure_reason="challenge_failed", **common
     )
     wait_for(local_analytics, "mcp_event_subscription_changed", 6)
-    time.sleep(0.15)  # sub_3 was unsubscribed: no expiry follows
 
+    # The expiry comes from the scheduler thread, whenever sub_2's 50 ms run out: it may land between
+    # the calls above. The calls themselves are sent in order.
     changes = props(local_analytics, "mcp_event_subscription_changed")
     actions = [(p["subscription_action"], p["subscription_id"]) for p in changes]
-    assert actions == [
+    assert [a for a in actions if a[0] != "expired"] == [
         ("created", "sub_1"),
         ("created", "sub_2"),
         ("refreshed", "sub_3"),
         ("unsubscribed", "sub_3"),
         ("callback_failed", "sub_4"),
-        ("expired", "sub_2"),
     ]
+    assert [a for a in actions if a[0] == "expired"] == [("expired", "sub_2")]
     assert changes[0] == {
         "subscription_action": "created",
         "subscription_id": "sub_1",
@@ -1077,9 +1079,14 @@ def test_subscription_changes_and_expiry(local_analytics):
         "account_id": "acme",
         "client_name": "claude-ai",
     }
-    assert "ttl_ms" not in changes[-1]
-    users = [e.get("userId") for e in local_analytics.named("mcp_event_subscription_changed")]
-    assert users == ["oauth|8812"] * 4 + [None, "oauth|8812"]
+    expired = next(p for p in changes if p["subscription_action"] == "expired")
+    assert "ttl_ms" not in expired
+    users = {
+        (e["properties"]["subscription_action"], e["properties"]["subscription_id"]): e.get("userId")
+        for e in local_analytics.named("mcp_event_subscription_changed")
+    }
+    assert users.pop(("callback_failed", "sub_4")) is None  # no auth passed
+    assert set(users.values()) == {"oauth|8812"}
     assert rmcp._expiries.cancel(("workspace-mcp", "sub_1"))
 
 
