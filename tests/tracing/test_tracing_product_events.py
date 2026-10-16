@@ -89,7 +89,7 @@ def test_a_chat_span_becomes_the_answer(analytics: Recorder, tracer: Tracer) -> 
     assert props["total_cost_usd"] == pytest.approx((20 * 1 + 100 * 0.1 + 30 * 5) / 1e6)
     assert props["finish_reason"] == "stop"
     assert props["response_status"] == "success"
-    assert "trace_id" not in props  # never set from a span unless link_trace_id is on
+    assert props["trace_id"] == interaction.trace_id
     assert "time_to_first_token_ms" not in props
     assert product(analytics) == [("ai_user_prompt_created", "tracing"), ("ai_response_received", "tracing")]
 

@@ -49,7 +49,7 @@ From the repository root: starts the app under uvicorn against the mock LLM serv
 | `ai_response_received` | Each streamed answer ends | `response_status: success`, `time_to_first_token_ms`, `latency_ms`, tokens, `total_cost_usd`, `response_text`; the second message reuses the first's `conversation_id` |
 | `ai_user_action` | Feedback | `action_type: feedback_given`, `action_details: {feedback_type: thumbs, feedback_value: true/false}`, `interaction_id` = the `x-interaction-id` header |
 | `ai_interaction_classified` | After each `ai_response_received`, with `RUDDERSTACK_CLASSIFY=1` | `intent`, `outcome`, `intent_summary`, `classifier_cost_usd` |
-| `ai_otel_span` | One per message, with `RUDDERSTACK_TRACING=1` | `interaction_id` and `conversation_id` of the answer, `context.wrapperLibrary.integration: tracing`, same `userId` / `anonymousId`; `ai_response_received` has no `trace_id` unless you pass `register_tracing(link_trace_id=True)` |
+| `ai_otel_span` | One per message, with `RUDDERSTACK_TRACING=1` | `interaction_id` and `conversation_id` of the answer, `trace_id` = `ai_response_received.trace_id`, `context.wrapperLibrary.integration: tracing`, same `userId` / `anonymousId` |
 
 All server events carry `userId: demo_user_1` and the browser's `anonymousId` and `context.sessionId`. On a provider error the answer has `response_status: error` and `error_type: rate_limit`.
 

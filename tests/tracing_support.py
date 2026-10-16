@@ -84,18 +84,11 @@ GEN_AI_ATTRS: dict[str, Any] = {
 class Harness:
     """Real tracer provider -> processor -> exporter -> RudderStack client -> mock data plane."""
 
-    def __init__(
-        self,
-        server: MockServer,
-        analytics: AnalyticsClient | None,
-        link_trace_id: bool = False,
-        **options: Any,
-    ) -> None:
+    def __init__(self, server: MockServer, analytics: AnalyticsClient | None, **options: Any) -> None:
         self.server = server
         self.exporter = RudderStackSpanExporter(analytics, **options)
         self.provider = TracerProvider(resource=Resource.create({"service.name": "tests"}))
-        processor = RudderStackSpanProcessor(self.exporter, processor="simple", link_trace_id=link_trace_id)
-        self.provider.add_span_processor(processor)
+        self.provider.add_span_processor(RudderStackSpanProcessor(self.exporter, processor="simple"))
         self.tracer: Tracer = self.provider.get_tracer("tests.scope", "1.2.3")
 
     def events(self) -> list[dict[str, Any]]:

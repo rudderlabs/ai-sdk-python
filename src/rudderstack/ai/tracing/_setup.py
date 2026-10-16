@@ -60,9 +60,9 @@ class RudderStackSpanProcessor(SpanProcessor):
 
     Inside :func:`~rudderstack.ai.ai_context` / :func:`~rudderstack.ai.ai_interaction`, a starting span
     also gets the context's identity (``user.id``, ``rudderstack.anonymous_id``), the conversation
-    (``gen_ai.conversation.id``) and the interaction (``rudderstack.interaction_id``). These are identity,
-    never stripped as content. With ``link_trace_id``, the interaction adopts the span's trace id as its
-    ``trace_id`` unless one was set; off by default, since ``trace_id`` is the app's own tracing ID.
+    (``gen_ai.conversation.id``) and the interaction (``rudderstack.interaction_id``), and the
+    interaction adopts the span's trace id as its ``trace_id`` unless one was set. These are identity,
+    never stripped as content.
 
     With ``product_events``, a finished LLM-call span of a still-open interaction is recorded as a call
     on it (and a tool span as a tool call), so its ``ai_response_received`` is built from spans.
@@ -76,11 +76,9 @@ class RudderStackSpanProcessor(SpanProcessor):
         propagate_identity: bool = True,
         product_events: bool = False,
         batch_config: BatchConfig | None = None,
-        link_trace_id: bool = False,
     ) -> None:
         self.exporter = exporter
         self._product_events = product_events
-        self._link_trace_id = link_trace_id
         self._identity_keys = IDENTITY_ATTRIBUTES if propagate_identity else ()
         self._inner: SpanProcessor = (
             SimpleSpanProcessor(exporter)
@@ -126,7 +124,7 @@ class RudderStackSpanProcessor(SpanProcessor):
             span.set_attributes(tags)
         elif tags:  # it may still become one (e.g. OpenInference sets its span kind after the start)
             self._pending[_key(span)] = tags
-        if self._link_trace_id and interaction is not None and not interaction.trace_id:
+        if interaction is not None and not interaction.trace_id:
             interaction.set_trace_id(format(span.get_span_context().trace_id, "032x"))
 
     def _on_ending(self, span: Span) -> None:
@@ -224,7 +222,6 @@ def create_span_processor(
     propagate_identity: bool = True,
     product_events: bool = False,
     batch_config: BatchConfig | None = None,
-    link_trace_id: bool = False,
     **options: Unpack[ExporterOptions],
 ) -> RudderStackSpanProcessor:
     """Create a span processor that exports to RudderStack.
@@ -239,8 +236,6 @@ def create_span_processor(
             LLM-call and tool spans. Spans outside an interaction produce none. Off by default.
         batch_config: ``BatchSpanProcessor`` tuning for ``processor="batch"``: ``max_queue_size``,
             ``schedule_delay_millis``, ``max_export_batch_size``, ``export_timeout_millis``.
-        link_trace_id: Set the interaction's ``trace_id`` from the first span started inside it, when the
-            app passed none. Off by default: ``trace_id`` is the app's own tracing ID, never set for it.
         **options: Exporter options, see :class:`RudderStackSpanExporter`.
     """
     return RudderStackSpanProcessor(
@@ -249,7 +244,6 @@ def create_span_processor(
         propagate_identity=propagate_identity,
         product_events=product_events,
         batch_config=batch_config,
-        link_trace_id=link_trace_id,
     )
 
 
@@ -288,7 +282,6 @@ def register_tracing(
     propagate_identity: bool = True,
     product_events: bool = False,
     batch_config: BatchConfig | None = None,
-    link_trace_id: bool = False,
     **options: Unpack[ExporterOptions],
 ) -> TracingHandle:
     """Send AI spans to RudderStack in one call.
@@ -306,7 +299,6 @@ def register_tracing(
         propagate_identity: See :func:`create_span_processor`.
         product_events: See :func:`create_span_processor`.
         batch_config: See :func:`create_span_processor`.
-        link_trace_id: See :func:`create_span_processor`.
         **options: Exporter options, see :class:`RudderStackSpanExporter`.
 
     Returns:
@@ -330,7 +322,6 @@ def register_tracing(
         propagate_identity=propagate_identity,
         product_events=product_events,
         batch_config=batch_config,
-        link_trace_id=link_trace_id,
         **options,
     )
     provider = tracer_provider if tracer_provider is not None else TracerProvider(resource=resource)

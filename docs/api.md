@@ -52,8 +52,8 @@ Public names only. Every function and class has a docstring with the details; th
 
 | Name | Signature |
 | --- | --- |
-| `register_tracing` | `register_tracing(analytics=None, *, tracer_provider=None, resource=None, set_global=True, processor="batch", propagate_identity=True, product_events=False, batch_config=None, link_trace_id=False, **exporter_options) -> TracingHandle` |
-| `create_span_processor` | `create_span_processor(analytics=None, *, processor="batch", propagate_identity=True, product_events=False, batch_config=None, link_trace_id=False, **exporter_options) -> RudderStackSpanProcessor` |
+| `register_tracing` | `register_tracing(analytics=None, *, tracer_provider=None, resource=None, set_global=True, processor="batch", propagate_identity=True, product_events=False, batch_config=None, **exporter_options) -> TracingHandle` |
+| `create_span_processor` | `create_span_processor(analytics=None, *, processor="batch", propagate_identity=True, product_events=False, batch_config=None, **exporter_options) -> RudderStackSpanProcessor` |
 | `RudderStackSpanExporter` | `RudderStackSpanExporter(analytics=None, *, capture_content=None, export_all_spans=False, filter=None, resolve_identity=None, max_event_bytes=32000, event_name="ai_otel_span", extra_properties=None)` |
 | `is_ai_span`, `default_resolve_identity` | the default span filter and identity resolver |
 | `IDENTITY_ATTRIBUTES`, `SCHEMA_VERSION`, `DEFAULT_EVENT_NAME`, `DEFAULT_MAX_EVENT_BYTES` | constants |

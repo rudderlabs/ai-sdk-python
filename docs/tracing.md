@@ -10,7 +10,7 @@
 
 ## Set up
 
-**Your app already uses OpenTelemetry** (Langfuse, Braintrust, Arize, Traceloop, Honeycomb, the distro): add the RudderStack span processor next to your vendor's. Use the processor, not only the exporter: the processor tags spans as they start (identity, `rudderstack.interaction_id`).
+**Your app already uses OpenTelemetry** (Langfuse, Braintrust, Arize, Traceloop, Honeycomb, the distro): add the RudderStack span processor next to your vendor's. Use the processor, not only the exporter: the processor tags spans as they start (identity, `rudderstack.interaction_id`) and gives the interaction its `trace_id`.
 
 ```python
 from opentelemetry.sdk.trace import TracerProvider
@@ -37,7 +37,7 @@ OpenAIInstrumentor().instrument(tracer_provider=tracing.tracer_provider)
 tracing.shutdown()  # exports pending spans and flushes the RudderStack client
 ```
 
-**Exporter only** (`BatchSpanProcessor(RudderStackSpanExporter())`): raw spans without the join. Spans get no `interaction_id` and no identity from `ai_context`.
+**Exporter only** (`BatchSpanProcessor(RudderStackSpanExporter())`): raw spans without the join. Spans get no `interaction_id` and no identity from `ai_context`, and `ai_response_received` gets no `trace_id`.
 
 **Serverless**: `processor="simple"` exports spans as they end; call `tracing.force_flush()` before the handler returns.
 
@@ -55,7 +55,7 @@ An AI span that starts inside `ai_context` or `ai_interaction` gets, unless it a
 | `gen_ai.conversation.id` | the interaction's or context's `conversation_id` |
 | `rudderstack.interaction_id` | the active interaction's ID |
 
-Other spans (HTTP, database) get none of them. A span that becomes an AI span after it started (OpenInference sets its kind later) gets them when it ends. Spans inside an `ai_task` never carry the requesting person's identity, not even from a parent span. Spans join the answer by `interaction_id`. `trace_id` on `ai_response_received` is your tracing tool's ID and is never set from a span by default (spec v0.3); `register_tracing(link_trace_id=True)` (or `create_span_processor(link_trace_id=True)`) restores the old behaviour: the interaction adopts the first span's trace ID unless you set one.
+Other spans (HTTP, database) get none of them. A span that becomes an AI span after it started (OpenInference sets its kind later) gets them when it ends. Spans inside an `ai_task` never carry the requesting person's identity, not even from a parent span. The interaction adopts the first span's trace ID as its `trace_id` unless you set one.
 
 ## Product events from spans
 
@@ -81,7 +81,7 @@ A recorded call carries model, provider, tokens (cache reads and writes included
 
 ## Options
 
-`RudderStackSpanExporter(analytics=None, **options)`, `create_span_processor(analytics=None, processor="batch", propagate_identity=True, product_events=False, batch_config=None, link_trace_id=False, **options)` and `register_tracing(analytics=None, tracer_provider=None, resource=None, set_global=True, processor="batch", propagate_identity=True, product_events=False, batch_config=None, link_trace_id=False, **options)`:
+`RudderStackSpanExporter(analytics=None, **options)`, `create_span_processor(analytics=None, processor="batch", propagate_identity=True, product_events=False, batch_config=None, **options)` and `register_tracing(analytics=None, tracer_provider=None, resource=None, set_global=True, processor="batch", propagate_identity=True, product_events=False, batch_config=None, **options)`:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -96,7 +96,6 @@ A recorded call carries model, provider, tokens (cache reads and writes included
 | `processor` | `"batch"` | `"batch"` or `"simple"`. |
 | `propagate_identity` | `True` | A starting AI span inherits `user.id` / `session.id` from its nearest parent that has them (not inside `ai_task`). |
 | `product_events` | `False` | See above. |
-| `link_trace_id` | `False` | Set the interaction's `trace_id` from the first span started inside it, when the app passed none. |
 | `batch_config` | `None` | `BatchSpanProcessor` tuning: `max_queue_size`, `schedule_delay_millis`, `max_export_batch_size`, `export_timeout_millis`. |
 
 `register_tracing` returns a `TracingHandle` with `tracer_provider`, `span_processor`, `exporter`, `force_flush()` and `shutdown()`. The processor's `force_flush()` and `shutdown()` first wait for pending intent classifications, then flush the RudderStack client; neither closes it.

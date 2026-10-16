@@ -716,7 +716,7 @@ TRACING = {"RUDDERSTACK_TRACING": "1"}
 
 
 def check_chat_app_join(events: list[dict[str, Any]], integration: str = "anthropic") -> None:
-    """Spans and AI events of each answer share the interaction; trace_id stays the app's (none here)."""
+    """Spans and AI events of each answer share the trace and the interaction."""
     from tracing_support import validate_event  # imports OpenTelemetry
 
     spans = [e for e in events if e["event"] == "ai_otel_span"]
@@ -732,7 +732,7 @@ def check_chat_app_join(events: list[dict[str, Any]], integration: str = "anthro
     by_interaction = {s["properties"]["interaction_id"]: s["properties"] for s in spans}
     for answer in answers:
         span = by_interaction[answer["interaction_id"]]
-        assert "trace_id" not in answer
+        assert answer["trace_id"] == span["trace_id"]
         assert span["conversation_id"] == answer["conversation_id"]
 
 
