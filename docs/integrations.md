@@ -74,7 +74,7 @@ Tracked: `converse` and `converse_stream` of a boto3 `bedrock-runtime` client, f
 - **`ClaudeSDKClient`**: `async for message in tracked_messages(client.receive_response()): ...`. For a single result you map yourself: `record_claude_result(result_message)`.
 - Internal Claude CLI bookkeeping calls that appear only in `ResultMessage.model_usage` are excluded when the tracked message stream proves no assistant response and no subagent used that model. A standalone `record_claude_result()` has no stream to distinguish them, so it maps every reported row.
 - `tracked_query` and `tracked_messages` take the interaction fields (`conversation_id`, `feature`, `account_id`, `classify`...) as keyword arguments.
-- **Statuses.** `error_max_turns` and `error_max_budget_usd` are `response_status: incomplete` with `error_type` `max_turns` / `max_budget_usd`. A result with a deferred tool (a `PreToolUse` hook returned `defer`: `deferred_tool_use`, `terminal_reason: tool_deferred`) is `paused` with `pause_reason: deferred_tool`.
+- **Statuses.** `error_max_turns` and `error_max_budget_usd` are `response_status: incomplete` with `error_type` `max_turns` / `max_budget_usd`. A result with a deferred tool (a `PreToolUse` hook returned `defer`: `deferred_tool_use`, `terminal_reason: tool_deferred` from claude-agent-sdk 0.2.126) is `paused` with `pause_reason: deferred_tool`.
 - The main loop's `result.usage` adds `service_tier`, one-hour cache writes and `server_tool_use` counts to the main model's call.
 
 ## OpenAI Agents SDK

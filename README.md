@@ -507,7 +507,7 @@ New since 0.2.0: identity from cookies and `rudderstack.ai.middleware`, intent c
 - Not tracked: OpenAI `with_streaming_response`, a streamed `with_raw_response` call and a non-streamed `responses.create(background=True)` (only queued; polling is not intercepted). Use `record_call` for those.
 - A structured `responses.parse()` call cut off at the token limit raises while parsing, before the SDK returns the response: it is recorded as a failed call without its tokens.
 - A streamed LangChain `ChatOpenAI` call has no `response_id` (langchain-openai replaces it with a run ID).
-- With claude-agent-sdk versions whose `ResultMessage` lacks `terminal_reason`, an aborted run is reported as a success.
+- claude-agent-sdk before 0.2.126 drops `ResultMessage.terminal_reason`: an aborted run is reported as a success, and a deferred tool is detected from `deferred_tool_use` only.
 - The `.stream()` helpers are observed through a private attribute of the SDK; if a future SDK renames it, calls still work but go untracked (CI's latest-versions job catches it).
 - Platform differences from the Node.js SDK: no Vercel AI SDK (JavaScript only); `flush()` is sync with an async `aflush()`; the Claude Agent SDK's Python parser drops `mcp_tool_use` blocks before the SDK sees them.
 

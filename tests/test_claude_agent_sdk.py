@@ -1242,6 +1242,10 @@ async def test_a_budget_cap_is_incomplete(analytics):
     ],
 )
 async def test_a_deferred_tool_pauses_the_answer(analytics, extra):
+    if "terminal_reason" in extra and "terminal_reason" not in {
+        f.name for f in dataclasses.fields(ResultMessage)
+    }:
+        pytest.skip("claude-agent-sdk before 0.2.126 drops ResultMessage.terminal_reason")
     script = [*SCRIPT[:1], result_frame(**extra)]
     with ai_interaction(user_id="u"):
         async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script)):
