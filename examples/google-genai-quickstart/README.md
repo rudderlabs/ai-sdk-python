@@ -9,7 +9,7 @@ cp .env.example .env   # then fill in the real values
 uv run main.py
 ```
 
-Set `GEMINI_MODEL` to use another model (default `gemini-3.5-flash-lite`). For Vertex AI, create the client with `genai.Client(vertexai=True, project=..., location=...)`; its calls report provider `google.vertex`.
+Set `GEMINI_MODEL` to use another model (default `gemini-3.5-flash-lite`). For Vertex AI, create the client with `genai.Client(vertexai=True, project=..., location=...)`; its calls report provider `google.vertex`, so register a price with `provider="google.vertex"` for them.
 
 ## Events sent
 

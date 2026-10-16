@@ -222,6 +222,7 @@ No prices ship with the SDK, and cloud providers name models their own way. A re
 
 - Bedrock model IDs (provider `aws.bedrock` only): a leading cross-region inference profile (`us.`, `us-gov.`, `eu.`, `apac.`, `jp.`, `au.`, `global.`) and then the vendor prefix (`anthropic.`, `amazon.`, `meta.`...) are stripped for the lookup, so `claude-sonnet-4-5` prices `us.anthropic.claude-sonnet-4-5-20250929-v1:0` and `nova-pro` prices `amazon.nova-pro-v1:0`.
 - Vertex AI revisions: `claude-sonnet-4-5@20250929` matches `claude-sonnet-4-5` through the usual version-suffix rule.
+- Gemini: the Gemini API and Vertex AI are priced separately, so register each provider you call. A price for `google` also prices LangChain's and LiteLLM's `gcp.gemini` (both the Gemini API); one for `google.vertex` also prices `gcp.vertex_ai` (both Vertex AI). A price with no provider prices every provider.
 
 Azure OpenAI deployment names are yours to choose, so they are never guessed. Map them:
 

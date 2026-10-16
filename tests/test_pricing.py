@@ -35,11 +35,16 @@ def test_provider_specific_beats_any_provider_and_other_providers_do_not_match()
     assert lookup_price("openai", "x") is None
 
 
-def test_google_gemini_and_vertex_share_prices_and_the_calls_own_provider_wins():
+def test_gemini_api_and_vertex_are_priced_separately_each_shared_with_langchains_label():
     register_price("gemini-2.5-flash", input_per_mtok=1, output_per_mtok=2, provider="google")
-    for provider in ("google", "google.vertex", "gcp.gemini", "gcp.vertex_ai"):
+    for provider in ("google", "gcp.gemini"):
         assert lookup_price(provider, "gemini-2.5-flash-001").output_per_mtok == 2
-    assert lookup_price("openai", "gemini-2.5-flash") is None
+    for provider in ("google.vertex", "gcp.vertex_ai", "openai"):
+        assert lookup_price(provider, "gemini-2.5-flash-001") is None
+    register_price("gemini-2.5-flash", input_per_mtok=3, output_per_mtok=6, provider="gcp.vertex_ai")
+    assert lookup_price("google.vertex", "gemini-2.5-flash").output_per_mtok == 6
+    assert lookup_price("google", "gemini-2.5-flash").output_per_mtok == 2
+    # The call's own provider beats its alias.
     register_price("gemini-2.5-flash", input_per_mtok=3, output_per_mtok=4, provider="gcp.gemini")
     assert lookup_price("gcp.gemini", "gemini-2.5-flash").output_per_mtok == 4
     assert lookup_price("google", "gemini-2.5-flash").output_per_mtok == 2

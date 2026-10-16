@@ -21645,7 +21645,7 @@
     },
     {
       "name": "langchain_gemini_google_price",
-      "description": "A LangChain Gemini call keeps its provider label gcp.gemini and is priced by a price registered for google (the google-genai label): Gemini labels share prices without being renamed.",
+      "description": "A LangChain Gemini call keeps its provider label gcp.gemini and is priced by a price registered for google (the google-genai Gemini API label): labels naming the same service share prices without being renamed.",
       "config": {},
       "replies": {},
       "steps": [
@@ -25228,7 +25228,7 @@
     },
     {
       "name": "google_vertex_generate_plain",
-      "description": "A Vertex AI client (vertexai: true) reports provider google.vertex, and a price registered for google applies to it.",
+      "description": "A Vertex AI client (vertexai: true) reports provider google.vertex and is priced from a price registered for google.vertex.",
       "config": {},
       "replies": {
         "google.generate": [
@@ -25268,7 +25268,7 @@
           "input_per_mtok": 0.3,
           "output_per_mtok": 2.5,
           "cached_input_per_mtok": 0.03,
-          "provider": "google"
+          "provider": "google.vertex"
         },
         {
           "op": "interaction",
@@ -25340,6 +25340,173 @@
                 "cache_write_tokens": 0,
                 "error_count": 0,
                 "cost_usd": 3.534e-05
+              }
+            ]
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "google_vertex_prices_separate",
+      "description": "The Gemini API (google) and Vertex AI (google.vertex) are priced separately: a price registered for google.vertex does not price a google call, and one registered for google does not price a google.vertex call.",
+      "config": {},
+      "replies": {
+        "google.generate": [
+          {
+            "json": {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [
+                      {
+                        "text": "Mock answer: Gemini API"
+                      }
+                    ]
+                  },
+                  "index": 0,
+                  "finishReason": "STOP"
+                }
+              ],
+              "usageMetadata": {
+                "promptTokenCount": 10,
+                "candidatesTokenCount": 5,
+                "totalTokenCount": 15
+              },
+              "modelVersion": "gemini-2.5-flash",
+              "responseId": "google-separate"
+            }
+          },
+          {
+            "json": {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [
+                      {
+                        "text": "Mock answer: Vertex AI"
+                      }
+                    ]
+                  },
+                  "index": 0,
+                  "finishReason": "STOP"
+                }
+              ],
+              "usageMetadata": {
+                "promptTokenCount": 10,
+                "candidatesTokenCount": 5,
+                "totalTokenCount": 15
+              },
+              "modelVersion": "gemini-2.5-pro",
+              "responseId": "google-vertex-separate"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "op": "register_price",
+          "model": "gemini-2.5-flash",
+          "input_per_mtok": 0.3,
+          "output_per_mtok": 2.5,
+          "provider": "google.vertex"
+        },
+        {
+          "op": "register_price",
+          "model": "gemini-2.5-pro",
+          "input_per_mtok": 1.25,
+          "output_per_mtok": 10,
+          "provider": "google"
+        },
+        {
+          "op": "interaction",
+          "options": {
+            "user_id": "user_1",
+            "conversation_id": "conv_google_vertex_prices_separate"
+          },
+          "steps": [
+            {
+              "op": "call",
+              "api": "google.generate",
+              "params": {
+                "model": "gemini-2.5-flash",
+                "contents": "Where is my refund?"
+              }
+            },
+            {
+              "op": "call",
+              "api": "google.vertex.generate",
+              "params": {
+                "model": "gemini-2.5-pro",
+                "contents": "Where is my refund?"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "event": "ai_user_prompt_created",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_vertex_prices_separate",
+            "interaction_id": "$int1"
+          },
+          "context": {
+            "wrapperLibrary": {
+              "specVersion": "0.2.0",
+              "integration": "google-genai"
+            }
+          }
+        },
+        {
+          "event": "ai_response_received",
+          "userId": "user_1",
+          "properties": {
+            "conversation_id": "conv_google_vertex_prices_separate",
+            "interaction_id": "$int1",
+            "response_status": "success",
+            "trigger": "user",
+            "primary_model": "gemini-2.5-pro",
+            "primary_provider": "google.vertex",
+            "latency_ms": "<number>",
+            "llm_call_count": 2,
+            "tool_call_count": 0,
+            "total_input_tokens": 20,
+            "total_output_tokens": 10,
+            "total_tokens": 30,
+            "total_cached_input_tokens": 0,
+            "total_cache_write_tokens": 0,
+            "finish_reason": "stop",
+            "usage_breakdown": [
+              {
+                "provider": "google",
+                "model": "gemini-2.5-flash",
+                "call_count": 1,
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "total_tokens": 15,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
+              },
+              {
+                "provider": "google.vertex",
+                "model": "gemini-2.5-pro",
+                "call_count": 1,
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "total_tokens": 15,
+                "cached_input_tokens": 0,
+                "cache_write_tokens": 0,
+                "error_count": 0
               }
             ]
           },
