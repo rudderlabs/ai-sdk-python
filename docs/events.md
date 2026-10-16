@@ -274,7 +274,7 @@ track_score(
 )
 ```
 
-The evaluator runs in the background after `ai_response_received`, for every answer that succeeded (`ai_task` runs too), with a 5-second timeout; it shares the classifier's queue, so `flush()` waits for it. Its own model calls are never tracked. A score without its required fields is dropped with a warning; an evaluator that raises sends nothing.
+The evaluator runs in the background after `ai_response_received`, for every answer that succeeded (`ai_task` runs too), with a 5-second timeout; it shares the classifier's queue, so `flush()` waits for it. Its own model calls are never tracked. Its scores carry the answer's `context.wrapperLibrary.integration`; `track_score` scores carry `manual`. A score without its required fields is dropped with a warning; an evaluator that raises sends nothing.
 
 ## `ai_llm_response_received`
 
@@ -325,7 +325,7 @@ Every event carries `context.wrapperLibrary` next to the RudderStack client's `c
 }
 ```
 
-`integration` is the first integration that reported into the interaction: `openai`, `anthropic`, `langchain`, `claude-agent-sdk`, `tracing` (calls from spans), or `manual` (`track_action`, hand-recorded calls). A library built on top of this one can set its own tag with `context={"wrapperLibrary": {...}}`; it is nested as `wrapperLibrary.wrapperLibrary`. A `context` given to an interaction or `track_action` replaces the `ai_context` one for those events.
+`integration` is the first integration that reported into the interaction: `openai`, `anthropic`, `langchain`, `claude-agent-sdk`, `tracing` (calls from spans), or `manual` (`track_action`, `track_score`, hand-recorded calls). A library built on top of this one can set its own tag with `context={"wrapperLibrary": {...}}`; it is nested as `wrapperLibrary.wrapperLibrary`. A `context` given to an interaction or `track_action` replaces the `ai_context` one for those events.
 
 ## Cost
 
