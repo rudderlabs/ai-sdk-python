@@ -41,6 +41,8 @@ tracing.shutdown()  # exports pending spans and flushes the RudderStack client
 
 **Serverless**: `processor="simple"` exports spans as they end; call `tracing.force_flush()` before the handler returns.
 
+**gunicorn `--preload`**: the batch processor's export thread does not survive `fork()`, so call `register_tracing()` in each worker, from gunicorn's `post_fork(server, worker)` hook, not at import time.
+
 Tested instrumentations ([`examples/`](../examples)): `opentelemetry-instrumentation-openai-v2` (`tracing-openai`), `openinference-instrumentation-langchain` (`tracing-langchain-openinference`), openai-v2 with `opentelemetry-instrumentation-fastapi` and `opentelemetry-processor-baggage` (`tracing-fastapi-chat`), `opentelemetry-instrumentation-anthropic` (`chat-app` with `RUDDERSTACK_TRACING=1`).
 
 ## Joined to the product events
