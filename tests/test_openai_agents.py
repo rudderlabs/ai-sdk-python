@@ -442,6 +442,33 @@ def test_sync_run_error(analytics: Recorder) -> None:
     assert analytics.one("ai_response_received")["properties"]["response_status"] == "error"
 
 
+async def test_a_bad_tracking_option_runs_untracked_with_a_warning(
+    analytics: Recorder, caplog: pytest.LogCaptureFixture
+) -> None:
+    agent = Agent(name="triage", model=ScriptedModel(message("resp-1"), message("resp-2")))
+    with caplog.at_level("WARNING", logger="rudderstack.ai"):
+        result = await tracked_run(agent, "hello", tracking={"no_such_option": 1})
+        streamed = tracked_run_streamed(agent, "hello", tracking={"no_such_option": 1})
+        events = [e async for e in streamed.stream_events()]
+    assert result.final_output == "done" and events
+    assert "run not tracked" in caplog.text
+    assert analytics.named("ai_response_received") == []
+
+
+async def test_a_failing_span_start_never_breaks_the_run(
+    analytics: Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import rudderstack.ai.openai_agents as module
+
+    def broken() -> None:
+        raise RuntimeError("tracking bug")
+
+    monkeypatch.setattr(module, "current_interaction", broken)
+    agent = Agent(name="triage", model=ScriptedModel(message("resp-1")))
+    result = await tracked_run(agent, "hello", tracking=TRACKING)
+    assert result.final_output == "done"
+
+
 def test_hooks_are_public() -> None:
     assert issubclass(RudderStackRunHooks, object)
 

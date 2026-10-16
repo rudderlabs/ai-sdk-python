@@ -215,6 +215,10 @@ class _Call:
         self.started = started
 
     def failed(self, exc: BaseException) -> None:
+        """Record the failed call; never raises, so the caller always gets its own exception."""
+        safe_call(self._failed, exc)
+
+    def _failed(self, exc: BaseException) -> None:
         completion = getattr(exc, "completion", None)
         if self.interaction is not None and completion is not None and not was_recorded(exc):
             # The OpenAI SDK's parse helpers raise on a completed (billed) call cut off or filtered:
@@ -270,7 +274,12 @@ def _handle(result: Any, call: _Call, is_stream: bool, state: Any, make_observer
         if isinstance(observer, BaseStreamObserver):
             observer.started_ns = call.started
             safe_call(observer.on_stream, result)
-        return wrap_stream(result, observer, interaction, call.ephemeral)
+        return guarded_stream(
+            lambda: wrap_stream(result, observer, interaction, call.ephemeral),
+            result,
+            interaction,
+            call.ephemeral,
+        )
     safe_call(call.on_response, interaction, result, call.model, call.started, call.kwargs)
     if call.ephemeral:
         safe_call(interaction.end)
@@ -284,6 +293,16 @@ def wrap_stream(stream: Any, observer: StreamObserver, interaction: Interaction,
     return proxy_cls(stream, observer, None if ephemeral else interaction)
 
 
+def guarded_stream(make: Callable[[], Any], raw: Any, interaction: Interaction, ephemeral: bool) -> Any:
+    """The observing proxy ``make()`` builds; the raw stream, untracked, when building it fails."""
+    proxy = safe_call(make)
+    if proxy is not None:
+        return proxy
+    if ephemeral:
+        safe_call(interaction.end)
+    return raw
+
+
 def record_error(
     interaction: Interaction | None,
     ephemeral: bool,
@@ -292,7 +311,21 @@ def record_error(
     exc: BaseException,
     started_ns: int | None = None,
 ) -> None:
-    """Record a failed call (and end its ephemeral interaction), unless another wrapper recorded it."""
+    """Record a failed call (and end its ephemeral interaction), unless another wrapper recorded it.
+
+    Never raises, so the caller always gets its own exception.
+    """
+    safe_call(_record_error, interaction, ephemeral, provider, model, exc, started_ns)
+
+
+def _record_error(
+    interaction: Interaction | None,
+    ephemeral: bool,
+    provider: str,
+    model: str | None,
+    exc: BaseException,
+    started_ns: int | None,
+) -> None:
     if interaction is None or was_recorded(exc):
         return
     kind = error_type_for_exception(exc)

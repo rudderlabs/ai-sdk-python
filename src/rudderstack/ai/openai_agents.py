@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import time
 import weakref
 from collections.abc import AsyncIterator, Callable, Mapping
@@ -55,6 +56,8 @@ __all__ = [
     "tracked_run_streamed",
     "tracked_run_sync",
 ]
+
+logger = logging.getLogger("rudderstack.ai")
 
 INTEGRATION = "openai-agents"
 # The Agents SDK's default failure text for a function tool that raised (Python and Node.js alike).
@@ -285,6 +288,9 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
             self._spans.pop(span_id, None)
 
     def on_span_start(self, span: Any) -> None:
+        safe_call(self._start, span)
+
+    def _start(self, span: Any) -> None:
         interaction = current_interaction()
         data = get(span, "span_data")
         kind = str(get(data, "type") or "")
@@ -360,6 +366,18 @@ def register_openai_agents_tracing() -> RudderStackAgentsTraceProcessor:
         _processor = RudderStackAgentsTraceProcessor()
         add_trace_processor(_processor)
     return _processor
+
+
+def _tracking(input: Any, tracking: Mapping[str, Any] | None, run_kwargs: dict[str, Any]) -> _Tracking | None:
+    """Start tracking a run; ``None`` (with a warning) when that fails, so the run goes on untracked."""
+    original = dict(run_kwargs)
+    try:
+        return _Tracking(input, tracking, run_kwargs)
+    except Exception as exc:
+        run_kwargs.clear()
+        run_kwargs.update(original)
+        logger.warning("rudderstack.ai: run not tracked: %s: %s", type(exc).__name__, exc)
+        return None
 
 
 class _Tracking:
@@ -450,7 +468,9 @@ async def tracked_run(
             ``analytics``, ``interaction`` (report into this one) and ``provider`` (default ``openai``).
         **run_kwargs: Passed to ``Runner.run`` unchanged; ``hooks`` are composed with RudderStack's.
     """
-    run = _Tracking(input, tracking, run_kwargs)
+    run = _tracking(input, tracking, run_kwargs)
+    if run is None:
+        return await Runner.run(starting_agent, input, **run_kwargs)
     run.enter()
     try:
         result = await Runner.run(starting_agent, input, **run_kwargs)
@@ -467,7 +487,9 @@ def tracked_run_sync(
     starting_agent: Any, input: Any, *, tracking: Mapping[str, Any] | None = None, **run_kwargs: Any
 ) -> Any:
     """Synchronous :func:`tracked_run`, using ``Runner.run_sync``."""
-    run = _Tracking(input, tracking, run_kwargs)
+    run = _tracking(input, tracking, run_kwargs)
+    if run is None:
+        return Runner.run_sync(starting_agent, input, **run_kwargs)
     run.enter()
     try:
         result = Runner.run_sync(starting_agent, input, **run_kwargs)
@@ -531,7 +553,9 @@ def tracked_run_streamed(
     The run's task starts inside the interaction, so its hooks report into it. Arguments as for
     :func:`tracked_run`.
     """
-    run = _Tracking(input, tracking, run_kwargs)
+    run = _tracking(input, tracking, run_kwargs)
+    if run is None:
+        return Runner.run_streamed(starting_agent, input, **run_kwargs)
     run.enter()
     try:
         result = Runner.run_streamed(starting_agent, input, **run_kwargs)
