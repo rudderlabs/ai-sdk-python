@@ -55,11 +55,13 @@ def test_sends_spec_version_0_3_0(analytics):
 # --------------------------------------------------------------------------- response status
 
 
-def test_a_last_answer_cut_off_at_the_limit_is_incomplete(analytics):
+@pytest.mark.parametrize("finish_reason", ["length", "max_tokens"])
+def test_a_last_answer_cut_off_at_the_limit_is_incomplete(analytics, finish_reason):
     with ai_interaction(user_id="u") as i:
-        i.record_call(**call("length"))
+        i.record_call(**call(finish_reason))
     p = response(analytics)
-    assert (p["response_status"], p["error_type"], p["finish_reason"]) == ("incomplete", "length", "length")
+    assert (p["response_status"], p["error_type"]) == ("incomplete", "length")
+    assert p["finish_reason"] == finish_reason
 
 
 def test_a_filtered_last_answer_is_an_error(analytics):

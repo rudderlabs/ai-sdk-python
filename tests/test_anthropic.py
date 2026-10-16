@@ -112,6 +112,16 @@ def test_message_normalises_cache_tokens(analytics, client, messages, prices):
     assert p["total_cost_usd"] == pytest.approx((380 * 3.00 + 3200 * 0.30 + 430 * 15.00) / 1e6)
 
 
+def test_an_answer_cut_off_at_max_tokens_is_incomplete(analytics, client, messages):
+    capped = {**MESSAGE, "content": [{"type": "text", "text": "Once upon"}], "stop_reason": "max_tokens"}
+    messages({"json": capped})
+    with ai_interaction(user_id="u"):
+        client.messages.create(model="claude-test", max_tokens=2, messages=[])
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["response_status"], p["error_type"]) == ("incomplete", "length")
+    assert p["finish_reason"] == "max_tokens"
+
+
 def test_stream_with_cache_write(analytics, client, messages, prices):
     messages({"sse": sse_events()})
     with ai_interaction(user_id="u"):

@@ -109,6 +109,7 @@ _CAP_ERRORS = frozenset({"length", "max_turns", "max_budget_usd"})
 # A last call that finished like this decides the status, though the call itself succeeded (and is billed).
 _FINISH_OUTCOMES: dict[str, tuple[ResponseStatus, str]] = {
     "length": ("incomplete", "length"),
+    "max_tokens": ("incomplete", "length"),  # Anthropic, Claude Agent SDK: one value for the token cap
     "content_filter": ("error", "content_filter"),
 }
 EXPLANATION_CHARS = 280

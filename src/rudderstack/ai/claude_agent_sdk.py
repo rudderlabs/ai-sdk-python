@@ -354,6 +354,8 @@ def _status(result: Any) -> tuple[ResponseStatus, str | None, PauseReason | None
         # A PreToolUse hook deferred a tool: the run waits for its result outside the loop.
         return "paused", None, "deferred_tool"
     if not get(result, "is_error"):
+        if get(result, "stop_reason") == "max_tokens":  # cut off at the output-token cap, as `length`
+            return "incomplete", "length", None
         return "success", None, None
     subtype = str(get(result, "subtype") or "")
     if subtype.startswith("error_"):
@@ -838,7 +840,8 @@ def _conclude(interaction: Interaction, result: Any, end: bool) -> dict[str, Any
         status=status,
         error_type=error_type,
         pause_reason=pause_reason,
-        response_text=get(result, "result") if status == "success" else None,  # on errors it holds the error
+        # On errors it holds the error; a max_tokens answer is truncated but real.
+        response_text=get(result, "result") if status == "success" or error_type == "length" else None,
     )
 
 

@@ -162,6 +162,14 @@ def test_stop_reason_maps_to_finish_reason(analytics, stop_reason, finish_reason
     assert analytics.one("ai_response_received")["properties"]["finish_reason"] == finish_reason
 
 
+def test_an_answer_cut_off_at_max_tokens_is_incomplete(analytics):
+    client = wrap_bedrock(FakeBedrock(converse_response("max_tokens")))
+    with ai_interaction(user_id="u"):
+        client.converse(modelId=MODEL, messages=USER)
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["response_status"], p["error_type"], p["finish_reason"]) == ("incomplete", "length", "length")
+
+
 def test_stream_assembles_tools_by_content_block_index(analytics):
     sonnet_price()
     seen: list[Any] = []

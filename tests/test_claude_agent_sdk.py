@@ -1214,6 +1214,18 @@ async def test_resumed_tracked_messages_of_a_known_session_use_its_last_result(a
     assert turn2["total_cost_usd"] == pytest.approx(0.02)
 
 
+async def test_a_last_answer_cut_off_at_max_tokens_is_incomplete_owned_or_enclosed(analytics):
+    script = [*SCRIPT[:1], result_frame(stop_reason="max_tokens")]
+    async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
+        pass
+    with ai_interaction(user_id="u"):
+        async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script)):
+            pass
+    for p in (e["properties"] for e in analytics.named("ai_response_received")):
+        assert (p["response_status"], p["error_type"]) == ("incomplete", "length")
+        assert p["finish_reason"] == "max_tokens"
+
+
 async def test_a_budget_cap_is_incomplete(analytics):
     script = [*SCRIPT[:1], result_frame(is_error=True, subtype="error_max_budget_usd")]
     async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):

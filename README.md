@@ -479,7 +479,7 @@ Turn on the package's logs with `logging.basicConfig()` and `logging.getLogger("
 
 Events now carry `specVersion: "0.3.0"`. What changes in your data:
 
-- A last answer cut off at the output-token limit (`finish_reason: length`) is `response_status: incomplete` with `error_type: length`; a filtered one (`content_filter`) is `error`. Both keep their cost. Turn caps (`max_turns`, `max_budget_usd`) are `incomplete` too.
+- A last answer cut off at the output-token limit (`finish_reason: length`, or Anthropic's and the Claude Agent SDK's `max_tokens`) is `response_status: incomplete` with `error_type: length`; a filtered one (`content_filter`) is `error`. Both keep their cost. Turn caps (`max_turns`, `max_budget_usd`) are `incomplete` too.
 - `paused` answers carry `pause_reason` (`other` when unknown).
 - The `all` extra no longer installs `tracing`: add `rudderstack-ai[tracing]` if you export spans.
 
