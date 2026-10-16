@@ -1443,7 +1443,7 @@ def wrap_mcp_server[S](
             offered only with ``intents`` (plus ``other``); ``call_reason`` only with content capture. A
             tool with its own ``request_context`` argument is left alone. ``False`` turns it off.
         client_seen_window: ``mcp_client_seen`` fires once per client name, OAuth client and user in
-            this window (in memory, per process).
+            this window. Like the call counters, kept in memory per wrapped server and per process.
         capture_content: Send the agent-written ``call_reason`` and ``capability_detail``, masked and
             capped. Defaults to ``configure(capture_content=...)``.
         capability_requests: Inject a ``request_capability`` tool (arguments ``capability`` and ``detail``)
