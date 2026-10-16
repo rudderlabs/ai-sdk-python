@@ -176,7 +176,7 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
             await callback(*args)
 
     async def on_llm_start(self, context: Any, agent: Any, system_prompt: Any, input_items: Any) -> None:
-        self._in_flight[(id(context), id(agent))] = agent
+        _put_bounded(self._in_flight, (id(context), id(agent)), agent, _MAX_PENDING)
         safe_call(self.interaction.flush_prompt)
         await self._forward("on_llm_start", context, agent, system_prompt, input_items)
 
@@ -226,7 +226,7 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
                 tool_args=[parse_arguments(get(context, "tool_arguments"))],
                 agent_name=_text(get(agent, "name")),
             )
-            self._tool_starts[call_id] = time.monotonic_ns()
+            _put_bounded(self._tool_starts, call_id, time.monotonic_ns(), _MAX_PENDING)
         await self._forward("on_tool_start", context, agent, tool)
 
     async def on_tool_end(self, context: Any, agent: Any, tool: Any, result: object) -> None:
@@ -257,6 +257,18 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
                 agent_name=_text(get(agent, "name")),
                 integration=INTEGRATION,
             )
+
+
+# Bounds on per-process state an SDK that never calls the end hooks (a crash, a cancelled task) would grow.
+_MAX_SPANS = 10_000
+_MAX_PENDING = 1_000
+
+
+def _put_bounded[K, V](store: dict[K, V], key: K, value: V, limit: int) -> None:
+    """``store[key] = value``, dropping the oldest entries beyond ``limit``."""
+    store[key] = value
+    while len(store) > limit:
+        del store[next(iter(store))]
 
 
 @dataclass
@@ -292,15 +304,25 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
 
     def _start(self, span: Any) -> None:
         interaction = current_interaction()
+        if interaction is None or interaction not in _runs:
+            return  # only spans of tracked runs are ever recorded or walked
         data = get(span, "span_data")
         kind = str(get(data, "type") or "")
-        self._spans[span.span_id] = _SpanNode(
-            parent_id=get(span, "parent_id"),
-            kind=kind,
-            agent_name=_text(get(data, "name")) if kind == "agent" else None,
-            interaction=interaction if interaction is not None and interaction in _runs else None,
+        _put_bounded(
+            self._spans,
+            span.span_id,
+            _SpanNode(
+                parent_id=get(span, "parent_id"),
+                kind=kind,
+                agent_name=_text(get(data, "name")) if kind == "agent" else None,
+                interaction=interaction,
+            ),
+            _MAX_SPANS,
         )
-        self._traces.setdefault(get(span, "trace_id"), set()).add(span.span_id)
+        trace_id = get(span, "trace_id")
+        if trace_id not in self._traces:
+            _put_bounded(self._traces, trace_id, set(), _MAX_SPANS)
+        self._traces[trace_id].add(span.span_id)
 
     def on_span_end(self, span: Any) -> None:
         safe_call(self._record, span)

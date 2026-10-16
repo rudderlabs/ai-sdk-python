@@ -469,6 +469,46 @@ async def test_a_failing_span_start_never_breaks_the_run(
     assert result.final_output == "done"
 
 
+def test_the_trace_processor_keeps_only_tracked_spans_and_a_bounded_number(
+    analytics: Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import types
+
+    import rudderstack.ai.openai_agents as module
+
+    monkeypatch.setattr(module, "_MAX_SPANS", 3)
+    processor = module.RudderStackAgentsTraceProcessor()
+
+    def span(n: int) -> Any:
+        data = types.SimpleNamespace(type="function", name=None)
+        return types.SimpleNamespace(span_id=f"s{n}", parent_id=None, trace_id=f"t{n}", span_data=data)
+
+    processor.on_span_start(span(0))  # outside any tracked run
+    assert processor._spans == {}
+    with ai_interaction(user_id="u") as interaction:
+        module._runs[interaction] = module._Run(provider="openai")
+        for n in range(1, 6):
+            processor.on_span_start(span(n))
+    assert list(processor._spans) == ["s3", "s4", "s5"]
+    assert len(processor._traces) == 3
+
+
+async def test_run_hooks_bound_calls_that_never_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    import types
+
+    import rudderstack.ai.openai_agents as module
+
+    monkeypatch.setattr(module, "_MAX_PENDING", 2)
+    with ai_interaction(user_id="u") as interaction:
+        hooks = RudderStackRunHooks(interaction)
+        for n in range(5):
+            context = types.SimpleNamespace(tool_call_id=f"c{n}", tool_name="t", tool_arguments="{}")
+            await hooks.on_llm_start(context, types.SimpleNamespace(name=f"a{n}"), None, [])
+            await hooks.on_tool_start(context, None, None)
+    assert len(hooks._in_flight) == 2
+    assert list(hooks._tool_starts) == ["c3", "c4"]
+
+
 def test_hooks_are_public() -> None:
     assert issubclass(RudderStackRunHooks, object)
 
