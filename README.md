@@ -382,7 +382,7 @@ Every `usage_breakdown` entry has `cache_write_tokens` (summed in `total_cache_w
 | IPv4 and IPv6 addresses | `[ip]` |
 | US Social Security numbers | `[ssn]` |
 | IBANs (checksum-valid) | `[iban]` |
-| API keys and tokens (`sk-`, `sk_live_`, `rk_live_`, `AIza`, `xox?-`, `gh?_`, `AKIA`/`ASIA`, JWTs, `Bearer`), passwords in URLs, `api_key=` / `token:` / `password=` values | `[secret]` |
+| PEM private keys, API keys and tokens (`sk-`, `sk_live_`, `rk_live_`, `AIza`, `ya29.`, `xox?-`, `gh?_`, `AKIA`/`ASIA`, JWTs, `Bearer`), passwords in URLs, `api_key=` / `token:` / `password=` values | `[secret]` |
 
 Limits: patterns catch fixed shapes only. Names, postal addresses and free-form IDs are not caught, some phone shapes are missed, and an order number shaped like a phone number is masked. Text over 32,000 characters is not scanned: the field is withheld.
 

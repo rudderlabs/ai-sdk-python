@@ -41,6 +41,8 @@ def test_masking_is_linear_on_adversarial_input():
 
     started = time.monotonic()
     mask_builtin("a." * 15_000 + "@" + "-" * 15_000)
+    mask_builtin("-----BEGIN PRIVATE KEY-----" * 1_100)
+    mask_builtin("-" * 31_000)
     assert time.monotonic() - started < 1
 
 

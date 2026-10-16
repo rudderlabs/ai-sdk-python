@@ -103,11 +103,18 @@ def _rule(name: str, pattern: str, token: str, *, check: str | None = None, keep
 
 # Applied in this order; each replaces matches in the output of the previous one.
 RULES: tuple[Rule, ...] = (
+    # The body stops at the next `-----`, so an unterminated key is masked to there and never rescanned.
+    _rule(
+        "pem_private_key",
+        r"-----BEGIN[A-Z0-9 ]*PRIVATE KEY-----(?:[^-]|-(?!----))*(?:-----END[A-Z0-9 ]*PRIVATE KEY-----)?",
+        "secret",
+    ),
     _rule("bearer", r"(?<![A-Za-z0-9_-])[Bb]earer[ \t]+[A-Za-z0-9._~+/-]{16,}=*", "secret"),
     _rule("jwt", r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", "secret"),
     _rule("openai_anthropic_key", r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{16,}", "secret"),
     _rule("stripe_key", r"(?<![A-Za-z0-9_-])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}", "secret"),
     _rule("google_api_key", r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])", "secret"),
+    _rule("google_oauth_token", r"(?<![A-Za-z0-9_-])ya29\.[0-9A-Za-z_-]{20,}", "secret"),
     _rule("slack_token", r"(?<![A-Za-z0-9_-])xox[abposr]-[A-Za-z0-9-]{10,}", "secret"),
     _rule("github_token", r"(?<![A-Za-z0-9_-])gh[pousr]_[A-Za-z0-9]{20,}", "secret"),
     _rule("aws_access_key", r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])", "secret"),
