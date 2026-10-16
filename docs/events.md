@@ -2,6 +2,8 @@
 
 All events are RudderStack `track` calls. The JSON Schema is [`spec/ai-events-v0.3.schema.json`](../spec/ai-events-v0.3.schema.json); [`spec/rudderstack-catalog/`](../spec/rudderstack-catalog) holds the same events as a RudderStack data catalog and tracking plan. The Node.js SDK sends identical events, pinned by [`spec/fixtures/conformance-v0.3.json`](../spec/fixtures/conformance-v0.3.json).
 
+Every event's `properties` stay within 30,000 serialized bytes, since RudderStack rejects an event over 32 KiB. An event over that budget loses its captured text first (`response_text`, `prompt_text`, `action_details.feedback_text`), then `tool_breakdown` and `usage_breakdown` entries from the end, so its metrics still arrive.
+
 - [Common properties](#common-properties)
 - [`ai_user_prompt_created`](#ai_user_prompt_created)
 - [`ai_response_received`](#ai_response_received)

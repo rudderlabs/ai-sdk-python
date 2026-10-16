@@ -627,3 +627,54 @@ def test_mcp_meta_carries_the_interaction_id_and_keeps_caller_keys(analytics):
         assert mcp_meta(i) == {"com.rudderstack/interaction_id": i.id}
     assert active_traceparent() is None
     assert mcp_meta(None) is None
+
+
+# --------------------------------------------------------------------------- event size budget
+
+
+def _size(p: dict[str, Any]) -> int:
+    import json
+
+    return len(json.dumps(p, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+def test_an_event_within_the_budget_is_unchanged():
+    from rudderstack.ai._core import fit_properties
+
+    p = {"response_text": "short", "total_tokens": 3}
+    assert fit_properties("ai_response_received", p) is p
+
+
+def test_text_goes_first_then_breakdown_entries_and_the_metrics_stay(analytics):
+    from rudderstack.ai._core import MAX_PROPERTIES_BYTES, fit_properties
+
+    def entry(i: int) -> dict[str, Any]:
+        return {"tool_name": str(i).ljust(200, "x"), "call_count": 1}
+
+    p: dict[str, Any] = {
+        "response_status": "success",
+        "total_tokens": 42,
+        "response_text": "a" * 20_000,
+        "tool_breakdown": [entry(i) for i in range(200)],
+        "usage_breakdown": [{"provider": "openai", "model": "gpt-4.1-mini", "call_count": 1}],
+    }
+    fitted = fit_properties("ai_response_received", p)
+    assert _size(fitted) <= MAX_PROPERTIES_BYTES
+    assert "response_text" not in fitted
+    assert (fitted["response_status"], fitted["total_tokens"]) == ("success", 42)
+    assert 0 < len(fitted["tool_breakdown"]) < 200 and fitted["tool_breakdown"][0] == entry(0)
+    assert fitted["usage_breakdown"] == p["usage_breakdown"]
+    assert len(p["tool_breakdown"]) == 200  # the caller's dict is not changed
+
+
+def test_feedback_text_is_dropped_from_action_details(analytics):
+    from rudderstack.ai._core import fit_properties
+
+    p = {
+        "action_type": "feedback_given",
+        "action_details": {"feedback_type": "text", "feedback_text": "b" * 31_000},
+    }
+    assert fit_properties("ai_user_action", p) == {
+        "action_type": "feedback_given",
+        "action_details": {"feedback_type": "text"},
+    }

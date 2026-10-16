@@ -14,6 +14,7 @@ import contextlib
 import contextvars
 import functools
 import inspect
+import json
 import logging
 import math
 import threading
@@ -485,6 +486,61 @@ def _warn_emit(kind: str, message: str, *args: Any) -> None:
     logger.log(level, "rudderstack.ai: " + message, *args)
 
 
+MAX_PROPERTIES_BYTES = 30_000
+"""Byte budget for an event's serialized ``properties``. RudderStack rejects an event over 32 KiB, so the
+rest of the message (identity, context, timestamps) keeps about 2.7 KB. Identical in the Node.js SDK."""
+
+
+def _properties_bytes(properties: Mapping[str, Any]) -> int:
+    try:
+        return len(json.dumps(properties, ensure_ascii=False, separators=(",", ":"), default=str).encode())
+    except (TypeError, ValueError):
+        return 0  # not serializable here (a cycle): left to the client, as before
+
+
+def fit_properties(event: str, properties: dict[str, Any]) -> dict[str, Any]:
+    """``properties`` within :data:`MAX_PROPERTIES_BYTES` (internal).
+
+    An oversized event keeps its metrics rather than being dropped whole: captured text goes first
+    (``response_text``, ``prompt_text``, ``action_details.feedback_text``), then ``tool_breakdown`` and
+    ``usage_breakdown`` entries from the end.
+    """
+    if _properties_bytes(properties) <= MAX_PROPERTIES_BYTES:
+        return properties
+    p = dict(properties)
+
+    def fits() -> bool:
+        return _properties_bytes(p) <= MAX_PROPERTIES_BYTES
+
+    def trimmed() -> dict[str, Any]:
+        _warn_emit("event_too_large", "%s was over %d bytes; trimmed it", event, MAX_PROPERTIES_BYTES)
+        return p
+
+    for key in ("response_text", "prompt_text"):
+        if key in p:
+            del p[key]
+            if fits():
+                return trimmed()
+    details = p.get("action_details")
+    if isinstance(details, Mapping) and "feedback_text" in details:
+        p["action_details"] = {k: v for k, v in details.items() if k != "feedback_text"}
+        if fits():
+            return trimmed()
+    for key in ("tool_breakdown", "usage_breakdown"):
+        entries = p.get(key)
+        if not isinstance(entries, list):
+            continue
+        kept = list(entries)
+        p[key] = kept
+        while kept and not fits():
+            kept.pop()
+        if not kept:
+            del p[key]
+        if fits():
+            return trimmed()
+    return trimmed()
+
+
 def _emit(
     analytics: AnalyticsClient | None,
     event: str,
@@ -511,7 +567,7 @@ def _emit(
             user_id=user_id,
             anonymous_id=anonymous_id,
             event=event,
-            properties=properties,
+            properties=fit_properties(event, properties),
             context=wrapper_context(integration, context),
             **kwargs,
         )
