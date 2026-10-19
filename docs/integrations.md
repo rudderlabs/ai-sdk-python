@@ -75,6 +75,7 @@ What each integration tracks, and its edge cases. Setup snippets are in the [REA
 - Batched generations are aggregated into one model call. A stream the consumer stops or a cancelled run is a cancelled call that keeps the usage LangChain emitted so far (summed over its merged chunks), unpriced; an interaction the handler opened that no callback touches for 10 minutes is ended as `cancelled`. Retriever child model runs stay attached to their root interaction.
 - Tools: a `ToolMessage` with `status="error"` is a failed tool call; `parent_tool` comes from `parent_tool` / `parent_tool_name` metadata or the enclosing tool run (a Deep Agents `task`). A failure a wrapped client already recorded is not counted twice.
 - Gemini models whose output tokens leave out thinking get the gap to `total_tokens` added back as output and `reasoning_tokens`. A streamed `ChatOpenAI` call has no `response_id` (langchain-openai replaces it with a run ID).
+- `finish_reason` is the provider's as LangChain passes it (`finish_reason` or `stop_reason` in the response metadata, else the generation info's `finish_reason` / `finishReason`). A Gemini model's (`gcp.gemini`, `gcp.vertex_ai`) reasons are mapped as for [Google Gen AI](#google-gen-ai-gemini-and-vertex-ai): `STOP` `stop`, `MAX_TOKENS` `length` (an `incomplete` answer), the safety and other blocked reasons `content_filter` (an `error`).
 - Outbound MCP calls (`langchain-mcp-adapters`) get no `_meta`: the handler sees callbacks, not the MCP client's requests.
 
 ## Claude Agent SDK

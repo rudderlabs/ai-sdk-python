@@ -102,3 +102,28 @@ def normalize_service_tier(provider: str | None, tier: Any) -> str | None:
     if value == "priority":
         return "other" if (normalize_provider(provider) or "").lower() == "anthropic" else "fast"
     return "other"
+
+
+# Gemini ``finishReason`` values (Gemini API and Vertex AI) in Chat Completions' terms.
+_GEMINI_FINISH_REASONS = {
+    "STOP": "stop",
+    "MAX_TOKENS": "length",
+    **dict.fromkeys(
+        (
+            "SAFETY",
+            "RECITATION",
+            "BLOCKLIST",
+            "PROHIBITED_CONTENT",
+            "SPII",
+            "IMAGE_SAFETY",
+            "IMAGE_PROHIBITED_CONTENT",
+            "IMAGE_RECITATION",
+        ),
+        "content_filter",
+    ),
+}
+
+
+def gemini_finish_reason(raw: str | None) -> str | None:
+    """A Gemini ``finishReason`` as a spec ``finish_reason``; unknown values pass through."""
+    return _GEMINI_FINISH_REASONS.get(raw, raw) if raw is not None else None

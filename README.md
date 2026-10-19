@@ -548,6 +548,7 @@ No API was removed. Events follow spec v0.3 (`context.wrapperLibrary.specVersion
 - The classifier's default `outcomes` add `escalated`.
 - Masking also catches PEM private keys and Google `ya29.` tokens.
 - Claude Agent SDK calls carry `reasoning_tokens` when the CLI records `thinkingTokens`.
+- LangChain with Gemini: Gemini finish reasons are mapped as for Google Gen AI: `MAX_TOKENS` is `length` (an `incomplete` answer), `SAFETY` and the other blocked reasons `content_filter` (an `error`); before, both answers were `success`.
 - An OpenAI Responses or Anthropic stream that ends without its final event keeps the tokens seen so far (unpriced) on its failed call.
 
 New in 0.5.0: [MCP servers](#mcp-servers), [scores](#scores) (`evaluator`, `track_score`), `surface`, prompt attachments, the `accepted` / `rejected` / `edited` / `clicked_through` actions, `server_feedback`, service tiers, long-context and server-tool prices, and `RUDDERSTACK_AI_DEBUG`.

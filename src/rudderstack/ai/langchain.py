@@ -65,7 +65,7 @@ from ._core import (
     was_recorded,
 )
 from ._intercept import parse_arguments
-from ._providers import normalize_provider
+from ._providers import gemini_finish_reason, normalize_provider
 
 if TYPE_CHECKING:
     from langchain_core.messages import BaseMessage
@@ -223,6 +223,21 @@ def _reasoning_tokens(usage: dict[str, Any]) -> Any:
 
 
 _GEMINI = frozenset({"gcp.gemini", "gcp.vertex_ai"})
+
+
+def _finish_reason(provider: str | None, metadata: Any, extra: Any, generation: Any) -> str | None:
+    """The provider's finish reason as LangChain passes it; a Gemini model's mapped as Google Gen AI's."""
+    info = getattr(generation, "generation_info", None) or {}
+    raw = (
+        _text(metadata.get("finish_reason"))
+        or _text(metadata.get("stop_reason"))
+        or _text(extra.get("stop_reason"))
+        or _text(info.get("finish_reason"))
+        or _text(info.get("finishReason"))
+    )
+    # Gemini reports its own reasons (MAX_TOKENS, SAFETY): a truncated or filtered answer is incomplete
+    # or an error, as with the google-genai integration.
+    return gemini_finish_reason(raw) if provider in _GEMINI else raw
 
 
 def _with_thinking(usage: Any, provider: str | None) -> Any:
@@ -663,10 +678,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             response_id=_text(metadata.get("id"))
             or _text((response.llm_output or {}).get("id"))
             or message_id,
-            finish_reason=_text(metadata.get("finish_reason"))
-            or _text(metadata.get("stop_reason"))
-            or _text(extra.get("stop_reason"))
-            or _text((getattr(generation, "generation_info", None) or {}).get("finish_reason")),
+            finish_reason=_finish_reason(info.provider, metadata, extra, generation),
             usage_known=usage is not None,
             started_ns=info.started_ns,
         )

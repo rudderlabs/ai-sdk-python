@@ -15,6 +15,7 @@ from typing import Any, cast
 
 from ._core import AnalyticsClient, Interaction, safe_call
 from ._intercept import BaseStreamObserver, build_interceptor, get
+from ._providers import gemini_finish_reason
 from ._proxy import ClientProxy, Interceptor, Path
 
 __all__ = ["wrap_google_genai"]
@@ -87,25 +88,6 @@ def _enum(value: Any) -> str | None:
     return str(raw) if raw else None
 
 
-_FINISH_REASONS = {
-    "STOP": "stop",
-    "MAX_TOKENS": "length",
-    **dict.fromkeys(
-        (
-            "SAFETY",
-            "RECITATION",
-            "BLOCKLIST",
-            "PROHIBITED_CONTENT",
-            "SPII",
-            "IMAGE_SAFETY",
-            "IMAGE_PROHIBITED_CONTENT",
-            "IMAGE_RECITATION",
-        ),
-        "content_filter",
-    ),
-}
-
-
 def _finish_reason(response: Any, called_tool: bool) -> str | None:
     """Gemini's finish reason as a spec ``finish_reason``; unknown values pass through.
 
@@ -119,7 +101,7 @@ def _finish_reason(response: Any, called_tool: bool) -> str | None:
         return "content_filter" if _enum(blocked) else None
     if raw == "STOP" and called_tool:
         return "tool_calls"
-    return _FINISH_REASONS.get(raw, raw)
+    return gemini_finish_reason(raw)
 
 
 # Gemini's hosted code execution tool: each ``executable_code`` part is one call it ran.
