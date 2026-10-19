@@ -366,9 +366,12 @@ def expected_interactions(
         taken, rest = rest[:count], rest[count:]
         succeeded = [c for c in taken if c["status"] == "success"]
         last = succeeded[-1] if succeeded else None
+        status = "error" if taken and taken[-1]["status"] == "error" else "success"
+        if status == "success" and last and last["finish_reason"] == "length":
+            status = "incomplete"  # spec v0.3: an answer cut off at the output-token limit
         expected.append(
             {
-                "status": "error" if taken and taken[-1]["status"] == "error" else "success",
+                "status": status,
                 "model": last and last["model"],
                 "finish_reason": last and last["finish_reason"],
                 "llm_call_count": count,
