@@ -126,6 +126,7 @@ conflicts = [
     [{ group = "mcp1" }, { package = "example-mcp-server" }],
     [{ group = "mcp1" }, { package = "example-mcp-server-lowlevel" }],
     [{ group = "mcp1" }, { package = "example-openai-agents-mcp" }],
+    [{ group = "mcp1" }, { package = "example-claude-agent-sdk-quickstart" }],
 ]
 
 [tool.uv.build-backend]
