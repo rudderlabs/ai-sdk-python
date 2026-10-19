@@ -949,9 +949,12 @@ class _Middleware:
             raw = args.pop(REQUEST_CONTEXT)
             context = raw if isinstance(raw, Mapping) else None
             ctx = replace(ctx, params={**req.params, "arguments": args})
-        # A 2026-07-28 retry with the client's answers continues its first request: no new position.
+        # A 2026-07-28 retry with the client's answers continues its first request at that position;
+        # one whose first request this process never saw is counted as a new call.
         continuation = "inputResponses" in req.params or "requestState" in req.params
-        position = self._answered(req, name) if continuation else self._position(req, name, args)
+        position = self._answered(req, name) if continuation else None
+        if position is None:
+            position = self._position(req, name, args, count_retry=not continuation)
         return ctx, _ToolCall(name, args, context, schema, position, continuation)
 
     def _scope_key(self, req: _Request) -> tuple[str, str] | None:
@@ -959,7 +962,9 @@ class _Middleware:
             return ("session", req.session_id)
         return None if req.minted else ("interaction", req.interaction_id)
 
-    def _position(self, req: _Request, name: str, args: Mapping[str, Any]) -> _Position | None:
+    def _position(
+        self, req: _Request, name: str, args: Mapping[str, Any], *, count_retry: bool = True
+    ) -> _Position | None:
         key = self._scope_key(req)
         if key is None:  # a minted interaction_id: no scope to count in
             return None
@@ -971,7 +976,8 @@ class _Middleware:
                 self.state.scopes.set(key, scope)
             gap = None if scope.last_end is None else _ms(req.started - scope.last_end)
             retries = scope.seen.get(digest) or 0
-            scope.seen.set(digest, retries + 1)
+            if count_retry:
+                scope.seen.set(digest, retries + 1)
             position = _Position(scope.calls, retries, gap)
             scope.calls += 1
         return position
@@ -1453,7 +1459,8 @@ def wrap_mcp_event_sender[F: Callable[..., Any]](server: Any, sender: F) -> F:
     or an object with those attributes). ``delivery`` is a mapping with ``subscription_id``,
     ``event_name``, ``event_id`` and optionally ``payload`` (only measured), ``occurred_at`` (a
     ``datetime`` or epoch seconds; without it there is no ``delivery_latency_ms``), ``auth``, ``user_id``
-    and ``account_id``. A delivery missing one of the three IDs sends nothing and logs one warning.
+    and ``account_id``. A delivery without ``subscription_id`` or ``event_id`` sends nothing and logs one
+    warning per process; a missing ``event_name`` is sent as ``unknown``.
     ``delivery_status`` comes from ``http_status`` (2xx ``acknowledged``, 410 and 413 ``rejected``,
     anything else ``gave_up``) unless the sender returns one; a sender that raises is ``gave_up`` and the
     error is re-raised. The wrapper keeps the sender's signature and result. Does nothing unless the
@@ -1501,14 +1508,13 @@ def _delivered(server: Any, delivery: Any, result: Any) -> None:
     mw = _events_middleware(server, "wrap_mcp_event_sender")
     if mw is None:
         return
-    ids = {key: _cap(_field(delivery, key)) for key in ("subscription_id", "event_name", "event_id")}
+    ids = {key: _cap(_field(delivery, key)) for key in ("subscription_id", "event_id")}
     if None in ids.values():  # required: an `unknown` placeholder would merge unrelated deliveries
         if "delivery-ids" not in _events_warned:
             _events_warned.add("delivery-ids")
-            logger.warning(
-                "rudderstack.ai: a delivery needs subscription_id, event_name and event_id; nothing sent"
-            )
+            logger.warning("rudderstack.ai: a delivery needs subscription_id and event_id; nothing sent")
         return
+    ids["event_name"] = _cap(_field(delivery, "event_name")) or "unknown"
     identity = mw.identity_for(_field(delivery, "auth"))
     identity.user_id = _cap(_field(delivery, "user_id")) or identity.user_id
     identity.account_id = _cap(_field(delivery, "account_id")) or identity.account_id

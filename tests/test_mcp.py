@@ -624,7 +624,7 @@ async def test_an_elicitation_retry_takes_the_next_call_index_without_gaps(local
         await c.call_tool("create_audience", {}, meta={INTERACTION: "ia-gap"})
         await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: "ia-gap"})
     calls = props(local_analytics, "mcp_tool_called")
-    # The interim input_required round holds no position: the retry is 0, the next call 1.
+    # The input_required leg sends no event; the retry keeps its position: 0, then the next call 1.
     assert [(c["tool_name"], c["call_index"]) for c in calls] == [("create_audience", 0), ("add", 1)]
 
 
@@ -645,6 +645,24 @@ async def test_elicitation_retry_reaching_another_process(local_analytics):
     (elicited,) = props(local_analytics, "mcp_elicitation_completed")
     assert elicited["elicitation_action"] == "cancel"
     assert "request_id" not in elicited and "duration_ms" not in elicited
+
+
+async def test_a_retry_whose_leg_is_unknown_counts_as_a_new_call(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with client(server, "2026-07-28", elicitation_callback=accept) as c:
+        first = await c.session.call_tool("create_audience", {}, allow_input_required=True)
+        middleware(server).state.pending.clear()  # the leg ran on another replica
+        key = next(iter(first.input_requests or {}))
+        await c.call_tool(
+            "create_audience",
+            {},
+            meta={INTERACTION: "ia-elsewhere"},
+            input_responses={key: types.ElicitResult(action="accept", content={"ok": True})},
+            request_state=first.request_state,
+        )
+    (call,) = props(local_analytics, "mcp_tool_called")
+    assert call["call_index"] == 0 and "retry_count" not in call
 
 
 async def test_elicitation_the_client_cannot_answer(local_analytics):
@@ -1217,8 +1235,10 @@ def test_a_delivery_without_an_id_is_dropped_with_one_warning(local_analytics, c
     deliver = wrap_mcp_event_sender(server, lambda delivery: {"http_status": 200})
     with caplog.at_level(logging.WARNING, logger="rudderstack.ai"):
         assert deliver({"subscription_id": "s", "event_name": "e"}) == {"http_status": 200}
+        assert deliver({"subscription_id": " ", "event_id": "x"}) == {"http_status": 200}
         assert deliver({"subscription_id": "s", "event_id": "x"}) == {"http_status": 200}
-    assert local_analytics.events == []
+    (delivered,) = props(local_analytics, "mcp_event_delivered")  # only the last: event_name is optional
+    assert delivered["event_name"] == "unknown"
     assert caplog.text.count("nothing sent") == 1
 
 
