@@ -1453,7 +1453,7 @@ def wrap_mcp_event_sender[F: Callable[..., Any]](server: Any, sender: F) -> F:
     or an object with those attributes). ``delivery`` is a mapping with ``subscription_id``,
     ``event_name``, ``event_id`` and optionally ``payload`` (only measured), ``occurred_at`` (a
     ``datetime`` or epoch seconds; without it there is no ``delivery_latency_ms``), ``auth``, ``user_id``
-    and ``account_id``. A missing ID is sent as ``unknown``, so the delivery still counts.
+    and ``account_id``. A delivery missing one of the three IDs sends nothing and logs one warning.
     ``delivery_status`` comes from ``http_status`` (2xx ``acknowledged``, 410 and 413 ``rejected``,
     anything else ``gave_up``) unless the sender returns one; a sender that raises is ``gave_up`` and the
     error is re-raised. The wrapper keeps the sender's signature and result. Does nothing unless the
@@ -1501,10 +1501,14 @@ def _delivered(server: Any, delivery: Any, result: Any) -> None:
     mw = _events_middleware(server, "wrap_mcp_event_sender")
     if mw is None:
         return
-    # A delivery the sender made is counted even without its IDs.
-    ids = {
-        key: _cap(_field(delivery, key)) or "unknown" for key in ("subscription_id", "event_name", "event_id")
-    }
+    ids = {key: _cap(_field(delivery, key)) for key in ("subscription_id", "event_name", "event_id")}
+    if None in ids.values():  # required: an `unknown` placeholder would merge unrelated deliveries
+        if "delivery-ids" not in _events_warned:
+            _events_warned.add("delivery-ids")
+            logger.warning(
+                "rudderstack.ai: a delivery needs subscription_id, event_name and event_id; nothing sent"
+            )
+        return
     identity = mw.identity_for(_field(delivery, "auth"))
     identity.user_id = _cap(_field(delivery, "user_id")) or identity.user_id
     identity.account_id = _cap(_field(delivery, "account_id")) or identity.account_id

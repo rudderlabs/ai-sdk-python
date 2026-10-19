@@ -617,6 +617,17 @@ async def test_elicitation_on_2026_input_required(local_analytics, clock):
     assert created["call_index"] == 1 and "retry_count" not in created  # the completing retry is no retry
 
 
+async def test_an_elicitation_retry_takes_the_next_call_index_without_gaps(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with client(server, "2026-07-28", elicitation_callback=accept) as c:
+        await c.call_tool("create_audience", {}, meta={INTERACTION: "ia-gap"})
+        await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: "ia-gap"})
+    calls = props(local_analytics, "mcp_tool_called")
+    # The interim input_required round holds no position: the retry is 0, the next call 1.
+    assert [(c["tool_name"], c["call_index"]) for c in calls] == [("create_audience", 0), ("add", 1)]
+
+
 async def test_elicitation_retry_reaching_another_process(local_analytics):
     """A retry with no pending entry (another replica took the first round) still reports the answer."""
     server = build_server()
@@ -1200,12 +1211,15 @@ def test_mcp_events_with_an_invalid_action_or_missing_ids_send_nothing(local_ana
     assert caplog.text.count("nothing sent") == 3
 
 
-def test_a_delivery_without_ids_still_counts_as_unknown(local_analytics):
+def test_a_delivery_without_an_id_is_dropped_with_one_warning(local_analytics, caplog, monkeypatch):
+    monkeypatch.setattr(rmcp, "_events_warned", set())
     server = wrap_mcp_server(build_server(), analytics=local_analytics.client, mcp_events=True)
     deliver = wrap_mcp_event_sender(server, lambda delivery: {"http_status": 200})
-    assert deliver({"subscription_id": "s", "event_name": "e"}) == {"http_status": 200}
-    (delivered,) = props(local_analytics, "mcp_event_delivered")
-    assert (delivered["subscription_id"], delivered["event_id"]) == ("s", "unknown")
+    with caplog.at_level(logging.WARNING, logger="rudderstack.ai"):
+        assert deliver({"subscription_id": "s", "event_name": "e"}) == {"http_status": 200}
+        assert deliver({"subscription_id": "s", "event_id": "x"}) == {"http_status": 200}
+    assert local_analytics.events == []
+    assert caplog.text.count("nothing sent") == 1
 
 
 def test_delivery_without_occurred_at_has_no_latency(local_analytics):
