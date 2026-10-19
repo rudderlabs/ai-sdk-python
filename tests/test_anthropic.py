@@ -112,6 +112,21 @@ def test_message_normalises_cache_tokens(analytics, client, messages, prices):
     assert p["total_cost_usd"] == pytest.approx((380 * 3.00 + 3200 * 0.30 + 430 * 15.00) / 1e6)
 
 
+def test_requested_model_only_when_another_model_served_the_request(analytics, client, messages):
+    reply = {**MESSAGE, "content": [{"type": "text", "text": "Hi"}], "stop_reason": "end_turn"}
+    messages(
+        *(
+            {"json": {**reply, "id": f"msg_{m}", "model": m}}
+            for m in ("claude-haiku-4-5-20251001", "claude-x")
+        )
+    )
+    with ai_interaction(user_id="u"):
+        for _ in range(2):
+            client.messages.create(model="claude-haiku-4-5", max_tokens=2, messages=[])
+    entries = analytics.one("ai_response_received")["properties"]["usage_breakdown"]
+    assert [u.get("requested_model") for u in entries] == [None, "claude-haiku-4-5"]
+
+
 def test_an_answer_cut_off_at_max_tokens_is_incomplete(analytics, client, messages):
     capped = {**MESSAGE, "content": [{"type": "text", "text": "Once upon"}], "stop_reason": "max_tokens"}
     messages({"json": capped})

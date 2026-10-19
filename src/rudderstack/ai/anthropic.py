@@ -99,6 +99,7 @@ def _record_message(provider: str) -> Any:
         interaction.record_call(
             provider=provider,
             model=get(message, "model") or requested_model,
+            requested_model=requested_model,
             input_tokens=total_in,
             output_tokens=get(usage, "output_tokens", 0) or 0,
             reasoning_tokens=_thinking_tokens(usage),

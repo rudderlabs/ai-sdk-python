@@ -97,6 +97,14 @@ def test_no_thoughts_means_no_reasoning_tokens(analytics, server):
     assert "total_reasoning_tokens" not in p and "reasoning_tokens" not in p["usage_breakdown"][0]
 
 
+def test_requested_model_when_gemini_serves_another_model_for_an_alias(analytics, server):
+    body = reply([{"text": "Hi"}], {"promptTokenCount": 3, "candidatesTokenCount": 1})
+    server.script("google.generate", as_json({**body, "modelVersion": "gemini-3.6-flash"}))
+    wrap_google_genai(client(server)).models.generate_content(model="gemini-3.5-flash", contents="Hi")
+    (entry,) = analytics.one("ai_response_received")["properties"]["usage_breakdown"]
+    assert (entry["model"], entry["requested_model"]) == ("gemini-3.6-flash", "gemini-3.5-flash")
+
+
 def test_stream_takes_the_last_running_total_never_the_sum(analytics, server):
     server.script(
         "google.stream",

@@ -202,6 +202,7 @@ def _record_response(
         recorded = interaction.record_call(
             provider=provider,
             model=_field(response, "model_version", "modelVersion") or requested_model,
+            requested_model=requested_model,
             input_tokens=usage.input_tokens if usage else 0,
             output_tokens=usage.output_tokens if usage else 0,
             reasoning_tokens=usage.reasoning_tokens if usage else None,
