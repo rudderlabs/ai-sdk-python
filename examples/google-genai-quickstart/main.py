@@ -23,7 +23,7 @@ configure(analytics=rudder_analytics, capture_content=True, tool_breakdown=True)
 
 # No prices ship with rudderstack-ai. Register yours (USD per 1M tokens; Gemini bills thinking
 # tokens as output). Vertex AI (``google.vertex``) calls need their own price.
-register_price("gemini-3.5-flash-lite", input_per_mtok=0.3, output_per_mtok=2.5, provider="google")
+register_price("gemini-3.5-flash-lite", input_per_mtok=0.3, output_per_mtok=2.5, provider="gcp.gemini")
 
 base_url = os.getenv("GEMINI_BASE_URL")
 client = wrap_google_genai(

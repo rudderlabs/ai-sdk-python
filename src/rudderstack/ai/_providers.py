@@ -1,7 +1,7 @@
 """Provider aliases, router vendors and routed models, shared with the Node.js SDK.
 
 The alias table equals ``spec/fixtures/providers-v0.1.json`` (a test keeps them equal). It holds aliases
-only: a label already sent as a provider (``mistral``, ``aws.bedrock``, ``google``...) is never renamed,
+only: a label already sent as a provider (``mistral``, ``aws.bedrock``, ``gcp.gemini``...) is never renamed,
 and an unknown label is returned unchanged.
 """
 

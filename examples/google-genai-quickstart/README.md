@@ -9,7 +9,7 @@ cp .env.example .env    # RUDDERSTACK_WRITE_KEY, RUDDERSTACK_DATA_PLANE_URL, GEM
 uv run python main.py
 ```
 
-`GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`. For Vertex AI, create the client with `genai.Client(vertexai=True, project=..., location=...)`; its calls report provider `google.vertex`, so register a price with `provider="google.vertex"` for them.
+`GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`. For Vertex AI, create the client with `genai.Client(vertexai=True, project=..., location=...)`; its calls report provider `gcp.vertex_ai`, so register a price with `provider="gcp.vertex_ai"` for them.
 
 ## Test without keys
 

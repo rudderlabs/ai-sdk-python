@@ -270,9 +270,9 @@ def clear_prices() -> None:
         _PRICES.clear()
 
 
-# Labels naming the same service share prices; the emitted labels stay as they are. The Gemini
-# API (``google``) and Vertex AI (``google.vertex``) are priced separately.
-_SAME_SERVICE = {"gcp.gemini": "google", "gcp.vertex_ai": "google.vertex"}
+# Pre-0.5.0 labels price the same service: ``google`` the Gemini API (``gcp.gemini``), ``google.vertex``
+# Vertex AI (``gcp.vertex_ai``). The two services are priced separately.
+_SAME_SERVICE = {"google": "gcp.gemini", "google.vertex": "gcp.vertex_ai"}
 
 
 def _service(provider: str) -> str:

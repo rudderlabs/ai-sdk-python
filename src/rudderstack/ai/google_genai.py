@@ -481,10 +481,10 @@ def wrap_google_genai[ClientT](
         client: The client to wrap. It is not modified.
         analytics: RudderStack client for calls made through this wrapper when no interaction or
             context names one.
-        provider: Provider label sent as ``provider``. Defaults to ``google``, or ``google.vertex``
+        provider: Provider label sent as ``provider``. Defaults to ``gcp.gemini``, or ``gcp.vertex_ai``
             for a Vertex AI client.
     """
-    label = provider or ("google.vertex" if getattr(client, "vertexai", False) is True else "google")
+    label = provider or ("gcp.vertex_ai" if getattr(client, "vertexai", False) is True else "gcp.gemini")
     generate = _interceptor(analytics, label, stream=False)
     stream = _interceptor(analytics, label, stream=True)
     chats = _chats_create(analytics, label)
