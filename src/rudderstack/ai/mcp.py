@@ -1011,8 +1011,8 @@ class _Middleware:
         props["tool_status"] = "error"
         cancelled = _is_cancel(exc)
         props["error_type"] = "cancelled" if cancelled else _error_type(exc)
-        if cancelled:
-            props["time_to_cancel_ms"] = props["duration_ms"]
+        if cancelled:  # how long it ran before the client cancelled it, instead of an execution time
+            props["time_to_cancel_ms"] = props.pop("duration_ms")
         self._send("mcp_tool_called", req, props)
         self._declared_event(req, call, "error", None)
 
@@ -1453,7 +1453,7 @@ def wrap_mcp_event_sender[F: Callable[..., Any]](server: Any, sender: F) -> F:
     or an object with those attributes). ``delivery`` is a mapping with ``subscription_id``,
     ``event_name``, ``event_id`` and optionally ``payload`` (only measured), ``occurred_at`` (a
     ``datetime`` or epoch seconds; without it there is no ``delivery_latency_ms``), ``auth``, ``user_id``
-    and ``account_id``. A delivery missing one of the three IDs sends nothing and logs a warning.
+    and ``account_id``. A missing ID is sent as ``unknown``, so the delivery still counts.
     ``delivery_status`` comes from ``http_status`` (2xx ``acknowledged``, 410 and 413 ``rejected``,
     anything else ``gave_up``) unless the sender returns one; a sender that raises is ``gave_up`` and the
     error is re-raised. The wrapper keeps the sender's signature and result. Does nothing unless the
@@ -1501,12 +1501,10 @@ def _delivered(server: Any, delivery: Any, result: Any) -> None:
     mw = _events_middleware(server, "wrap_mcp_event_sender")
     if mw is None:
         return
-    ids = {key: _cap(_field(delivery, key)) for key in ("subscription_id", "event_name", "event_id")}
-    if None in ids.values():
-        logger.warning(
-            "rudderstack.ai: a delivery needs subscription_id, event_name and event_id; nothing sent"
-        )
-        return
+    # A delivery the sender made is counted even without its IDs.
+    ids = {
+        key: _cap(_field(delivery, key)) or "unknown" for key in ("subscription_id", "event_name", "event_id")
+    }
     identity = mw.identity_for(_field(delivery, "auth"))
     identity.user_id = _cap(_field(delivery, "user_id")) or identity.user_id
     identity.account_id = _cap(_field(delivery, "account_id")) or identity.account_id
@@ -1585,7 +1583,7 @@ def wrap_mcp_server[S](
         client_seen_window: ``mcp_client_seen`` fires once per client name, OAuth client and user in
             this window. Like the call counters, kept in memory per server name, per process: servers
             wrapped under one name share it, so give each distinct server a unique name. Each replica
-            reports its own ``mcp_client_seen``.
+            reports its own ``mcp_client_seen``. ``timedelta(0)`` sends it for every session.
         capture_content: Send the agent-written ``call_reason`` and ``capability_detail``, masked and
             capped. Defaults to ``configure(capture_content=...)``.
         capability_requests: Inject a ``request_capability`` tool (arguments ``capability`` and ``detail``)
@@ -1610,8 +1608,10 @@ def wrap_mcp_server[S](
             "wrap_mcp_server takes an mcp MCPServer, a FastMCP (mcp 1.x) "
             "or a low-level mcp.server.lowlevel.Server"
         )
-    if not isinstance(client_seen_window, timedelta) or client_seen_window <= timedelta(0):
-        raise ValueError("client_seen_window must be a positive timedelta")
+    if not isinstance(client_seen_window, timedelta):
+        raise TypeError("client_seen_window must be a timedelta")
+    if client_seen_window < timedelta(0):
+        raise ValueError("client_seen_window must not be negative")
     if identify is not None and not callable(identify):
         raise TypeError("identify must be callable")
     rules = _tool_rules(event_rules) if event_rules is not None else None

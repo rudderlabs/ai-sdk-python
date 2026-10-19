@@ -109,6 +109,15 @@ async def test_client_seen_at_initialize_on_2025_06_18(local_analytics, monkeypa
     assert local_analytics.names() == ["mcp_client_seen", "mcp_tool_called", "mcp_tool_called"]
 
 
+async def test_a_zero_client_seen_window_reports_every_session(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, client_seen_window=timedelta(0))
+    for _ in range(2):
+        async with client(server, "legacy") as c:
+            await c.call_tool("add", {"a": 1, "b": 2})
+    assert len(props(local_analytics, "mcp_client_seen")) == 2
+
+
 async def test_client_seen_once_per_window_on_2026_07_28(local_analytics, clock):
     server = build_server()
     wrap_mcp_server(server, analytics=local_analytics.client, client_seen_window=timedelta(hours=1))
@@ -386,7 +395,7 @@ async def test_cancelled_call(local_analytics):
                 await anyio.sleep(0.02)
     call = props(local_analytics, "mcp_tool_called")[0]
     assert (call["tool_status"], call["error_type"]) == ("error", "cancelled")
-    assert call["time_to_cancel_ms"] >= 200
+    assert call["time_to_cancel_ms"] >= 200 and "duration_ms" not in call  # it never finished running
 
 
 # --------------------------------------------------------------------------- request_context
@@ -938,7 +947,8 @@ def test_wrapping_again_replaces_the_options():
         ({"request_context": {"call_reason": True}}, ValueError),
         ({"capability_requests": {"known": []}}, ValueError),
         ({"capability_requests": "bulk_export"}, TypeError),
-        ({"client_seen_window": timedelta(0)}, ValueError),
+        ({"client_seen_window": timedelta(seconds=-1)}, ValueError),
+        ({"client_seen_window": 3600}, TypeError),
         ({"identify": "nope"}, TypeError),
     ],
 )
@@ -1182,14 +1192,20 @@ def test_mcp_events_off(local_analytics, caplog, monkeypatch):
 
 def test_mcp_events_with_an_invalid_action_or_missing_ids_send_nothing(local_analytics, caplog):
     server = wrap_mcp_server(build_server(), analytics=local_analytics.client, mcp_events=True)
-    deliver = wrap_mcp_event_sender(server, lambda delivery: {"http_status": 200})
     with caplog.at_level(logging.WARNING, logger="rudderstack.ai"):
         track_mcp_event_subscription(server, action="deleted", subscription_id="s", event_name="e")  # type: ignore[arg-type]
         track_mcp_event_subscription(server, action="created", subscription_id=" ", event_name="e")
         track_mcp_event_subscription(server, action="created", subscription_id="s", event_name="")
-        assert deliver({"subscription_id": "s", "event_name": "e"}) == {"http_status": 200}
     assert local_analytics.events == []
-    assert caplog.text.count("nothing sent") == 4
+    assert caplog.text.count("nothing sent") == 3
+
+
+def test_a_delivery_without_ids_still_counts_as_unknown(local_analytics):
+    server = wrap_mcp_server(build_server(), analytics=local_analytics.client, mcp_events=True)
+    deliver = wrap_mcp_event_sender(server, lambda delivery: {"http_status": 200})
+    assert deliver({"subscription_id": "s", "event_name": "e"}) == {"http_status": 200}
+    (delivered,) = props(local_analytics, "mcp_event_delivered")
+    assert (delivered["subscription_id"], delivered["event_id"]) == ("s", "unknown")
 
 
 def test_delivery_without_occurred_at_has_no_latency(local_analytics):
