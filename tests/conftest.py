@@ -2,7 +2,7 @@
 
 Events go through a real ``rudderstack.analytics`` client (sync mode) to the local mock
 data plane, and provider SDKs talk to the local mock model APIs: only the network
-endpoints are fake. Every spec event received is validated against the v0.2 JSON schema.
+endpoints are fake. Every spec event received is validated against the v0.3 JSON schema.
 """
 
 from __future__ import annotations
@@ -24,13 +24,14 @@ from mock_server import MockServer
 from rudderstack.ai import _pricing
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SCHEMA = json.loads((ROOT / "spec" / "ai-events-v0.2.schema.json").read_text())
+SCHEMA = json.loads((ROOT / "spec" / "ai-events-v0.3.schema.json").read_text())
 SPEC_EVENTS = {
     "ai_user_prompt_created",
     "ai_response_received",
     "ai_user_action",
     "ai_llm_response_received",
     "ai_interaction_classified",
+    "ai_interaction_scored",
 }
 
 
@@ -114,6 +115,8 @@ def reset() -> None:
         redact=None,
         event_rules=None,
         classifier=None,
+        evaluator=None,
+        server_feedback=True,
         azure_deployment_models=None,
     )
     _pricing.clear_prices()

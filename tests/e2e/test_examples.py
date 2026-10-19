@@ -145,8 +145,10 @@ def assert_valid(events: list[dict[str, Any]], integration: str) -> None:
     for event in events:
         assert not conformance_errors(event), (event["event"], conformance_errors(event))
         tag = event["context"]["wrapperLibrary"]
-        assert tag["name"] == "rudderstack-ai" and tag["specVersion"] == "0.2.0"
-        assert tag["integration"] == (integration if event["event"] != "ai_user_action" else "manual")
+        assert tag["name"] == "rudderstack-ai" and tag["specVersion"] == "0.3.0"
+        # Evaluator scores carry the answer's integration, track_score ones "manual".
+        if event["event"] != "ai_interaction_scored":
+            assert tag["integration"] == (integration if event["event"] != "ai_user_action" else "manual")
         assert event["context"]["library"]["name"] == "analytics-python"
         # The examples forward both identities and turn content capture on.
         assert event.get("userId") and event.get("anonymousId"), event
@@ -527,7 +529,7 @@ def check_background_agent(server: MockServer, live: bool, model: str | None = N
     child, run = (e["properties"] for e in events)
     for event in events:
         assert not conformance_errors(event), (event["event"], conformance_errors(event))
-        assert event["context"]["wrapperLibrary"]["specVersion"] == "0.2.0"
+        assert event["context"]["wrapperLibrary"]["specVersion"] == "0.3.0"
         # The actor of a background run is the system; the human it works for is on_behalf_of.
         assert event.get("userId") is None and event["anonymousId"] == "ai_system"
         p = event["properties"]
@@ -562,6 +564,109 @@ def test_background_agent_provider_error(data_plane):
 @pytest.mark.live
 def test_background_agent_live(data_plane):
     check_background_agent(data_plane, live=True)
+
+
+def check_scores_evaluator(server: MockServer, live: bool) -> None:
+    """Two evaluator scores and one human score, all on the answer's interaction."""
+    write_key = f"wk_scores_{uuid.uuid4().hex[:6]}"
+    result = run_script("scores-evaluator", example_env(server, write_key, live, "OPENAI"))
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    events = events_for(server, write_key, 5)
+    assert sorted(e["event"] for e in events) == sorted(
+        ["ai_user_prompt_created", "ai_response_received"] + ["ai_interaction_scored"] * 3
+    )  # the judge's own model call is never tracked
+    assert_valid(events, "openai")
+    [answer] = [e["properties"] for e in events if e["event"] == "ai_response_received"]
+    scores = sorted(
+        (e["properties"] for e in events if e["event"] == "ai_interaction_scored"),
+        key=lambda s: s["evaluation_name"],
+    )
+    for score in scores:
+        assert (score["interaction_id"], score["conversation_id"]) == (
+            answer["interaction_id"],
+            answer["conversation_id"],
+        )
+    review, concise, helpfulness = scores
+    assert (review["evaluation_name"], review["evaluator"], review["score_value"]) == (
+        "agent_review",
+        "human",
+        4,
+    )
+    assert review["explanation"] == "Correct, but could link the shipping policy."
+    assert (concise["evaluation_name"], concise["evaluator"]) == ("concise", "code")
+    assert concise["score_value"] == len(answer["response_text"])
+    assert (helpfulness["evaluation_name"], helpfulness["evaluator"]) == ("helpfulness", "model")
+    assert helpfulness["score_label"] in ("helpful", "unhelpful")
+    if not live:
+        assert concise["score_label"] == "pass" and helpfulness["score_label"] == "helpful"
+
+
+@pytest.mark.e2e
+def test_scores_evaluator(data_plane):
+    check_scores_evaluator(data_plane, live=False)
+
+
+@pytest.mark.e2e
+def test_scores_evaluator_provider_error(data_plane):
+    """A failed answer gets no evaluator score, and the script exits with one line."""
+    write_key = f"wk_scores_err_{uuid.uuid4().hex[:6]}"
+    env = example_env(data_plane, write_key, False, "OPENAI", model=INSUFFICIENT_QUOTA)
+    result = run_script("scores-evaluator", env)
+    assert result.returncode == 1 and "request failed:" in result.stderr.strip().splitlines()[-1]
+    events = events_for(data_plane, write_key, 2)
+    assert [e["event"] for e in events] == ["ai_user_prompt_created", "ai_response_received"]
+    assert_valid(events, "openai")
+    assert events[1]["properties"]["error_type"] == "rate_limit"
+
+
+@pytest.mark.live
+def test_scores_evaluator_live(data_plane):
+    check_scores_evaluator(data_plane, live=True)
+
+
+def check_cost_estimation(server: MockServer, live: bool, model: str | None = None) -> dict[str, Any]:
+    """The answer's total_cost_usd comes from the registered price and equals the printed estimate."""
+    write_key = f"wk_cost_{uuid.uuid4().hex[:6]}"
+    result = run_script("cost-estimation", example_env(server, write_key, live, "OPENAI", model=model))
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    events = events_for(server, write_key, 2)
+    assert [e["event"] for e in events] == ["ai_user_prompt_created", "ai_response_received"]
+    for event in events:  # content capture is off here, unlike the other examples
+        assert not conformance_errors(event), (event["event"], conformance_errors(event))
+        assert "prompt_text" not in event["properties"] and "response_text" not in event["properties"]
+    answer = events[1]["properties"]
+    assert answer["response_status"] == "success" and answer["feature"] == "cost_example"
+    if answer.get("total_cost_usd") is not None:
+        printed = next(line for line in result.stdout.splitlines() if line.startswith("Cost on "))
+        assert float(printed.rsplit("$", 1)[1]) == pytest.approx(answer["total_cost_usd"], abs=1e-8)
+        assert answer["usage_breakdown"][0]["cost_usd"] == answer["total_cost_usd"]
+    return {"answer": answer, "stdout": result.stdout}
+
+
+@pytest.mark.e2e
+def test_cost_estimation(data_plane):
+    run = check_cost_estimation(data_plane, live=False)
+    answer = run["answer"]
+    # gpt-4.1-mini at $0.40 in ($0.10 cached) / $1.60 out per million tokens.
+    cached = answer["total_cached_input_tokens"]
+    expected = (
+        (answer["total_input_tokens"] - cached) * 0.4 + cached * 0.1 + answer["total_output_tokens"] * 1.6
+    ) / 1e6
+    assert answer["total_cost_usd"] == pytest.approx(expected, abs=1e-8)
+    what_if = next(line for line in run["stdout"].splitlines() if line.startswith("Same tokens on gpt-4.1:"))
+    assert float(what_if.rsplit("$", 1)[1]) == pytest.approx(answer["total_cost_usd"] * 5, abs=1e-7)
+
+
+@pytest.mark.e2e
+def test_cost_estimation_unpriced_model(data_plane):
+    run = check_cost_estimation(data_plane, live=False, model="gpt-5-nano")
+    assert "unpriced" in run["stdout"]
+    assert "total_cost_usd" not in run["answer"]
+
+
+@pytest.mark.live
+def test_cost_estimation_live(data_plane):
+    check_cost_estimation(data_plane, live=True)
 
 
 def free_port() -> int:

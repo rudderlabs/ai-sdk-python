@@ -41,6 +41,9 @@ CONTENT_ATTRIBUTE_KEYS: tuple[str, ...] = (
     "ai.decision.questions",
     "ai.decision.answers",
     "ai.response.providerMetadata",
+    # OpenLLMetry (Traceloop) workflow and task spans
+    "traceloop.entity.input",
+    "traceloop.entity.output",
 )
 """Attribute keys holding content, removed (from spans and span events) unless capture is on.
 
@@ -84,8 +87,35 @@ Deprecated as a ``rudderstack.ai.tracing`` export: internal, removed in 1.0.
 
 _KEYS = frozenset(CONTENT_ATTRIBUTE_KEYS)
 
-NEVER_EXPORTED_ATTRIBUTE_PREFIXES: tuple[str, ...] = ("ai.request.headers.",)
+NEVER_EXPORTED_ATTRIBUTE_PREFIXES: tuple[str, ...] = (
+    "ai.request.headers.",
+    "http.request.header.",
+    "http.response.header.",
+)
 """Attribute key prefixes removed from every span, with or without content capture (request headers)."""
+
+NEVER_EXPORTED_ATTRIBUTE_KEYS: frozenset[str] = frozenset(
+    {
+        "client.address",
+        "http.client_ip",
+        "net.peer.ip",
+        "network.peer.address",
+        "user_agent.original",
+        "http.user_agent",
+        "url.full",
+        "url.path",
+        "url.query",
+        "http.url",
+        "http.target",
+    }
+)
+"""Attribute keys removed from every span: the client's address, user agent and full URLs (with
+``export_all_spans``, HTTP server spans carry them). ``http.route`` stays."""
+
+
+def is_never_exported(key: str) -> bool:
+    """Whether the attribute ``key`` is removed from every span, whatever content capture says."""
+    return key in NEVER_EXPORTED_ATTRIBUTE_KEYS or key.startswith(NEVER_EXPORTED_ATTRIBUTE_PREFIXES)
 
 
 def is_content_attribute(key: str) -> bool:

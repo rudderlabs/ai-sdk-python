@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import AsyncIterator, Callable, Iterator
-from typing import Any
+from typing import Any, cast
 
 from ._core import Interaction, logger, safe_call
 
@@ -78,9 +78,9 @@ class ClientProxy:
         return self._target
 
 
-def unwrap(client: Any) -> Any:
+def unwrap[T](client: T) -> T:
     """Return the original client of a wrapped one (or the client itself)."""
-    return client.unwrapped if isinstance(client, ClientProxy) else client
+    return cast(T, client.unwrapped) if isinstance(client, ClientProxy) else client
 
 
 def _rewrapping(method: Callable[..., Any], rewrap: Callable[[Any], Any]) -> Callable[..., Any]:

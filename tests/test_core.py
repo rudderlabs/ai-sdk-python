@@ -77,7 +77,7 @@ def test_multi_model_interaction_emits_one_event_with_breakdown(analytics, price
     assert prompt["properties"]["input_method"] == "text"
     assert response["userId"] == "user_42"
     assert "spec_version" not in p and p["feature"] == "support_bot"
-    assert response["context"]["wrapperLibrary"]["specVersion"] == "0.2.0"
+    assert response["context"]["wrapperLibrary"]["specVersion"] == "0.3.0"
     assert p["response_status"] == "success" and p["trigger"] == "user"
     assert p["llm_call_count"] == 3 and p["tool_call_count"] == 2
     assert p["primary_model"] == "claude-sonnet-4-5-20250929" and p["primary_provider"] == "anthropic"
@@ -838,7 +838,7 @@ def test_every_event_carries_wrapper_library(analytics):
         "name": "rudderstack-ai",
         "version": __version__,
         "integration": "manual",
-        "specVersion": "0.2.0",
+        "specVersion": "0.3.0",
     }
     assert all("spec_version" not in e["properties"] for e in analytics.events)
     assert context["library"]["name"] == "analytics-python"  # the core SDK's tag is untouched
@@ -855,7 +855,7 @@ def test_existing_wrapper_library_is_nested(analytics):
     for event in analytics.events:
         assert event["context"]["wrapperLibrary"]["wrapperLibrary"] == outer  # outer level kept as is
         assert event["context"]["wrapperLibrary"]["name"] == "rudderstack-ai"
-        assert event["context"]["wrapperLibrary"]["specVersion"] == "0.2.0"  # on our level only
+        assert event["context"]["wrapperLibrary"]["specVersion"] == "0.3.0"  # on our level only
         assert event["context"]["app"] == {"build": "7"}
 
 

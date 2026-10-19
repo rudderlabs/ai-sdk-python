@@ -1,6 +1,6 @@
 # Tracing reference
 
-`rudderstack.ai.tracing` needs the `tracing` extra (`pip install "rudderstack-ai[tracing]"`); importing it without the extra raises an `ImportError` that names it. Each finished AI span becomes one `ai_otel_span` track event, sent through your RudderStack client, with the complete span as an OTLP/JSON payload.
+`rudderstack.ai.tracing` needs the `tracing` extra (`pip install "rudderstack-ai[tracing]"`); importing it without the extra raises an `ImportError` that names it. Each finished AI span becomes one `ai_otel_span` track event, sent through your RudderStack client, with the complete span as an OTLP/JSON payload. Use it to analyse spans in the warehouse or forward them to an OTLP endpoint through a RudderStack destination; skip it if product events are all you need.
 
 | | Product events | Tracing |
 | --- | --- | --- |
@@ -41,6 +41,8 @@ tracing.shutdown()  # exports pending spans and flushes the RudderStack client
 
 **Serverless**: `processor="simple"` exports spans as they end; call `tracing.force_flush()` before the handler returns.
 
+**gunicorn `--preload`**: the batch processor's export thread does not survive `fork()`, so call `register_tracing()` in each worker, from gunicorn's `post_fork(server, worker)` hook, not at import time.
+
 Tested instrumentations ([`examples/`](../examples)): `opentelemetry-instrumentation-openai-v2` (`tracing-openai`), `openinference-instrumentation-langchain` (`tracing-langchain-openinference`), openai-v2 with `opentelemetry-instrumentation-fastapi` and `opentelemetry-processor-baggage` (`tracing-fastapi-chat`), `opentelemetry-instrumentation-anthropic` (`chat-app` with `RUDDERSTACK_TRACING=1`).
 
 ## Joined to the product events
@@ -59,7 +61,7 @@ Other spans (HTTP, database) get none of them. A span that becomes an AI span af
 
 ## Product events from spans
 
-With `product_events=True`, the spans build the interaction's product events, so you can instrument with OpenTelemetry only:
+If your model calls are already instrumented with OpenTelemetry (OpenLLMetry, OpenInference, the official GenAI instrumentations), `product_events=True` builds the interaction's product events from the spans, without a provider wrapper:
 
 ```python
 tracing = register_tracing(product_events=True)
@@ -130,12 +132,18 @@ With content capture off (the default), the exporter removes these before export
 
 | | Removed |
 | --- | --- |
-| Attribute keys | `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`, `gen_ai.retrieval.documents`, `gen_ai.retrieval.query.text`; `input.value`, `output.value`, `llm.prompt_template.template`, `llm.prompt_template.variables`, `reranker.query`; Vercel AI SDK `ai.response.*` text, objects, tool calls and files, `ai.toolCall.args`, `ai.toolCall.result`, `ai.request.text`, `ai.value(s)`, `ai.embedding(s)`, `ai.documents`, `ai.ranking`, `ai.decision.*`, `ai.response.providerMetadata` |
+| Attribute keys | `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`, `gen_ai.retrieval.documents`, `gen_ai.retrieval.query.text`; `input.value`, `output.value`, `llm.prompt_template.template`, `llm.prompt_template.variables`, `reranker.query`; Vercel AI SDK `ai.response.*` text, objects, tool calls and files, `ai.toolCall.args`, `ai.toolCall.result`, `ai.request.text`, `ai.value(s)`, `ai.embedding(s)`, `ai.documents`, `ai.ranking`, `ai.decision.*`, `ai.response.providerMetadata`; OpenLLMetry `traceloop.entity.input`, `traceloop.entity.output` |
 | Attribute prefixes | `gen_ai.prompt`, `gen_ai.completion`, `llm.input_messages`, `llm.output_messages`, `llm.prompts`, `retrieval.documents`, `embedding.embeddings`, `reranker.input_documents`, `reranker.output_documents`, `ai.prompt` |
 | Events | `gen_ai.choice`, `gen_ai.client.inference.operation.details`, `gen_ai.<role>.message` |
 
-With content capture on, every string in these attributes and events is masked like `prompt_text` (same patterns and `redact` hook); a value the hook withholds removes its attribute. Request headers (`ai.request.headers.*`) are never exported. Identity attributes are never removed; everything else your instrumentation records is exported, so use `filter` or a span processor to drop anything else sensitive.
+With content capture on, every string in these attributes and events is masked like `prompt_text` (same patterns and `redact` hook); a value the hook withholds removes its attribute. Request headers (`ai.request.headers.*`, `http.request.header.*`, `http.response.header.*`), client addresses (`client.address`, `network.peer.address`, `http.client_ip`, `net.peer.ip`), user agents (`user_agent.original`, `http.user_agent`) and URLs (`url.full`, `url.path`, `url.query`, `http.url`, `http.target`; `http.route` is kept) are never exported, also on the HTTP spans `export_all_spans` sends. Identity attributes are never removed; everything else your instrumentation records is exported, so use `filter` or a span processor to drop anything else sensitive.
 
 ## Size limits
 
 The exporter keeps each event within `max_event_bytes` (default 32,000 bytes). It measures each event as the RudderStack Python client serialises it and, while it is over `max_event_bytes`, shortens the longest attribute string in `otlp` (appending `...[truncated]`, never below 256 bytes) and sets `truncated: true`. A span that still does not fit is dropped with a warning.
+
+## Compatibility
+
+| | Supported | Tested in CI |
+| --- | --- | --- |
+| `opentelemetry-api` / `-sdk` / `-exporter-otlp-proto-common` | `>=1.30.0,<2` | 1.30.0 and latest |

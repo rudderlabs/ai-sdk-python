@@ -15,11 +15,13 @@ import inspect
 import json
 import logging
 import math
+import os
+import queue
 import re
 import threading
 import time
 import weakref
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
@@ -33,7 +35,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger("rudderstack.ai")
 
 EVENT = "ai_interaction_classified"
-DEFAULT_OUTCOMES = ("resolved", "partial", "unresolved", "unclear")
+SCORED_EVENT = "ai_interaction_scored"
+DEFAULT_OUTCOMES = ("resolved", "partial", "unresolved", "escalated", "unclear")
 OTHER_INTENT = "other"
 UNCLEAR_OUTCOME = "unclear"
 DEFAULT_TIMEOUT_MS = 5000
@@ -100,6 +103,50 @@ class Turn:
 ClassifyFn = Callable[[Turn], Any]
 
 
+@dataclass(frozen=True)
+class EvaluationTurn:
+    """What an evaluator (``configure(evaluator=...)``) sees of one successful interaction. Never sent.
+
+    Attributes:
+        interaction_id: The interaction being scored.
+        conversation_id: Its conversation.
+        prompt: The user's prompt, when known.
+        answer: The final answer, when known.
+        tool_names: Names of the tools called while answering (no arguments or results).
+        history: Earlier messages, oldest first, as ``{"role", "content"}``, within the classifier's cap.
+    """
+
+    interaction_id: str
+    conversation_id: str
+    prompt: str | None
+    answer: str | None
+    tool_names: list[str]
+    history: list[dict[str, str]]
+
+
+EvaluateFn = Callable[[EvaluationTurn], Any]
+"""Your evaluator: ``(turn) -> score | [score, ...] | None``, sync or async."""
+
+EVALUATE_TIMEOUT_MS = 5000
+
+
+def evaluation_turn(turn: Turn) -> EvaluationTurn:
+    """A classifier turn without its intent and outcome lists."""
+    return EvaluationTurn(
+        turn.interaction_id, turn.conversation_id, turn.prompt, turn.answer, turn.tool_names, turn.history
+    )
+
+
+def _positive_timeout(timeout: Any) -> None:
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, int | float)
+        or not math.isfinite(timeout)
+        or not timeout > 0
+    ):
+        raise ValueError("timeout_ms must be a finite positive number")
+
+
 def _strings(name: str, items: Any) -> list[str] | None:
     if items is None:
         return None
@@ -144,14 +191,7 @@ def classifier_from(value: Any) -> Classifier | None:
             raise ValueError("needs a model")
         if intents is None:
             raise ValueError("needs intents")
-    timeout = value.timeout_ms
-    if (
-        isinstance(timeout, bool)
-        or not isinstance(timeout, int | float)
-        or not math.isfinite(timeout)
-        or not timeout > 0
-    ):
-        raise ValueError("timeout_ms must be a finite positive number")
+    _positive_timeout(value.timeout_ms)
     return replace(value, intents=intents, outcomes=outcomes or list(DEFAULT_OUTCOMES))
 
 
@@ -405,8 +445,8 @@ def _warn_dropped(interaction_id: str) -> None:
     )
 
 
-def _failed(exc: BaseException) -> None:
-    warn_once("failed", "classification failed (%s: %s); no event", type(exc).__name__, exc)
+def _failed(exc: BaseException, what: str = "classification") -> None:
+    warn_once("failed", "%s failed (%s: %s); no event", what, type(exc).__name__, exc)
 
 
 # --------------------------------------------------------------------------- labels
@@ -563,6 +603,49 @@ def event_properties(
 # --------------------------------------------------------------------------- scheduling
 
 
+class _DaemonPool:
+    """Up to ``workers`` daemon threads for sync classify / evaluate calls.
+
+    Not a ``ThreadPoolExecutor``: its threads are joined at interpreter exit, so one hung sync classifier
+    would keep the process from ever exiting. Daemon workers end with the process.
+    """
+
+    def __init__(self, workers: int) -> None:
+        self._workers = workers
+        self._queue: queue.SimpleQueue[
+            tuple[concurrent.futures.Future[Any], Callable[..., Any], tuple[Any, ...]]
+        ]
+        self._queue = queue.SimpleQueue()
+        self._lock = threading.Lock()
+        self._started = 0
+        self._idle = 0
+
+    def submit(self, fn: Callable[..., Any], *args: Any) -> concurrent.futures.Future[Any]:
+        future: concurrent.futures.Future[Any] = concurrent.futures.Future()
+        self._queue.put((future, fn, args))
+        with self._lock:
+            if self._idle == 0 and self._started < self._workers:
+                self._started += 1
+                threading.Thread(
+                    target=self._work, name=f"rudderstack-ai-classifier_{self._started}", daemon=True
+                ).start()
+        return future
+
+    def _work(self) -> None:
+        while True:
+            with self._lock:
+                self._idle += 1
+            future, fn, args = self._queue.get()
+            with self._lock:
+                self._idle -= 1
+            if not future.set_running_or_notify_cancel():
+                continue
+            try:
+                future.set_result(fn(*args))
+            except BaseException as exc:  # handed to the future, like ThreadPoolExecutor
+                future.set_exception(exc)
+
+
 class _Pending:
     """Classifications in flight or queued, so ``flush()`` can wait for them and the cap can drop work."""
 
@@ -570,7 +653,7 @@ class _Pending:
         self.lock = threading.Lock()
         self.futures: set[concurrent.futures.Future[Any]] = set()
         self.tasks: set[asyncio.Task[Any]] = set()
-        self.executor: concurrent.futures.ThreadPoolExecutor | None = None
+        self.executor: _DaemonPool | None = None
         self.semaphores: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
             weakref.WeakKeyDictionary()
         )
@@ -580,6 +663,16 @@ class _Pending:
 
 
 pending = _Pending()
+
+
+def _reset_after_fork() -> None:
+    """In a forked child the parent's workers are gone and its lock may be held: start afresh."""
+    global pending
+    pending = _Pending()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_after_fork)
 
 Handle = concurrent.futures.Future[Any] | asyncio.Task[Any]
 """One scheduled classification."""
@@ -615,12 +708,69 @@ def schedule(
     interaction: Interaction, classifier: Classifier, turn: Turn, finish: Callable[[Labels], None]
 ) -> Handle | None:
     """Start one classification in the background; ``None`` when it was skipped or dropped."""
-    timeout = classifier.timeout_ms / 1000
+    return _submit(
+        interaction,
+        is_async(classifier),
+        classifier.timeout_ms / 1000,
+        lambda: run_sync(classifier, turn),
+        lambda: run_async(classifier, turn),
+        finish,
+        "classification",
+    )
+
+
+def _scores(raw: Any) -> list[Any] | None:
+    if not raw:
+        return None
+    return list(raw) if isinstance(raw, list | tuple) else [raw]
+
+
+def _evaluate_sync(evaluate: EvaluateFn, turn: EvaluationTurn) -> list[Any] | None:
+    raw = evaluate(turn)
+    if inspect.isawaitable(raw):
+        _no_loop(raw)
+        return None
+    return _scores(raw)
+
+
+async def _evaluate_async(evaluate: EvaluateFn, turn: EvaluationTurn) -> list[Any] | None:
+    raw = evaluate(turn)
+    if inspect.isawaitable(raw):
+        raw = await raw
+    return _scores(raw)
+
+
+def schedule_evaluation(
+    interaction: Interaction, evaluate: EvaluateFn, turn: EvaluationTurn, finish: Callable[[list[Any]], None]
+) -> Handle | None:
+    """Start one evaluation in the background, like a classification; ``None`` when skipped or dropped."""
+    use_loop = inspect.iscoroutinefunction(evaluate) or inspect.iscoroutinefunction(
+        getattr(evaluate, "__call__", None)  # noqa: B004 - an async callable object
+    )
+    return _submit(
+        interaction,
+        use_loop,
+        EVALUATE_TIMEOUT_MS / 1000,
+        lambda: _evaluate_sync(evaluate, turn),
+        lambda: _evaluate_async(evaluate, turn),
+        finish,
+        "evaluation",
+    )
+
+
+def _submit[R](
+    interaction: Interaction,
+    use_loop: bool,
+    timeout: float,
+    work: Callable[[], R | None],
+    awork: Callable[[], Awaitable[R | None]],
+    finish: Callable[[R], None],
+    what: str,
+) -> Handle | None:
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         loop = None
-    use_loop = is_async(classifier)
     if use_loop and loop is None:
         _no_loop(None)
         return None
@@ -633,15 +783,13 @@ def schedule(
         suppress_instrumentation(context)  # nor any OpenTelemetry instrumentation's span
         if use_loop:
             assert loop is not None
-            task = loop.create_task(_run_task(loop, classifier, turn, timeout, finish), context=context)
+            task = loop.create_task(_run_task(loop, awork, timeout, finish, what), context=context)
             pending.tasks.add(task)
             task.add_done_callback(_forget_task)
             return task
         if pending.executor is None:
-            pending.executor = concurrent.futures.ThreadPoolExecutor(
-                MAX_IN_FLIGHT, thread_name_prefix="rudderstack-ai-classifier"
-            )
-        future = pending.executor.submit(context.run, _run_thread, classifier, turn, timeout, finish)
+            pending.executor = _DaemonPool(MAX_IN_FLIGHT)
+        future = pending.executor.submit(context.run, _run_thread, work, timeout, finish, what)
         pending.futures.add(future)
     # Outside the lock: a future that is already done runs the callback here, and it takes the lock.
     future.add_done_callback(_forget_future)
@@ -658,31 +806,33 @@ def _forget_future(future: concurrent.futures.Future[Any]) -> None:
         pending.futures.discard(future)
 
 
-def _run_thread(classifier: Classifier, turn: Turn, timeout: float, finish: Callable[[Labels], None]) -> None:
+def _run_thread[R](
+    work: Callable[[], R | None], timeout: float, finish: Callable[[R], None], what: str
+) -> None:
     from ._core import suppress_tracking
 
     started = time.monotonic()
     try:
         with suppress_tracking():
-            labels = run_sync(classifier, turn)
+            labels = work()
     except Exception as exc:
-        _failed(exc)
+        _failed(exc, what)
         return
     # A sync function can't be interrupted: a late result is a timeout. It held a worker meanwhile, so a
     # classify function must enforce its own timeout.
     if time.monotonic() - started > timeout:
-        warn_once("failed", "classification took longer than timeout_ms; no event")
+        warn_once("failed", "%s took longer than timeout_ms; no event", what)
         return
     if labels is not None:
         finish(labels)
 
 
-async def _run_task(
+async def _run_task[R](
     loop: asyncio.AbstractEventLoop,
-    classifier: Classifier,
-    turn: Turn,
+    awork: Callable[[], Awaitable[R | None]],
     limit_s: float,
-    finish: Callable[[Labels], None],
+    finish: Callable[[R], None],
+    what: str,
 ) -> None:
     from ._core import suppress_tracking
 
@@ -693,12 +843,12 @@ async def _run_task(
     try:
         async with semaphore:
             with suppress_tracking():
-                labels = await asyncio.wait_for(run_async(classifier, turn), limit_s)
+                labels = await asyncio.wait_for(awork(), limit_s)
     except TimeoutError:
-        warn_once("failed", "classification took longer than timeout_ms; no event")
+        warn_once("failed", "%s took longer than timeout_ms; no event", what)
         return
     except Exception as exc:
-        _failed(exc)
+        _failed(exc, what)
         return
     if labels is not None:
         finish(labels)

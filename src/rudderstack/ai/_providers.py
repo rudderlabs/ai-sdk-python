@@ -83,3 +83,22 @@ def reported_cost(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
     return float(value) if math.isfinite(value) and value >= 0 else None
+
+
+def normalize_service_tier(provider: str | None, tier: Any) -> str | None:
+    """A provider-reported service tier as a spec ``service_tier``; ``None`` when none was reported.
+
+    ``default``/``auto`` are ``standard``; ``priority`` is ``fast`` (a premium, faster tier) except at
+    Anthropic, where Priority Tier is committed capacity (``other``); ``scale`` (reserved capacity) and
+    anything unknown are ``other``.
+    """
+    if not isinstance(tier, str) or not tier.strip():
+        return None
+    value = tier.strip().lower()
+    if value in ("batch", "flex", "standard", "fast", "other"):
+        return value
+    if value in ("default", "auto", "standard_only"):
+        return "standard"
+    if value == "priority":
+        return "other" if (normalize_provider(provider) or "").lower() == "anthropic" else "fast"
+    return "other"

@@ -7,7 +7,8 @@ What each integration tracks, and its edge cases. Setup snippets are in the [REA
 Tracked: `chat.completions.create` / `parse` / `stream` (also under `beta.chat`), `responses.create` / `parse` / `stream`, `beta.responses.create`, their non-streamed `with_raw_response` forms; sync and async, streaming or not.
 
 - Streamed chat calls report usage only when the response includes it. The wrapper asks for it (`stream_options.include_usage`) on every host, including Azure, Groq, OpenRouter, Ollama and vLLM, and hides the extra chunk unless you asked for it. A request the host rejects with HTTP 400 or 422 that names the option or carries no error code is sent once more without it; only a rejection naming it stops the wrapper adding it for that base URL, shared with `with_options()` copies. Coded rejections (a content filter, a prompt too long) are never resent. `stream_usage=True` always adds the option without fallback; `False` never adds it.
-- Responses with only tool calls use `finish_reason: tool_calls`; `max_output_tokens` maps to `length`; refusals use `refusal`. Structured-output truncation and provider filtering preserve billed usage while surfacing the answer outcome.
+- Responses with only tool calls use `finish_reason: tool_calls`; `max_output_tokens` maps to `length`; refusals use `refusal`. A last answer cut off at the output-token limit (`length`, also when `chat.completions.parse()` raises on it) is `response_status: incomplete`, a filtered one (`content_filter`) is `error`; both keep their billed usage and cost.
+- `service_tier` from the response (`default` is `standard`, `priority` is `fast`, `scale` is `other`), and Responses hosted tools billed per call (`web_search_call`, `file_search_call`, `code_interpreter_call`, `image_generation_call`) as `server_tool_call_count`.
 - Non-streamed `responses.create(background=True)` calls are queued but not tracked because polling/retrieval is not intercepted; streamed background responses are tracked normally.
 - The wrapper is a proxy: `isinstance(client, OpenAI)` is `False`. Pass `rudderstack.ai.unwrap(client)` to code that checks the class.
 - OpenRouter, LiteLLM proxy and other OpenAI-compatible gateways (`provider="openrouter"` / `"litellm"`): the gateway's own cost wins over a registered price: `usage.cost` (OpenRouter, a LiteLLM proxy's streamed usage), then the proxy's `x-litellm-response-cost` header (`str(float)`, scientific notation too). A blank or invalid value falls back to the registered price. A LiteLLM proxy rewrites the body's `model` to the alias you asked for: the `x-litellm-model-name` header names the deployment that served it, and becomes `model`. A router's call with a vendor-prefixed model (`openai/gpt-4o`) is reported under that vendor (`openai`), with the full name in `model`; `requested_model` is added when a router or fallback served another model (not for a dated version of the same one). OpenRouter's final streamed chunk (usage plus one empty choice repeating `finish_reason`) is counted once.
@@ -28,7 +29,7 @@ Tracked: `litellm.completion` and `litellm.acompletion` after `instrument_litell
 
 Tracked: `messages.create` (including `stream=True`), `messages.parse`, the `messages.stream()` helper, the same under `beta.messages`, and every model call of `beta.messages.tool_runner()`; sync and async.
 
-`input_tokens` includes cache reads and writes, so totals mean the same for every provider; cache reads are also in `cached_input_tokens`.
+`input_tokens` includes cache reads and writes, so totals mean the same for every provider; cache reads are also in `cached_input_tokens`. One-hour cache writes (`cache_creation.ephemeral_1h_input_tokens`) are `cache_write_1h_tokens`. `usage.service_tier` is `service_tier` (Priority Tier, committed capacity, is `other`; fast mode, `usage.speed: fast`, is `fast`), and `usage.server_tool_use` counts (`web_search_requests` is `web_search`) are `server_tool_call_count`.
 
 ## Google Gen AI (Gemini and Vertex AI)
 
@@ -40,7 +41,7 @@ Tracks `models.generate_content`, `models.generate_content_stream` and the `send
 - Automatic function calling (Python functions in `config.tools`) makes one request per round. Each counts in `llm_call_count` and its function calls in `tool_call_count`. Without streaming, Google returns only the last request's usage, so the call is reported with that usage and left unpriced; a stream reports every request's usage.
 - A function response tells its outcome by Google's convention: an `error` key is a failed tool call. The Gemini API sends no function call `id`, so a response can only be tied to its call (for `tool_breakdown` errors) when the model sent one.
 - Errors map by HTTP status: 429 `RESOURCE_EXHAUSTED` is `rate_limit`, 400 `INVALID_ARGUMENT` is `invalid_request`, 401 and 403 `PERMISSION_DENIED` are `auth_error`.
-- `embed_content` and every other method pass through untracked: AI events v0.2 has no embedding event.
+- `embed_content` and every other method pass through untracked: AI events v0.3 has no embedding event.
 
 OpenAI-compatible clients such as LiteLLM use `wrap_openai(...)`; their reasoning usage is read from the OpenAI-compatible token detail fields.
 
@@ -50,7 +51,7 @@ Tracked: `converse` and `converse_stream` of a boto3 `bedrock-runtime` client, f
 
 - Events carry `provider: aws.bedrock`, the request's `modelId` as the model (an inference profile ID stays as sent; see [Cloud model IDs and pricing](../README.md#cloud-model-ids-and-pricing)), and the AWS request ID (`ResponseMetadata.RequestId`) as `response_id`.
 - Usage: Bedrock's `inputTokens` excludes the prompt cache, so `input_tokens` is `inputTokens + cacheReadInputTokens + cacheWriteInputTokens`, with cache reads also in `cached_input_tokens`. Streams take usage from the `metadata` event.
-- `stopReason` becomes `finish_reason`: `end_turn` and `stop_sequence` are `stop`, `tool_use` is `tool_calls`, `max_tokens` is `length`, `guardrail_intervened` and `content_filtered` are `content_filter`; other values pass through.
+- `stopReason` becomes `finish_reason`: `end_turn` and `stop_sequence` are `stop`, `tool_use` is `tool_calls`, `max_tokens` is `length`, `guardrail_intervened` and `content_filtered` are `content_filter`; other values pass through. As for every integration, a last answer with `length` is `incomplete` and one with `content_filter` is `error`.
 - Tools: every `toolUse` block counts as a tool call (streamed input is assembled per content block); `toolResult` blocks you send back feed `tool_breakdown` and declared tool events (`status: "error"` counts as an error).
 - Errors: botocore's `ClientError` maps by its error code and HTTP status (`ThrottlingException` is `rate_limit`, `ValidationException` is `invalid_request`, `AccessDeniedException` is `auth_error`, `ModelTimeoutException` is `timeout`). A `converse_stream` that fails while you read it (botocore raises `EventStreamError`) or that ends without `messageStop` records a failed call. An interaction the wrapper opened for the call ends with it; your own `ai_interaction` stays open, so you can retry inside the same answer.
 - Breaking out of the stream loop or calling `response["stream"].close()` records the call as `cancelled`, with its partial tokens left unpriced.
@@ -61,7 +62,7 @@ Tracked: `converse` and `converse_stream` of a boto3 `bedrock-runtime` client, f
 
 - Outside `ai_interaction`, the handler opens one interaction per root run (`invoke` / `stream`) with identity from `metadata` (`user_id`, `anonymous_id`, `conversation_id`, `interaction_id`, `feature`, `intent`, `trace_id`). Without `conversation_id`, LangGraph's `thread_id` is the conversation.
 - With a checkpointer, each `invoke` is one turn; resuming an interrupted graph (`Command(resume=...)`) opens a new interaction without a prompt event.
-- A graph that stops at `interrupt()` ends its answer with `response_status: paused` (inside `ai_interaction` too, unless a later call answers it), so nothing is left open while it waits, even across processes. To report the resume as the same turn, pass the same `interaction_id` in the metadata of both runs, for example one derived from the `thread_id`; `Send` branches and subgraphs stay in that interaction. See [examples/langgraph-checkpoint](../examples/langgraph-checkpoint).
+- A graph that stops at `interrupt()` ends its answer with `response_status: paused` and `pause_reason: human_input` (inside `ai_interaction` too, unless a later call answers it), so nothing is left open while it waits, even across processes. To report the resume as the same turn, pass the same `interaction_id` in the metadata of both runs, for example one derived from the `thread_id`; `Send` branches and subgraphs stay in that interaction. See [examples/langgraph-checkpoint](../examples/langgraph-checkpoint).
 - A wrapped OpenAI or Anthropic client called directly from a graph node cannot see the handler's interaction. Wrap the run in `ai_interaction` to join them (that also turns on classification, which handler-opened interactions skip).
 - `usage_breakdown[].agent_name` comes from the `agent_name` / `lc_agent_name` metadata (LangChain agents and Deep Agents subagents set it), an `agent:<name>` tag, or the root graph/agent run name as a fallback ([multi-agent](../README.md#multi-agent)). Providers are reported with their OpenTelemetry names (`aws.bedrock`, `gcp.vertex_ai`, `azure.ai.openai`...).
 - Batched generations are aggregated into one model call. Cancelled streams keep the usage LangChain emitted so far, summed over its merged chunks, but remain unpriced; retriever child model runs stay attached to their root interaction.
@@ -73,6 +74,18 @@ Tracked: `converse` and `converse_stream` of a boto3 `bedrock-runtime` client, f
 - **`ClaudeSDKClient`**: `async for message in tracked_messages(client.receive_response()): ...`. For a single result you map yourself: `record_claude_result(result_message)`.
 - Internal Claude CLI bookkeeping calls that appear only in `ResultMessage.model_usage` are excluded when the tracked message stream proves no assistant response and no subagent used that model. A standalone `record_claude_result()` has no stream to distinguish them, so it maps every reported row.
 - `tracked_query` and `tracked_messages` take the interaction fields (`conversation_id`, `feature`, `account_id`, `classify`...) as keyword arguments.
+- **Statuses.** `error_max_turns` and `error_max_budget_usd` are `response_status: incomplete` with `error_type` `max_turns` / `max_budget_usd`. A result with a deferred tool (a `PreToolUse` hook returned `defer`: `deferred_tool_use`, `terminal_reason: tool_deferred` from claude-agent-sdk 0.2.126) is `paused` with `pause_reason: deferred_tool`.
+- The main loop's `result.usage` adds `service_tier`, one-hour cache writes and `server_tool_use` counts to the main model's call.
+
+## OpenAI Agents SDK
+
+- A run that stops for tool approval (`RunResult.interruptions`) ends as `paused` with `pause_reason: approval`; resume it with the same `interaction_id`. `MaxTurnsExceeded` is `incomplete` with `error_type: max_turns`; a guardrail tripwire is `error` with `guardrail_trip`.
+- Hosted tools billed per call (web search, file search...) are `server_tool_call_count`.
+- **MCP `_meta`.** Pass `tool_meta_resolver=rudderstack_mcp_tool_meta()` to an `MCPServerStdio` / `MCPServerStreamableHttp` / `MCPServerSse`: each `tools/call` made inside a tracked run carries `com.rudderstack/interaction_id` (and a W3C `traceparent` when an OpenTelemetry span is active), so an MCP server instrumented with the spec joins its `mcp_tool_called` events to this answer. Your own resolver goes in as its argument; its keys win.
+
+## Outbound MCP calls elsewhere
+
+The other integrations don't issue MCP `tools/call` requests themselves: provider-hosted MCP connectors (Anthropic `mcp_servers`, OpenAI Responses `mcp` tools) call the server from the provider, and the Claude Agent SDK's CLI calls it from its own process, so there is no hook to add `_meta`. Their MCP tool calls are still counted, with `mcp_server` in `tool_breakdown`. If your code calls an MCP client directly, add `{"com.rudderstack/interaction_id": current_interaction().id}` to the request's `_meta`.
 
 ## Node-only Vercel AI SDK
 

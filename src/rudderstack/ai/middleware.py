@@ -4,6 +4,9 @@ Each one wraps the request in :func:`~rudderstack.ai.ai_context` with the reques
 ``anonymousId``, ``context.sessionId`` and a fallback ``userId`` from the RudderStack JavaScript SDK
 (v3) cookies. Explicit values still win, and :func:`~rudderstack.ai.ai_task` never reads them.
 
+The ASGI middleware also watches for the client disconnecting: an interaction that ends after it sends
+``client_disconnected: true``. WSGI servers (Django, Flask) don't report a disconnect.
+
 Importing this module imports no web framework.
 
 * Starlette / FastAPI: ``app.add_middleware(AIContextMiddleware)``
@@ -19,7 +22,7 @@ import logging
 from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any
 
-from ._core import ai_context
+from ._core import RequestState, ai_context, request_state
 
 logger = logging.getLogger("rudderstack.ai")
 
@@ -40,8 +43,19 @@ class AIContextMiddleware:
         if scope.get("type") not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
-        with ai_context(request=scope):
-            await self.app(scope, receive, send)
+        state = RequestState()
+
+        async def watched() -> Any:
+            message = await receive()
+            if isinstance(message, dict) and message.get("type") in (
+                "http.disconnect",
+                "websocket.disconnect",
+            ):
+                state.disconnected = True
+            return message
+
+        with ai_context(request=scope), request_state(state):
+            await self.app(scope, watched, send)
 
 
 class DjangoAIContextMiddleware:
@@ -71,7 +85,7 @@ class DjangoAIContextMiddleware:
 _FLASK_SCOPE = "_rudderstack_ai_context"
 
 
-def init_flask(app: Any) -> Any:
+def init_flask[AppT](app: AppT) -> AppT:
     """Register ``before_request`` / ``teardown_request`` hooks on a Flask app (or blueprint).
 
     Returns:
@@ -96,6 +110,7 @@ def init_flask(app: Any) -> Any:
         except ValueError:  # torn down in another contextvars context; the request's context ends anyway
             logger.debug("rudderstack.ai: could not reset the request context", exc_info=True)
 
-    app.before_request(enter)
-    app.teardown_request(leave)
+    flask_app: Any = app  # a Flask app or blueprint; Flask is not a dependency
+    flask_app.before_request(enter)
+    flask_app.teardown_request(leave)
     return app

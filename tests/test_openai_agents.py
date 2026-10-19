@@ -442,5 +442,149 @@ def test_sync_run_error(analytics: Recorder) -> None:
     assert analytics.one("ai_response_received")["properties"]["response_status"] == "error"
 
 
+async def test_a_bad_tracking_option_runs_untracked_with_a_warning(
+    analytics: Recorder, caplog: pytest.LogCaptureFixture
+) -> None:
+    agent = Agent(name="triage", model=ScriptedModel(message("resp-1"), message("resp-2")))
+    with caplog.at_level("WARNING", logger="rudderstack.ai"):
+        result = await tracked_run(agent, "hello", tracking={"no_such_option": 1})
+        streamed = tracked_run_streamed(agent, "hello", tracking={"no_such_option": 1})
+        events = [e async for e in streamed.stream_events()]
+    assert result.final_output == "done" and events
+    assert "run not tracked" in caplog.text
+    assert analytics.named("ai_response_received") == []
+
+
+async def test_a_failing_span_start_never_breaks_the_run(
+    analytics: Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import rudderstack.ai.openai_agents as module
+
+    def broken() -> None:
+        raise RuntimeError("tracking bug")
+
+    monkeypatch.setattr(module, "current_interaction", broken)
+    agent = Agent(name="triage", model=ScriptedModel(message("resp-1")))
+    result = await tracked_run(agent, "hello", tracking=TRACKING)
+    assert result.final_output == "done"
+
+
+def test_the_trace_processor_keeps_only_tracked_spans_and_a_bounded_number(
+    analytics: Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import types
+
+    import rudderstack.ai.openai_agents as module
+
+    monkeypatch.setattr(module, "_MAX_SPANS", 3)
+    processor = module.RudderStackAgentsTraceProcessor()
+
+    def span(n: int) -> Any:
+        data = types.SimpleNamespace(type="function", name=None)
+        return types.SimpleNamespace(span_id=f"s{n}", parent_id=None, trace_id=f"t{n}", span_data=data)
+
+    processor.on_span_start(span(0))  # outside any tracked run
+    assert processor._spans == {}
+    with ai_interaction(user_id="u") as interaction:
+        module._runs[interaction] = module._Run(provider="openai")
+        for n in range(1, 6):
+            processor.on_span_start(span(n))
+    assert list(processor._spans) == ["s3", "s4", "s5"]
+    assert len(processor._traces) == 3
+
+
+async def test_run_hooks_bound_calls_that_never_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    import types
+
+    import rudderstack.ai.openai_agents as module
+
+    monkeypatch.setattr(module, "_MAX_PENDING", 2)
+    with ai_interaction(user_id="u") as interaction:
+        hooks = RudderStackRunHooks(interaction)
+        for n in range(5):
+            context = types.SimpleNamespace(tool_call_id=f"c{n}", tool_name="t", tool_arguments="{}")
+            await hooks.on_llm_start(context, types.SimpleNamespace(name=f"a{n}"), None, [])
+            await hooks.on_tool_start(context, None, None)
+    assert len(hooks._in_flight) == 2
+    assert list(hooks._tool_starts) == ["c3", "c4"]
+
+
 def test_hooks_are_public() -> None:
     assert issubclass(RudderStackRunHooks, object)
+
+
+async def test_a_tool_waiting_for_approval_pauses_the_answer(analytics: Recorder) -> None:
+    def deploy() -> str:
+        return "deployed"
+
+    agent = Agent(
+        name="ops",
+        model=ScriptedModel(call("resp-a1", "deploy", "call-a"), message("resp-a2")),
+        tools=[function_tool(deploy, name_override="deploy", needs_approval=True)],
+    )
+
+    result = await tracked_run(agent, "ship it", tracking=TRACKING)
+
+    assert result.interruptions
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["response_status"], props["pause_reason"]) == ("paused", "approval")
+
+
+async def test_max_turns_is_incomplete(analytics: Recorder) -> None:
+    from agents.exceptions import MaxTurnsExceeded
+
+    agent = Agent(
+        name="loop",
+        model=ScriptedModel(call("resp-m1", "lookup", "call-m1"), call("resp-m2", "lookup", "call-m2")),
+        tools=[tool("lookup")],
+    )
+
+    with pytest.raises(MaxTurnsExceeded):
+        await tracked_run(agent, "loop", tracking=TRACKING, max_turns=1)
+
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["response_status"], props["error_type"]) == ("incomplete", "max_turns")
+
+
+async def test_hosted_web_searches_are_billed_per_call(analytics: Recorder) -> None:
+    import rudderstack.ai
+
+    rudderstack.ai.configure(analytics=analytics.client, emit_llm_calls=True)
+    response = message("resp-ws2")
+    response.output.insert(
+        0,
+        ResponseFunctionWebSearch(
+            id="ws-2", status="completed", type="web_search_call", action={"type": "search", "query": "q"}
+        ),
+    )
+
+    await tracked_run(Agent(name="searcher", model=ScriptedModel(response)), "hi", tracking=TRACKING)
+
+    assert analytics.one("ai_llm_response_received")["properties"]["server_tool_call_count"] == 1
+
+
+async def test_mcp_tool_meta_joins_calls_made_inside_a_tracked_run(analytics: Recorder) -> None:
+    from rudderstack.ai.openai_agents import rudderstack_mcp_tool_meta
+
+    seen: list[Any] = []
+
+    async def mine(context: Any) -> dict[str, Any]:
+        return {"tenant": "acme"}
+
+    resolve = rudderstack_mcp_tool_meta(mine)
+
+    async def capture() -> None:
+        seen.append(await resolve(None))
+
+    class Capturing(ScriptedModel):
+        async def get_response(self, *args: Any, **kwargs: Any) -> ModelResponse:
+            await capture()
+            return await super().get_response(*args, **kwargs)
+
+    agent = Agent(name="mcp", model=Capturing(message("resp-mcp")), tools=[tool("lookup")])
+    await tracked_run(agent, "hi", tracking=TRACKING)
+
+    interaction_id = analytics.one("ai_response_received")["properties"]["interaction_id"]
+    assert seen == [{"com.rudderstack/interaction_id": interaction_id, "tenant": "acme"}]
+    assert await resolve(None) == {"tenant": "acme"}  # outside a run: the app's keys only
+    assert await rudderstack_mcp_tool_meta()(None) is None

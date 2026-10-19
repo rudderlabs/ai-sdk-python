@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from google.protobuf.json_format import MessageToDict
 from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
 
-from ._content import NEVER_EXPORTED_ATTRIBUTE_PREFIXES, is_content_attribute, is_content_event
+from ._content import is_content_attribute, is_content_event, is_never_exported
 
 if TYPE_CHECKING:
     from opentelemetry.sdk.trace import ReadableSpan
@@ -43,7 +43,7 @@ def _attributes(holder: JsonDict, *, strip: bool, mask: Mask | None, all_content
     kept = []
     for kv in holder.get("attributes", []):
         key = kv["key"]
-        if key.startswith(NEVER_EXPORTED_ATTRIBUTE_PREFIXES):
+        if is_never_exported(key):
             continue
         if all_content or is_content_attribute(key):
             if strip:

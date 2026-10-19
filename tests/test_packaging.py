@@ -2,7 +2,10 @@
 
 import importlib.metadata
 import pathlib
+import shutil
+import subprocess
 import tomllib
+import zipfile
 
 import pytest
 import rudderstack.analytics
@@ -21,8 +24,15 @@ def test_rudderstack_is_an_implicit_namespace_shared_with_the_core_sdk():
     assert not (ROOT / "src" / "rudderstack" / "__init__.py").exists()
 
 
-def test_typed_marker_ships():
-    assert (pathlib.Path(rudderstack.ai.__file__).parent / "py.typed").exists()
+def test_typed_marker_ships_in_the_built_wheel(tmp_path):
+    uv = shutil.which("uv")
+    if uv is None:
+        pytest.skip("needs uv to build the wheel")
+    build = [uv, "build", "--no-sources", "--package", "rudderstack-ai", "--wheel", "-o", str(tmp_path)]
+    subprocess.run(build, cwd=ROOT, check=True, capture_output=True)
+    [wheel] = tmp_path.glob("rudderstack_ai-*.whl")
+    with zipfile.ZipFile(wheel) as built:
+        assert "rudderstack/ai/py.typed" in built.namelist()
 
 
 def test_versions_agree():

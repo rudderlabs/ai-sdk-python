@@ -682,6 +682,7 @@ def test_resuming_an_interrupted_graph_sends_no_second_prompt(analytics):
     paused, answered = (e["properties"] for e in analytics.named("ai_response_received"))
     # the interrupted run is paused, not a success; the resume answers
     assert (paused["response_status"], paused["llm_call_count"]) == ("paused", 0)
+    assert paused["pause_reason"] == "human_input"
     assert "error_type" not in paused
     assert (answered["response_status"], answered["llm_call_count"]) == ("success", 1)
 

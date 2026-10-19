@@ -215,13 +215,18 @@ class _Call:
         self.started = started
 
     def failed(self, exc: BaseException) -> None:
+        """Record the failed call; never raises, so the caller always gets its own exception."""
+        safe_call(self._failed, exc)
+
+    def _failed(self, exc: BaseException) -> None:
         completion = getattr(exc, "completion", None)
         if self.interaction is not None and completion is not None and not was_recorded(exc):
             # The OpenAI SDK's parse helpers raise on a completed (billed) call cut off or filtered:
             # record that call with its usage; the app got an exception, so the answer fails.
             safe_call(self.on_response, self.interaction, completion, self.model, self.started, self.kwargs)
             mark_recorded(exc)
-            safe_call(self.interaction.note_outcome, "error", error_type_for_exception(exc))
+            # Cut off at the output-token limit: incomplete; filtered: error.
+            safe_call(self.interaction.note_outcome, status_for_exception(exc), error_type_for_exception(exc))
             if self.ephemeral:
                 safe_call(self.interaction.end)
             return
@@ -269,7 +274,12 @@ def _handle(result: Any, call: _Call, is_stream: bool, state: Any, make_observer
         if isinstance(observer, BaseStreamObserver):
             observer.started_ns = call.started
             safe_call(observer.on_stream, result)
-        return wrap_stream(result, observer, interaction, call.ephemeral)
+        return guarded_stream(
+            lambda: wrap_stream(result, observer, interaction, call.ephemeral),
+            result,
+            interaction,
+            call.ephemeral,
+        )
     safe_call(call.on_response, interaction, result, call.model, call.started, call.kwargs)
     if call.ephemeral:
         safe_call(interaction.end)
@@ -283,6 +293,16 @@ def wrap_stream(stream: Any, observer: StreamObserver, interaction: Interaction,
     return proxy_cls(stream, observer, None if ephemeral else interaction)
 
 
+def guarded_stream(make: Callable[[], Any], raw: Any, interaction: Interaction, ephemeral: bool) -> Any:
+    """The observing proxy ``make()`` builds; the raw stream, untracked, when building it fails."""
+    proxy = safe_call(make)
+    if proxy is not None:
+        return proxy
+    if ephemeral:
+        safe_call(interaction.end)
+    return raw
+
+
 def record_error(
     interaction: Interaction | None,
     ephemeral: bool,
@@ -291,7 +311,21 @@ def record_error(
     exc: BaseException,
     started_ns: int | None = None,
 ) -> None:
-    """Record a failed call (and end its ephemeral interaction), unless another wrapper recorded it."""
+    """Record a failed call (and end its ephemeral interaction), unless another wrapper recorded it.
+
+    Never raises, so the caller always gets its own exception.
+    """
+    safe_call(_record_error, interaction, ephemeral, provider, model, exc, started_ns)
+
+
+def _record_error(
+    interaction: Interaction | None,
+    ephemeral: bool,
+    provider: str,
+    model: str | None,
+    exc: BaseException,
+    started_ns: int | None,
+) -> None:
     if interaction is None or was_recorded(exc):
         return
     kind = error_type_for_exception(exc)
@@ -464,6 +498,8 @@ class BaseStreamObserver(StreamObserver):
         self.cached_input_tokens = 0
         self.cache_write_tokens = 0
         self.cost_usd: Any = None
+        self.service_tier: str | None = None  # as the provider reports it; the core normalises it
+        self.server_tool_calls: dict[str, int] | None = None  # billed per call, by kind
         self.finish_reason: str | None = None
         self.tool_call_ids: list[str | None] = []
         self.tool_names: list[str | None] = []  # aligned with tool_call_ids
@@ -494,6 +530,8 @@ class BaseStreamObserver(StreamObserver):
                         error_type=kind,
                         usage_known=False,
                         started_ns=self.started_ns,
+                        service_tier=self.service_tier,
+                        server_tool_calls=self.server_tool_calls,
                     )
                     mark_recorded(exc)
                 if self.tool_call_ids:  # tools the model invoked before the stream failed
@@ -531,6 +569,8 @@ class BaseStreamObserver(StreamObserver):
             finish_reason=self.finish_reason,
             usage_known=usage_known,
             started_ns=self.started_ns,
+            service_tier=self.service_tier,
+            server_tool_calls=self.server_tool_calls,
         )
         self.interaction._note_answer("".join(self.text_parts))
         if recorded and self.tool_call_ids:  # a repeated response (same ID) must not add its tool calls again

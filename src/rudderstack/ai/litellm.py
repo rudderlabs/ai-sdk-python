@@ -30,7 +30,7 @@ from types import ModuleType
 from typing import Any, Protocol, cast
 
 from ._core import AnalyticsClient, Interaction, resolve_interaction_for_call, safe_call
-from ._intercept import BaseStreamObserver, get, record_error, request_messages
+from ._intercept import BaseStreamObserver, get, guarded_stream, record_error, request_messages
 from ._providers import normalize_provider, reported_cost, router_vendor
 from ._proxy import AsyncStreamProxy, SyncStreamProxy
 
@@ -178,10 +178,14 @@ def _handle(
     if interaction is None:
         return result
     if stream:
-        observer = _StreamObserver(interaction, ephemeral, requested_model, started, injected)
-        # LiteLLM's stream wrapper iterates both ways: proxy the way the call was made.
-        proxy = AsyncStreamProxy if is_async else SyncStreamProxy
-        return proxy(result, observer, None if ephemeral else interaction)
+
+        def observed() -> Any:
+            observer = _StreamObserver(interaction, ephemeral, requested_model, started, injected)
+            # LiteLLM's stream wrapper iterates both ways: proxy the way the call was made.
+            proxy = AsyncStreamProxy if is_async else SyncStreamProxy
+            return proxy(result, observer, None if ephemeral else interaction)
+
+        return guarded_stream(observed, result, interaction, ephemeral)
     safe_call(_record, interaction, result, requested_model, started)
     if ephemeral:
         safe_call(interaction.end)

@@ -11,7 +11,15 @@ from collections.abc import Callable
 from typing import Any, cast
 
 from ._core import AnalyticsClient, Interaction, resolve_interaction_for_call, safe_call
-from ._intercept import BaseStreamObserver, get, parse_arguments, record_error, tool_result_value, wrap_stream
+from ._intercept import (
+    BaseStreamObserver,
+    get,
+    guarded_stream,
+    parse_arguments,
+    record_error,
+    tool_result_value,
+    wrap_stream,
+)
 from ._proxy import ClientProxy, Interceptor, Path
 
 __all__ = ["wrap_bedrock"]
@@ -173,10 +181,17 @@ def _interceptor(analytics: AnalyticsClient | None, *, stream: bool) -> Intercep
                 return response
             if not isinstance(response, dict) or "stream" not in response:
                 return response
-            observer = _ConverseStreamObserver(interaction, ephemeral, model)
-            observer.started_ns = started
-            observer.response_id = _response_id(response)
-            return {**response, "stream": wrap_stream(response["stream"], observer, interaction, ephemeral)}
+
+            def observed() -> Any:
+                observer = _ConverseStreamObserver(interaction, ephemeral, model)
+                observer.started_ns = started
+                observer.response_id = _response_id(response)
+                return {
+                    **response,
+                    "stream": wrap_stream(response["stream"], observer, interaction, ephemeral),
+                }
+
+            return guarded_stream(observed, response, interaction, ephemeral)
 
         wrapper.__wrapped__ = original  # type: ignore[attr-defined]
         wrapper.__doc__ = original.__doc__

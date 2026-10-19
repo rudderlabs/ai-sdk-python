@@ -26,11 +26,20 @@ Each folder is a small, runnable app that uses `rudderstack-ai` from this checko
 | [`cookieless-bot`](cookieless-bot) | `wrap_anthropic` + `ai_interaction` / `ai_task` | Slack-style and cron handlers with explicit identity and conversation IDs |
 | [`record-call`](record-call) | `ai_interaction` + `record_call` | manual instrumentation of a provider no wrapper covers (Cohere over plain HTTP): tokens, finish reason, a registered price; an unpriced failed call |
 | [`streaming-failures`](streaming-failures) | `wrap_anthropic` | a streamed answer the user aborts and one the provider fails: tokens and parallel tool calls seen so far are kept, unpriced |
+| [`scores-evaluator`](scores-evaluator) | `configure(evaluator=...)` + `track_score` | a code check and an LLM judge score every successful answer, a human review comes later: three `ai_interaction_scored` events |
+| [`cost-estimation`](cost-estimation) | `register_prices` + `estimate_cost` | `total_cost_usd` from your prices, the same estimate in code and a what-if on another model |
 | [`background-agent`](background-agent) | `ai_task` + `wrap_anthropic` | a scheduled job with a nested sub-task: no user identity, `account_id` / `on_behalf_of`, parent chaining, flush on exit |
 | [`lambda-handler`](lambda-handler) | `wrap_openai` + `flush` / `aflush` | synchronous and asynchronous Lambda handlers that preserve response and classification events before the runtime freezes |
 | [`chat-app`](chat-app) | `wrap_anthropic` + FastAPI + RudderStack JavaScript SDK | full-stack chat: `AIContextMiddleware` reads the browser SDK's cookies (`anonymousId`, `context.sessionId`), streaming with `bind()`, thumbs feedback; with `RUDDERSTACK_TRACING=1`, OpenTelemetry spans joined to the answers by `trace_id` and `interaction_id` |
 | [`django-middleware`](django-middleware) | `wrap_openai` + `DjangoAIContextMiddleware` | a Django view: identity (`anonymousId`, `context.sessionId`, fallback `userId`) from the browser SDK's cookies |
 | [`flask-middleware`](flask-middleware) | `wrap_openai` + `init_flask` | a Flask route: identity (`anonymousId`, `context.sessionId`, fallback `userId`) from the browser SDK's cookies |
+
+## Advanced: OpenTelemetry export
+
+These export OpenTelemetry spans as `ai_otel_span` events with `rudderstack.ai.tracing` (the `tracing` extra; see [docs/tracing.md](../docs/tracing.md)).
+
+| Example | Integration | Shows |
+| --- | --- | --- |
 | [`tracing-openai`](tracing-openai) | `register_tracing` + `opentelemetry-instrumentation-openai-v2` | tracing only: plain and streamed chat completions as `ai_otel_span` events |
 | [`tracing-langchain-openinference`](tracing-langchain-openinference) | `register_tracing` + OpenInference LangChain | tracing only: a chain as one trace, `user.id` / `session.id` via `using_attributes` |
 | [`tracing-fastapi-chat`](tracing-fastapi-chat) | `register_tracing` + openai-v2 + FastAPI | tracing only: per-request identity via baggage, HTTP spans filtered out, flush on shutdown |
@@ -94,6 +103,6 @@ uv run main.py
 curl -s http://127.0.0.1:8787/_mock/events   # what reached the "data plane"
 ```
 
-CI runs every example this way and validates each event against [`spec/ai-events-v0.2.schema.json`](../spec/ai-events-v0.2.schema.json), and each `ai_otel_span` event against [`spec/ai-otel-span-v0.1.schema.json`](../spec/ai-otel-span-v0.1.schema.json) plus a strict OTLP/JSON parse: `uv run pytest -m e2e`. `openai-agents` instead replays the cassettes in `spec/fixtures/cassettes/` (shared with the Node.js SDK; synthetic until recorded against the real API) and asserts the event fields against them. With real keys exported, `uv run pytest -m live` runs them against the real APIs (events still go to the mock data plane so they can be checked).
+CI runs every example this way and validates each event against [`spec/ai-events-v0.3.schema.json`](../spec/ai-events-v0.3.schema.json), and each `ai_otel_span` event against [`spec/ai-otel-span-v0.1.schema.json`](../spec/ai-otel-span-v0.1.schema.json) plus a strict OTLP/JSON parse: `uv run pytest -m e2e`. `openai-agents` instead replays the cassettes in `spec/fixtures/cassettes/` (shared with the Node.js SDK; synthetic until recorded against the real API) and asserts the event fields against them. With real keys exported, `uv run pytest -m live` runs them against the real APIs (events still go to the mock data plane so they can be checked).
 
-For a fast multi-agent field check, run `uv run python main.py` from `examples/deep_agents_dogfood`. It deterministically asserts agent/model errors, cache writes, MCP splitting, nesting, safe tool errors, measured durations, and validates emitted events against the v0.2 schema. Set `DOGFOOD_LIVE=1` with `ANTHROPIC_API_KEY` to drive the same callback integration through a real Deep Agents graph; without credentials, live mode exits with a clear skip message.
+For a fast multi-agent field check, run `uv run python main.py` from `examples/deep_agents_dogfood`. It deterministically asserts agent/model errors, cache writes, MCP splitting, nesting, safe tool errors, measured durations, and validates emitted events against the v0.3 schema. Set `DOGFOOD_LIVE=1` with `ANTHROPIC_API_KEY` to drive the same callback integration through a real Deep Agents graph; without credentials, live mode exits with a clear skip message.

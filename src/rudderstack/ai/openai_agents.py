@@ -8,18 +8,23 @@ calls, handoffs, guardrail trips, failures and the session as ``conversation_id`
 Top-level model calls come from run hooks. Calls of nested runs (agents used as tools) never reach the
 parent's hooks, so a process-wide tracing processor records them; that needs Agents SDK tracing on
 (the default).
+
+Pass :func:`rudderstack_mcp_tool_meta` as an MCP server's ``tool_meta_resolver`` so the server can join its
+``mcp_tool_called`` events to the calling answer.
 """
 
 from __future__ import annotations
 
 import asyncio
+import inspect
+import logging
 import time
 import weakref
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, TypedDict
+from typing import Any, TypedDict, cast
 
-from agents import Runner, add_trace_processor
+from agents import Agent, Runner, RunResult, RunResultStreaming, add_trace_processor
 from agents.exceptions import (
     InputGuardrailTripwireTriggered,
     OutputGuardrailTripwireTriggered,
@@ -39,15 +44,20 @@ from ._core import (
     was_recorded,
 )
 from ._intercept import get, parse_arguments
+from ._mcp_meta import mcp_meta
+from .openai import server_tool_calls
 
 __all__ = [
     "RudderStackAgentsTraceProcessor",
     "RudderStackRunHooks",
     "register_openai_agents_tracing",
+    "rudderstack_mcp_tool_meta",
     "tracked_run",
     "tracked_run_streamed",
     "tracked_run_sync",
 ]
+
+logger = logging.getLogger("rudderstack.ai")
 
 INTEGRATION = "openai-agents"
 # The Agents SDK's default failure text for a function tool that raised (Python and Node.js alike).
@@ -166,11 +176,13 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
             await callback(*args)
 
     async def on_llm_start(self, context: Any, agent: Any, system_prompt: Any, input_items: Any) -> None:
-        self._in_flight[(id(context), id(agent))] = agent
+        """Note the model call in flight, then forward."""
+        _put_bounded(self._in_flight, (id(context), id(agent)), agent, _MAX_PENDING)
         safe_call(self.interaction.flush_prompt)
         await self._forward("on_llm_start", context, agent, system_prompt, input_items)
 
     async def on_llm_end(self, context: Any, agent: Any, response: Any) -> None:
+        """Record the model call and the tools it asked for, then forward."""
         self._in_flight.pop((id(context), id(agent)), None)
         safe_call(self._record_response, agent, response)
         await self._forward("on_llm_end", context, agent, response)
@@ -186,6 +198,7 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
             usage_known=get(response, "usage") is not None,
             agent_name=agent_name,
             integration=INTEGRATION,
+            server_tool_calls=server_tool_calls(get(response, "output")),
         )
         tools = _tool_calls(get(response, "output"))
         if tools:
@@ -197,15 +210,19 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
             )
 
     async def on_agent_start(self, context: Any, agent: Any) -> None:
+        """Forward to the caller's hooks."""
         await self._forward("on_agent_start", context, agent)
 
     async def on_agent_end(self, context: Any, agent: Any, output: Any) -> None:
+        """Forward to the caller's hooks."""
         await self._forward("on_agent_end", context, agent, output)
 
     async def on_handoff(self, context: Any, from_agent: Any, to_agent: Any) -> None:
+        """Forward to the caller's hooks."""
         await self._forward("on_handoff", context, from_agent, to_agent)
 
     async def on_tool_start(self, context: Any, agent: Any, tool: Any) -> None:
+        """Record the tool call and start timing it, then forward."""
         call_id = _text(get(context, "tool_call_id"))
         if call_id:
             safe_call(
@@ -215,10 +232,11 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
                 tool_args=[parse_arguments(get(context, "tool_arguments"))],
                 agent_name=_text(get(agent, "name")),
             )
-            self._tool_starts[call_id] = time.monotonic_ns()
+            _put_bounded(self._tool_starts, call_id, time.monotonic_ns(), _MAX_PENDING)
         await self._forward("on_tool_start", context, agent, tool)
 
     async def on_tool_end(self, context: Any, agent: Any, tool: Any, result: object) -> None:
+        """Record the tool's outcome and duration, then forward."""
         call_id = _text(get(context, "tool_call_id"))
         if call_id:
             started = self._tool_starts.pop(call_id, None)
@@ -248,6 +266,18 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
             )
 
 
+# Bounds on per-process state an SDK that never calls the end hooks (a crash, a cancelled task) would grow.
+_MAX_SPANS = 10_000
+_MAX_PENDING = 1_000
+
+
+def _put_bounded[K, V](store: dict[K, V], key: K, value: V, limit: int) -> None:
+    """``store[key] = value``, dropping the oldest entries beyond ``limit``."""
+    store[key] = value
+    while len(store) > limit:
+        del store[next(iter(store))]
+
+
 @dataclass
 class _SpanNode:
     parent_id: str | None
@@ -270,33 +300,50 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
         self._traces: dict[str, set[str]] = {}
 
     def on_trace_start(self, trace: Any) -> None:
-        pass
+        """Nothing to do: spans are tracked as they start."""
 
     def on_trace_end(self, trace: Any) -> None:
+        """Forget the trace's spans."""
         for span_id in self._traces.pop(get(trace, "trace_id"), set()):
             self._spans.pop(span_id, None)
 
     def on_span_start(self, span: Any) -> None:
+        """Remember a span of a tracked run, for its children's attribution."""
+        safe_call(self._start, span)
+
+    def _start(self, span: Any) -> None:
         interaction = current_interaction()
+        if interaction is None or interaction not in _runs:
+            return  # only spans of tracked runs are ever recorded or walked
         data = get(span, "span_data")
         kind = str(get(data, "type") or "")
-        self._spans[span.span_id] = _SpanNode(
-            parent_id=get(span, "parent_id"),
-            kind=kind,
-            agent_name=_text(get(data, "name")) if kind == "agent" else None,
-            interaction=interaction if interaction is not None and interaction in _runs else None,
+        _put_bounded(
+            self._spans,
+            span.span_id,
+            _SpanNode(
+                parent_id=get(span, "parent_id"),
+                kind=kind,
+                agent_name=_text(get(data, "name")) if kind == "agent" else None,
+                interaction=interaction,
+            ),
+            _MAX_SPANS,
         )
-        self._traces.setdefault(get(span, "trace_id"), set()).add(span.span_id)
+        trace_id = get(span, "trace_id")
+        if trace_id not in self._traces:
+            _put_bounded(self._traces, trace_id, set(), _MAX_SPANS)
+        self._traces[trace_id].add(span.span_id)
 
     def on_span_end(self, span: Any) -> None:
+        """Record a nested run's model call from its span."""
         safe_call(self._record, span)
 
     def shutdown(self) -> None:
+        """Forget every span."""
         self._spans.clear()
         self._traces.clear()
 
     def force_flush(self) -> None:
-        pass
+        """Nothing to flush: calls are recorded as spans end."""
 
     def _record(self, span: Any) -> None:
         data = get(span, "span_data")
@@ -337,6 +384,8 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
             usage_known=usage is not None,
             agent_name=agent_name,
             integration=INTEGRATION,
+            service_tier=_text(get(response, "service_tier")),
+            server_tool_calls=server_tool_calls(get(response, "output")),
         )
 
 
@@ -350,6 +399,18 @@ def register_openai_agents_tracing() -> RudderStackAgentsTraceProcessor:
         _processor = RudderStackAgentsTraceProcessor()
         add_trace_processor(_processor)
     return _processor
+
+
+def _tracking(input: Any, tracking: Mapping[str, Any] | None, run_kwargs: dict[str, Any]) -> _Tracking | None:
+    """Start tracking a run; ``None`` (with a warning) when that fails, so the run goes on untracked."""
+    original = dict(run_kwargs)
+    try:
+        return _Tracking(input, tracking, run_kwargs)
+    except Exception as exc:
+        run_kwargs.clear()
+        run_kwargs.update(original)
+        logger.warning("rudderstack.ai: run not tracked: %s: %s", type(exc).__name__, exc)
+        return None
 
 
 class _Tracking:
@@ -417,14 +478,20 @@ class _Tracking:
             if self.owned:
                 safe_call(self.interaction.end, status=status, error_type=kind)
             return
+        if get(result, "interruptions"):
+            # Tool calls wait for approval: the run resumes later from its RunState.
+            safe_call(self.interaction.note_outcome, "paused", None, "approval")
+            if self.owned:
+                safe_call(self.interaction.end, status="paused", pause_reason="approval")
+            return
         if self.owned:
             output = get(result, "final_output")
             safe_call(self.interaction.end, response_text=output if isinstance(output, str) else None)
 
 
 async def tracked_run(
-    starting_agent: Any, input: Any, *, tracking: Mapping[str, Any] | None = None, **run_kwargs: Any
-) -> Any:
+    starting_agent: Agent[Any], input: Any, *, tracking: Mapping[str, Any] | None = None, **run_kwargs: Any
+) -> RunResult:
     """Run ``Runner.run`` as one RudderStack interaction and return its unmodified ``RunResult``.
 
     Args:
@@ -434,7 +501,9 @@ async def tracked_run(
             ``analytics``, ``interaction`` (report into this one) and ``provider`` (default ``openai``).
         **run_kwargs: Passed to ``Runner.run`` unchanged; ``hooks`` are composed with RudderStack's.
     """
-    run = _Tracking(input, tracking, run_kwargs)
+    run = _tracking(input, tracking, run_kwargs)
+    if run is None:
+        return await Runner.run(starting_agent, input, **run_kwargs)
     run.enter()
     try:
         result = await Runner.run(starting_agent, input, **run_kwargs)
@@ -448,10 +517,12 @@ async def tracked_run(
 
 
 def tracked_run_sync(
-    starting_agent: Any, input: Any, *, tracking: Mapping[str, Any] | None = None, **run_kwargs: Any
-) -> Any:
+    starting_agent: Agent[Any], input: Any, *, tracking: Mapping[str, Any] | None = None, **run_kwargs: Any
+) -> RunResult:
     """Synchronous :func:`tracked_run`, using ``Runner.run_sync``."""
-    run = _Tracking(input, tracking, run_kwargs)
+    run = _tracking(input, tracking, run_kwargs)
+    if run is None:
+        return Runner.run_sync(starting_agent, input, **run_kwargs)
     run.enter()
     try:
         result = Runner.run_sync(starting_agent, input, **run_kwargs)
@@ -508,14 +579,16 @@ _STOPPED = Exception("stream stopped")
 
 
 def tracked_run_streamed(
-    starting_agent: Any, input: Any, *, tracking: Mapping[str, Any] | None = None, **run_kwargs: Any
-) -> Any:
+    starting_agent: Agent[Any], input: Any, *, tracking: Mapping[str, Any] | None = None, **run_kwargs: Any
+) -> RunResultStreaming:
     """Start ``Runner.run_streamed`` as one interaction; it ends when ``stream_events()`` ends or closes.
 
     The run's task starts inside the interaction, so its hooks report into it. Arguments as for
     :func:`tracked_run`.
     """
-    run = _Tracking(input, tracking, run_kwargs)
+    run = _tracking(input, tracking, run_kwargs)
+    if run is None:
+        return Runner.run_streamed(starting_agent, input, **run_kwargs)
     run.enter()
     try:
         result = Runner.run_streamed(starting_agent, input, **run_kwargs)
@@ -524,4 +597,30 @@ def tracked_run_streamed(
         raise
     finally:
         run.exit()
-    return _TrackedStreamingResult(result, run)
+    return cast(RunResultStreaming, _TrackedStreamingResult(result, run))  # a transparent proxy
+
+
+def rudderstack_mcp_tool_meta(
+    resolver: Callable[[Any], Any] | None = None,
+) -> Callable[[Any], Any]:
+    """An MCP server ``tool_meta_resolver`` that joins the server's events to the tracked run.
+
+    It adds ``com.rudderstack/interaction_id`` (and a W3C ``traceparent`` when an OpenTelemetry span is
+    active) to the ``_meta`` of each ``tools/call`` made inside a tracked run. Keys from ``resolver``, the
+    app's own, win. Example:
+    ``MCPServerStreamableHttp(params, tool_meta_resolver=rudderstack_mcp_tool_meta())``.
+
+    Args:
+        resolver: Your own ``tool_meta_resolver``, sync or async.
+    """
+
+    async def resolve(context: Any) -> dict[str, Any] | None:
+        existing = resolver(context) if resolver is not None else None
+        if inspect.isawaitable(existing):
+            existing = await existing
+        interaction = current_interaction()
+        tracked = interaction is not None and interaction in _runs and not interaction.ended
+        meta = safe_call(mcp_meta, interaction if tracked else None, existing)
+        return meta if meta is not None else existing
+
+    return resolve

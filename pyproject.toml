@@ -1,7 +1,7 @@
 [project]
 name = "rudderstack-ai"
 version = "0.4.0"
-description = "Automatic RudderStack AI events (spec v0.2) for OpenAI, the OpenAI Agents SDK, Anthropic, Google Gen AI, LiteLLM, LangChain and the Claude Agent SDK, plus OpenTelemetry AI tracing."
+description = "Automatic RudderStack AI events and MCP server events (spec v0.3) for OpenAI, the OpenAI Agents SDK, Anthropic, Google Gen AI, LiteLLM, LangChain and the Claude Agent SDK."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE.md"]
@@ -9,7 +9,7 @@ authors = [{ name = "RudderStack", email = "sdk@rudderstack.com" }]
 maintainers = [{ name = "RudderStack", email = "sdk@rudderstack.com" }]
 requires-python = ">=3.12"
 keywords = [
-    "rudderstack", "analytics", "ai", "llm", "openai", "anthropic", "gemini", "google", "litellm", "openrouter", "langchain", "claude", "opentelemetry", "tracing",
+    "rudderstack", "analytics", "ai", "llm", "openai", "anthropic", "gemini", "google", "litellm", "openrouter", "langchain", "claude", "mcp",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -37,7 +37,7 @@ langchain = ["langchain-core>=1.2.0,<2"]
 claude-agent-sdk = ["claude-agent-sdk>=0.2.82,<0.3"]
 google-genai = ["google-genai>=2.0.0,<3"]
 # 0.8.4: the lowest release whose agents-as-tools trace their model calls under the tool's span.
-openai-agents = ["openai-agents>=0.8.4,<0.24"]
+openai-agents = ["openai-agents>=0.8.4,<0.25"]
 # 1.88.6: the first release without the open LiteLLM security advisories (GHSA-3cv6-jpf6-8222 and older).
 litellm = ["litellm>=1.88.6,<2"]
 # rudderstack.ai.tracing only; the rest of the package never imports OpenTelemetry.
@@ -46,7 +46,7 @@ tracing = [
     "opentelemetry-sdk>=1.30.0,<2",
     "opentelemetry-exporter-otlp-proto-common>=1.30.0,<2",
 ]
-all = ["rudderstack-ai[openai,anthropic,bedrock,google-genai,langchain,claude-agent-sdk,openai-agents,litellm,tracing]"]
+all = ["rudderstack-ai[openai,anthropic,bedrock,google-genai,langchain,claude-agent-sdk,openai-agents,litellm]"]
 
 [project.urls]
 Homepage = "https://github.com/rudderlabs/ai-sdk-python"
@@ -144,7 +144,6 @@ ignore = [
 "examples/**" = ["D100", "D101", "D103", "D104", "S104"]
 "src/rudderstack/ai/_*.py" = ["D102"]
 "src/rudderstack/ai/tracing/_*.py" = ["D102"]
-"src/rudderstack/ai/openai_agents.py" = ["D102"]
 
 [tool.ruff.lint.isort]
 # tests/litellm/ (the LiteLLM proxy's CI config) would otherwise make the litellm package first-party.

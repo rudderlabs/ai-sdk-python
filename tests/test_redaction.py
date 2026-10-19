@@ -10,6 +10,7 @@ import pytest
 
 import rudderstack.ai
 from rudderstack.ai import ai_interaction, start_interaction, track_action
+from rudderstack.ai._core import mask_text
 from rudderstack.ai._redact import RULES, has_sensitive, mask_builtin
 
 FIXTURE = json.loads(
@@ -41,6 +42,8 @@ def test_masking_is_linear_on_adversarial_input():
 
     started = time.monotonic()
     mask_builtin("a." * 15_000 + "@" + "-" * 15_000)
+    mask_builtin("-----BEGIN PRIVATE KEY-----" * 1_100)
+    mask_builtin("-" * 31_000)
     assert time.monotonic() - started < 1
 
 
@@ -51,9 +54,7 @@ def test_the_size_cap_withholds_masked_fields_only(analytics):
     interaction.end(response_text="ok")
     assert "prompt_text" not in analytics.one("ai_user_prompt_created")["properties"]
     rudderstack.ai.configure(redact=False)
-    interaction = start_interaction(prompt_text=big)
-    interaction.end()
-    assert analytics.named("ai_user_prompt_created")[1]["properties"]["prompt_text"] == big
+    assert mask_text(big) == big  # unmasked text has no cap (the event size budget still applies)
 
 
 def test_has_sensitive():

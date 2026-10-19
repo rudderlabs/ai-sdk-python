@@ -1,12 +1,13 @@
 """Background agents: the run fields and ai_task."""
 
 import asyncio
+import threading
 from typing import Any
 
 import pytest
 
 import rudderstack.ai
-from rudderstack.ai import ai_context, ai_interaction, ai_task, current_interaction, track_action
+from rudderstack.ai import _core, ai_context, ai_interaction, ai_task, current_interaction, track_action
 
 FIELDS = {
     "account_id": "acct_1",
@@ -212,6 +213,32 @@ def test_task_flush_failure_is_swallowed(analytics, caplog):
         pass
     assert client.flushes == 1
     assert analytics.one("ai_response_received")
+
+
+class HungFlush(FlushRecorder):
+    """A client whose flush() never returns, like rudder-sdk-python against a hung data plane."""
+
+    def __init__(self, client: Any) -> None:
+        super().__init__(client)
+        self.release = threading.Event()
+
+    def flush(self) -> Any:
+        self.release.wait()
+
+
+async def test_a_hung_client_flush_never_blocks_a_task_or_flush(analytics, monkeypatch):
+    monkeypatch.setattr(_core, "CLIENT_FLUSH_TIMEOUT", 0.05)
+    client = HungFlush(analytics.client)
+    try:
+        with ai_task("t", analytics=client):
+            pass
+        async with ai_task("t", analytics=client):
+            pass
+        assert rudderstack.ai.flush(timeout=0) is False
+        assert await rudderstack.ai.aflush(timeout=0) is False
+    finally:
+        client.release.set()
+    assert analytics.names() == ["ai_response_received", "ai_response_received"]
 
 
 def test_task_flush_without_flush_method(analytics):

@@ -19,7 +19,7 @@ from jsonschema import Draft202012Validator
 from rudderstack.ai import ai_interaction, configure
 
 ROOT = Path(__file__).resolve().parents[2]
-SCHEMA = json.loads((ROOT / "spec" / "ai-events-v0.2.schema.json").read_text())
+SCHEMA = json.loads((ROOT / "spec" / "ai-events-v0.3.schema.json").read_text())
 SPEC_EVENTS = {
     "ai_user_prompt_created",
     "ai_response_received",
@@ -67,7 +67,7 @@ def validate(events: list[dict[str, Any]]) -> None:
 
 
 def deterministic() -> dict[str, Any]:
-    """Exercise the v0.2 multi-agent fields without network access."""
+    """Exercise the spec v0.3 multi-agent fields without network access."""
     recorder = Recorder()
     configure(analytics=recorder, tool_breakdown=True)
     with ai_interaction(user_id="dogfood", feature="multi_agent") as interaction:

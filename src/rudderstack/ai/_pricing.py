@@ -11,8 +11,32 @@ import math
 import re
 import threading
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from typing import Any
+
+SERVICE_TIERS = frozenset({"batch", "flex", "standard", "fast", "other"})
+"""Spec ``service_tier`` values."""
+
+
+@dataclass(frozen=True)
+class LongContextPrice:
+    """Rates for every token of a call whose input tokens exceed ``threshold_tokens``, in USD per 1M tokens.
+
+    Attributes:
+        threshold_tokens: Input tokens above which these rates apply (e.g. 200000).
+        input_per_mtok: Uncached input tokens.
+        output_per_mtok: Output tokens.
+        cached_input_per_mtok: Cache reads. Defaults to this ``input_per_mtok``.
+        cache_write_per_mtok: Cache writes. Defaults to this ``input_per_mtok``.
+        cache_write_1h_per_mtok: One-hour cache writes. Defaults to this ``cache_write_per_mtok``.
+    """
+
+    threshold_tokens: float
+    input_per_mtok: float
+    output_per_mtok: float
+    cached_input_per_mtok: float | None = None
+    cache_write_per_mtok: float | None = None
+    cache_write_1h_per_mtok: float | None = None
 
 
 @dataclass(frozen=True)
@@ -25,6 +49,9 @@ class Price:
         cached_input_per_mtok: Cache reads. Defaults to the input rate.
         cache_write_per_mtok: Cache writes (Anthropic). Defaults to the input rate.
         cache_write_1h_per_mtok: One-hour cache writes (Anthropic). Defaults to the cache write rate.
+        tier_multipliers: Token-cost multiplier per service tier, e.g. ``{"batch": 0.5, "fast": 2}``.
+        long_context: Long-context rates (see :class:`LongContextPrice`).
+        server_tool_per_call: USD per provider-hosted tool call, by kind: ``{"web_search": 0.01}``.
     """
 
     input_per_mtok: float
@@ -32,6 +59,9 @@ class Price:
     cached_input_per_mtok: float | None = None
     cache_write_per_mtok: float | None = None
     cache_write_1h_per_mtok: float | None = None
+    tier_multipliers: Mapping[str, float] | None = None
+    long_context: LongContextPrice | None = None
+    server_tool_per_call: Mapping[str, float] | None = None
 
 
 def round_half_up(value: float) -> int:
@@ -107,6 +137,9 @@ def register_price(
     cache_write_per_mtok: float | None = None,
     cache_write_1h_per_mtok: float | None = None,
     provider: str | None = None,
+    tier_multipliers: Mapping[str, float] | None = None,
+    long_context: LongContextPrice | Mapping[str, Any] | None = None,
+    server_tool_per_call: Mapping[str, float] | None = None,
 ) -> None:
     """Add or replace the price of a model.
 
@@ -125,26 +158,58 @@ def register_price(
         cache_write_1h_per_mtok: USD per 1M one-hour cache-write tokens (Anthropic). Defaults to
             ``cache_write_per_mtok``.
         provider: Restrict the price to one provider (e.g. ``azure.ai.openai``). ``None`` matches any.
+        tier_multipliers: Token-cost multiplier per service tier (``batch``, ``flex``, ``standard``,
+            ``fast``, ``other``), e.g. ``{"batch": 0.5, "flex": 0.5, "fast": 2}``. A tier without one is
+            priced at 1.
+        long_context: Rates for every token of a call whose input tokens exceed ``threshold_tokens``
+            (long-context pricing, e.g. above 200K tokens): a :class:`LongContextPrice` or a mapping of its
+            fields. Its cache rates default to its own ``input_per_mtok`` (one-hour writes to its
+            ``cache_write_per_mtok``). The tier multiplier still applies.
+        server_tool_per_call: USD per call of a provider-hosted tool, by kind: ``{"web_search": 0.01}``.
+            The fees are added to a call's cost (``server_tool_cost_usd``) only when every kind it used
+            has one.
 
     Raises:
-        ValueError: ``model`` is empty, or a rate is negative, infinite or NaN.
+        ValueError: ``model`` is empty, a rate, multiplier or fee is negative, infinite or NaN, a tier is
+            unknown, or ``long_context`` is invalid.
     """
     if not model:
         raise ValueError("register_price: model must be a non-empty string")
-    rates = {
-        "input_per_mtok": input_per_mtok,
-        "output_per_mtok": output_per_mtok,
-        "cached_input_per_mtok": cached_input_per_mtok,
-        "cache_write_per_mtok": cache_write_per_mtok,
-        "cache_write_1h_per_mtok": cache_write_1h_per_mtok,
-    }
-    for name, rate in rates.items():
-        # A negative or non-finite rate would produce a cost the event schema rejects.
-        if rate is not None and not (math.isfinite(rate) and rate >= 0):
-            raise ValueError(f"register_price: {name} must be a finite number >= 0, got {rate!r}")
+    _check_rates(
+        "",
+        input_per_mtok=input_per_mtok,
+        output_per_mtok=output_per_mtok,
+        cached_input_per_mtok=cached_input_per_mtok,
+        cache_write_per_mtok=cache_write_per_mtok,
+        cache_write_1h_per_mtok=cache_write_1h_per_mtok,
+    )
+    tiers: dict[str, float] | None = None
+    if tier_multipliers is not None:
+        tiers = {}
+        for tier, multiplier in dict(tier_multipliers).items():
+            if tier not in SERVICE_TIERS:
+                raise ValueError(f"register_price: unknown service tier in tier_multipliers ({tier})")
+            if not _valid(multiplier):
+                raise ValueError(f"register_price: tier_multipliers.{tier} must be >= 0")
+            tiers[tier] = float(multiplier)
+    long = _long_context(long_context) if long_context is not None else None
+    fees: dict[str, float] | None = None
+    if server_tool_per_call is not None:
+        fees = {}
+        for kind, fee in dict(server_tool_per_call).items():
+            if not _valid(fee):
+                raise ValueError(f"register_price: server_tool_per_call.{kind} must be >= 0")
+            fees[str(kind)] = float(fee)
     key = ((provider or "").lower() or None, model.lower())
     price = Price(
-        input_per_mtok, output_per_mtok, cached_input_per_mtok, cache_write_per_mtok, cache_write_1h_per_mtok
+        input_per_mtok,
+        output_per_mtok,
+        cached_input_per_mtok,
+        cache_write_per_mtok,
+        cache_write_1h_per_mtok,
+        tiers,
+        long,
+        fees,
     )
     with _lock:
         _PRICES[key] = price
@@ -157,7 +222,46 @@ def register_prices(prices: Mapping[str, Mapping[str, Any] | Price]) -> None:
         prices: Model name to :func:`register_price` keyword arguments (or a :class:`Price`).
     """
     for model, spec in prices.items():
-        register_price(model, **(asdict(spec) if isinstance(spec, Price) else dict(spec)))
+        if isinstance(spec, Price):  # asdict() would turn long_context into a mapping, which is accepted
+            register_price(model, **{f.name: getattr(spec, f.name) for f in fields(spec)})
+        else:
+            register_price(model, **dict(spec))
+
+
+def _valid(value: Any) -> bool:
+    """A finite number >= 0 (a negative or non-finite rate would give a cost the schema rejects)."""
+    return (
+        isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+    )
+
+
+def _check_rates(prefix: str, **rates: Any) -> None:
+    for name, rate in rates.items():
+        required = name in ("input_per_mtok", "output_per_mtok")
+        if (rate is not None or required) and not _valid(rate):
+            raise ValueError(f"register_price: {prefix}{name} must be a finite number >= 0, got {rate!r}")
+
+
+def _long_context(value: LongContextPrice | Mapping[str, Any]) -> LongContextPrice:
+    if isinstance(value, Mapping):
+        unknown = set(value) - {f.name for f in fields(LongContextPrice)}
+        if unknown:
+            raise ValueError(f"register_price: long_context has unknown keys {sorted(unknown)}")
+        if not _valid(value.get("threshold_tokens")):
+            raise ValueError("register_price: long_context.threshold_tokens must be a number >= 0")
+        rates = {k: v for k, v in value.items() if k != "threshold_tokens"}
+        rates.setdefault("input_per_mtok", None)
+        rates.setdefault("output_per_mtok", None)
+        _check_rates("long_context.", **rates)
+        value = LongContextPrice(**value)
+    if not isinstance(value, LongContextPrice):
+        raise ValueError("register_price: long_context must be a LongContextPrice or a mapping")
+    if not _valid(value.threshold_tokens):
+        raise ValueError("register_price: long_context.threshold_tokens must be a number >= 0")
+    rates = asdict(value)
+    rates.pop("threshold_tokens")
+    _check_rates("long_context.", **rates)
+    return value
 
 
 def clear_prices() -> None:
@@ -220,25 +324,69 @@ def estimate_cost(
     cached_input_tokens: int = 0,
     cache_write_tokens: int = 0,
     cache_write_1h_tokens: int = 0,
+    *,
+    service_tier: str | None = None,
+    server_tool_calls: Mapping[str, int] | None = None,
 ) -> float | None:
     """Cost in USD, or ``None`` when the model has no registered price.
 
-    ``input_tokens`` includes cached and cache-write tokens (spec v0.2 normalisation);
-    ``cache_write_1h_tokens`` are the one-hour part of ``cache_write_tokens``.
+    ``input_tokens`` includes cached and cache-write tokens; ``cache_write_1h_tokens`` are the one-hour
+    part of ``cache_write_tokens``. Applies the price's long-context rates, the ``service_tier``'s
+    multiplier and, when every kind used has a fee, the ``server_tool_calls`` fees (``{"web_search": 2}``).
+    """
+    priced = price_call(
+        provider,
+        model,
+        input_tokens,
+        output_tokens,
+        cached_input_tokens,
+        cache_write_tokens,
+        cache_write_1h_tokens,
+        service_tier=service_tier,
+        server_tool_calls=server_tool_calls,
+    )
+    return None if priced is None else priced[0]
+
+
+def price_call(
+    provider: str | None,
+    model: str | None,
+    input_tokens: int,
+    output_tokens: int,
+    cached_input_tokens: int = 0,
+    cache_write_tokens: int = 0,
+    cache_write_1h_tokens: int = 0,
+    *,
+    service_tier: str | None = None,
+    server_tool_calls: Mapping[str, int] | None = None,
+) -> tuple[float, float | None] | None:
+    """``(cost, server-tool fees)`` of a call; ``None`` for an unpriced model.
+
+    The fees are ``None`` when it made no server-tool call or one of a kind without a fee.
     """
     price = lookup_price(provider, model)
     if price is None:
         return None
+    long = price.long_context
+    rates: Price | LongContextPrice = (
+        long if long is not None and input_tokens > long.threshold_tokens else price
+    )
     uncached = max(input_tokens - cached_input_tokens - cache_write_tokens, 0)
-    cached_rate = price.input_per_mtok if price.cached_input_per_mtok is None else price.cached_input_per_mtok
-    write_rate = price.input_per_mtok if price.cache_write_per_mtok is None else price.cache_write_per_mtok
-    write_1h_rate = write_rate if price.cache_write_1h_per_mtok is None else price.cache_write_1h_per_mtok
+    cached_rate = rates.input_per_mtok if rates.cached_input_per_mtok is None else rates.cached_input_per_mtok
+    write_rate = rates.input_per_mtok if rates.cache_write_per_mtok is None else rates.cache_write_per_mtok
+    write_1h_rate = write_rate if rates.cache_write_1h_per_mtok is None else rates.cache_write_1h_per_mtok
     write_1h = min(cache_write_1h_tokens, cache_write_tokens)
-    cost = (
-        uncached * price.input_per_mtok
+    tokens = (
+        uncached * rates.input_per_mtok
         + cached_input_tokens * cached_rate
         + (cache_write_tokens - write_1h) * write_rate
         + write_1h * write_1h_rate
-        + output_tokens * price.output_per_mtok
+        + output_tokens * rates.output_per_mtok
     ) / 1_000_000
-    return round_cost(cost)
+    multiplier = (price.tier_multipliers or {}).get(service_tier or "", 1.0)
+    used = {kind: n for kind, n in (server_tool_calls or {}).items() if n > 0}
+    fees_by_kind = price.server_tool_per_call or {}
+    fees: float | None = None
+    if used and all(kind in fees_by_kind for kind in used):
+        fees = round_cost(sum(n * fees_by_kind[kind] for kind, n in used.items()))
+    return round_cost(tokens * multiplier + (fees or 0.0)), fees

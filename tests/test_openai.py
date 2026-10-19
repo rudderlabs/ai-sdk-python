@@ -265,7 +265,7 @@ def test_chat_completions_parse(analytics, client):
     assert p["llm_call_count"] == 1 and p["total_input_tokens"] == 1200
 
 
-def test_a_parse_cut_off_at_the_limit_fails_as_length_and_keeps_the_billed_call(analytics, client):
+def test_a_parse_cut_off_at_the_limit_is_incomplete_and_keeps_the_billed_call(analytics, client):
     class Answer(BaseModel):
         text: str
 
@@ -279,12 +279,12 @@ def test_a_parse_cut_off_at_the_limit_fails_as_length_and_keeps_the_billed_call(
     with pytest.raises(openai.LengthFinishReasonError):
         client.chat.completions.parse(model="gpt-4o-mini", messages=[], response_format=Answer)
     p = analytics.one("ai_response_received")["properties"]
-    assert (p["response_status"], p["error_type"], p["finish_reason"]) == ("error", "length", "length")
+    assert (p["response_status"], p["error_type"], p["finish_reason"]) == ("incomplete", "length", "length")
     assert p["total_input_tokens"] == 1200 and p["total_cost_usd"] > 0
 
 
-def test_a_filtered_parse_fails_but_the_same_answer_from_create_succeeds(analytics, client):
-    """Only an exception the app gets fails the answer: create() returns the filtered completion."""
+def test_a_filtered_answer_fails_from_parse_and_from_create(analytics, client):
+    """A filtered last answer did not finish: an error with error_type content_filter, the call priced."""
 
     class Answer(BaseModel):
         text: str
@@ -299,8 +299,8 @@ def test_a_filtered_parse_fails_but_the_same_answer_from_create_succeeds(analyti
     client.chat.completions.create(model="gpt-4o-mini", messages=[], response_format={"type": "json_object"})
     parsed, created = (e["properties"] for e in analytics.named("ai_response_received"))
     assert (parsed["response_status"], parsed["error_type"]) == ("error", "content_filter")
-    assert (created["response_status"], created["finish_reason"]) == ("success", "content_filter")
-    assert "error_type" not in created
+    assert (created["response_status"], created["finish_reason"]) == ("error", "content_filter")
+    assert created["error_type"] == "content_filter"
 
 
 def test_a_responses_parse_cut_off_at_the_limit_raises_and_fails(analytics, client):
@@ -376,6 +376,7 @@ def test_responses_incomplete_and_tool_calls(analytics, client):
         client.responses.create(model="gpt-4.1", input="hi")
     p = analytics.one("ai_response_received")["properties"]
     assert p["finish_reason"] == "length" and p["tool_call_count"] == 1  # Chat Completions' term
+    assert (p["response_status"], p["error_type"]) == ("incomplete", "length")
 
 
 def test_responses_stream(analytics, client):
@@ -1303,3 +1304,48 @@ def test_streamed_usage_counts_cached_tokens(analytics, client, chat, prices):
     p = analytics.one("ai_response_received")["properties"]
     assert (p["total_input_tokens"], p["total_cached_input_tokens"]) == (25, 16)
     assert p["total_cost_usd"] == pytest.approx((9 * 0.15 + 16 * 0.075 + 2 * 0.60) / 1e6)
+
+
+def test_chat_service_tier_is_normalised_and_priced(analytics, client):
+    rudderstack.ai.configure(
+        emit_llm_calls=True,
+        prices={"gpt-4o-mini": {"input_per_mtok": 1, "output_per_mtok": 1, "tier_multipliers": {"fast": 2}}},
+    )
+    analytics.server.script("chat", {"json": {**CHAT_RESPONSE, "service_tier": "priority"}})
+    with ai_interaction(user_id="u"):
+        client.chat.completions.create(model="gpt-4o-mini", messages=[])
+    call = analytics.one("ai_llm_response_received")["properties"]
+    assert call["service_tier"] == "fast"
+    assert call["cost_usd"] == pytest.approx(1240 / 1e6 * 2)
+
+
+def test_responses_hosted_tools_billed_per_call(analytics, client):
+    rudderstack.ai.configure(
+        emit_llm_calls=True,
+        prices={
+            "gpt-4.1": {
+                "input_per_mtok": 1,
+                "output_per_mtok": 1,
+                "server_tool_per_call": {"web_search": 0.01},
+            }
+        },
+    )
+    reply = {
+        **RESPONSES_RESPONSE,
+        "service_tier": "default",
+        "output": [
+            {"type": "web_search_call", "id": "ws_1", "status": "completed", "action": {"type": "search"}},
+            {"type": "web_search_call", "id": "ws_2", "status": "completed", "action": {"type": "search"}},
+            *RESPONSES_RESPONSE["output"],
+        ],
+    }
+    analytics.server.script("responses", {"json": reply})
+    with ai_interaction(user_id="u"):
+        client.responses.create(model="gpt-4.1", input="hi")
+    call = analytics.one("ai_llm_response_received")["properties"]
+    assert (call["service_tier"], call["server_tool_call_count"], call["server_tool_cost_usd"]) == (
+        "standard",
+        2,
+        0.02,
+    )
+    assert call["cost_usd"] == pytest.approx(320 / 1e6 + 0.02)

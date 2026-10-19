@@ -2,10 +2,11 @@
 
 Every answer your app gives produces one ``ai_response_received`` with totals, however many
 model calls, agents or tool steps it took, joined to the prompt and to later feedback by
-``interaction_id``. Events follow the AI events spec v0.2.
+``interaction_id``. Events follow the AI events spec v0.3.
 
 Core API (this module): :func:`configure`, :func:`register_price`, :func:`ai_context`,
-:func:`ai_interaction`, :func:`ai_task`, :func:`start_interaction`, :func:`track_action`, :func:`flush`.
+:func:`ai_interaction`, :func:`ai_task`, :func:`start_interaction`, :func:`track_action`, :func:`track_score`,
+:func:`flush`.
 
 Integrations (import explicitly; each needs its extra installed):
 
@@ -22,7 +23,7 @@ Request middleware (no extra; imports no framework): ``rudderstack.ai.middleware
 Django and Flask, taking the browser's identity from the RudderStack JavaScript SDK's cookies.
 """
 
-from ._classify import Classifier, Turn
+from ._classify import Classifier, EvaluateFn, EvaluationTurn, Turn
 from ._core import (
     SPEC_VERSION,
     SYSTEM_ANONYMOUS_ID,
@@ -32,7 +33,9 @@ from ._core import (
     AnalyticsClient,
     Interaction,
     InteractionScope,
+    PauseReason,
     ResponseStatus,
+    Surface,
     ToolRule,
     Trigger,
     aflush,
@@ -48,11 +51,12 @@ from ._core import (
     start_interaction,
     status_for_exception,
     track_action,
+    track_score,
 )
 from ._core import (
     WRAPPER_NAME as LIBRARY_NAME,
 )
-from ._pricing import Price, clear_prices, estimate_cost, register_price, register_prices
+from ._pricing import LongContextPrice, Price, clear_prices, estimate_cost, register_price, register_prices
 from ._proxy import unwrap
 from ._version import __version__
 
@@ -65,10 +69,15 @@ __all__ = [
     "ActionType",
     "AnalyticsClient",
     "Classifier",
+    "EvaluateFn",
+    "EvaluationTurn",
     "Interaction",
     "InteractionScope",
+    "LongContextPrice",
+    "PauseReason",
     "Price",
     "ResponseStatus",
+    "Surface",
     "ToolRule",
     "Trigger",
     "Turn",
@@ -90,5 +99,6 @@ __all__ = [
     "start_interaction",
     "status_for_exception",
     "track_action",
+    "track_score",
     "unwrap",
 ]

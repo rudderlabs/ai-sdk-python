@@ -313,3 +313,16 @@ def test_capture_content_is_read_at_export_time(make_harness: Any) -> None:
         pass
     [event] = h.events()
     assert "gen_ai.input.messages" in _otlp_attributes(event)
+
+
+def test_mcp_meta_carries_the_active_traceparent(make_harness: Any) -> None:
+    from rudderstack.ai._mcp_meta import mcp_meta
+
+    h = make_harness()
+    with ai_interaction() as interaction, h.tracer.start_as_current_span("chat", attributes=CHAT) as span:
+        ctx = span.get_span_context()
+        meta = mcp_meta(interaction)
+    assert meta == {
+        "com.rudderstack/interaction_id": interaction.id,
+        "traceparent": f"00-{ctx.trace_id:032x}-{ctx.span_id:016x}-{int(ctx.trace_flags):02x}",
+    }
