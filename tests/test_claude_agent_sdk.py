@@ -157,6 +157,17 @@ async def test_tracked_query_is_a_drop_in_for_query(analytics):
     assert analytics.integrations() == ["claude-agent-sdk"] * 2
 
 
+async def test_model_usage_thinking_tokens_are_reasoning_tokens_only_when_recorded(analytics):
+    usage = {MAIN: {**MODEL_USAGE[MAIN], "thinkingTokens": 300}, SUB: MODEL_USAGE[SUB]}
+    script = [*SCRIPT[:-1], result_frame(modelUsage=usage)]
+    async for _ in tracked_query(prompt="refund order 7", transport=ScriptedCLITransport(script)):
+        pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["total_reasoning_tokens"] == 300  # the subagent's model records none: no field, never 0
+    entries = {e["model"]: e for e in p["usage_breakdown"]}
+    assert entries[MAIN]["reasoning_tokens"] == 300 and "reasoning_tokens" not in entries[SUB]
+
+
 async def test_model_usage_aliases_map_to_the_dated_api_model(analytics):
     dated, alias, internal = "claude-haiku-4-5-20251001", "claude-haiku-4-5", "claude-haiku-5-5"
     usage = {

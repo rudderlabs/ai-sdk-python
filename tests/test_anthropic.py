@@ -122,6 +122,27 @@ def test_an_answer_cut_off_at_max_tokens_is_incomplete(analytics, client, messag
     assert p["finish_reason"] == "max_tokens"
 
 
+def test_extended_thinking_tokens_are_reasoning_tokens(analytics, client, messages):
+    usage = {**MESSAGE["usage"], "output_tokens_details": {"thinking_tokens": 300}}
+    messages({"json": {**MESSAGE, "usage": usage}}, {"json": MESSAGE})
+    with ai_interaction(user_id="u"):
+        client.messages.create(model="claude-test", max_tokens=1000, messages=[])
+    with ai_interaction(user_id="u"):
+        client.messages.create(model="claude-test", max_tokens=1000, messages=[])
+    thinking, plain = (e["properties"] for e in analytics.named("ai_response_received"))
+    assert (thinking["total_output_tokens"], thinking["total_reasoning_tokens"]) == (430, 300)
+    assert thinking["usage_breakdown"][0]["reasoning_tokens"] == 300
+    assert "total_reasoning_tokens" not in plain  # none reported: no field, never 0
+
+
+def test_streamed_thinking_tokens_take_the_last_value(analytics, client, messages):
+    messages({"sse": sse_events({"output_tokens": 40, "output_tokens_details": {"thinking_tokens": 25}})})
+    with ai_interaction(user_id="u"):
+        list(client.messages.create(model="m", max_tokens=100, messages=[], stream=True))
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["total_output_tokens"], p["total_reasoning_tokens"]) == (40, 25)
+
+
 def test_stream_with_cache_write(analytics, client, messages, prices):
     messages({"sse": sse_events()})
     with ai_interaction(user_id="u"):

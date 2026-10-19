@@ -327,8 +327,17 @@ def _totals(usage: Any) -> dict[str, Any]:
         "output": _number(get(usage, "outputTokens")),
         "cache_read": _number(get(usage, "cacheReadInputTokens")),
         "cache_write": _number(get(usage, "cacheCreationInputTokens")),
+        "thinking": _thinking(usage),
         "cost": None if cost is None else _number(cost),
     }
+
+
+def _thinking(usage: Any) -> float | None:
+    """``thinkingTokens`` (part of the output), only on CLI versions that record it: absent is no count."""
+    value = get(usage, "thinkingTokens")
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        return None
+    return _number(value)
 
 
 def _tokens(totals: Mapping[str, Any]) -> float:
@@ -691,6 +700,9 @@ class _Recorder:
                 delta["output"] = now["output"] - before["output"]
                 delta["cache_read"] = max(now["cache_read"] - before["cache_read"], 0)
                 delta["cache_write"] = max(now["cache_write"] - before["cache_write"], 0)
+                delta["thinking"] = (
+                    None if now["thinking"] is None else max(now["thinking"] - (before["thinking"] or 0), 0)
+                )
                 delta["cost"] = (
                     None if now["cost"] is None or before["cost"] is None else now["cost"] - before["cost"]
                 )
@@ -701,6 +713,12 @@ class _Recorder:
                 ordered = sorted(_split_model_totals(observed, delta), key=lambda g: g.main)
                 weights = [_price_weight(g) for g in ordered]
                 total_weight = sum(weights)
+                # The model's thinking tokens follow each group's output tokens.
+                thinking = (
+                    None
+                    if delta["thinking"] is None
+                    else _allocate(delta["thinking"], [g.output for g in ordered], [g.calls for g in ordered])
+                )
                 allocated = 0.0
                 for index, group in enumerate(ordered):
                     # The last entry takes the rest, so the entries add up to the SDK's cost for the model.
@@ -719,6 +737,7 @@ class _Recorder:
                         model=model,
                         input_tokens=group.input + group.cache_read + group.cache_write,
                         output_tokens=group.output,
+                        reasoning_tokens=None if thinking is None else min(thinking[index], group.output),
                         cached_input_tokens=group.cache_read,
                         cache_write_tokens=group.cache_write,
                         cost_usd=cost_usd,
@@ -735,6 +754,11 @@ class _Recorder:
                 # the SDK's inputTokens excludes cache reads and writes: normalise to the total
                 input_tokens=round_half_up(delta["input"]) + cache_read + cache_write,
                 output_tokens=round_half_up(delta["output"]),
+                reasoning_tokens=(
+                    None
+                    if delta["thinking"] is None
+                    else min(round_half_up(delta["thinking"]), round_half_up(delta["output"]))
+                ),
                 cached_input_tokens=cache_read,
                 cache_write_tokens=cache_write,
                 # SDK-reported cost wins over registered prices
