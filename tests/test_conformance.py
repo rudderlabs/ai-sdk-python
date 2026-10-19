@@ -507,8 +507,8 @@ class Driver:
         except Exception:
             if not step.get("expect_error"):
                 raise
-        else:
-            assert not step.get("expect_error"), "OpenAI Agents run was expected to raise"
+        # No assertion that it raised: whether the Agents SDK raises on an incomplete Responses
+        # response depends on its version (0.20 returns it); the events are the same either way.
         finally:
             if "session" in kwargs:
                 kwargs["session"].close()
