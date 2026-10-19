@@ -76,7 +76,7 @@ def test_capture_content_falls_back_to_configure(
 
 def test_spans_join_the_interaction(server: MockServer, rudder_client: Client) -> None:
     rudderstack.ai.configure(analytics=rudder_client)
-    handle = register_tracing(set_global=False, processor="simple")
+    handle = register_tracing(set_global=False, processor="simple", link_trace_id=True)
     tracer = handle.tracer_provider.get_tracer("t")
     with (
         ai_context(user_id="user-1", anonymous_id="anon-1", conversation_id="conv-9"),
@@ -108,7 +108,7 @@ def test_spans_join_the_interaction(server: MockServer, rudder_client: Client) -
 
 
 def test_an_explicit_trace_id_is_never_overwritten(make_harness: Any) -> None:
-    h = make_harness()
+    h = make_harness(link_trace_id=True)
     with ai_interaction(trace_id="langfuse-trace-1") as interaction:
         with h.tracer.start_as_current_span("chat", attributes=CHAT):
             pass
@@ -117,14 +117,24 @@ def test_an_explicit_trace_id_is_never_overwritten(make_harness: Any) -> None:
     assert event["properties"]["interaction_id"] == interaction.id
 
 
-def test_the_first_span_sets_the_trace_id(make_harness: Any) -> None:
-    h = make_harness()
+def test_with_link_trace_id_the_first_span_sets_the_trace_id(make_harness: Any) -> None:
+    h = make_harness(link_trace_id=True)
     with ai_interaction() as interaction:
         with h.tracer.start_as_current_span("first", attributes=CHAT) as first:
             pass
         with h.tracer.start_as_current_span("second", attributes=CHAT):
             pass
     assert interaction.trace_id == format(first.get_span_context().trace_id, "032x")
+
+
+def test_spans_never_set_the_trace_id_by_default(make_harness: Any) -> None:
+    h = make_harness()
+    with ai_interaction() as interaction:
+        with h.tracer.start_as_current_span("chat", attributes=CHAT):
+            pass
+    assert interaction.trace_id is None
+    [event] = h.events()
+    assert event["properties"]["interaction_id"] == interaction.id
 
 
 def test_span_attributes_win_over_the_ai_context(make_harness: Any) -> None:

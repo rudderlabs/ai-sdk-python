@@ -127,7 +127,7 @@ def test_register_tracing_joins_an_existing_global_provider(
     validate_event(event)
     [answer] = [e for e in server.events if e["event"] == "ai_response_received"]
     assert event["properties"]["interaction_id"] == answer["properties"]["interaction_id"] == interaction.id
-    assert event["properties"]["trace_id"] == answer["properties"]["trace_id"]
+    assert "trace_id" not in answer["properties"]  # joined by interaction_id; trace_id is the app's
 
     handle.shutdown()  # ours only: the app's provider keeps exporting to the vendor
     with tracer.start_as_current_span("after"):

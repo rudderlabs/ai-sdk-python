@@ -58,7 +58,10 @@ if os.getenv("RUDDERSTACK_TRACING") == "1":
     from rudderstack.ai.tracing import register_tracing
 
     # The client and content capture setting from configure().
-    tracing = register_tracing(product_events=os.getenv("RUDDERSTACK_PRODUCT_EVENTS") == "1")
+    tracing = register_tracing(
+        product_events=os.getenv("RUDDERSTACK_PRODUCT_EVENTS") == "1",
+        link_trace_id=True,  # opt-in: ai_response_received.trace_id = the spans' trace id
+    )
     AnthropicInstrumentor().instrument(tracer_provider=tracing.tracer_provider)
 
 claude = anthropic.AsyncAnthropic()  # reads ANTHROPIC_API_KEY, and ANTHROPIC_BASE_URL when set
