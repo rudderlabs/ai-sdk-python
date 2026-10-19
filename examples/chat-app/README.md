@@ -29,7 +29,7 @@ RUDDERSTACK_TRACING=1 RUDDERSTACK_PRODUCT_EVENTS=1 RUDDERSTACK_WRAP_CLIENT=0 uv 
 ```
 
 - `RUDDERSTACK_CLASSIFY=1` configures a `classifier` on the same Anthropic client and model, with a few demo intents and `intent_summary` on. The classifier's own model call is not tracked.
-- `RUDDERSTACK_TRACING=1` calls `register_tracing()` from `rudderstack.ai.tracing` (client and content capture from `configure()`) and instruments Anthropic with [`opentelemetry-instrumentation-anthropic`](https://pypi.org/project/opentelemetry-instrumentation-anthropic/). Content capture is on here, so the spans keep prompt and completion attributes too.
+- `RUDDERSTACK_TRACING=1` calls `register_tracing(link_trace_id=True)` from `rudderstack.ai.tracing` (client and content capture from `configure()`) and instruments Anthropic with [`opentelemetry-instrumentation-anthropic`](https://pypi.org/project/opentelemetry-instrumentation-anthropic/). With `link_trace_id=True`, `ai_response_received.trace_id` is the spans' `trace_id`. Content capture is on here, so the spans keep prompt and completion attributes too.
 - `RUDDERSTACK_PRODUCT_EVENTS=1` (with tracing) also builds the AI events from the spans (`register_tracing(product_events=True)`). Add `RUDDERSTACK_WRAP_CLIENT=0` to drop the wrapper, so `ai_response_received` comes from the spans alone; with the wrapper kept, each call is still counted once.
 
 ## Test without keys
