@@ -170,6 +170,18 @@ def test_stream_with_cache_write(analytics, client, messages, prices):
     assert p["total_cost_usd"] == pytest.approx((120 * 1.00 + 500 * 1.25 + 15 * 5.00) / 1e6)
 
 
+@pytest.mark.parametrize(("requested", "sent"), [("claude-haiku-4-5", None), ("claude-test", "claude-test")])
+def test_a_stream_sends_requested_model_only_when_another_model_served_it(
+    analytics, client, messages, requested, sent
+):
+    messages({"sse": sse_events()})  # served by claude-haiku-4-5-20251001: a dated snapshot is the same model
+    with ai_interaction(user_id="u"):
+        for _ in client.messages.create(model=requested, max_tokens=100, messages=[], stream=True):
+            pass
+    (entry,) = analytics.one("ai_response_received")["properties"]["usage_breakdown"]
+    assert (entry["model"], entry.get("requested_model")) == ("claude-haiku-4-5-20251001", sent)
+
+
 def test_streamed_tool_use_is_counted(analytics, client, messages):
     messages({"sse": sse_events(tool=True)})
     with ai_interaction(user_id="u"):

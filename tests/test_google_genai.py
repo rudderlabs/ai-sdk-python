@@ -129,6 +129,17 @@ def test_stream_takes_the_last_running_total_never_the_sum(analytics, server):
     assert "time_to_first_token_ms" in p
 
 
+def test_a_stream_sends_requested_model_when_gemini_serves_another_model(analytics, server):
+    body = reply([{"text": "Hi"}], {"promptTokenCount": 3, "candidatesTokenCount": 1})
+    server.script("google.stream", as_sse({**body, "modelVersion": "gemini-3.6-flash"}))
+    for _ in wrap_google_genai(client(server)).models.generate_content_stream(
+        model="gemini-3.5-flash", contents="Hi"
+    ):
+        pass
+    (entry,) = analytics.one("ai_response_received")["properties"]["usage_breakdown"]
+    assert (entry["model"], entry["requested_model"]) == ("gemini-3.6-flash", "gemini-3.5-flash")
+
+
 def test_vertex_chat_is_gcp_vertex_ai_and_priced_from_a_google_vertex_price(analytics, server):
     register_price(MODEL, input_per_mtok=9, output_per_mtok=9, provider="google")
     register_price(MODEL, input_per_mtok=1, output_per_mtok=2, provider="google.vertex")

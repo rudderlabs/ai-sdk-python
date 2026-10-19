@@ -1349,3 +1349,27 @@ def test_responses_hosted_tools_billed_per_call(analytics, client):
         0.02,
     )
     assert call["cost_usd"] == pytest.approx(320 / 1e6 + 0.02)
+
+
+@pytest.mark.parametrize(("requested", "sent"), [("gpt-4o-mini", None), ("gpt-4o", "gpt-4o")])
+@pytest.mark.parametrize("api", ["chat", "chat_stream", "responses", "responses_stream"])
+def test_requested_model_only_when_another_model_served_the_call(
+    analytics, client, server, api, requested, sent
+):
+    served = "gpt-4o-mini-2024-07-18"  # a dated snapshot of gpt-4o-mini: the same model
+    with ai_interaction(user_id="u"):
+        if api == "chat":
+            server.script("chat", {"json": {**CHAT_RESPONSE, "model": served}})
+            client.chat.completions.create(model=requested, messages=[])
+        elif api == "chat_stream":
+            chunks = [{**chunk, "model": served} for chunk in stream_chunks()]
+            server.script("chat", {"sse": sse(chunks)})
+            list(client.chat.completions.create(model=requested, messages=[], stream=True))
+        elif api == "responses":
+            server.script("responses", {"json": {**RESPONSES_RESPONSE, "model": served}})
+            client.responses.create(model=requested, input="hi")
+        else:
+            server.script("responses", {"sse": responses_sse({**RESPONSES_RESPONSE, "model": served})})
+            list(client.responses.create(model=requested, input="hi", stream=True))
+    (entry,) = analytics.one("ai_response_received")["properties"]["usage_breakdown"]
+    assert (entry["model"], entry.get("requested_model")) == (served, sent)

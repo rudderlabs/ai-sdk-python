@@ -215,6 +215,7 @@ class _MessagesStreamObserver(BaseStreamObserver):
             self.interaction.record_call(
                 provider=self.provider,
                 model=self.model,
+                requested_model=self.requested_model,
                 input_tokens=self.input_tokens or 0,
                 output_tokens=self.output_tokens or 0,
                 reasoning_tokens=self.reasoning_tokens,
