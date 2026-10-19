@@ -164,7 +164,7 @@ With `configure(tool_breakdown=True)` (or `ai_interaction(tool_breakdown=True)` 
 | Anthropic | yes: `tool_result.is_error` in the next request of the same answer | no |
 | Bedrock Converse | yes: `toolResult.status` `error` in the next request of the same answer | no |
 | Google Gen AI | yes: a `function_response` with an `error` key in the next request of the same answer | no |
-| LiteLLM | tool calls are not counted | no |
+| LiteLLM | no (tool messages carry no error flag) | no (your app runs the tools) |
 | LangChain, LangGraph, Deep Agents | yes: `on_tool_error` or a `ToolMessage` with `status="error"` | yes |
 | Claude Agent SDK | yes for client tools (`tool_result.is_error`) | yes for client tools |
 | OpenAI Agents SDK | yes for local function tools (the SDK's default failure output) | yes for local function tools |
