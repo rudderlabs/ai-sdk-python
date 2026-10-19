@@ -44,6 +44,7 @@ FORBIDDEN = "mock-forbidden"
 STREAM_ERROR = "mock-stream-error"
 
 Script = dict[str, Any]
+EVENT_STREAM = "application/vnd.amazon.eventstream"
 # Gemini replies replay this cassette, shared byte for byte with @rudderstack/ai.
 GOOGLE_CASSETTE = json.loads(
     (
@@ -222,8 +223,9 @@ class MockServer:
 
         Routes: ``chat``, ``responses``, ``messages``, ``google.generate``, ``google.stream``.
 
-        Each item is ``{"json": body, "status": 200}``, ``{"sse": text}`` or ``{"hang": True}``
-        (never answer, until :meth:`reset` or :meth:`stop`). ``{"sse": text, "hang_after": True}`` sends
+        Each item is ``{"json": body, "status": 200}``, ``{"sse": text}``, ``{"eventstream": [{"event",
+        "payload"}]}`` (AWS event-stream messages) or ``{"hang": True}`` (never answer, until :meth:`reset`
+        or :meth:`stop`). ``{"sse": text, "hang_after": True}`` sends
         the events, then keeps the stream open without ending it. ``content_type`` overrides the reply's;
         ``headers`` adds response headers.
         """
@@ -285,14 +287,15 @@ class _Handler(BaseHTTPRequestHandler):
         headers: dict[str, str] | None = None,
     ) -> None:
         data = (sse if sse is not None else json.dumps(body if body is not None else {})).encode()
+        extra_headers = headers or {}
         self.send_response(status)
         default_type = "text/event-stream" if sse is not None else "application/json"
         self.send_header("content-type", content_type or default_type)
         self.send_header("content-length", str(len(data)))
         self.send_header("request-id", "req_mock")
-        if status in (429, 529):
+        if status in (429, 529) and not any(name.lower() == "retry-after" for name in extra_headers):
             self.send_header("retry-after", "1")
-        for name, value in (headers or {}).items():
+        for name, value in extra_headers.items():
             self.send_header(name, value)
         self.end_headers()
         self.wfile.write(data)
@@ -321,7 +324,16 @@ class _Handler(BaseHTTPRequestHandler):
             self.state.release.wait(60)
             self.close_connection = True
             return True
-        if "sse" in item and item.get("hang_after"):
+        if "eventstream" in item:  # AWS event-stream messages (a Bedrock InvokeModel stream)
+            data = b"".join(event_stream_frame(e["event"], e["payload"]) for e in item["eventstream"])
+            self.send_response(item.get("status", 200))
+            self.send_header("content-type", item.get("content_type") or EVENT_STREAM)
+            self.send_header("content-length", str(len(data)))
+            for name, value in (item.get("headers") or {}).items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(data)
+        elif "sse" in item and item.get("hang_after"):
             self._send_open_stream(item.get("status", 200), item["sse"])
         elif "sse" in item:
             self._send(
@@ -377,7 +389,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, {})
             return
         with self.state.lock:
-            self.state.requests.append({**body, "_path": path})
+            self.state.requests.append(
+                {**body, "_path": path, "_headers": {k.lower(): v for k, v in self.headers.items()}}
+            )
         if path.startswith("/model/") and path.endswith(("/converse", "/converse-stream")):
             self._bedrock(path)
         elif path.endswith("/chat/completions"):
@@ -386,7 +400,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._responses(body)
         elif path.endswith("/messages/count_tokens"):
             self._send(200, {"input_tokens": 20})
-        elif path.endswith("/messages"):
+        elif path.endswith(
+            ("/messages", ":rawPredict", ":streamRawPredict", "/invoke", "/invoke-with-response-stream")
+        ):
+            # The Anthropic SDK's Vertex (rawPredict) and Bedrock (InvokeModel) clients send Messages bodies.
             self._messages(body)
         elif path.endswith((":generateContent", ":streamGenerateContent")):
             self._gemini(path, stream=path.endswith(":streamGenerateContent"))

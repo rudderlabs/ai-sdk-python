@@ -1,6 +1,6 @@
 name: Examples against live APIs
 
-# Optional: runs every example against the real OpenAI, Anthropic, Gemini and Bedrock APIs
+# Optional: runs every example against the real OpenAI, Azure OpenAI, Anthropic (direct, Bedrock and Vertex AI), Gemini and Bedrock APIs
 # when the corresponding credentials exist (examples without credentials are skipped).
 # Events go to the local mock data plane so they can be validated; the examples with a
 # cassette are recorded and checked against the recording (artifact: provider-cassettes).
@@ -59,6 +59,15 @@ jobs:
           AWS_REGION: ${{ vars.AWS_REGION }}
           BEDROCK_MODEL_ID: ${{ vars.BEDROCK_MODEL_ID }}
           OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL }}
+          AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+          AZURE_OPENAI_ENDPOINT: ${{ secrets.AZURE_OPENAI_ENDPOINT }}
+          AZURE_OPENAI_DEPLOYMENT: ${{ secrets.AZURE_OPENAI_DEPLOYMENT }}
+          AZURE_OPENAI_BASE_MODEL: ${{ secrets.AZURE_OPENAI_BASE_MODEL }}
+          # anthropic-cloud: a Bedrock API key and a Vertex AI access token, no SigV4 or ADC.
+          AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
+          ANTHROPIC_VERTEX_ACCESS_TOKEN: ${{ secrets.ANTHROPIC_VERTEX_ACCESS_TOKEN }}
+          ANTHROPIC_VERTEX_PROJECT_ID: ${{ secrets.ANTHROPIC_VERTEX_PROJECT_ID }}
+          CLOUD_ML_REGION: ${{ secrets.CLOUD_ML_REGION }}
         run: uv run --no-sync pytest -m live -v -rs
 
       # Scrubbed recordings, named as spec/fixtures/cassettes: promoting one is a copy.

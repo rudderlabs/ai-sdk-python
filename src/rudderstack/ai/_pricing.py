@@ -166,14 +166,20 @@ def clear_prices() -> None:
         _PRICES.clear()
 
 
-_GOOGLE = frozenset({"google", "google.vertex"})
+# Labels naming the same service share prices; the emitted labels stay as they are. The Gemini
+# API (``google``) and Vertex AI (``google.vertex``) are priced separately.
+_SAME_SERVICE = {"gcp.gemini": "google", "gcp.vertex_ai": "google.vertex"}
+
+
+def _service(provider: str) -> str:
+    return _SAME_SERVICE.get(provider, provider)
 
 
 def _provider_rank(registered: str | None, provider: str) -> int | None:
-    """The call's provider beats its alias (Gemini API and Vertex AI share prices) beats any provider."""
+    """The call's provider beats its alias (Gemini API and Vertex AI are separate) beats any provider."""
     if registered == provider:
         return 2
-    if registered in _GOOGLE and provider in _GOOGLE:
+    if registered is not None and _service(registered) == _service(provider):
         return 1
     if registered is None:
         return 0

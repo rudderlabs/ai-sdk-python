@@ -436,12 +436,19 @@ class _ResponsesStreamObserver(BaseStreamObserver):
                 self.interaction.end()  # status derived from the recorded call
             return
         if status is None:
-            # The stream ended cleanly but without a terminal event: a truncated response.
+            # The stream ended cleanly but without a terminal event: a truncated response that
+            # keeps the tokens seen so far, unpriced.
             self.interaction.record_call(
                 provider=self.provider,
                 model=self.model,
+                input_tokens=self.input_tokens or 0,
+                output_tokens=self.output_tokens or 0,
+                reasoning_tokens=self.reasoning_tokens,
+                cached_input_tokens=self.cached_input_tokens,
+                cache_write_tokens=self.cache_write_tokens,
                 response_id=self.response_id,
                 error_type="api_error",
+                usage_known=False,
                 started_ns=self.started_ns,
             )
             if self.tool_call_ids:

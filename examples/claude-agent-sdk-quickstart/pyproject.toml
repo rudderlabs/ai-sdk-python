@@ -5,6 +5,7 @@ description = "rudderstack-ai example: Claude Agent SDK tracked_query"
 requires-python = ">=3.12"
 dependencies = [
     "rudderstack-ai[claude-agent-sdk]",
+    "mcp==2.2.0",
     "rudder-sdk-python==2.1.9",
     "python-dotenv==1.2.4",
 ]

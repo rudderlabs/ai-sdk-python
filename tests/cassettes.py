@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import datetime
 import json
 import pathlib
 import re
+import struct
 import threading
 from collections import Counter
 from collections.abc import Callable, Mapping
@@ -15,7 +17,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from mock_server import MockServer
+from mock_server import EVENT_STREAM, MockServer
 
 CASSETTES = pathlib.Path(__file__).resolve().parents[1] / "spec" / "fixtures" / "cassettes"
 REDACTED = "<redacted>"
@@ -52,6 +54,9 @@ SECRET_ENV = (
     "AWS_SESSION_TOKEN",
     "GOOGLE_API_KEY",
     "GEMINI_API_KEY",
+    "AZURE_OPENAI_API_KEY",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "ANTHROPIC_VERTEX_ACCESS_TOKEN",
 )
 ROUTES = {
     "/chat/completions": "openai.chat",
@@ -60,6 +65,10 @@ ROUTES = {
     ":generateContent": "google.generate",
     ":streamGenerateContent": "google.stream",
 }
+# Anthropic Messages on Amazon Bedrock (InvokeModel) and Google Vertex AI (rawPredict); Vertex's
+# token counter is the ``count-tokens`` model, not a model call.
+BEDROCK_INVOKE = re.compile(r"/model/[^/]+/invoke(?:-with-response-stream)?$")
+VERTEX_PREDICT = re.compile(r"/publishers/anthropic/models/([^/:]+):(?:rawPredict|streamRawPredict)$")
 MOCK_ROUTES = {
     "openai.chat": "chat",
     "openai.responses": "responses",
@@ -121,6 +130,10 @@ def scrub(cassette: dict[str, Any], env: Mapping[str, str]) -> dict[str, Any]:
 
 def _route(path: str) -> str | None:
     path = path.split("?", 1)[0]
+    if BEDROCK_INVOKE.search(path):
+        return "anthropic.messages"
+    if vertex := VERTEX_PREDICT.search(path):
+        return "anthropic.messages" if vertex.group(1) != "count-tokens" else None
     return next((api for suffix, api in ROUTES.items() if path.endswith(suffix)), None)
 
 
@@ -222,7 +235,7 @@ def _gemini_fact(fact: dict[str, Any], payloads: list[Any]) -> None:
         if (usage := payload.get("usageMetadata")) is not None:
             thoughts = _n(_get(usage, "thoughtsTokenCount"))
             fact["usage"] = _usage(
-                _get(usage, "promptTokenCount"),
+                _n(_get(usage, "promptTokenCount")) + _n(_get(usage, "toolUsePromptTokenCount")),
                 _n(_get(usage, "candidatesTokenCount")) + thoughts,
                 _get(usage, "cachedContentTokenCount"),
                 0,
@@ -231,6 +244,15 @@ def _gemini_fact(fact: dict[str, Any], payloads: list[Any]) -> None:
         for part in _get(payload, "candidates", 0, "content", "parts") or []:
             if isinstance(name := _get(part, "functionCall", "name"), str):
                 fact["tools"].append(name)
+
+
+def _bedrock_chunk(entry: dict[str, Any]) -> dict[str, Any]:
+    """A Bedrock ``chunk`` message carries one Anthropic stream event, base64 JSON in ``bytes``."""
+    data = _get(entry.get("payload"), "bytes")
+    if entry.get("event") != "chunk" or not isinstance(data, str):
+        return entry
+    payload = json.loads(base64.b64decode(data))
+    return {"event": payload.get("type"), "payload": payload}
 
 
 def _fact(api: str, response: dict[str, Any]) -> dict[str, Any]:
@@ -246,6 +268,8 @@ def _fact(api: str, response: dict[str, Any]) -> dict[str, Any]:
         fact["status"] = "error"
         return fact
     events = response.get("events")
+    if events is not None:
+        events = [_bedrock_chunk(entry) for entry in events]
     body = response.get("body")
     if api.startswith("google."):
         _gemini_fact(fact, [e["payload"] for e in events] if events is not None else [body])
@@ -263,12 +287,12 @@ def _fact(api: str, response: dict[str, Any]) -> dict[str, Any]:
             fact["status"] = "error"
     elif api == "openai.chat":
         payloads = [e["payload"] for e in events if isinstance(e["payload"], dict)]
-        for index, payload in enumerate(payloads):
+        for payload in payloads:
             if isinstance(payload.get("error"), dict):
                 fact["status"] = "error"
                 break
-            if index == 0:
-                fact["model"] = payload.get("model")
+            if not fact["model"] and payload.get("model"):
+                fact["model"] = payload["model"]
             if (finish := _get(payload, "choices", 0, "finish_reason")) is not None:
                 fact["finish_reason"] = finish
             if payload.get("usage") is not None:
@@ -321,8 +345,9 @@ def provider_facts(cassette: dict[str, Any]) -> list[dict[str, Any]]:
     for interaction in cassette["interactions"]:
         if not (api := _route(interaction["request"]["path"])):
             continue
-        fact = _fact(api, interaction["response"])
-        served = interaction["response"]["headers"].get("x-litellm-model-name")
+        response = interaction["response"]
+        fact = _fact(api, response)
+        served = response["headers"].get("x-litellm-model-name")
         if served and api.startswith("openai."):  # the LiteLLM proxy's served deployment
             fact["model"] = served
         facts.append(fact)
@@ -385,7 +410,11 @@ def replay_cassette(server: MockServer, cassette: dict[str, Any]) -> None:
             "content_type": response["headers"]["content-type"],
             "headers": {k: v for k, v in response["headers"].items() if k != "content-type"},
         }
-        if "events" in response:
+        if "events" in response and EVENT_STREAM in item["content_type"]:
+            item["eventstream"] = [
+                {"event": e.get("event") or "", "payload": e["payload"]} for e in response["events"]
+            ]
+        elif "events" in response:
             item["sse"] = _sse(response["events"])
         elif isinstance(response["body"], str):
             item["sse"] = response["body"]  # sent as is
@@ -415,6 +444,36 @@ def parse_sse(text: str) -> list[dict[str, Any]]:
         except ValueError:
             payload = raw
         entries.append({"event": name, "payload": payload} if name else {"payload": payload})
+    return entries
+
+
+def parse_event_stream(body: bytes) -> list[dict[str, Any]]:
+    """AWS event-stream messages as cassette ``events`` entries (``:event-type`` and JSON payload)."""
+    entries = []
+    at = 0
+    while at + 16 <= len(body):
+        total, headers_length = struct.unpack_from(">II", body, at)
+        headers_end = at + 12 + headers_length
+        event = None
+        h = at + 12
+        while h < headers_end:
+            name_length = body[h]
+            name = body[h + 1 : h + 1 + name_length].decode()
+            h += 1 + name_length
+            if body[h] != 7:
+                raise ValueError(f"event stream: header type {body[h]} is not supported")
+            (length,) = struct.unpack_from(">H", body, h + 1)
+            value = body[h + 3 : h + 3 + length].decode()
+            h += 3 + length
+            if name == ":event-type":
+                event = value
+        raw = body[headers_end : at + total - 4].decode()
+        try:
+            payload: Any = json.loads(raw)
+        except ValueError:
+            payload = raw
+        entries.append({"event": event, "payload": payload} if event else {"payload": payload})
+        at += total
     return entries
 
 
@@ -482,7 +541,8 @@ class RecordingProxy:
                             self._send_chunk(b"")
                     finally:
                         response.close()
-                    text = b"".join(chunks).decode("utf-8", errors="replace")
+                    raw = b"".join(chunks)
+                    text = raw.decode("utf-8", errors="replace")
                     content_type = response.headers.get("content-type", "")
                     recorded: dict[str, Any] = {
                         "status": response.status_code,
@@ -490,6 +550,8 @@ class RecordingProxy:
                     }
                     if content_type.startswith("text/event-stream"):
                         recorded["events"] = parse_sse(text)
+                    elif EVENT_STREAM in content_type:
+                        recorded["events"] = parse_event_stream(raw)
                     else:
                         try:
                             recorded["body"] = json.loads(text)

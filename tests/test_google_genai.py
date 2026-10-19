@@ -121,8 +121,9 @@ def test_stream_takes_the_last_running_total_never_the_sum(analytics, server):
     assert "time_to_first_token_ms" in p
 
 
-def test_vertex_chat_is_google_vertex_and_priced_from_a_google_price(analytics, server):
-    register_price(MODEL, input_per_mtok=1, output_per_mtok=2, provider="google")
+def test_vertex_chat_is_google_vertex_and_priced_from_a_google_vertex_price(analytics, server):
+    register_price(MODEL, input_per_mtok=9, output_per_mtok=9, provider="google")
+    register_price(MODEL, input_per_mtok=1, output_per_mtok=2, provider="google.vertex")
     server.script(
         "google.generate",
         as_json(reply([{"text": "Hi"}], {"promptTokenCount": 4, "candidatesTokenCount": 1})),

@@ -32,7 +32,7 @@ Tracked: `messages.create` (including `stream=True`), `messages.parse`, the `mes
 
 ## Google Gen AI (Gemini and Vertex AI)
 
-Tracks `models.generate_content`, `models.generate_content_stream` and the `send_message` / `send_message_stream` of chats from `chats.create`, sync and async (`client.aio`), including parallel function calls and automatic function calling. Provider is `google` for the Gemini API and `google.vertex` for a Vertex AI client (`vertexai=True`); pass `provider=` to override it. A price registered for either label applies to both, one for the call's own provider first.
+Tracks `models.generate_content`, `models.generate_content_stream` and the `send_message` / `send_message_stream` of chats from `chats.create`, sync and async (`client.aio`), including parallel function calls and automatic function calling. Provider is `google` for the Gemini API and `google.vertex` for a Vertex AI client (`vertexai=True`); pass `provider=` to override it. The two are priced separately: register a price for each provider you call. A `google` price also prices LangChain's `gcp.gemini`, and a `google.vertex` price `gcp.vertex_ai`.
 
 - Tokens: input is `prompt_token_count` (which already includes `cached_content_token_count`) plus `tool_use_prompt_token_count`; output is `candidates_token_count` plus `thoughts_token_count`, and `thoughts_token_count` is also `reasoning_tokens`. So input + output equals Google's `total_token_count`, and thinking tokens are priced once, at the output rate. `cached_content_token_count` is `cached_input_tokens`. Without `thoughts_token_count` there is no `reasoning_tokens`.
 - Streamed `usage_metadata` is a running total: the last value wins, never a sum.

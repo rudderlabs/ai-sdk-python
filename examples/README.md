@@ -5,9 +5,15 @@ Each folder is a small, runnable app that uses `rudderstack-ai` from this checko
 | Example | Integration | Shows |
 | --- | --- | --- |
 | [`openai-quickstart`](openai-quickstart) | `wrap_openai` | plain and streamed answers, feedback |
+| [`openai-responses`](openai-responses) | `wrap_openai` | Responses API with a reasoning model: a streamed function call, `previous_response_id`, reasoning tokens, an `incomplete` answer |
+| [`azure-openai`](azure-openai) | `wrap_openai(provider="azure.ai.openai")` | `AzureOpenAI`: a deployment, streamed usage, the base model Azure reports |
 | [`openrouter-quickstart`](openrouter-quickstart) | `wrap_openai(provider="openrouter")` | a streamed answer through OpenRouter: its `usage.cost`, the served model's vendor |
 | [`litellm-quickstart`](litellm-quickstart) | `instrument_litellm` | the LiteLLM SDK with `fallbacks=`: one call from the model that answered, `requested_model` |
+| [`litellm-proxy`](litellm-proxy) | `wrap_openai(provider="litellm")` | a LiteLLM proxy model group that fails over: one call from the served deployment (`x-litellm-model-name`), the proxy's cost, `requested_model` |
 | [`anthropic-quickstart`](anthropic-quickstart) | `wrap_anthropic` | a tool loop as one answer, `messages.stream()` |
+| [`anthropic-thinking-cache`](anthropic-thinking-cache) | `wrap_anthropic` | extended thinking (reasoning tokens) and a one-hour prompt cache: a write, then a read, priced at their own rates |
+| [`anthropic-cloud`](anthropic-cloud) | `wrap_anthropic` | `AnthropicBedrock` and `AnthropicVertex`: `aws.bedrock` / `gcp.vertex_ai`, one price for their model IDs |
+| [`provider-retries`](provider-retries) | `wrap_anthropic` | the Anthropic client retrying a 429: one call, priced once; an error once the retries are used up |
 | [`google-genai-quickstart`](google-genai-quickstart) | `wrap_google_genai` | Gemini function calling and streaming as one answer |
 | [`bedrock-converse-tools-streaming`](bedrock-converse-tools-streaming) | `wrap_bedrock` | Bedrock Converse tool use followed by a streamed answer |
 | [`langchain-agent`](langchain-agent) | `RudderStackCallbackHandler` | a LangChain agent run as one answer (Anthropic or OpenAI) |
@@ -15,12 +21,16 @@ Each folder is a small, runnable app that uses `rudderstack-ai` from this checko
 | [`deep-agents`](deep-agents) | `RudderStackCallbackHandler` | Deep Agents across providers: a Claude `support` agent delegates through `task` to a Gemini `researcher` and a Claude `billing` subagent; per-agent usage and cost, `parent_tool` |
 | [`deep_agents_dogfood`](deep_agents_dogfood) | `RudderStackCallbackHandler` | deterministic and opt-in live multi-agent/Deep Agents attribution checks |
 | [`openai-agents`](openai-agents) | `tracked_run` | a triage agent hands off to one of two specialists with tools; session as conversation; Responses or Chat Completions |
-| [`claude-agent-sdk-quickstart`](claude-agent-sdk-quickstart) | `tracked_query` | SDK-reported cost, MCP tool |
+| [`claude-agent-sdk-quickstart`](claude-agent-sdk-quickstart) | `tracked_query` | SDK-reported cost; a tool on a real local MCP server over stdio or Streamable HTTP, reported with `mcp_server` |
 | [`claude-agent-sdk-subagents`](claude-agent-sdk-subagents) | `tracked_query` | the main agent delegates to a declared subagent: its calls, MCP tool and `parent_tool: Agent` |
 | [`cookieless-bot`](cookieless-bot) | `wrap_anthropic` + `ai_interaction` / `ai_task` | Slack-style and cron handlers with explicit identity and conversation IDs |
+| [`record-call`](record-call) | `ai_interaction` + `record_call` | manual instrumentation of a provider no wrapper covers (Cohere over plain HTTP): tokens, finish reason, a registered price; an unpriced failed call |
 | [`streaming-failures`](streaming-failures) | `wrap_anthropic` | a streamed answer the user aborts and one the provider fails: tokens and parallel tool calls seen so far are kept, unpriced |
 | [`background-agent`](background-agent) | `ai_task` + `wrap_anthropic` | a scheduled job with a nested sub-task: no user identity, `account_id` / `on_behalf_of`, parent chaining, flush on exit |
+| [`lambda-handler`](lambda-handler) | `wrap_openai` + `flush` / `aflush` | synchronous and asynchronous Lambda handlers that preserve response and classification events before the runtime freezes |
 | [`chat-app`](chat-app) | `wrap_anthropic` + FastAPI + RudderStack JavaScript SDK | full-stack chat: `AIContextMiddleware` reads the browser SDK's cookies (`anonymousId`, `context.sessionId`), streaming with `bind()`, thumbs feedback; with `RUDDERSTACK_TRACING=1`, OpenTelemetry spans joined to the answers by `trace_id` and `interaction_id` |
+| [`django-middleware`](django-middleware) | `wrap_openai` + `DjangoAIContextMiddleware` | a Django view: identity (`anonymousId`, `context.sessionId`, fallback `userId`) from the browser SDK's cookies |
+| [`flask-middleware`](flask-middleware) | `wrap_openai` + `init_flask` | a Flask route: identity (`anonymousId`, `context.sessionId`, fallback `userId`) from the browser SDK's cookies |
 | [`tracing-openai`](tracing-openai) | `register_tracing` + `opentelemetry-instrumentation-openai-v2` | tracing only: plain and streamed chat completions as `ai_otel_span` events |
 | [`tracing-langchain-openinference`](tracing-langchain-openinference) | `register_tracing` + OpenInference LangChain | tracing only: a chain as one trace, `user.id` / `session.id` via `using_attributes` |
 | [`tracing-fastapi-chat`](tracing-fastapi-chat) | `register_tracing` + openai-v2 + FastAPI | tracing only: per-request identity via baggage, HTTP spans filtered out, flush on shutdown |
@@ -29,21 +39,28 @@ Each folder is a small, runnable app that uses `rudderstack-ai` from this checko
 
 Copy `.env.example` to `.env` in the example folder and fill in real values. `.env` is gitignored.
 
-Every user-facing product-events example sends both identities (`user_id` and the browser SDK's `anonymous_id`: the scripts forward a labelled placeholder, `chat-app` reads the browser SDK's cookies; `background-agent` is a system run and sends neither) and turns content capture on, so its events carry prompt and answer text. Content capture is off by default in the library: review it for PII before enabling it in production. Cookieless bots must not rely on the default shared `ai_system` anonymous ID alone: set a stable bot/workspace `anonymous_id`, `account_id`, and per-thread/job `conversation_id`, as `cookieless-bot` does, or unrelated bot traffic can merge in identity-based analytics. On a provider error (e.g. a 429), the scripts print one line, still deliver the `response_status: error` event, and exit with code 1. The `tracing-*` examples keep content capture off and take identity from span attributes (`user.id`, `session.id`).
+Serverless handlers must call `flush()` or await `aflush()` before returning; otherwise the runtime can freeze with response or classification events still queued. `lambda-handler` shows both invocation styles.
+
+Every user-facing product-events example sends both identities (`user_id` and the browser SDK's `anonymous_id`: the scripts forward a labelled placeholder, `chat-app` reads the browser SDK's cookies; `background-agent` is a system run and sends neither; `lambda-handler` sends `user_id` only) and turns content capture on, so its events carry prompt and answer text. Content capture is off by default in the library: review it for PII before enabling it in production. Cookieless bots must not rely on the default shared `ai_system` anonymous ID alone: set a stable bot/workspace `anonymous_id`, `account_id`, and per-thread/job `conversation_id`, as `cookieless-bot` does, or unrelated bot traffic can merge in identity-based analytics. On a provider error (e.g. a 429), the scripts print one line, still deliver the `response_status: error` event, and exit with code 1. The `tracing-*` examples keep content capture off and take identity from span attributes (`user.id`, `session.id`).
 
 | Variable | Used by |
 | --- | --- |
 | `RUDDERSTACK_WRITE_KEY` | all |
 | `RUDDERSTACK_DATA_PLANE_URL` | all |
-| `ANTHROPIC_API_KEY` | Anthropic, LangChain, Deep Agents, Claude Agent SDK, background agent, chat app |
+| `ANTHROPIC_API_KEY` | Anthropic (quickstart, thinking cache, provider retries), LangChain, Deep Agents, Claude Agent SDK, background agent, chat app |
 | `AWS_REGION`, `BEDROCK_MODEL_ID` | Bedrock Converse (credentials use boto3's standard AWS credential chain) |
-| `OPENAI_API_KEY` | OpenAI, LangChain (with `LLM_PROVIDER=openai`), tracing examples |
+| `OPENAI_API_KEY` | OpenAI, OpenAI Responses, Lambda handler, LangChain (with `LLM_PROVIDER=openai`), tracing examples |
+| `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT` | Azure OpenAI (optional `AZURE_OPENAI_DEPLOYMENT`, `AZURE_OPENAI_BASE_MODEL`, `AZURE_OPENAI_API_VERSION`) |
+| `ANTHROPIC_CLOUD` | Anthropic cloud: `bedrock` (`AWS_BEARER_TOKEN_BEDROCK`, `AWS_REGION`) or `vertex` (`ANTHROPIC_VERTEX_ACCESS_TOKEN` or Application Default Credentials, `ANTHROPIC_VERTEX_PROJECT_ID`, `CLOUD_ML_REGION`) |
 | `GEMINI_API_KEY` | Google Gen AI quickstart |
 | `GOOGLE_API_KEY` | Deep Agents (the Gemini researcher; `langchain-google-genai` falls back to `GEMINI_API_KEY`) |
 | `OPENROUTER_API_KEY` | OpenRouter quickstart |
 | `LITELLM_BASE_URL`, `LITELLM_MODEL`, `LITELLM_FALLBACK_MODEL` | LiteLLM quickstart (default: a LiteLLM proxy on 127.0.0.1:4000) |
+| `LITELLM_BASE_URL`, `LITELLM_API_KEY`, `LITELLM_MODEL` | LiteLLM proxy (default: `http://127.0.0.1:4000/v1`, model group `unavailable-model`) |
+| `COHERE_API_KEY` | record call (optional `COHERE_BASE_URL`) |
 | `LLM_PROVIDER` | LangChain: `anthropic` or `openai`; defaults to `anthropic` when `ANTHROPIC_API_KEY` is set |
 | `PORT` | chat app (default 3000) |
+| `PORT` | Django middleware (default 8000), Flask middleware (default 5000) |
 | `RUDDERSTACK_TRACING` | chat app: `1` also sends the Anthropic calls' OpenTelemetry spans |
 | `RUDDERSTACK_JS_WRITE_KEY`, `RUDDERSTACK_CONFIG_URL` | chat app page: a JavaScript source's write key (falls back to `RUDDERSTACK_WRITE_KEY`) and an optional `configUrl` |
 | `OPENAI_MODEL`, `ANTHROPIC_MODEL`, `GEMINI_MODEL` | optional model override |

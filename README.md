@@ -222,6 +222,7 @@ No prices ship with the SDK, and cloud providers name models their own way. A re
 
 - Bedrock model IDs (provider `aws.bedrock` only): a leading cross-region inference profile (`us.`, `us-gov.`, `eu.`, `apac.`, `jp.`, `au.`, `global.`) and then the vendor prefix (`anthropic.`, `amazon.`, `meta.`...) are stripped for the lookup, so `claude-sonnet-4-5` prices `us.anthropic.claude-sonnet-4-5-20250929-v1:0` and `nova-pro` prices `amazon.nova-pro-v1:0`.
 - Vertex AI revisions: `claude-sonnet-4-5@20250929` matches `claude-sonnet-4-5` through the usual version-suffix rule.
+- Gemini: the Gemini API and Vertex AI are priced separately, so register each provider you call. A price for `google` also prices LangChain's and LiteLLM's `gcp.gemini` (both the Gemini API); one for `google.vertex` also prices `gcp.vertex_ai` (both Vertex AI). A price with no provider prices every provider.
 
 Azure OpenAI deployment names are yours to choose, so they are never guessed. Map them:
 
@@ -490,6 +491,10 @@ Turn on the package's logs with `logging.basicConfig()` and `logging.getLogger("
 | `opentelemetry-api` / `-sdk` / `-exporter-otlp-proto-common` | `>=1.30.0,<2` | 1.30.0 and latest |
 | `rudder-sdk-python` | 2.x, or any object with its `track()` signature | 2.1.9 |
 | Web frameworks (middleware) | Starlette/FastAPI, Django, Flask | Starlette 1.7, Django 6.1, Flask 3.1 |
+
+## Upgrading from 0.4.0
+
+- `google` (Gemini API) and `google.vertex` (Vertex AI) prices are now separate. If your Vertex AI calls relied on a price registered for `google`, also register it with `provider="google.vertex"`. A `google` price still prices LangChain's `gcp.gemini`, and a `google.vertex` price `gcp.vertex_ai` ([Cloud model IDs and pricing](#cloud-model-ids-and-pricing)).
 
 ## Upgrading from 0.2.0
 

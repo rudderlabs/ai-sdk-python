@@ -1,4 +1,4 @@
-"""Runtime-shape examples: cookieless bots and failed streams.
+"""Runtime-shape examples: cookieless bots, failed streams and a serverless handler.
 
 ``-m e2e`` replays each example's cassette (spec/fixtures/cassettes/examples/python-<example>.json)
 through the mock LLM server; ``-m live`` runs the example against the Anthropic API behind the
@@ -23,7 +23,7 @@ from test_examples import EXAMPLES, ROOT, events_for, example_env, run_script
 from assert_events import IDENTITY, assert_ai_events
 from cassettes import RecordingProxy, expected_interactions, provider_facts, read_cassette, replay_cassette
 from conftest import conformance_errors
-from mock_server import MockServer
+from mock_server import UNAUTHORIZED, MockServer
 
 ANTHROPIC = "https://api.anthropic.com"
 # The python-*.json cassettes the tests below replay.
@@ -257,3 +257,80 @@ def test_cookieless_bot(data_plane):
 def test_cookieless_bot_live(data_plane):
     events, cassette = recorded_live(data_plane, "cookieless-bot", "python-cookieless-bot", expected_events=3)
     check_cookieless_bot(events, cassette)
+
+
+# ---------------------------------------------------------------- serverless handler
+
+LAMBDA_EVENTS = ["ai_user_prompt_created", "ai_response_received", "ai_interaction_classified"]
+# A synthetic Responses answer shared with the Node.js SDK's lambda-handler example.
+LAMBDA_CASSETTE = "node-lambda-handler"
+
+
+def check_lambda(
+    server: MockServer, mode: str, env: dict[str, str] | None = None, model: str | None = None
+) -> list[dict[str, Any]]:
+    """Run one invocation; every event must be delivered before the process exits (no background wait)."""
+    write_key = f"wk_lambda_{mode}_{uuid.uuid4().hex[:6]}"
+    run_env = example_env(server, write_key, False, "OPENAI", model=model) | (env or {})
+    result = run_script("lambda-handler", run_env, mode)
+    assert result.returncode == (1 if model else 0), f"{result.stdout}\n{result.stderr}"
+    events = [e for e in server.events if e.get("_write_key") == write_key]  # already flushed
+    assert_conform(events)
+    assert all(e["userId"] == "user_42" for e in events)
+    return events
+
+
+def check_lambda_answer(events: list[dict[str, Any]], cassette: dict[str, Any]) -> None:
+    """The answer field by field against the cassette, then its classification."""
+    assert [e["event"] for e in events] == LAMBDA_EVENTS
+    (expected,) = expected_interactions(provider_facts(cassette), events[1:2])
+    assert_ai_events(events, expected | {"identity": {"user_id": "user_42"}, "provider": "openai"})
+    # A server-side handler knows the user only (analytics-python sends anonymousId as null).
+    assert all(e.get("anonymousId") is None for e in events), events
+    classified = events[2]["properties"]
+    assert (classified["intent"], classified["outcome"]) == ("support", "resolved")
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_lambda_handler_flushes_before_returning(data_plane, mode):
+    cassette = read_cassette(f"examples/{LAMBDA_CASSETTE}.json")
+    replay_cassette(data_plane, cassette)
+    try:
+        events = check_lambda(data_plane, mode)
+        assert data_plane.unserved == 0, "every replayed reply is served"
+    finally:
+        data_plane.reset()  # drop unserved replies
+    check_lambda_answer(events, cassette)
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_lambda_handler_flushes_provider_errors(data_plane, mode):
+    events = check_lambda(data_plane, mode, model=UNAUTHORIZED)
+    assert [e["event"] for e in events] == LAMBDA_EVENTS[:2]  # a failed answer is not classified
+    response = events[1]["properties"]
+    assert (response["response_status"], response["error_type"]) == ("error", "auth_error")
+
+
+@pytest.mark.live
+def test_lambda_handler_live(data_plane):
+    """Live, through the recording proxy: the events against that recording."""
+    key = os.environ.get("OPENAI_API_KEY")
+    if not key:
+        if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(summary, "a", encoding="utf-8") as out:
+                out.write("- lambda-handler skipped: no key (OPENAI_API_KEY)\n")
+        pytest.skip("OPENAI_API_KEY not set")
+    with RecordingProxy("https://api.openai.com") as proxy:
+        env = {"OPENAI_API_KEY": key, "OPENAI_BASE_URL": f"{proxy.url}/v1"}
+        if os.environ.get("OPENAI_MODEL"):
+            env["OPENAI_MODEL"] = os.environ["OPENAI_MODEL"]
+        try:
+            events = check_lambda(data_plane, "async", env)
+        finally:
+            cassette = proxy.cassette(env)
+            path = ROOT / "artifacts" / "cassettes" / "examples" / "python-lambda-handler.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(cassette, indent=2) + "\n")  # kept even when a check fails
+    check_lambda_answer(events, cassette)
