@@ -4,6 +4,8 @@ name: Examples against live APIs
 # when the corresponding credentials exist (examples without credentials are skipped).
 # Events go to the local mock data plane so they can be validated; the examples with a
 # cassette are recorded and checked against the recording (artifact: provider-cassettes).
+# The MCP examples send to the real data plane instead (RUDDERSTACK_WRITE_KEY / RUDDERSTACK_DATA_PLANE_URL);
+# without them they are skipped.
 on:
   workflow_dispatch:
   schedule:
@@ -68,7 +70,20 @@ jobs:
           ANTHROPIC_VERTEX_ACCESS_TOKEN: ${{ secrets.ANTHROPIC_VERTEX_ACCESS_TOKEN }}
           ANTHROPIC_VERTEX_PROJECT_ID: ${{ secrets.ANTHROPIC_VERTEX_PROJECT_ID }}
           CLOUD_ML_REGION: ${{ secrets.CLOUD_ML_REGION }}
+          # MCP examples only; the other examples' tests replace both with the mock data plane.
+          RUDDERSTACK_WRITE_KEY: ${{ secrets.RUDDERSTACK_WRITE_KEY }}
+          RUDDERSTACK_DATA_PLANE_URL: ${{ vars.RUDDERSTACK_DATA_PLANE_URL }}
         run: uv run --no-sync pytest -m live -v -rs
+
+      # The FastMCP example needs mcp 1.x: its own dependency group, after the workspace run.
+      - name: Install the mcp1 group (mcp 1.x)
+        run: uv sync --locked --no-default-groups --group mcp1
+
+      - name: Run the FastMCP (mcp 1.x) example against the live data plane
+        env:
+          RUDDERSTACK_WRITE_KEY: ${{ secrets.RUDDERSTACK_WRITE_KEY }}
+          RUDDERSTACK_DATA_PLANE_URL: ${{ vars.RUDDERSTACK_DATA_PLANE_URL }}
+        run: uv run --no-sync pytest -m live tests/e2e/test_examples_mcp.py::test_mcp_server_fastmcp_v1_example_live -v -rs
 
       # Scrubbed recordings, named as spec/fixtures/cassettes: promoting one is a copy.
       - name: Upload the recorded cassettes

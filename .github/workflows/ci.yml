@@ -149,7 +149,7 @@ jobs:
           uv pip install --python .venv-extras --resolution "$RESOLUTION" -e ".[$EXTRAS]" $DEP_GROUPS
 
       - name: Show resolved provider versions
-        run: uv pip list --python .venv-extras | grep -Ei '^(openai|openai-agents|anthropic|litellm|boto3|botocore|google-genai|langchain-core|claude-agent-sdk|langgraph|deepagents|opentelemetry-(api|sdk|exporter-otlp-proto-common)|protobuf) '
+        run: uv pip list --python .venv-extras | grep -Ei '^(openai|openai-agents|anthropic|litellm|boto3|botocore|google-genai|langchain-core|claude-agent-sdk|langgraph|deepagents|mcp|opentelemetry-(api|sdk|exporter-otlp-proto-common)|protobuf) '
 
       - name: Test
         run: .venv-extras/bin/python -m pytest
@@ -365,3 +365,38 @@ jobs:
           uv run --no-sync pytest tests/test_litellm.py \
             'tests/e2e/test_examples.py::test_example_script[litellm-quickstart-litellm]' \
             -m 'not live' --cov=rudderstack.ai.litellm --cov-report=term -v -rs
+
+  mcp-v1:
+    # The workspace locks mcp 2.x; the 1.x line (FastMCP) runs on its own dependency group.
+    name: MCP 1.x (unit tests and FastMCP example, mcp 1.30.0)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0 (newest release on the org allow-list)
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: '3.12'
+          enable-cache: true
+
+      - name: Install the package and the mcp1 group only
+        run: uv sync --locked --no-default-groups --group mcp1
+
+      - name: Show the mcp version
+        run: uv pip list | grep -Ei '^mcp '
+
+      # The coverage gate is the 1.x adapter's own: the default jobs skip these tests.
+      - name: Unit tests and the FastMCP example end to end (mock data plane)
+        run: |
+          uv run --no-sync pytest tests/test_mcp_v1.py \
+            tests/e2e/test_examples_mcp.py::test_mcp_server_fastmcp_v1_example \
+            -m 'not live' --cov=rudderstack.ai._mcp_v1 --cov-report=term -v -rs

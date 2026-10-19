@@ -34,6 +34,9 @@ Public names only. Every function and class has a docstring with the details; th
 | --- | --- |
 | `rudderstack.ai.openai.wrap_openai` | `wrap_openai(client, *, analytics=None, provider="openai", stream_usage=None)` |
 | `rudderstack.ai.anthropic.wrap_anthropic` | `wrap_anthropic(client, *, analytics=None, provider="anthropic")` |
+| `rudderstack.ai.google_genai.wrap_google_genai` | `wrap_google_genai(client, *, analytics=None, provider=None)`: tracks `models.generate_content(_stream)` and chats' `send_message(_stream)`, sync and async |
+| `rudderstack.ai.litellm.instrument_litellm` | `instrument_litellm(module=None, *, analytics=None)`: tracks every `completion` / `acompletion` call (repeated calls are no-ops); returns the module |
+| `rudderstack.ai.litellm.uninstrument_litellm` | `uninstrument_litellm(module=None)`: restores the module's own functions |
 | `rudderstack.ai.bedrock.wrap_bedrock` | `wrap_bedrock(client, *, analytics=None)`: tracks a boto3 `bedrock-runtime` client's `converse` and `converse_stream`; `.unwrapped` is the original client |
 | `rudderstack.ai.langchain.RudderStackCallbackHandler` | `RudderStackCallbackHandler(*, analytics=None, emit_prompt=True, trigger="user", agent_name=None)` |
 | `rudderstack.ai.openai_agents.tracked_run` | `async tracked_run(starting_agent, input, *, tracking=None, **run_kwargs)`: `Runner.run` as one interaction |
@@ -46,6 +49,9 @@ Public names only. Every function and class has a docstring with the details; th
 | `rudderstack.ai.claude_agent_sdk.tracked_messages` | `tracked_messages(messages, *, analytics=None, prompt_text=None, usage_baseline=None, resumed=False, **interaction_fields)` |
 | `rudderstack.ai.claude_agent_sdk.record_claude_result` | `record_claude_result(result, interaction=None, *, calls_by_model=None, primary_model=None, usage_baseline=None, end=True, **interaction_fields)` |
 | `rudderstack.ai.claude_agent_sdk.usage_snapshot` | `usage_snapshot(result)`: the session's cumulative usage, for the next turn's `usage_baseline` |
+| `rudderstack.ai.mcp.wrap_mcp_server` | `wrap_mcp_server(server, *, analytics=None, identify=None, event_rules=None, request_context=None, client_seen_window=timedelta(hours=24), capture_content=None, capability_requests=False, mcp_events=False)`: an `mcp` 2.x `MCPServer` or low-level `Server`, or an `mcp` 1.x `FastMCP` or low-level `Server`; returns the server ([docs/mcp.md](mcp.md)) |
+| `rudderstack.ai.mcp.track_mcp_event_subscription` | `track_mcp_event_subscription(server, *, action, subscription_id, event_name, arguments=None, delivery_mode=None, ttl_ms=None, resumed_from_cursor=None, history_truncated=None, failure_reason=None, auth=None, user_id=None, account_id=None, client_name=None, mcp_session_id=None)`: experimental |
+| `rudderstack.ai.mcp.wrap_mcp_event_sender` | `wrap_mcp_event_sender(server, sender)`: experimental; the wrapped sender |
 | `rudderstack.ai.middleware` | `AIContextMiddleware(app)` (ASGI), `DjangoAIContextMiddleware(get_response)`, `init_flask(app)` |
 
 ## `rudderstack.ai.tracing`

@@ -1,0 +1,184 @@
+"""``mcp`` 1.x (``FastMCP`` and the low-level ``Server``): the v2 middleware, run around the 1.x handlers.
+
+The 1.x line has no middleware, so each request handler the server looks up runs through
+:class:`_V1Middleware`, which sends the same events with the same options as on 2.x. 1.x serves the
+handshake protocol versions only (2025-06-18 and 2025-11-25 among them), never the stateless 2026-07-28 one.
+Its ``initialize`` never reaches a handler: ``mcp_client_seen`` reads the handshake off the session at the
+first request after it.
+
+Nothing here imports ``mcp`` until a 1.x server is wrapped, and then through ``_v1``: the type checker
+sees ``mcp`` 2.x, whose modules differ.
+"""
+
+from __future__ import annotations
+
+import functools
+import importlib
+import logging
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from .mcp import _cap, _header, _mapping, _Middleware, _wire
+
+logger = logging.getLogger("rudderstack.ai")
+
+_Handler = Callable[[Any], Awaitable[Any]]
+
+
+def _v1(module: str) -> Any:
+    """An ``mcp`` 1.x module, untyped."""
+    return importlib.import_module(module)
+
+
+def lowlevel_of(server: Any) -> Any:
+    """The 1.x low-level server of ``server`` (a ``FastMCP`` or the low-level server), else ``None``."""
+    inner = getattr(server, "_mcp_server", server)
+    handlers = getattr(inner, "request_handlers", None)
+    if isinstance(handlers, dict) and callable(getattr(inner, "create_initialization_options", None)):
+        return inner
+    return None
+
+
+def installed(server: Any) -> _V1Middleware | None:
+    handlers = getattr(lowlevel_of(server), "request_handlers", None)
+    return handlers.middleware if isinstance(handlers, _Handlers) else None
+
+
+def install(server: Any, lowlevel: Any, options: Mapping[str, Any]) -> None:
+    """Run ``lowlevel``'s request handlers through a middleware; wrapping again replaces the options."""
+    middleware = _V1Middleware(server, lowlevel, **options)
+    handlers = lowlevel.request_handlers
+    if isinstance(handlers, _Handlers):
+        handlers.middleware = middleware
+        return
+    wrapped = _Handlers(handlers, middleware)
+    lowlevel.request_handlers = wrapped
+    experimental = getattr(lowlevel, "_experimental_handlers", None)
+    if experimental is not None and getattr(experimental, "_request_handlers", None) is handlers:
+        experimental._request_handlers = wrapped  # it registers its task handlers into the same dict
+
+
+class _Handlers(dict[type, _Handler]):
+    """The 1.x request handlers: each one the server dispatches to runs through the middleware.
+
+    1.x dispatches with ``request_handlers.get(type(req))``; indexing still returns the plain handler, as
+    the server's own tool-cache refresh expects. Handlers registered after wrapping are covered too.
+    """
+
+    def __init__(self, handlers: Mapping[type, _Handler], middleware: _V1Middleware) -> None:
+        super().__init__(handlers)
+        self.middleware = middleware
+
+    def get(self, key: type, default: Any = None) -> Any:
+        handler = super().get(key)
+        if handler is None:
+            return default
+        return functools.partial(_handle, self.middleware, handler)
+
+
+@dataclass
+class _Context:
+    """What the middleware reads of a request, as v2's request context carries it."""
+
+    method: str
+    params: Mapping[str, Any]
+    request_id: Any
+    session: Any
+    request: Any
+    protocol_version: str | None
+
+
+async def _handle(middleware: _V1Middleware, handler: _Handler, req: Any) -> Any:
+    try:
+        context = _v1("mcp.server.lowlevel.server").request_ctx.get()
+        params = _params(req)
+        ctx = _Context(
+            method=str(req.method),
+            params=params,
+            request_id=context.request_id,
+            session=context.session,
+            request=context.request,
+            protocol_version=_negotiated(context.session, context.request),
+        )
+    except Exception:
+        logger.debug("rudderstack.ai: could not read the MCP request", exc_info=True)
+        return await handler(req)
+    served: Any = None
+    wired: Any = None
+
+    async def call_next(next_ctx: _Context) -> Any:
+        nonlocal served, wired
+        request = req if next_ctx.params is params else _rebuilt(req, next_ctx.params)
+        served = await handler(request)
+        wired = _wire(getattr(served, "root", served))
+        return wired
+
+    out = await middleware(ctx, call_next)
+    if served is not None and out is wired:
+        return served
+    try:
+        return _result(served, out)
+    except Exception:
+        logger.debug("rudderstack.ai: could not return the tracked result", exc_info=True)
+        return served if served is not None else await handler(req)
+
+
+def _params(req: Any) -> dict[str, Any]:
+    params = getattr(req, "params", None)
+    if params is None:
+        return {}
+    # Unset fields left out, as on the wire; nested values (the arguments) as sent.
+    return {k: v for k, v in params.model_dump(by_alias=True, mode="json").items() if v is not None}
+
+
+def _rebuilt(req: Any, params: Mapping[str, Any]) -> Any:
+    """``req`` with the params the middleware changed (``request_context`` stripped)."""
+    return req.model_copy(update={"params": type(req.params).model_validate(dict(params))})
+
+
+def _result(served: Any, out: Any) -> Any:
+    """The middleware's result (a listing it decorated, or its own answer) as a 1.x ``ServerResult``."""
+    types = _v1("mcp.types")
+    kind = type(served.root) if served is not None else types.CallToolResult
+    return types.ServerResult(kind.model_validate(out))
+
+
+def _negotiated(session: Any, request: Any) -> str | None:
+    """The protocol version 1.x answered ``initialize`` with: the client's, if supported, else its latest."""
+    client = getattr(session, "client_params", None)
+    requested = getattr(client, "protocolVersion", None)
+    if requested is None:  # stateless HTTP: no handshake on this session, only the header
+        return _header(request, "mcp-protocol-version")
+    supported = _v1("mcp.shared.version").SUPPORTED_PROTOCOL_VERSIONS
+    return str(requested) if requested in supported else str(_v1("mcp.types").LATEST_PROTOCOL_VERSION)
+
+
+_LISTINGS = {
+    "tools/list": "ListToolsRequest",
+    "resources/list": "ListResourcesRequest",
+    "resources/templates/list": "ListResourceTemplatesRequest",
+}
+
+
+class _V1Middleware(_Middleware):
+    handshake_seen = False
+
+    def __init__(self, server: Any, lowlevel: Any, **options: Any) -> None:
+        super().__init__(server, **options)
+        self.lowlevel = lowlevel
+        self.server_version = self.server_version or _cap(getattr(lowlevel, "version", None))
+
+    async def _list(self, ctx: Any, method: str, api: str, key: str) -> list[Any]:
+        """One page of a listing, from the server's own (unwrapped) handler."""
+        try:
+            kind = getattr(_v1("mcp.types"), _LISTINGS[method])
+            handler = dict.get(self.lowlevel.request_handlers, kind)
+            if handler is None:
+                return []
+            served = await handler(kind(method=method))
+            items = _mapping(_wire(getattr(served, "root", served))).get(key)
+            return items if isinstance(items, list) else []
+        except Exception:
+            logger.debug("rudderstack.ai: could not read %s", method, exc_info=True)
+            return []

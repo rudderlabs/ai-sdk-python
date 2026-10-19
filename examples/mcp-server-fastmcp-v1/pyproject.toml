@@ -1,0 +1,17 @@
+[project]
+name = "example-mcp-server-fastmcp-v1"
+version = "0.0.0"
+description = "rudderstack-ai example: a FastMCP (mcp 1.x) server tracked with wrap_mcp_server, over stdio and Streamable HTTP"
+requires-python = ">=3.12"
+dependencies = [
+    "rudderstack-ai",
+    "mcp==1.30.0",
+    "rudder-sdk-python==2.1.9",
+    "python-dotenv==1.2.4",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+rudderstack-ai = { path = "../..", editable = true }

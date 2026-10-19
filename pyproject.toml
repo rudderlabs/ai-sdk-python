@@ -40,13 +40,16 @@ google-genai = ["google-genai>=2.0.0,<3"]
 openai-agents = ["openai-agents>=0.8.4,<0.25"]
 # 1.88.6: the first release without the open LiteLLM security advisories (GHSA-3cv6-jpf6-8222 and older).
 litellm = ["litellm>=1.88.6,<2"]
+# rudderstack.ai.mcp: the official MCP Python SDK. 2.x serves the handshake versions (2025-11-25 and
+# earlier) and the stateless 2026-07-28; 1.x (FastMCP) the handshake versions only. 1.30.0: the tested floor.
+mcp = ["mcp>=1.30.0,<3"]
 # rudderstack.ai.tracing only; the rest of the package never imports OpenTelemetry.
 tracing = [
     "opentelemetry-api>=1.30.0,<2",
     "opentelemetry-sdk>=1.30.0,<2",
     "opentelemetry-exporter-otlp-proto-common>=1.30.0,<2",
 ]
-all = ["rudderstack-ai[openai,anthropic,bedrock,google-genai,langchain,claude-agent-sdk,openai-agents,litellm]"]
+all = ["rudderstack-ai[openai,anthropic,bedrock,google-genai,langchain,claude-agent-sdk,openai-agents,litellm,mcp]"]
 
 [project.urls]
 Homepage = "https://github.com/rudderlabs/ai-sdk-python"
@@ -92,6 +95,11 @@ litellm = [
     "litellm==1.103.1",
     "openai==2.54.0",
 ]
+# The mcp 1.x line (FastMCP) on its own: the workspace locks mcp 2.x. CI runs the 1.x tests and example here.
+mcp1 = [
+    { include-group = "test" },
+    "mcp==1.30.0",
+]
 release = [
     "twine==7.0.0",
     "check-wheel-contents==0.6.3",
@@ -112,6 +120,13 @@ conflicts = [
     [{ extra = "all" }, { package = "example-tracing-fastapi-chat" }],
     [{ group = "litellm" }, { package = "example-tracing-openai" }],
     [{ group = "litellm" }, { package = "example-tracing-fastapi-chat" }],
+    # mcp 1.x against the mcp extra's 2.x, and the examples that install it.
+    [{ extra = "mcp" }, { group = "mcp1" }],
+    [{ extra = "all" }, { group = "mcp1" }],
+    [{ group = "mcp1" }, { package = "example-mcp-server" }],
+    [{ group = "mcp1" }, { package = "example-mcp-server-lowlevel" }],
+    [{ group = "mcp1" }, { package = "example-openai-agents-mcp" }],
+    [{ group = "mcp1" }, { package = "example-claude-agent-sdk-quickstart" }],
 ]
 
 [tool.uv.build-backend]
@@ -121,8 +136,9 @@ module-name = "rudderstack.ai"
 
 [tool.uv.workspace]
 members = ["examples/*"]
-# Its own environment: LiteLLM requires openai<3 (see conflicts above); CI runs it in the LiteLLM job.
-exclude = ["examples/litellm-quickstart"]
+# Their own environments: LiteLLM requires openai<3 (see conflicts above), FastMCP needs mcp 1.x;
+# CI runs them in the LiteLLM and MCP 1.x jobs.
+exclude = ["examples/litellm-quickstart", "examples/mcp-server-fastmcp-v1"]
 
 [tool.ruff]
 line-length = 110

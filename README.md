@@ -19,7 +19,7 @@ your request handler ── ai_interaction ── wrapped client / LangChain han
 
 ## Install
 
-Python 3.12 or later. Install the extra for each library you use: `openai`, `anthropic`, `google-genai` (Gemini API or Vertex AI), `bedrock` (boto3 Bedrock Runtime), `langchain` (LangChain, LangGraph, Deep Agents), `openai-agents` (OpenAI Agents SDK), `claude-agent-sdk`, `litellm` (LiteLLM SDK), and `tracing` for OpenTelemetry spans (`rudderstack.ai.tracing`).
+Python 3.12 or later. Install the extra for each library you use: `openai`, `anthropic`, `google-genai` (Gemini API or Vertex AI), `bedrock` (boto3 Bedrock Runtime), `langchain` (LangChain, LangGraph, Deep Agents), `openai-agents` (OpenAI Agents SDK), `claude-agent-sdk`, `litellm` (LiteLLM SDK), `mcp` (MCP servers built on the official `mcp` package), and `tracing` for OpenTelemetry spans (`rudderstack.ai.tracing`).
 
 ```bash
 pip install "rudderstack-ai[openai]"  # or: uv add "rudderstack-ai[openai]"
@@ -299,6 +299,40 @@ It works as `with`, `async with` or a decorator (`@ai_task("nightly-digest")`, s
 - **Flush.** A task that is not chained to a running interaction flushes on exit (`async with` awaits it), so a cron job or Lambda delivers its events before it stops. Pass `flush=False` in a long-lived worker and flush at shutdown; `flush=True` makes a chained task flush too.
 - **Classification** is off for tasks; `ai_task(..., classify=True)` turns it on, and the task waits for the label before flushing (inside an event loop, use `async with` for that).
 
+## MCP servers
+
+Agents are the users of an MCP server. `wrap_mcp_server` (the `mcp` extra) tracks a server built on the official `mcp` package: on 2.x, `MCPServer` or the low-level `Server`; on 1.x, `FastMCP` (`from mcp.server.fastmcp import FastMCP`) or its low-level `Server`. Every calling client and every tool call becomes a spec event, attributed to the signed-in customer, without touching a tool:
+
+```python
+from mcp.server.mcpserver import MCPServer
+import rudderstack.analytics as rudder_analytics
+from rudderstack.ai.mcp import wrap_mcp_server
+
+server = MCPServer("workspace-mcp", version="1.4.0")
+# ... @server.tool(), @server.resource(), @server.prompt() as usual
+
+wrap_mcp_server(
+    server,
+    analytics=rudder_analytics,
+    # auth is the verified OAuth AccessToken (None without auth); userId defaults to its subject.
+    identify=lambda auth: {"account_id": auth.claims["workspace_id"]} if auth else None,
+    event_rules={"tools": {"create_audience": "audience_created"}},  # also a product event
+    request_context={"intents": ["debug_delivery", "build_audience"]},
+)
+server.run("streamable-http")
+```
+
+| Event | When |
+| --- | --- |
+| `mcp_client_seen` | First request per client name, OAuth client and user in `client_seen_window` (24 h): at `initialize` on the handshake versions (2025-11-25 and earlier), after the first successful request on 2026-07-28 |
+| `mcp_tool_called` | Every `tools/call`: status, error type, duration, argument names (never values), invalid arguments, retries, result size and content types (never the result) |
+| `mcp_elicitation_completed` | The user answered (or did not) a question the server asked: `elicitation/create` on 2025-06-18, an `input_required` round on 2026-07-28 |
+| `mcp_resource_read`, `mcp_prompt_used` | Every `resources/read` (by template or name, never a URI with IDs) and `prompts/get` |
+| `mcp_capability_requested` | Opt-in (`capability_requests={"capabilities": ["bulk_export"]}`): the agent called the injected `request_capability` tool |
+| `mcp_event_subscription_changed`, `mcp_event_delivered` | Experimental, opt-in (`mcp_events=True`): `track_mcp_event_subscription` and `wrap_mcp_event_sender` |
+
+On `mcp` 2.x both protocol eras work with the same code: the `initialize` handshake (2025-11-25 and earlier) and the stateless 2026-07-28 envelope. `mcp` 1.x serves the handshake versions only, with the same events and options. A calling agent joins its calls to its own answer by sending `com.rudderstack/interaction_id` and W3C `traceparent` in the request's `_meta`; no other `_meta` key is read. Each tool's input schema gets an optional `request_context` (intent from your list, user sentiment), stripped before the tool runs. Seen clients and call counters are kept in memory per server name, per process: servers wrapped under one name share them (a server rebuilt per request keeps counting), so give each distinct server a unique name; each replica or restart emits its own `mcp_client_seen` and restarts its counters. See [docs/mcp.md](docs/mcp.md) for every option and [`examples/mcp-server`](examples/mcp-server) for a server over stdio and Streamable HTTP ([`examples/mcp-server-lowlevel`](examples/mcp-server-lowlevel) for a low-level `Server`, [`examples/mcp-server-fastmcp-v1`](examples/mcp-server-fastmcp-v1) for `mcp` 1.x `FastMCP`, [`examples/openai-agents-mcp`](examples/openai-agents-mcp) for an agent whose answers join the server's calls).
+
 ## Product signals
 
 ### Feedback
@@ -472,6 +506,9 @@ Turn on the package's logs with `logging.basicConfig()` and `logging.getLogger("
 | `claude-agent-sdk` | `>=0.2.82,<0.3` | 0.2.82 and latest |
 | `openai-agents` | `>=0.8.4,<0.25` | 0.8.4 and latest |
 | `boto3` / `botocore` (Bedrock) | `>=1.37.24,<2` | 1.37.24 and latest |
+| `litellm` | `>=1.88.6,<2` | 1.88.6 and latest |
+| `mcp` (MCP servers) | `>=1.30.0,<3` | 1.30.0 and latest |
+| `opentelemetry-api` / `-sdk` / `-exporter-otlp-proto-common` (tracing) | `>=1.30.0,<2` | 1.30.0 and latest |
 | `rudder-sdk-python` | 2.x, or any object with its `track()` signature | 2.1.9 |
 | Web frameworks (middleware) | Starlette/FastAPI, Django, Flask | Starlette 1.7, Django 6.1, Flask 3.1 |
 

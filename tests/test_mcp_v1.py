@@ -1,0 +1,446 @@
+"""MCP server events on the ``mcp`` 1.x line: a real ``FastMCP`` (and low-level ``Server``) and 1.x client.
+
+1.x serves the ``initialize`` handshake only. In-process sessions run over the in-memory transport (as
+stdio: no HTTP request); Streamable HTTP runs through uvicorn. The ``FastMCP`` example drives a real stdio
+subprocess (tests/e2e/test_examples_mcp.py). Every event is validated against the v0.3 schema by the
+``local_analytics`` fixture. Runs in the ``mcp1`` dependency group; skipped on ``mcp`` 2.x.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import socket
+import threading
+import time
+from collections.abc import AsyncIterator, Iterator
+from datetime import timedelta
+from typing import Any
+
+import pytest
+
+pytest.importorskip("mcp.server.fastmcp", reason="needs mcp 1.x (the mcp1 dependency group)")
+
+import mcp.types as types
+import uvicorn
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+from mcp.server.auth.middleware.auth_context import auth_context_var
+from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+from mcp.server.auth.provider import AccessToken
+from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.lowlevel import Server
+from mcp.shared.exceptions import McpError
+from mcp.shared.memory import create_connected_server_and_client_session
+from pydantic import BaseModel
+
+from rudderstack.ai import _mcp_v1
+from rudderstack.ai import mcp as rmcp
+from rudderstack.ai.mcp import track_mcp_event_subscription, wrap_mcp_server
+
+CLIENT_INFO = types.Implementation(name="claude-ai", title="Claude", version="0.9.2")
+INTERACTION = "com.rudderstack/interaction_id"
+
+
+class Confirm(BaseModel):
+    ok: bool
+
+
+def build_server(name: str = "workspace-mcp") -> FastMCP:
+    server = FastMCP(name)
+
+    @server.tool()
+    def add(a: int, b: int) -> int:
+        """Add two numbers."""
+        return a + b
+
+    @server.tool()
+    def broken(reason: str) -> str:
+        """Always fails."""
+        raise ValueError(f"cannot do {reason}")
+
+    @server.tool()
+    def list_destinations(workspace_id: str) -> dict[str, Any]:
+        """One page of destinations."""
+        return {"items": [workspace_id], "next_cursor": "page-2"}
+
+    @server.tool()
+    async def create_audience(ctx: Context) -> str:  # type: ignore[type-arg]
+        """Create an audience after the user confirms."""
+        return (await ctx.elicit("Create this audience?", Confirm)).action
+
+    @server.resource("config://app", name="app_config")
+    def config() -> str:
+        return "debug=false"
+
+    @server.resource("destinations://{destination_id}")
+    def destination(destination_id: str) -> str:
+        return f"destination {destination_id}"
+
+    @server.prompt()
+    def audit_tracking_plan(plan: str) -> str:
+        return f"Audit {plan}"
+
+    return server
+
+
+def build_lowlevel(seen: list[dict[str, Any]]) -> Server[Any, Any]:
+    server: Server[Any, Any] = Server("lowlevel-mcp", version="2.0.0")
+    schema = {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}
+
+    @server.list_tools()
+    async def list_tools() -> list[types.Tool]:
+        return [types.Tool(name="echo", inputSchema=schema), types.Tool(name="boom", inputSchema={})]
+
+    @server.call_tool()
+    async def call_tool(name: str, arguments: dict[str, Any]) -> list[types.TextContent]:
+        seen.append(dict(arguments))
+        if name == "boom":
+            raise McpError(types.ErrorData(code=types.INVALID_PARAMS, message="no such thing"))
+        return [types.TextContent(type="text", text=arguments["text"])]
+
+    return server
+
+
+async def accept(context: Any, params: Any) -> types.ElicitResult:
+    return types.ElicitResult(action="accept", content={"ok": True})
+
+
+@contextlib.asynccontextmanager
+async def connect(server: Any, **kwargs: Any) -> AsyncIterator[ClientSession]:
+    async with create_connected_server_and_client_session(server, client_info=CLIENT_INFO, **kwargs) as c:
+        yield c
+
+
+def props(recorder: Any, name: str) -> list[dict[str, Any]]:
+    return [e["properties"] for e in recorder.named(name)]
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@contextlib.contextmanager
+def serve_http(app: Any) -> Iterator[str]:
+    port = free_port()
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not server.started:
+        assert time.monotonic() < deadline, "uvicorn did not start"
+        time.sleep(0.01)
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
+
+
+# --------------------------------------------------------------------------- detection and options
+
+
+def test_detects_the_1x_line_by_shape():
+    server = build_server()
+    assert _mcp_v1.lowlevel_of(server) is server._mcp_server
+    assert _mcp_v1.lowlevel_of(server._mcp_server) is server._mcp_server
+    assert _mcp_v1.lowlevel_of(object()) is None
+    with pytest.raises(TypeError, match="FastMCP"):
+        wrap_mcp_server(object())
+
+
+def test_wrapping_again_replaces_the_options_and_keeps_the_state():
+    server = build_server()
+    assert wrap_mcp_server(server) is server
+    first = _mcp_v1.installed(server)
+    handlers = server._mcp_server.request_handlers
+    wrap_mcp_server(server, mcp_events=True)
+    second = _mcp_v1.installed(server)
+    assert server._mcp_server.request_handlers is handlers  # wrapped once
+    assert first is not None and second is not None and second is not first and second.mcp_events
+    assert second.state is first.state
+
+
+# --------------------------------------------------------------------------- events
+
+
+async def test_client_seen_and_tool_calls(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, client_seen_window=timedelta(hours=1))
+    async with connect(server) as c:
+        result = await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: "run-1"})
+        await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: "run-1"})
+    assert result.structuredContent == {"result": 3}
+
+    assert local_analytics.names() == ["mcp_client_seen", "mcp_tool_called", "mcp_tool_called"]
+    seen = local_analytics.one("mcp_client_seen")
+    assert seen["properties"] == {
+        "server_name": "workspace-mcp",
+        "client_name": "claude-ai",
+        "client_title": "Claude",
+        "client_version": "0.9.2",
+        "protocol_version": "2025-11-25",
+        "transport": "stdio",
+        "auth_method": "none",
+    }
+    assert seen["context"]["wrapperLibrary"]["integration"] == "mcp"
+    first, second = props(local_analytics, "mcp_tool_called")
+    assert (first["tool_name"], first["tool_status"], first["is_error_result"]) == ("add", "success", False)
+    assert first["argument_keys"] == ["a", "b"]
+    assert first["result_content_types"] == ["text", "structured"]
+    assert first["protocol_version"] == "2025-11-25"
+    assert [(c["call_index"], c["retry_count"]) for c in (first, second)] == [(0, 0), (1, 1)]
+    assert "arguments" not in first and "result" not in first
+
+
+async def test_error_result_and_invalid_arguments(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with connect(server) as c:
+        failed = await c.call_tool("broken", {"reason": "secret plan"})
+        invalid = await c.call_tool("add", {"a": "x", "c": 1})
+    assert failed.isError and invalid.isError
+    broken, bad = props(local_analytics, "mcp_tool_called")
+    assert (broken["tool_status"], broken["error_type"], broken["is_error_result"]) == (
+        "error",
+        "api_error",
+        True,
+    )
+    assert "secret plan" not in str(broken)
+    assert (bad["error_type"], bad["invalid_arguments"]) == ("invalid_request", ["a", "b"])
+
+
+async def test_request_context_capability_and_declared_event(local_analytics):
+    server = build_server()
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        request_context={"intents": ["debug_delivery"]},
+        capability_requests=["bulk_export"],
+        event_rules={"tools": {"list_destinations": "destinations_listed"}},
+    )
+    async with connect(server) as c:
+        tools = {t.name: t for t in (await c.list_tools()).tools}
+        context = {"intent": "debug_delivery", "user_sentiment": "negative"}
+        listed = await c.call_tool("list_destinations", {"workspace_id": "w1", "request_context": context})
+        asked = await c.call_tool("request_capability", {"capability": "bulk_export"})
+    assert "request_context" in tools["add"].inputSchema["properties"]
+    assert tools["request_capability"].inputSchema["properties"]["capability"]["enum"] == [
+        "bulk_export",
+        "other",
+    ]
+    assert listed.structuredContent == {"items": ["w1"], "next_cursor": "page-2"}
+    assert not asked.isError and "Recorded" in asked.content[0].text  # type: ignore[union-attr]
+
+    (call,) = props(local_analytics, "mcp_tool_called")
+    assert (call["intent"], call["user_sentiment"], call["result_paginated"]) == (
+        "debug_delivery",
+        "negative",
+        True,
+    )
+    assert call["argument_keys"] == ["workspace_id"]
+    assert props(local_analytics, "mcp_capability_requested")[0]["capability"] == "bulk_export"
+    assert props(local_analytics, "destinations_listed")[0]["tool_status"] == "success"
+
+
+async def test_elicitations_are_credited_to_their_own_call(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with connect(server, elicitation_callback=accept) as c:
+        first = await c.call_tool("create_audience", {}, meta={INTERACTION: "ia-first"})
+        await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: "ia-between"})
+        await c.call_tool("create_audience", {}, meta={INTERACTION: "ia-second"})
+    assert first.structuredContent == {"result": "accept"}
+    calls = {c["interaction_id"]: c for c in props(local_analytics, "mcp_tool_called")}
+    elicited = props(local_analytics, "mcp_elicitation_completed")
+    assert [(e["interaction_id"], e["request_id"], e["tool_name"]) for e in elicited] == [
+        ("ia-first", calls["ia-first"]["request_id"], "create_audience"),
+        ("ia-second", calls["ia-second"]["request_id"], "create_audience"),
+    ]
+    assert all(e["elicitation_action"] == "accept" and e["duration_ms"] >= 0 for e in elicited)
+
+
+async def test_resources_and_prompts(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with connect(server) as c:
+        await c.read_resource("destinations://dst_123")  # type: ignore[arg-type]
+        await c.read_resource("config://app")  # type: ignore[arg-type]
+        with pytest.raises(McpError):
+            await c.read_resource("nowhere://x")  # type: ignore[arg-type]
+        await c.get_prompt("audit_tracking_plan", {"plan": "secret-plan"})
+    template, static, missing = props(local_analytics, "mcp_resource_read")
+    assert template["resource_name"] == "destinations://{destination_id}"
+    assert "dst_123" not in str(template)
+    assert static["resource_name"] == "app_config"
+    assert (missing["resource_name"], missing["tool_status"]) == ("unknown", "error")
+    (used,) = props(local_analytics, "mcp_prompt_used")
+    assert (used["prompt_name"], used["tool_status"]) == ("audit_tracking_plan", "success")
+    assert "secret-plan" not in str(used)
+
+
+async def test_lowlevel_server_strips_request_context_and_maps_protocol_errors(local_analytics):
+    seen: list[dict[str, Any]] = []
+    server = build_lowlevel(seen)
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with connect(server) as c:
+        await c.list_tools()
+        echoed = await c.call_tool("echo", {"text": "hi", "request_context": {"user_sentiment": "positive"}})
+        boom = await c.call_tool("boom", {})
+    assert echoed.content[0].text == "hi"  # type: ignore[union-attr]
+    assert boom.isError  # 1.x's call_tool turns the raised error into an error result
+    assert seen == [{"text": "hi"}, {}]
+    echo, failed = props(local_analytics, "mcp_tool_called")
+    assert (echo["server_name"], echo["user_sentiment"], echo["tool_status"]) == (
+        "lowlevel-mcp",
+        "positive",
+        "success",
+    )
+    assert local_analytics.one("mcp_client_seen")["properties"]["server_version"] == "2.0.0"
+    assert failed["tool_status"] == "error"
+
+
+async def test_handlers_registered_after_wrapping_are_tracked(local_analytics):
+    server: Server[Any, Any] = Server("late-mcp")
+    wrap_mcp_server(server, analytics=local_analytics.client)
+
+    @server.list_tools()
+    async def list_tools() -> list[types.Tool]:
+        return [types.Tool(name="ping_me", inputSchema={"type": "object"})]
+
+    @server.call_tool()
+    async def call_tool(name: str, arguments: dict[str, Any]) -> list[types.TextContent]:
+        return [types.TextContent(type="text", text="pong")]
+
+    async with connect(server) as c:
+        await c.call_tool("ping_me", {})
+    assert props(local_analytics, "mcp_tool_called")[0]["tool_name"] == "ping_me"
+
+
+async def test_streamable_http_carries_the_session(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    with serve_http(server.streamable_http_app()) as url:
+        async with (
+            streamable_http_client(f"{url}/mcp") as (read, write, _),
+            ClientSession(read, write, client_info=CLIENT_INFO) as c,
+        ):
+            await c.initialize()
+            await c.call_tool("add", {"a": 1, "b": 2})
+            await c.call_tool("add", {"a": 1, "b": 2})
+    seen = local_analytics.one("mcp_client_seen")["properties"]
+    calls = props(local_analytics, "mcp_tool_called")
+    assert (seen["transport"], seen["protocol_version"]) == ("streamable_http", "2025-11-25")
+    assert seen["mcp_session_id"] and all(c["mcp_session_id"] == seen["mcp_session_id"] for c in calls)
+    assert [(c["call_index"], c["retry_count"]) for c in calls] == [(0, 0), (1, 1)]
+
+
+# --------------------------------------------------------------------------- state per server name
+
+
+async def test_servers_with_one_name_share_state_and_other_names_do_not(local_analytics):
+    meta = {INTERACTION: "run-9"}
+    for name in ("workspace-mcp", "workspace-mcp", "billing-mcp"):
+        server = wrap_mcp_server(build_server(name), analytics=local_analytics.client)
+        async with connect(server) as c:
+            await c.call_tool("add", {"a": 1, "b": 2}, meta=meta)
+    seen = props(local_analytics, "mcp_client_seen")
+    assert sorted(s["server_name"] for s in seen) == ["billing-mcp", "workspace-mcp"]
+    calls = props(local_analytics, "mcp_tool_called")
+    assert [(c["server_name"], c["call_index"], c["retry_count"]) for c in calls] == [
+        ("workspace-mcp", 0, 0),
+        ("workspace-mcp", 1, 1),
+        ("billing-mcp", 0, 0),
+    ]
+
+
+# --------------------------------------------------------------------------- identity and MCP Events
+
+
+async def test_identify_raising_sends_anonymously(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, identify=lambda auth: 1 / 0)
+    token = AccessToken(token="t", client_id="mcpc_1", scopes=["read"], subject="oauth|1")
+    reset = auth_context_var.set(AuthenticatedUser(token))
+    try:
+        async with connect(server) as c:
+            await c.call_tool("add", {"a": 1, "b": 2})
+    finally:
+        auth_context_var.reset(reset)
+    for event in local_analytics.events:
+        assert event["anonymousId"] == "ai_system" and not event.get("userId")
+        assert not {"oauth_client_id", "token_scopes"} & set(event["properties"])
+
+
+def test_mcp_events_helpers_find_the_1x_middleware(local_analytics):
+    server = wrap_mcp_server(build_server(), analytics=local_analytics.client, mcp_events=True)
+    track_mcp_event_subscription(server, action="created", subscription_id="s1", event_name="e")
+    (change,) = props(local_analytics, "mcp_event_subscription_changed")
+    assert (change["subscription_id"], change["server_name"]) == ("s1", "workspace-mcp")
+    assert isinstance(_mcp_v1.installed(server), rmcp._Middleware)
+
+
+# --------------------------------------------------------------------------- edges of the adapter
+
+
+async def test_stateless_http_reads_the_protocol_version_header(local_analytics):
+    server = FastMCP("stateless-mcp", stateless_http=True)
+
+    @server.tool()
+    def add(a: int, b: int) -> int:
+        """Add two numbers."""
+        return a + b
+
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    with serve_http(server.streamable_http_app()) as url:
+        async with (
+            streamable_http_client(f"{url}/mcp") as (read, write, _),
+            ClientSession(read, write, client_info=CLIENT_INFO) as c,
+        ):
+            await c.initialize()
+            await c.call_tool("add", {"a": 1, "b": 2})
+    (call,) = props(local_analytics, "mcp_tool_called")
+    assert (call["protocol_version"], call["tool_status"]) == ("2025-11-25", "success")
+
+
+async def test_a_server_without_listings_and_outside_a_request(local_analytics):
+    server: Server[Any, Any] = Server("bare-mcp")
+    with pytest.warns(DeprecationWarning, match="tasks"):
+        experimental = server.experimental  # registers into the handlers dict it was given
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    handlers = server.request_handlers
+    assert experimental._request_handlers is handlers
+    assert handlers.get(types.PingRequest, "none") is not None  # ping is built in
+    assert handlers.get(types.CallToolRequest, "none") == "none"
+    async with connect(server) as c:
+        await c.send_ping()
+    assert local_analytics.names() == ["mcp_client_seen"]
+
+    # Outside a request (no request context), a handler runs untracked.
+    ping = handlers.get(types.PingRequest)
+    assert await ping(types.PingRequest(method="ping")) is not None
+    middleware = _mcp_v1.installed(server)
+    assert middleware is not None
+    assert await middleware._list(None, "tools/list", "list_tools", "tools") == []
+
+
+async def test_unconvertible_results_and_listings_fall_back(local_analytics, monkeypatch):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, request_context=False)
+    middleware = _mcp_v1.installed(server)
+    assert middleware is not None
+
+    def broken(served: Any, out: Any) -> Any:
+        raise ValueError("no")
+
+    async def boom(req: Any) -> Any:
+        raise RuntimeError("listing down")
+
+    monkeypatch.setattr(_mcp_v1, "_result", broken)
+    async with connect(server) as c:
+        tools = (await c.list_tools()).tools  # the server's own listing, undecorated
+    assert {t.name for t in tools} >= {"add"}
+    monkeypatch.setitem(server._mcp_server.request_handlers, types.ListToolsRequest, boom)
+    assert await middleware._list(None, "tools/list", "list_tools", "tools") == []
