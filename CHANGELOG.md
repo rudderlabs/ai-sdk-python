@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.5.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.4.0...v0.5.0) (2026-10-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* apply the cross-SDK parity round-up fixes ([#37](https://github.com/rudderlabs/ai-sdk-python/issues/37))
+* make trace_id from spans opt-in ([#36](https://github.com/rudderlabs/ai-sdk-python/issues/36))
+* align the SDK with AI events spec v0.3 ([#33](https://github.com/rudderlabs/ai-sdk-python/issues/33))
+
+### Features
+
+* add provider and serverless examples, LangChain and Gemini fixes ([#30](https://github.com/rudderlabs/ai-sdk-python/issues/30)) ([beb1039](https://github.com/rudderlabs/ai-sdk-python/commit/beb10395d1b666500029e58b645ab9215582a998))
+* align the SDK with AI events spec v0.3 ([#33](https://github.com/rudderlabs/ai-sdk-python/issues/33)) ([602f218](https://github.com/rudderlabs/ai-sdk-python/commit/602f2180e1840a566980123d147a1dced51667bc))
+* make trace_id from spans opt-in ([#36](https://github.com/rudderlabs/ai-sdk-python/issues/36)) ([3fe4e47](https://github.com/rudderlabs/ai-sdk-python/commit/3fe4e4705f1e37f4882799a7330ab2091ed6d46e))
+* **mcp:** add MCP server events with wrap_mcp_server ([#32](https://github.com/rudderlabs/ai-sdk-python/issues/32)) ([e1ba37d](https://github.com/rudderlabs/ai-sdk-python/commit/e1ba37d755c72131a6607e572abe865cab1dec83))
+
+
+### Bug Fixes
+
+* apply the cross-SDK parity round-up fixes ([#37](https://github.com/rudderlabs/ai-sdk-python/issues/37)) ([86f4297](https://github.com/rudderlabs/ai-sdk-python/commit/86f42979b31d3b434b97a32bd461011e5f8e3bee))
+
+
+### Miscellaneous
+
+* **deps:** bump astral-sh/setup-uv from 10.2.0 to 10.3.0 in the github-actions-version group ([#31](https://github.com/rudderlabs/ai-sdk-python/issues/31)) ([8c7372d](https://github.com/rudderlabs/ai-sdk-python/commit/8c7372dc104d0d12325a8be8fbc9a5af3a539d4d))
+* **deps:** bump langgraph-checkpoint-sqlite to 3.1.1 in the langgraph-checkpoint example ([#35](https://github.com/rudderlabs/ai-sdk-python/issues/35)) ([a46e406](https://github.com/rudderlabs/ai-sdk-python/commit/a46e40628e7447c51af6fba94e9d57607591224d))
+
 ## [0.4.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.3.0...v0.4.0) (2026-10-14)
 
 
