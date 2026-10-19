@@ -51,6 +51,15 @@ def test_string_rule_fires_once_per_call_when_the_result_is_known(analytics):
     }
 
 
+def test_an_oversized_event_is_sent_without_its_properties_output(analytics):
+    rules({"save_memory": {"event": "memory_captured", "properties": lambda a, r: {"blob": "x" * 31_000}}})
+    with ai_interaction(user_id="u1") as interaction:
+        interaction.record_tool_call(tool_call_ids=["t1"], tool_names=["save_memory"])
+        interaction.record_tool_result("t1", error=False)
+    p = analytics.one("memory_captured")["properties"]
+    assert "blob" not in p and (p["tool_name"], p["tool_status"]) == ("save_memory", "success")
+
+
 def test_unresolved_calls_fire_at_the_end_as_unknown(analytics):
     rules({"open_pr": "pr_opened"})
     with ai_task("nightly", account_id="acme", trigger_source="schedule") as interaction:

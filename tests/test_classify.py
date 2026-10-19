@@ -147,8 +147,16 @@ def test_a_slow_classify_times_out(analytics):
 def test_failed_and_cancelled_interactions_are_skipped(analytics, status):
     rudderstack.ai.configure(classifier={"classify": labels()})
     with ai_interaction(prompt_text="hi") as interaction:
+        interaction._note_request([{"role": "user", "content": "hi"}])
+        interaction._note_answer("hello")
         interaction.end(status=status)
     assert classified(analytics) == []
+    # Kept for a classifier that never ran: still cleared at the end.
+    assert (interaction._prompt_text, interaction._request_messages, interaction._answer_text) == (
+        None,
+        None,
+        None,
+    )
 
 
 def test_nothing_to_classify_is_skipped(analytics):

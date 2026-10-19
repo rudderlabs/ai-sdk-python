@@ -10,9 +10,9 @@ One call adds a server middleware, so every client and every tool call becomes a
 touching a tool: ``mcp_client_seen``, ``mcp_tool_called``, ``mcp_elicitation_completed``,
 ``mcp_resource_read``, ``mcp_prompt_used``, declared tool events and, opt-in, ``mcp_capability_requested``
 and the experimental MCP Events pair. On ``mcp`` 2.x it works on both protocol eras the package serves:
-the 2025-06-18 ``initialize`` handshake and the stateless 2026-07-28 per-request envelope. ``mcp`` 1.x
-(``FastMCP`` and its low-level ``Server``) serves the handshake versions only; see ``_mcp_v1``. Never tool
-arguments, resource contents, prompt text or results: names, sizes and counts only.
+the ``initialize`` handshake (2025-11-25 and earlier) and the stateless 2026-07-28 per-request envelope.
+``mcp`` 1.x (``FastMCP`` and its low-level ``Server``) serves the handshake versions only; see ``_mcp_v1``.
+Never tool arguments, resource contents, prompt text or results: names, sizes and counts only.
 
 The ``mcp`` package is imported lazily: this module imports without it.
 """
@@ -44,6 +44,7 @@ from ._core import (
     _emit,
     _tool_rules,
     error_type_for_exception,
+    fit_tool_event_properties,
     mask_text,
     note_client,
     safe_call,
@@ -818,7 +819,7 @@ class _Middleware:
         _put(props, "country", req.identity.country)
         self._send("mcp_client_seen", req, props)
 
-    # ------------------------------------------------------------------ initialize (2025-06-18)
+    # ------------------------------------------------------------------ initialize (2025-11-25 and earlier)
 
     async def _initialize(self, ctx: Any, call_next: Callable[[Any], Awaitable[Any]], req: _Request) -> Any:
         result = await call_next(ctx)
@@ -1080,10 +1081,11 @@ class _Middleware:
             except Exception:
                 logger.debug("rudderstack.ai: tool rule properties() failed for %s", call.name, exc_info=True)
         props = {str(k): v for k, v in custom.items() if k not in _MCP_RESERVED}
+        custom_keys = list(props)
         props.update(self._common(req))
         props["tool_name"] = call.name
         props["tool_status"] = status
-        self._send(rule.event, req, props)
+        self._send(rule.event, req, fit_tool_event_properties(rule.event, props, custom_keys))
 
     # ------------------------------------------------------------------ request_capability
 

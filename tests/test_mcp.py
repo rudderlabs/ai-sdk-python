@@ -757,6 +757,21 @@ async def test_declared_tool_events_use_the_configured_rules(local_analytics):
     assert props(local_analytics, "sum_computed")[0]["tool_status"] == "success"
 
 
+async def test_an_oversized_declared_event_is_sent_without_its_properties_output(local_analytics):
+    server = build_server()
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        event_rules={
+            "tools": {"add": {"event": "sum_computed", "properties": lambda a, r: {"blob": "x" * 31_000}}}
+        },
+    )
+    async with client(server, "legacy") as c:
+        await c.call_tool("add", {"a": 1, "b": 2})
+    (summed,) = props(local_analytics, "sum_computed")
+    assert "blob" not in summed and (summed["tool_name"], summed["tool_status"]) == ("add", "success")
+
+
 async def test_broken_rule_callbacks_never_break_the_call(local_analytics):
     def boom(args: Any, result: Any) -> Any:
         raise RuntimeError("bug")
