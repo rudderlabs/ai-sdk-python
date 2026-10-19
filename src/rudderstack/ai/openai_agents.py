@@ -33,7 +33,7 @@ from agents.exceptions import (
     ToolOutputGuardrailTripwireTriggered,
 )
 from agents.lifecycle import RunHooksBase
-from agents.tracing import TracingProcessor
+from agents.tracing import TracingProcessor, get_current_span
 
 from ._core import (
     Interaction,
@@ -278,6 +278,9 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         call_id = _text(get(context, "tool_call_id"))
         if call_id:
             started = self._tool_starts.pop(call_id, None)
+            server = safe_call(_mcp_server_of_current_span)
+            if server:
+                safe_call(self.interaction.record_tool_call, tool_call_ids=[call_id], mcp_servers=[server])
             safe_call(
                 self.interaction.record_tool_result,
                 call_id,
@@ -322,6 +325,14 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
                 integration=INTEGRATION,
             )
         return False
+
+
+def _mcp_server_of_current_span() -> str | None:
+    """The MCP server of the tool call in progress: the Agents SDK sets it on the call's function span."""
+    data = get(get_current_span(), "span_data")
+    mcp_data = get(data, "mcp_data") if get(data, "type") == "function" else None
+    server = mcp_data.get("server") if isinstance(mcp_data, dict) else None
+    return server if isinstance(server, str) and server.strip() else None
 
 
 # Bounds on per-process state an SDK that never calls the end hooks (a crash, a cancelled task) would grow.
