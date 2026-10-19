@@ -2,7 +2,7 @@
 
 All events are RudderStack `track` calls. The JSON Schema is [`spec/ai-events-v0.3.schema.json`](../spec/ai-events-v0.3.schema.json); [`spec/rudderstack-catalog/`](../spec/rudderstack-catalog) holds the same events as a RudderStack data catalog and tracking plan. The Node.js SDK sends identical events, pinned by [`spec/fixtures/conformance-v0.3.json`](../spec/fixtures/conformance-v0.3.json).
 
-Every event's `properties` stay within 30,000 serialized bytes, since RudderStack rejects an event over 32 KiB. An event over that budget loses its captured text first (`response_text`, `prompt_text`, `action_details.feedback_text`), then `tool_breakdown` and `usage_breakdown` entries from the end, so its metrics still arrive.
+Every event's `properties` stay within 30,000 serialized bytes, since RudderStack rejects an event over 32 KiB. An event over that budget loses its captured text first (`response_text`, `prompt_text`, `action_details.feedback_text`), then `tool_breakdown` and `usage_breakdown` entries from the end, so its metrics still arrive. A [declared tool event](#declared-tool-events) over it (on chat integrations or an MCP server) is sent without its `properties()` output. The budget covers the `mcp_*` events too.
 
 - [Common properties](#common-properties)
 - [`ai_user_prompt_created`](#ai_user_prompt_created)
@@ -13,6 +13,7 @@ Every event's `properties` stay within 30,000 serialized bytes, since RudderStac
 - [`ai_interaction_scored`](#ai_interaction_scored)
 - [`ai_llm_response_received`](#ai_llm_response_received)
 - [Declared tool events](#declared-tool-events)
+- [MCP server events](#mcp-server-events)
 - [`context.wrapperLibrary`](#contextwrapperlibrary)
 - [Cost](#cost)
 - [Warehouse column types](#warehouse-column-types)
@@ -21,7 +22,7 @@ Every event's `properties` stay within 30,000 serialized bytes, since RudderStac
 
 ## Common properties
 
-Every event has `conversation_id` and `interaction_id`, plus `feature` and `surface` when set. IDs the SDK mints (`interaction_id`, and `conversation_id` when you give none) are UUID v4 strings; IDs you pass are used as given. Optional properties are sent only when set, never as `null` or an empty value.
+Every event has `conversation_id` and `interaction_id`, plus `feature` and `surface` when set. IDs the SDK mints (`interaction_id`, and `conversation_id` when you give none) are UUID v4 strings; IDs you pass are used as given. Optional properties are sent only when set, never as `null` or an empty value. The schema's `source`, `prompt_source`, `suggestion_id`, `prompt_length`, `client_error_kind` and `time_to_first_render_ms` belong to browser copies of the events; the SDK never sends them.
 
 `userId` / `anonymousId` come from the interaction, `ai_context` or the request's cookies ([Identity](../README.md#identity)). An event without either is sent with `anonymousId: "ai_system"`.
 
@@ -74,6 +75,7 @@ One per answer. Example: an OpenAI tool loop with two model calls, priced with a
   "total_output_tokens": 24,
   "total_tokens": 84,
   "total_cached_input_tokens": 0,
+  "total_cache_write_tokens": 0,
   "total_cost_usd": 0.000063,
   "finish_reason": "stop",
   "intent": "refund_status",
@@ -86,6 +88,8 @@ One per answer. Example: an OpenAI tool loop with two model calls, priced with a
       "input_tokens": 60,
       "output_tokens": 24,
       "cached_input_tokens": 0,
+      "cache_write_tokens": 0,
+      "error_count": 0,
       "total_tokens": 84,
       "cost_usd": 0.000063
     }
@@ -96,24 +100,28 @@ One per answer. Example: an OpenAI tool loop with two model calls, priced with a
 
 | Property | Notes |
 | --- | --- |
-| `response_status` | `success`, `error`, `timeout`, `cancelled`, `paused` (the run waits for something outside it; see `pause_reason`) or `incomplete` (it stopped at a cap: max turns, the output-token limit, a cost budget; `error_type` names it). The last call decides: a failed call followed by a successful retry is `success`; a last answer cut off at the output-token limit (`finish_reason` `length`, Anthropic and Claude Agent SDK `stop_reason` `max_tokens`, Bedrock Converse `stopReason` `max_tokens`, Gemini `MAX_TOKENS`) is `incomplete` with `error_type` `length`, and one with `content_filter` is `error`, though the call stays priced. An exception leaving `ai_interaction` sets it from the exception. A stream closed before it completed is `cancelled`. |
+| `response_status` | `success`, `error`, `timeout`, `cancelled`, `paused` (the run waits for something outside it; see `pause_reason`) or `incomplete` (it stopped at a cap: max turns, the output-token limit, a cost budget; `error_type` names it). The last call decides: a failed call followed by a successful retry is `success`; a last answer cut off at the output-token limit (Chat Completions `finish_reason` `length`, Responses `incomplete_details.reason` `max_output_tokens`, Anthropic and Claude Agent SDK `stop_reason` `max_tokens`, Bedrock Converse `stopReason` `max_tokens`, Gemini `MAX_TOKENS`) is `incomplete` with `error_type` `length`, and a filtered one (`finish_reason` `content_filter`, which Bedrock `guardrail_intervened` / `content_filtered` and Gemini `SAFETY`, `RECITATION`, `PROHIBITED_CONTENT`, a blocked prompt and the like become) is `error` with `error_type` `content_filter`; either call stays priced. An exception leaving `ai_interaction` sets it from the exception. A stream closed before it completed is `cancelled`. |
 | `pause_reason` | With `paused` only: `approval` (OpenAI Agents SDK interruptions), `human_input` (LangGraph `interrupt()`), `deferred_tool` (Claude Agent SDK deferred tool), `auth_required` or `other` (the default). The resumed run reports the same `interaction_id` without a new prompt event. |
-| `error_type` | On non-success: `rate_limit` (every HTTP 429, including OpenAI's `insufficient_quota`), `timeout` (also HTTP 408 and 504), `cancelled`, `auth_error`, `invalid_request`, `connection_error`, `api_error`, or an integration value: `length` and `max_turns` / `max_budget_usd` (`incomplete`), `content_filter`, `guardrail_trip`. An error from a retry wrapper (tenacity's `RetryError`) or one raised while handling another maps to the error behind it. |
+| `error_type` | On non-success: `rate_limit` (every HTTP 429, including OpenAI's `insufficient_quota`), `timeout` (also HTTP 408 and 504), `cancelled`, `auth_error`, `invalid_request`, `connection_error`, `api_error`, or an integration value: `length` (also when the OpenAI SDK's `parse()` raises on it), `max_turns` (Claude Agent SDK, OpenAI Agents SDK) and `max_budget_usd` (Claude Agent SDK), all three `incomplete`; `content_filter`, `guardrail_trip` (OpenAI Agents SDK), the Claude Agent SDK's `during_execution` and `max_structured_output_retries`, and `no_result` (its CLI exited without a result). An error from a retry wrapper (tenacity's `RetryError`) or one raised while handling another maps to the error behind it. |
 | `client_disconnected` | `true` when a bound stream was closed or cancelled before it finished, the ASGI middleware saw the client disconnect, or `end(client_disconnected=True)`; never sent as `false`. Not a status. |
 | `trigger` | `user`, or `system` for `ai_task` runs and calls without identity. |
-| `primary_model`, `primary_provider` | The model set with `set_primary_model()`, else the last successful call's (the main agent's for the Claude Agent SDK); when no call succeeded, the last attempted call's. Providers use OpenTelemetry `gen_ai.provider.name` values. |
+| `primary_model`, `primary_provider` | The model set with `set_primary_model()`, else the last successful call's (the main agent's for the Claude Agent SDK); when no call succeeded, the last attempted call's. See [Providers](#providers). |
 | `latency_ms`, `time_to_first_token_ms` | From the start of the interaction. |
-| `llm_call_count`, `tool_call_count` | `tool_call_count` counts every tool the model invoked, provider-hosted ones included (Anthropic `server_tool_use` / `mcp_tool_use`, OpenAI Responses `web_search_call`, `file_search_call`, `code_interpreter_call`, `mcp_call`...). A tool call seen by two integrations counts once (by its tool call ID). |
-| `total_input_tokens` | Includes cached and cache-write tokens, for every provider. |
+| `llm_call_count`, `tool_call_count` | `tool_call_count` counts every tool the model invoked, provider-hosted ones included (Anthropic `server_tool_use` / `mcp_tool_use`, OpenAI Responses `web_search_call`, `file_search_call`, `code_interpreter_call`, `mcp_call`...; Gemini `executable_code` parts as `code_execution`). A tool call seen by two integrations counts once (by its tool call ID). |
+| `total_input_tokens`, `total_output_tokens`, `total_tokens` | Input includes cached and cache-write tokens, for every provider. A `cancelled` answer with no recorded call has no token totals (its usage is unknown). |
 | `total_cached_input_tokens` | Cache reads. |
 | `total_cache_write_tokens` | Cache writes. This is additive detail; writes remain included in `total_input_tokens`. |
-| `total_reasoning_tokens` | The reasoning or thinking tokens the provider reported: OpenAI `reasoning_tokens` (Chat Completions and Responses, and OpenAI-compatible gateways that send it), Gemini `thoughts_token_count`, and LangChain's reasoning counts. Part of the output tokens, so totals and cost already include them. A reported `0` is sent; a provider that reports no separate count (Anthropic, Bedrock, the Claude Agent SDK) has no field. Sums the calls that reported one. `usage_breakdown` entries and `ai_llm_response_received` carry `reasoning_tokens` by the same rule. |
+| `total_reasoning_tokens` | The reasoning or thinking tokens the provider reported: OpenAI `reasoning_tokens` (Chat Completions and Responses, OpenAI-compatible gateways and LiteLLM when they send it, the OpenAI Agents SDK), Gemini `thoughts_token_count`, Anthropic `output_tokens_details.thinking_tokens` (extended thinking), Claude Agent SDK `modelUsage` `thinkingTokens`, and LangChain's reasoning counts. Part of the output tokens, so totals and cost already include them. A reported `0` is sent; a call without a separate count (Anthropic without `thinking_tokens`, Bedrock, a Claude Agent SDK CLI that does not record it) has no field: the SDK never estimates one. Sums the calls that reported one. `usage_breakdown` entries and `ai_llm_response_received` carry `reasoning_tokens` by the same rule. |
 | `total_cost_usd` | Sum of the priced calls; sent only when every successful call was priced. See [Cost](#cost). |
-| `usage_breakdown` | One entry per agent, provider, model and service tier. `call_count`, the token fields and `cost_usd` sum to the matching totals; `error_count` counts failed calls, retries included. Entries also carry `service_tier`, `cache_write_1h_tokens` (Anthropic one-hour cache writes), `server_tool_call_count` and `server_tool_cost_usd` when there are any (see [Cost](#cost)); `ai_llm_response_received` carries the same per call. How agents are named: [multi-agent](../README.md#multi-agent). |
+| `usage_breakdown` | One entry per agent, provider, model, requested model and service tier. `call_count`, the token fields and `cost_usd` sum to the matching totals; `error_count` counts failed calls, retries included. Entries also carry `requested_model` (the model the app asked for, when a router or fallback served another one; not for a dated version of it), `service_tier`, `cache_write_1h_tokens` (Anthropic one-hour cache writes), `server_tool_call_count` and `server_tool_cost_usd` when there are any (see [Cost](#cost)); `ai_llm_response_received` carries the same per call. How agents are named: [multi-agent](../README.md#multi-agent). |
 | `tool_breakdown` | Opt-in; see below. |
 | `intent`, `outcome`, `trace_id` | Set by your app (`set_intent()`, `set_outcome()`, `set_trace_id()`), free-form strings. `trace_id` is sent only when you pass one (`trace_id=`, `set_trace_id()`) or opt in to taking it from spans with the [tracing span processor](tracing.md#joined-to-the-product-events)'s `link_trace_id=True`. A value you pass always wins. |
 | `response_text` | Content capture only, masked. |
 | custom | `interaction.end(extra_properties=...)` adds your own properties; SDK-owned names are ignored. |
+
+### Providers
+
+`provider` and `primary_provider` use OpenTelemetry `gen_ai.provider.name` values: `openai`, `anthropic`, `aws.bedrock` (Bedrock), `gcp.gemini` (Google Gen AI with the Gemini API) or `gcp.vertex_ai` (Google Gen AI with a Vertex AI client), `azure.ai.openai`, and so on. A `provider` you pass to a wrapper is sent as given. Framework labels are normalised with the table shared with the Node.js SDK, [`spec/fixtures/providers-v0.1.json`](../spec/fixtures/providers-v0.1.json) (`google_genai` → `gcp.gemini`, `bedrock` → `aws.bedrock`, `mistralai` → `mistral`). No integration sends the pre-0.5.0 labels `google` and `google.vertex`; they remain only as price aliases (see [Cost](#cost)). A gateway or router call (`openrouter`, `litellm`, `gateway`) whose served model has a vendor prefix (`openai/gpt-4o`) is reported under that vendor (`openai`); `model` keeps the full served name.
 
 ## `tool_breakdown`
 
@@ -154,6 +162,9 @@ With `configure(tool_breakdown=True)` (or `ai_interaction(tool_breakdown=True)` 
 | --- | --- | --- |
 | OpenAI | no (tool messages carry no error flag) | no (your app runs the tools) |
 | Anthropic | yes: `tool_result.is_error` in the next request of the same answer | no |
+| Bedrock Converse | yes: `toolResult.status` `error` in the next request of the same answer | no |
+| Google Gen AI | yes: a `function_response` with an `error` key in the next request of the same answer | no |
+| LiteLLM | tool calls are not counted | no |
 | LangChain, LangGraph, Deep Agents | yes: `on_tool_error` or a `ToolMessage` with `status="error"` | yes |
 | Claude Agent SDK | yes for client tools (`tool_result.is_error`) | yes for client tools |
 | OpenAI Agents SDK | yes for local function tools (the SDK's default failure output) | yes for local function tools |
@@ -195,7 +206,7 @@ Drop the `GROUP BY` for the whole run's total. `parent_tool` in `tool_breakdown`
 }
 ```
 
-`action_type` is one of `feedback_given`, `feedback_retracted`, `copied_response`, `shared`, `reported`, `regenerated`, `accepted`, `rejected`, `edited` (the user kept an AI suggestion unchanged, discarded it, or kept it after changing it) or `clicked_through` (another value is sent with a warning). `action_details.feedback_type`, `feedback_text`, `card_kind` and `target_type` (for `clicked_through`; never a URL) must be strings; a value of another type, or an empty `card_kind` / `target_type`, is dropped with a warning. `feedback_text` is sent only with content capture on (the active interaction's setting wins over the global one), masked. An empty `action_details` is omitted. `surface` falls back to `ai_context`. The server copy never carries `source`; when the browser sends its own (`source: client`), `configure(server_feedback=False)` stops `track_action`.
+`action_type` is one of `feedback_given`, `feedback_retracted`, `copied_response`, `shared`, `reported`, `regenerated`, `accepted`, `rejected`, `edited` (the user kept an AI suggestion unchanged, discarded it, or kept it after changing it) or `clicked_through` (another value is sent with a warning). `feedback_retracted` clears the feedback: the latest `feedback_given` or `feedback_retracted` per `interaction_id` is the final state. `track_action` needs `interaction_id` and a `conversation_id` (its own or `ai_context`'s); without them the event is dropped with a warning. `action_details.feedback_type`, `feedback_text`, `card_kind` and `target_type` (for `clicked_through`; never a URL) must be non-empty strings; any other value is dropped with a warning. `feedback_text` is sent only with content capture on (the active interaction's setting wins over the global one), masked. An empty `action_details` is omitted. `surface` falls back to `ai_context`. The server copy never carries `source`; when the browser sends its own (`source: client`), `configure(server_feedback=False)` stops `track_action`.
 
 ## `ai_interaction_classified`
 
@@ -227,7 +238,8 @@ Sent by the [intent classifier](../README.md#intent-classification), after `ai_r
 
 The envelope (IDs, `trigger`, run fields, identity, `context`) is the interaction's.
 
-- **Labels.** `intent` is one of `intents`, else `other`; `outcome` one of `outcomes`, else `unclear`. They share names with the app-set `intent` / `outcome`, so queries can coalesce them.
+- **Labels.** `intent` is one of `intents`, else `other`; `outcome` one of `outcomes`, else `unclear`. So `other` and `unclear` are always possible values, even when they are not in your lists: handle them in queries and dashboards. They share names with the app-set `intent` / `outcome`, so queries can coalesce them.
+- **Which interactions.** One classification per interaction you open (`ai_interaction`, `start_interaction`) that succeeded. Interactions an integration opens on its own are not classified: a wrapped call outside any interaction, a LangChain handler run outside one, a `tracked_query` or `tracked_run` turn outside one; to label them, wrap them in `ai_interaction`, or pass `classify=True` to `tracked_query` / `record_claude_result` or `tracking={"classify": True}` to `tracked_run`. Off inside `ai_task` unless `ai_task(..., classify=True)`; `ai_interaction(classify=False)` turns it off for one interaction.
 - **Input.** The prompt, the final answer, the tool names (never arguments or results) and the most recent earlier messages, within a fixed 12,000-character budget. The text goes only to your own provider.
 - **Isolation and cost.** One extra small model call per answer, on your key, never tracked as an AI event or counted in the interaction. `classifier_cost_usd` is sent when the classifier model is priced.
 - **Async clients** run on the event loop that ends the interaction. Where no loop runs (a sync route in a thread pool, a worker), the classification is skipped with a warning: use a sync client there.
@@ -290,13 +302,17 @@ Off by default (`configure(emit_llm_calls=True)`). One per model call, for debug
   "output_tokens": 12,
   "total_tokens": 37,
   "cached_input_tokens": 0,
+  "cache_write_tokens": 0,
   "cost_usd": 0.00003025,
   "response_id": "chatcmpl-9x2...",
   "finish_reason": "tool_calls"
 }
 ```
 
-The Claude Agent SDK reports usage per model, not per call, so there it sends one per model.
+- Always: the interaction's IDs and run fields, `provider` and `model` (`null` when unknown), `input_tokens`, `output_tokens`, `total_tokens`, `cached_input_tokens`, `cache_write_tokens`.
+- When known: `agent_name`, `requested_model`, `reasoning_tokens`, `cache_write_1h_tokens`, `service_tier`, `server_tool_call_count`, `server_tool_cost_usd`, `cost_usd`, `response_id`, `finish_reason`, `error_type`.
+
+A call reported twice (a repeated response ID, or the same call from a wrapper and a span) is sent once. The Claude Agent SDK reports usage per model, not per call, so there it sends one per model.
 
 ## Declared tool events
 
@@ -314,6 +330,10 @@ Events you name in `configure(event_rules=...)`. Each call of a named tool sends
 
 A `properties()` that raises still sends the event without custom properties; a `when()` that raises sends nothing. A tool result arrives with the next model request, so a call made outside an interaction (or one model call per HTTP request) ends before its result is seen: `tool_status: unknown`, `result=None`.
 
+## MCP server events
+
+An MCP server wrapped with `rudderstack.ai.mcp.wrap_mcp_server` sends its own events, tagged `integration: "mcp"`: `mcp_client_seen`, `mcp_tool_called`, `mcp_elicitation_completed`, `mcp_resource_read`, `mcp_prompt_used`, `mcp_capability_requested` (opt-in), declared tool events from its own `event_rules`, and, with the experimental MCP Events helpers, `mcp_event_subscription_changed` and `mcp_event_delivered`. They follow the same 30,000-byte budget. Fields, options and how each signal is derived: [docs/mcp.md](mcp.md#events).
+
 ## `context.wrapperLibrary`
 
 Every event carries `context.wrapperLibrary` next to the RudderStack client's `context.library`:
@@ -325,19 +345,19 @@ Every event carries `context.wrapperLibrary` next to the RudderStack client's `c
 }
 ```
 
-`integration` is the first integration that reported into the interaction: `openai`, `anthropic`, `langchain`, `claude-agent-sdk`, `tracing` (calls from spans), or `manual` (`track_action`, `track_score`, hand-recorded calls). A library built on top of this one can set its own tag with `context={"wrapperLibrary": {...}}`; it is nested as `wrapperLibrary.wrapperLibrary`. A `context` given to an interaction or `track_action` replaces the `ai_context` one for those events.
+`integration` is the first integration that reported into the interaction: `openai`, `anthropic`, `bedrock`, `google-genai`, `langchain`, `claude-agent-sdk`, `openai-agents`, `litellm`, `mcp` (MCP server events), `tracing` (calls from spans), or `manual` (`track_action`, `track_score`, hand-recorded calls). A library built on top of this one can set its own tag with `context={"wrapperLibrary": {...}}`; it is nested as `wrapperLibrary.wrapperLibrary`. A `context` given to an interaction or `track_action` replaces the `ai_context` one for those events.
 
 ## Cost
 
 No price table ships with the package. Cost is resolved in this order:
 
-1. **Framework-reported**: the Claude Agent SDK's `total_cost_usd` / per-model `costUSD` (minus the previous turn's usage on a multi-turn session).
-2. **Your prices**: `register_price()`, `register_prices()` or `configure(prices=...)`, in USD per 1M tokens. A name matches a model exactly (case-insensitive) or followed by a version suffix (`-2025-04-14`, `-20251001`, `-0613`, `-v2`, `:0`, `@20241022`, `-latest`): `gpt-4.1-mini` prices `gpt-4.1-mini-2025-04-14`, and `gpt-4o` never prices `gpt-4o-mini`. The longest match wins, and a price registered with `provider=` beats one for any provider.
+1. **Framework- or gateway-reported**: the Claude Agent SDK's `total_cost_usd` / per-model `costUSD` (minus the previous turn's usage on a multi-turn session); OpenRouter's and a LiteLLM proxy's `usage.cost`, the LiteLLM proxy's `x-litellm-response-cost` header, and the LiteLLM SDK's `response_cost`. A reported cost counts only as a finite number `>= 0` or a decimal string of one, and then wins over your prices.
+2. **Your prices**: `register_price()`, `register_prices()` or `configure(prices=...)`, in USD per 1M tokens. A name matches a model exactly (case-insensitive) or followed by a version suffix (`-2025-04-14`, `-20251001`, `-0613`, `-v2`, `:0`, `@20241022`, `-latest`): `gpt-4.1-mini` prices `gpt-4.1-mini-2025-04-14`, and `gpt-4o` never prices `gpt-4o-mini`. A router's vendor-prefixed name (`openai/gpt-4o`) also matches by its last segment. The longest match wins; on a tie, a price registered for the call's provider beats one for its alias (`google` prices `gcp.gemini`, `google.vertex` prices `gcp.vertex_ai`), which beats one for any provider; then the full name beats the shortened one. Bedrock inference-profile and vendor prefixes and Azure deployment names: [Cloud model IDs and pricing](../README.md#cloud-model-ids-and-pricing).
 3. **None**: the event carries tokens only.
 
 Registered prices also apply, per call:
 
-- **Service tier.** `service_tier` is what the provider reports, normalised: OpenAI `default`/`auto` are `standard`, `priority` is `fast`, `scale` is `other`; Anthropic `priority` (committed capacity) is `other`, fast mode (`usage.speed`) is `fast`. `tier_multipliers={"batch": 0.5, "flex": 0.5, "fast": 2}` scales the token cost; a tier without one costs 1x.
+- **Service tier.** `service_tier` is what the provider reports, normalised: OpenAI `default`/`auto` are `standard`, `priority` is `fast`, `scale` is `other`; Anthropic `priority` (committed capacity) is `other`, fast mode (`usage.speed`) is `fast`; any unknown tier is `other`. `tier_multipliers={"batch": 0.5, "flex": 0.5, "fast": 2}` scales the token cost; a tier without one costs 1x.
 - **Long context.** `long_context={"threshold_tokens": 200_000, "input_per_mtok": ..., "output_per_mtok": ...}` prices every token of a call with more input tokens than the threshold; its cache rates default to its own input rate. The tier multiplier still applies.
 - **Server tools.** Provider-hosted tools billed per call are counted by kind (Anthropic `usage.server_tool_use`, OpenAI Responses `web_search_call`, `file_search_call`, `code_interpreter_call`, `image_generation_call`). `server_tool_per_call={"web_search": 0.01}` adds their fees to the cost, as `server_tool_cost_usd`, only when every kind the call used has a fee. A provider- or framework-reported cost gets no fees added.
 
@@ -355,7 +375,7 @@ register_price(
 )
 ```
 
-`register_price` raises `ValueError` for an empty model name or a negative, infinite or NaN rate; `clear_prices()` empties the registry; `estimate_cost(provider, model, input_tokens, output_tokens, ...)` returns what the SDK would charge for a call, or `None`.
+`register_price` raises `ValueError` for an empty model name, a negative, infinite or NaN rate, multiplier or fee, an unknown tier or an invalid `long_context`; `clear_prices()` empties the registry (the Azure deployment mapping stays); `estimate_cost(provider, model, input_tokens, output_tokens, ...)` returns what the SDK would charge for a call, or `None`.
 
 The SDK never sends a cost it does not know: an unpriced, failed or cancelled call keeps its tokens but has no `cost_usd` and adds nothing to the totals. `total_cost_usd` is sent only when every successful call was priced, so a partial total never understates spend. Costs are rounded half-up to 8 decimals.
 

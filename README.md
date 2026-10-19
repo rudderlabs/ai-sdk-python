@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/rudderlabs/ai-sdk-python/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rudderlabs/ai-sdk-python/actions/workflows/ci.yml)
 
-Product analytics for the AI features of a Python backend. `rudderstack-ai` observes your OpenAI, OpenAI Agents SDK, Anthropic, Google Gen AI, LangChain / LangGraph or Claude Agent SDK calls and sends the standard [AI events (spec v0.3)](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/ai-events-v0.3.schema.json) through the RudderStack client your app already uses. The Node.js package is [`@rudderstack/ai`](https://github.com/rudderlabs/ai-sdk-node); both send the same events, pinned by the shared fixtures in [`spec/fixtures`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/fixtures).
+Product analytics for the AI features of a Python backend. `rudderstack-ai` observes your OpenAI, OpenAI Agents SDK, Anthropic, Amazon Bedrock, Google Gen AI, LiteLLM, LangChain / LangGraph or Claude Agent SDK calls, and your MCP servers, and sends the standard [AI events (spec v0.3)](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/ai-events-v0.3.schema.json) through the RudderStack client your app already uses. The Node.js package is [`@rudderstack/ai`](https://github.com/rudderlabs/ai-sdk-node); both send the same events, pinned by the shared fixtures in [`spec/fixtures`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/fixtures).
 
 ## How it fits
 
@@ -13,13 +13,13 @@ your request handler ── ai_interaction ── wrapped client / LangChain han
 ```
 
 - **One event per answer.** However many model calls, agents and tool steps an answer takes, you get one `ai_response_received` with its totals: tokens, cost, latency, models, tool calls, status. The prompt, the answer and later feedback share an `interaction_id`; every event carries `conversation_id`.
-- **Product analytics, not debugging.** The events land next to your other product events, keyed to the same `userId`, so you can build funnels, retention and audiences ("users whose refund questions went unresolved"). It complements tracing tools (Langfuse, LangSmith, Braintrust, APM): set `trace_id` to join the two. [Advanced: OpenTelemetry export](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/tracing.md).
+- **Product analytics, not debugging.** The events land next to your other product events, keyed to the same `userId`, so you can build funnels, retention and audiences ("users whose refund questions went unresolved"). It complements tracing tools (Langfuse, LangSmith, Braintrust, APM): set `trace_id` to join the two, or export your OpenTelemetry spans through the same pipe ([Advanced: OpenTelemetry export](#advanced-opentelemetry-export)).
 - **Private by default.** Events carry IDs and metrics. Prompt, answer and feedback text are sent only when you turn on content capture, and are then masked.
-- **Never in the way.** Clients are wrapped, not patched; the SDK never throws into your LLM call or `flush()` (its own errors are logged), and provider errors reach your code unchanged. Delivery errors from the RudderStack client are handled by that client: pass its `on_error` callback to observe them (an exception raised from the client's own consumer thread is not the SDK's to catch). Server-side only.
+- **Never in the way.** Clients are wrapped, not patched (except LiteLLM, whose module functions are patched in place: `instrument_litellm()`); the SDK never throws into your LLM call or `flush()` (its own errors are logged), and provider errors reach your code unchanged. Delivery errors from the RudderStack client are handled by that client: pass its `on_error` callback to observe them (an exception raised from the client's own consumer thread is not the SDK's to catch). Server-side only.
 
 ## Install
 
-Python 3.12 or later. Install the extra for each library you use: `openai`, `anthropic`, `google-genai` (Gemini API or Vertex AI), `bedrock` (boto3 Bedrock Runtime), `langchain` (LangChain, LangGraph, Deep Agents), `openai-agents` (OpenAI Agents SDK), `claude-agent-sdk`, `litellm` (LiteLLM SDK), `mcp` (MCP servers built on the official `mcp` package), and `tracing` for OpenTelemetry spans (`rudderstack.ai.tracing`).
+Python 3.12 or later. Install the extra for each library you use: `openai`, `anthropic`, `google-genai` (Gemini API or Vertex AI), `bedrock` (boto3 Bedrock Runtime), `langchain` (LangChain, LangGraph, Deep Agents), `openai-agents` (OpenAI Agents SDK), `claude-agent-sdk`, `litellm` (LiteLLM SDK), `mcp` (MCP servers built on the official `mcp` package), and `tracing` for OpenTelemetry spans (`rudderstack.ai.tracing`). `all` installs every integration extra, not `tracing`.
 
 ```bash
 pip install "rudderstack-ai[openai]"  # or: uv add "rudderstack-ai[openai]"
@@ -90,7 +90,7 @@ client = wrap_openai(AsyncOpenAI())
 ```
 
 - Streamed chat calls report usage only when the response includes it. The wrapper asks for it (`stream_options.include_usage`) on every host, including compatible endpoints (Azure, Groq, OpenRouter, Ollama, vLLM), and hides the extra chunk unless you asked for it. A request the host rejects (HTTP 400 or 422 naming the parameter, or with no error code) is sent once more as you wrote it, so a working call never breaks; once a host names the parameter, that client and its `with_options()` copies stop adding it there. Other rejections (a content filter, a prompt too long) are not resent. `stream_usage=True` always adds it (no resend), `False` never does.
-- `finish_reason` uses Chat Completions' terms on both APIs: a Responses output with only tool calls is `tool_calls`, `incomplete` at `max_output_tokens` is `length`, a refusal (`message.refusal`, a Responses `refusal` part) is `refusal`; a streamed Chat Completions refusal keeps the wire's `stop`. When the answer's last call finished at `length` the answer is `response_status: incomplete` with `error_type: length`, and at `content_filter` it is `error` with `error_type: content_filter`, streamed or not, `chat.completions.parse()` raising or not; the call keeps its tokens and cost. A refusal is visible through `finish_reason` only and stays `success`. `responses.parse()` raising on truncated structured output is a failed call (see Compatibility).
+- `finish_reason` uses Chat Completions' terms on both APIs: a Responses output with only tool calls is `tool_calls`, `incomplete` at `max_output_tokens` is `length`, a refusal (`message.refusal`, a Responses `refusal` part) is `refusal`; a streamed Chat Completions refusal keeps the wire's `stop`. When the answer's last call finished at `length` the answer is `response_status: incomplete` with `error_type: length`, and at `content_filter` it is `error` with `error_type: content_filter`, streamed or not, `chat.completions.parse()` raising or not; the call keeps its tokens and cost. A refusal is visible through `finish_reason` only and stays `success`. `responses.parse()` raising on truncated structured output is a failed call ([Known limitations](#known-limitations)).
 - The wrapper is a proxy: `isinstance(client, OpenAI)` is `False`. Pass `rudderstack.ai.unwrap(client)` to code that checks the class.
 
 ### OpenAI Agents SDK
@@ -116,26 +116,11 @@ async for event in stream.stream_events():
 - **Model calls:** each model response is one call, attributed to the agent that made it (`agent_name` in `usage_breakdown`), with the agent's configured model name, input, output, reasoning (when the provider reports them) and cached tokens, and `finish_reason: stop` for a completed response. A response that `wrap_openai` already recorded (the same provider response ID) is counted once and gains the agent name.
 - **Tools:** every tool the model requested is a tool call: function tools, hosted tools (`web_search`) and handoffs (`transfer_to_<agent>`). A local function tool also reports its duration and outcome; the Agents SDK's default failure output ("An error occurred while running the tool.") counts as a failure. Hosted tools and handoffs have no known outcome.
 - **Agents used as tools:** the nested run's model calls are recorded from Agents SDK trace spans and attributed to the nested agent, with the model name the provider reported. This needs Agents SDK tracing (on by default; `RunConfig(tracing_disabled=True)` or `OPENAI_AGENTS_DISABLE_TRACING` turn it off, and then only the top-level calls are counted). The nested run's own tools are not tracked. The helpers register a process-wide trace processor once and leave exporters alone; if you replace processors with `set_trace_processors`, include `register_openai_agents_tracing()`'s processor.
-- **Failures:** a guardrail tripwire ends the run with `response_status: error` and `error_type: guardrail_trip`. A provider error fails the call in flight (attributed to the running agent) and the run; calls before it keep their usage.
+- **Statuses:** a guardrail tripwire ends the run with `response_status: error` and `error_type: guardrail_trip`. A run stopped at `max_turns`, or a Responses API run cut off at the output-token limit, is `incomplete` (`error_type` `max_turns` / `length`; the last call keeps its usage). A run waiting on tool approvals (`interruptions`) is `paused` with `pause_reason: approval`. A provider error fails the call in flight (attributed to the running agent) and the run; calls before it keep their usage.
+- **MCP servers:** `tool_meta_resolver=rudderstack_mcp_tool_meta()` on an `MCPServerStdio` / `MCPServerStreamableHttp` / `MCPServerSse` sends the interaction's IDs in each `tools/call` `_meta`, so a server tracked with `wrap_mcp_server` joins its calls to this answer ([MCP servers](#mcp-servers)).
 - **Conversation:** tracking `conversation_id`, then the Runner's `conversation_id`, then the session's ID, then a generated ID.
 - **Streaming:** the interaction ends when `stream_events()` finishes or fails, or when you stop consuming it or call `cancel()` (`cancelled`).
 - **Classification:** interactions these helpers open are not classified unless you pass `classify=True` in `tracking`.
-
-Gateways and routers (OpenRouter, a LiteLLM proxy) go through the same wrapper: `wrap_openai(OpenAI(base_url=...), provider="openrouter")`. Their own cost wins over a registered price (`usage.cost`, LiteLLM's `x-litellm-response-cost`); a vendor-prefixed model (`openai/gpt-4o`) is priced by a price registered for `gpt-4o` and reported under its vendor (`openai`), with the full name in `model`; `requested_model` names the model you asked for when a router or fallback served another one. Details: [docs/integrations.md](docs/integrations.md#openai). See the [OpenRouter example](examples/openrouter-quickstart).
-
-### LiteLLM
-
-```python
-import litellm
-from rudderstack.ai.litellm import instrument_litellm
-
-instrument_litellm()  # once at startup
-reply = litellm.completion(
-    model="anthropic/claude-haiku-4-5", messages=messages, fallbacks=["gemini/gemini-3.5-flash-lite"]
-)
-```
-
-Tracks `litellm.completion` / `acompletion` (sync, async, streamed), and so the frameworks built on LiteLLM (CrewAI, DSPy, smolagents). A call with `fallbacks=` is one call, from the model that answered. Cost is LiteLLM's `response_cost`, then a registered price. LiteLLM 1.83.1 and later require `openai<3`, so the `litellm` extra (`>=1.88.6`) cannot be installed alongside `openai` 3; that constraint is LiteLLM's. See [docs/integrations.md](docs/integrations.md#litellm) and the [fallback example](examples/litellm-quickstart). The Node.js SDK tracks LiteLLM through its proxy (`wrapOpenAI`), not an SDK integration; the Vercel AI Gateway is JavaScript-only (Node.js SDK).
 
 ### Anthropic
 
@@ -156,6 +141,8 @@ from rudderstack.ai.google_genai import wrap_google_genai
 client = wrap_google_genai(genai.Client(api_key=os.environ["GEMINI_API_KEY"]))
 vertex = wrap_google_genai(genai.Client(vertexai=True, project="my-project", location="us-central1"))
 ```
+
+Provider `gcp.gemini` for the Gemini API, `gcp.vertex_ai` for a Vertex AI client (`provider=` overrides it); the two are [priced separately](#cloud-model-ids-and-pricing). Thinking tokens (`thoughts_token_count`) are output tokens and `reasoning_tokens`. `embed_content` and other methods pass through untracked ([details](docs/integrations.md#google-gen-ai-gemini-and-vertex-ai)).
 
 ### Amazon Bedrock (Converse)
 
@@ -212,24 +199,7 @@ async for message in tracked_query(
 
 **Resumed and continued sessions.** On `resume` / `continue_conversation`, on later turns of a `ClaudeSDKClient` and on later results of a streaming-input `query()`, the SDK reports usage and cost for the whole session so far. The SDK subtracts the previous result it saw in this process; across processes, store `usage_snapshot()` and pass it as the next turn's `usage_baseline`. Without either, a resumed turn counts its own tokens and prices them with your registered prices (no cost when none is registered). Turns it opens are classified only with `classify=True`.
 
-### Cloud model IDs and pricing
-
-No prices ship with the SDK, and cloud providers name models their own way. A registered base-model price also covers:
-
-- Bedrock model IDs (provider `aws.bedrock` only): a leading cross-region inference profile (`us.`, `us-gov.`, `eu.`, `apac.`, `jp.`, `au.`, `global.`) and then the vendor prefix (`anthropic.`, `amazon.`, `meta.`...) are stripped for the lookup, so `claude-sonnet-4-5` prices `us.anthropic.claude-sonnet-4-5-20250929-v1:0` and `nova-pro` prices `amazon.nova-pro-v1:0`.
-- Vertex AI revisions: `claude-sonnet-4-5@20250929` matches `claude-sonnet-4-5` through the usual version-suffix rule.
-- Gemini: the Gemini API and Vertex AI are priced separately, so register each provider you call. A price for `google` also prices LangChain's and LiteLLM's `gcp.gemini` (both the Gemini API); one for `google.vertex` also prices `gcp.vertex_ai` (both Vertex AI). A price with no provider prices every provider.
-
-Azure OpenAI deployment names are yours to choose, so they are never guessed. Map them:
-
-```python
-from rudderstack.ai import configure, register_price
-
-register_price("gpt-4o", input_per_mtok=2.5, output_per_mtok=10)
-configure(azure_deployment_models={"support-prod": "gpt-4o"})
-```
-
-The mapping applies to calls with provider `azure.ai.openai` and only to the price lookup: events keep the deployment name. Each call replaces the previous mapping (`None` or `{}` clears it); `clear_prices()` leaves it in place. The suffix rule still never prices another model of the family: `claude-sonnet-4-5` does not price `anthropic.claude-sonnet-4-5-mini-v1:0`.
+**Statuses.** A turn stopped at `max_turns` or `max_budget_usd`, or cut off at `max_tokens`, is `response_status: incomplete`; a tool deferred by a `PreToolUse` hook ends it `paused` (`pause_reason: deferred_tool`). `modelUsage.thinkingTokens` is `reasoning_tokens` when the CLI records it.
 
 ### Other frameworks
 
@@ -250,6 +220,47 @@ with ai_interaction(user_id=user_id, conversation_id=chat_id) as interaction:
 ```
 
 For frameworks with their own lifecycle hooks, `start_interaction()` creates an interaction without entering it: run the work in `with interaction.activate():` and call `interaction.end()`.
+
+### Gateways and routers
+
+- **OpenRouter**: `wrap_openai(OpenAI(base_url="https://openrouter.ai/api/v1"), provider="openrouter")`. Its `usage.cost` is the call's cost ([example](examples/openrouter-quickstart)).
+- **LiteLLM proxy**: `wrap_openai(OpenAI(base_url="http://localhost:4000/v1"), provider="litellm")`. The served deployment comes from the `x-litellm-model-name` header (the body's `model` is the alias you asked for), the cost from `usage.cost` or `x-litellm-response-cost` ([example](examples/litellm-proxy)).
+
+A gateway's call is reported under the served model's vendor (`openai/gpt-4o` → `openai`, full name in `model`). When a router or fallback served another model than the one asked for, `requested_model` (on `usage_breakdown` entries and `ai_llm_response_received`) holds the requested one; a dated version of the same model is not another model. Cost: the gateway's reported cost, then your registered price ([Cloud model IDs and pricing](#cloud-model-ids-and-pricing)), otherwise none. Details: [docs/integrations.md](docs/integrations.md#openai).
+
+### LiteLLM
+
+```python
+import litellm
+from rudderstack.ai.litellm import instrument_litellm
+
+instrument_litellm()  # once at startup
+reply = litellm.completion(
+    model="anthropic/claude-haiku-4-5", messages=messages, fallbacks=["gemini/gemini-3.5-flash-lite"]
+)
+```
+
+Tracks `litellm.completion` / `acompletion` (sync, async, streamed), and so the frameworks built on LiteLLM (CrewAI, DSPy, smolagents). A call with `fallbacks=` is one call, from the model that answered. Cost is LiteLLM's `response_cost`, then a registered price. LiteLLM 1.83.1 and later require `openai<3`, so the `litellm` extra (`>=1.88.6`) cannot be installed alongside `openai` 3; that constraint is LiteLLM's. See [docs/integrations.md](docs/integrations.md#litellm) and the [fallback example](examples/litellm-quickstart).
+
+### Cloud model IDs and pricing
+
+No prices ship with the SDK, and cloud providers name models their own way. A registered base-model price also covers:
+
+- Bedrock model IDs (provider `aws.bedrock` only): a leading cross-region inference profile (`us.`, `us-gov.`, `eu.`, `apac.`, `jp.`, `au.`, `global.`) and then the vendor prefix (`anthropic.`, `amazon.`, `meta.`...) are stripped for the lookup, so `claude-sonnet-4-5` prices `us.anthropic.claude-sonnet-4-5-20250929-v1:0` and `nova-pro` prices `amazon.nova-pro-v1:0`.
+- Vertex AI revisions: `claude-sonnet-4-5@20250929` matches `claude-sonnet-4-5` through the usual version-suffix rule.
+- Gemini: every integration reports `gcp.gemini` for the Gemini API and `gcp.vertex_ai` for Vertex AI, which are priced separately, so register each provider you call. `google` and `google.vertex` (the labels before 0.5.0) are accepted aliases: a price for `google` prices `gcp.gemini`, one for `google.vertex` prices `gcp.vertex_ai`.
+- Routers: a vendor-prefixed name (`openai/gpt-4o`) is priced by the bare name (`gpt-4o`) on any provider.
+
+Azure OpenAI deployment names are yours to choose, so they are never guessed. Map them:
+
+```python
+from rudderstack.ai import configure, register_price
+
+register_price("gpt-4o", input_per_mtok=2.5, output_per_mtok=10)
+configure(azure_deployment_models={"support-prod": "gpt-4o"})
+```
+
+The mapping applies to calls with provider `azure.ai.openai` and only to the price lookup: events keep the deployment name. Each call replaces the previous mapping (`None` or `{}` clears it); `clear_prices()` leaves it in place. The suffix rule still never prices another model of the family: `claude-sonnet-4-5` does not price `anthropic.claude-sonnet-4-5-mini-v1:0`. A price with no provider prices every provider; on equal names, a price for the call's provider beats one for its alias, which beats one with no provider.
 
 ## Identity
 
@@ -326,12 +337,12 @@ server.run("streamable-http")
 | --- | --- |
 | `mcp_client_seen` | First request per client name, OAuth client and user in `client_seen_window` (24 h): at `initialize` on the handshake versions (2025-11-25 and earlier), after the first successful request on 2026-07-28 |
 | `mcp_tool_called` | Every `tools/call`: status, error type, duration, argument names (never values), invalid arguments, retries, result size and content types (never the result) |
-| `mcp_elicitation_completed` | The user answered (or did not) a question the server asked: `elicitation/create` on 2025-06-18, an `input_required` round on 2026-07-28 |
+| `mcp_elicitation_completed` | The user answered (or did not) a question the server asked: `elicitation/create` on the handshake versions, an `input_required` round on 2026-07-28 |
 | `mcp_resource_read`, `mcp_prompt_used` | Every `resources/read` (by template or name, never a URI with IDs) and `prompts/get` |
 | `mcp_capability_requested` | Opt-in (`capability_requests={"capabilities": ["bulk_export"]}`): the agent called the injected `request_capability` tool |
 | `mcp_event_subscription_changed`, `mcp_event_delivered` | Experimental, opt-in (`mcp_events=True`): `track_mcp_event_subscription` and `wrap_mcp_event_sender` |
 
-On `mcp` 2.x both protocol eras work with the same code: the `initialize` handshake (2025-11-25 and earlier) and the stateless 2026-07-28 envelope. `mcp` 1.x serves the handshake versions only, with the same events and options. A calling agent joins its calls to its own answer by sending `com.rudderstack/interaction_id` and W3C `traceparent` in the request's `_meta`; no other `_meta` key is read. Each tool's input schema gets an optional `request_context` (intent from your list, user sentiment), stripped before the tool runs. Seen clients and call counters are kept in memory per server name, per process: servers wrapped under one name share them (a server rebuilt per request keeps counting), so give each distinct server a unique name; each replica or restart emits its own `mcp_client_seen` and restarts its counters. See [docs/mcp.md](docs/mcp.md) for every option and [`examples/mcp-server`](examples/mcp-server) for a server over stdio and Streamable HTTP ([`examples/mcp-server-lowlevel`](examples/mcp-server-lowlevel) for a low-level `Server`, [`examples/mcp-server-fastmcp-v1`](examples/mcp-server-fastmcp-v1) for `mcp` 1.x `FastMCP`, [`examples/openai-agents-mcp`](examples/openai-agents-mcp) for an agent whose answers join the server's calls).
+On `mcp` 2.x both protocol eras work with the same code: the `initialize` handshake (2025-11-25 and earlier) and the stateless 2026-07-28 envelope. `mcp` 1.x serves the handshake versions only, with the same events and options. A calling agent joins its calls to its own answer by sending `com.rudderstack/interaction_id` and its trace (W3C `traceparent`, else `com.rudderstack/trace_id`) in the request's `_meta`; no other `_meta` key is read. An OpenAI Agents SDK client sends them with `rudderstack_mcp_tool_meta()`: `com.rudderstack/trace_id` only when the interaction has a `trace_id`, `traceparent` only when a `link_trace_id=True` span processor linked the interaction and the active span is in that trace; by default neither ([details](docs/mcp.md#joining-the-calling-agent)). Values read off the wire are capped (IDs at 256 characters); tool arguments, results, resource contents and prompt text are never sent. Each tool's input schema gets an optional `request_context` (intent from your list, user sentiment), stripped before the tool runs (`request_context=False` turns it off). `identify(auth)` (sync or async) returns the user and account; without it, `userId` is the token's subject, and a request whose `identify` raises is sent anonymously. Seen clients and call counters are kept in memory per server name, per process (bounded, oldest first): servers wrapped under one name share them (a server rebuilt per request keeps counting), so give each distinct server a unique name; each replica or restart emits its own `mcp_client_seen` and restarts its counters. See [docs/mcp.md](docs/mcp.md) for every option and [`examples/mcp-server`](examples/mcp-server) for a server over stdio and Streamable HTTP ([`examples/mcp-server-lowlevel`](examples/mcp-server-lowlevel) for a low-level `Server`, [`examples/mcp-server-fastmcp-v1`](examples/mcp-server-fastmcp-v1) for `mcp` 1.x `FastMCP`, [`examples/openai-agents-mcp`](examples/openai-agents-mcp) for an agent whose answers join the server's calls).
 
 ## Product signals
 
@@ -345,7 +356,7 @@ Production evaluation, opt-in: `configure(evaluator=fn)` runs your function afte
 
 ### Intent classification
 
-Opt-in. After each answer, your own model client labels the interaction with one of your intents and an outcome, sent as one `ai_interaction_classified`. Nothing waits for it.
+Opt-in. After each answer, your own model client labels the interaction with one of your intents and an outcome, sent as one `ai_interaction_classified`. Nothing waits for it. `intent` can always be `other` and `outcome` `unclear` (an off-list or missing label), even when your lists leave them out.
 
 ```python
 import anthropic
@@ -384,7 +395,7 @@ rudderstack.ai.configure(
 )
 ```
 
-A rule is an event name or a `ToolRule` (or a mapping with `event`, `properties`, `when`). `args` is what the model passed (decoded JSON), `result` what the tool returned or your app sent back to the model, `None` when unseen. Each call sends its event once, when its result is known or when the interaction ends (`tool_status: unknown`). Wrap the whole tool loop in one `ai_interaction` to get results. Names starting with `ai_` are reserved; a malformed rule raises at `configure()`.
+A rule is an event name or a `ToolRule` (or a mapping with `event`, `properties`, `when`). `args` is what the model passed (decoded JSON), `result` what the tool returned or your app sent back to the model, `None` when unseen. Each call sends its event once, when its result is known or when the interaction ends (`tool_status: unknown`). Wrap the whole tool loop in one `ai_interaction` to get results. Names starting with `ai_` or `mcp_` are reserved; a malformed rule raises at `configure()`.
 
 ### Tool breakdown
 
@@ -444,7 +455,7 @@ def handler(event: object, context: object) -> object:  # AWS Lambda
         rudderstack.ai.flush()  # inside an event loop: await rudderstack.ai.aflush()
 ```
 
-`flush()` waits for pending classifications (up to the classifier timeout plus a second), then flushes every RudderStack client the SDK has used: the configured one and those passed to contexts, interactions, wrappers and tracing. It waits at most 10 seconds for the clients, so a data plane that never answers cannot hang the handler, and returns `False` when a classification or a client flush did not finish in time. A non-chained `ai_task` flushes for you, with the same limit. For a long-lived worker or web app, flush once at shutdown (FastAPI lifespan, `atexit.register(rudderstack.ai.flush)`). With tracing, also call `tracing.force_flush()` (or use `processor="simple"`), since spans wait in the span processor's batch.
+`flush()` waits for pending classifications and evaluations (up to the longer of their timeouts plus a second; `flush(timeout=...)` overrides it), then flushes every RudderStack client the SDK has used: the configured one and those passed to contexts, interactions, wrappers and tracing. It waits at most 10 seconds for the clients, so a data plane that never answers cannot hang the handler, and returns `False` when a classification, an evaluation or a client flush did not finish in time. A non-chained `ai_task` flushes for you, with the same limit. For a long-lived worker or web app, flush once at shutdown (FastAPI lifespan, `atexit.register(rudderstack.ai.flush)`). With tracing, also call `tracing.force_flush()` (or use `processor="simple"`), since spans wait in the span processor's batch.
 
 ## Events
 
@@ -457,8 +468,11 @@ def handler(event: object, context: object) -> object:  # AWS Lambda
 | `ai_interaction_scored` | An evaluator or `track_score()` scored the interaction (opt-in) |
 | `ai_llm_response_received` | One per model call (opt-in, `emit_llm_calls=True`; do not sum it with the totals) |
 | your declared tool events | One per call of a tool named in `event_rules` |
+| `mcp_*` | From a wrapped MCP server ([MCP servers](#mcp-servers)) |
 
 Every event carries `conversation_id`, `interaction_id`, `feature` and `surface` (where the user met the AI: `web`, `slack`, `api`...; set it on `ai_context` or the interaction) when set, and `context.wrapperLibrary` with the integration and `specVersion`. Property tables, sample payloads, cost rules and warehouse column types: [docs/events.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/events.md). Load [`spec/rudderstack-catalog/`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/rudderstack-catalog) as a tracking plan before the first events arrive, so cost columns are created as decimals.
+
+Every event's `properties` stay within 30,000 serialized bytes, since RudderStack rejects an event over 32 KiB. An event over that budget loses its captured text first (`response_text`, `prompt_text`, `action_details.feedback_text`), then `tool_breakdown` and `usage_breakdown` entries from the end, so its metrics still arrive; a declared tool event (chat or MCP) is sent without its `properties()` output.
 
 ## Configuration
 
@@ -477,11 +491,13 @@ Every event carries `conversation_id`, `interaction_id`, `feature` and `surface`
 | `server_feedback` | `True` | `False` stops `track_action()` when the browser sends its own `ai_user_action`. |
 | `azure_deployment_models` | none | `{deployment: model}`: price Azure OpenAI deployments as that model ([Cloud model IDs](#cloud-model-ids-and-pricing)). |
 
-`configure()` changes only the options you pass; `None` clears `analytics`, `event_rules`, `classifier` and `evaluator`. **Prices** match a model exactly or followed by a version suffix (`-2025-04-14`, `-20251001`, `-0613`, `-v2`, `@20241022`, `-latest`): `gpt-4o` prices `gpt-4o-2024-08-06`, never `gpt-4o-mini`. A price can also carry `tier_multipliers` (by `service_tier`), `long_context` rates and `server_tool_per_call` fees ([Cost](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/events.md#cost)). The full API is in [docs/api.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/api.md); every public function has a docstring and type hints.
+`configure()` changes only the options you pass; `None` clears `analytics`, `event_rules`, `classifier`, `evaluator` and `azure_deployment_models`, and restores the default `redact`. **Prices** match a model exactly or followed by a version suffix (`-2025-04-14`, `-20251001`, `-0613`, `-v2`, `:0`, `@20241022`, `-latest`): `gpt-4o` prices `gpt-4o-2024-08-06`, never `gpt-4o-mini`. A price can also carry `tier_multipliers` (by `service_tier`), `long_context` rates and `server_tool_per_call` fees ([Cost](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/events.md#cost)). The full API is in [docs/api.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/api.md); every public function has a docstring and type hints.
+
+## Advanced: OpenTelemetry export
+
+`rudderstack.ai.tracing` (the `tracing` extra) sends each AI span from your OpenTelemetry instrumentation to RudderStack as one `ai_otel_span` event, or, with `register_tracing(product_events=True)`, builds the product events from spans instead of wrapping clients. Add `create_span_processor()` next to your vendor's processor, or let `register_tracing()` set one up. The span events join `ai_response_received` on `interaction_id`; `trace_id` is set from the spans only when you register the processor with `link_trace_id=True` ([the join](docs/tracing.md#joined-to-the-product-events)). Options, event shape and limits: [docs/tracing.md](docs/tracing.md).
 
 ## Troubleshooting
-
-Turn on the package's logs with `logging.basicConfig()` and `logging.getLogger("rudderstack.ai").setLevel(logging.DEBUG)` (`rudderstack.ai.tracing` for spans).
 
 | Symptom | Cause |
 | --- | --- |
@@ -493,6 +509,8 @@ Turn on the package's logs with `logging.basicConfig()` and `logging.getLogger("
 | No `ai_interaction_classified` | The interaction was opened by an integration, the answer did not succeed, or an async client ran without an event loop (warning). |
 | Prompt event arrives late | It is held until the first model call starts, so it carries that call's integration tag. |
 | `register_tracing()` raises `RuntimeError` | The global provider is not an SDK `TracerProvider`, or already has a RudderStack processor. Use `create_span_processor()`. |
+
+Set `RUDDERSTACK_AI_DEBUG` to any non-empty value (`1`, even `0`; it is read on every log call) to log everything tracking drops or ignores at debug level on the `rudderstack.ai` and `rudderstack.ai.tracing` loggers: through your logging handlers when you configured any, else to stderr prefixed `[rudderstack-ai]`. Errors are logged by type only, never their message or traceback; event payloads and captured text are never logged. Without it, warnings still go the same way (most once each), and `logging.getLogger("rudderstack.ai").setLevel(logging.DEBUG)` turns on the debug records through your own handlers. Tracking never raises into your code.
 
 ## Compatibility
 
@@ -514,13 +532,25 @@ Turn on the package's logs with `logging.basicConfig()` and `logging.getLogger("
 
 ## Upgrading from 0.4.0 to 0.5.0
 
-Events now carry `specVersion: "0.3.0"`. What changes in your data:
+No API was removed. Events follow spec v0.3 (`context.wrapperLibrary.specVersion` `0.3.0`): no field was renamed or removed, and every new field is optional. Behaviour changes:
 
-- A last answer cut off at the output-token limit (`finish_reason: length`, or Anthropic's and the Claude Agent SDK's `max_tokens`) is `response_status: incomplete` with `error_type: length`; a filtered one (`content_filter`) is `error`. Both keep their cost. Turn caps (`max_turns`, `max_budget_usd`) are `incomplete` too.
-- `paused` answers carry `pause_reason` (`other` when unknown).
-- `trace_id` from spans is opt-in. In 0.4.0 the tracing span processor set it automatically from the first span started inside the interaction; now `trace_id` is sent only when you pass one (`trace_id=`, `set_trace_id()`) or register the processor with `link_trace_id=True` (`register_tracing(link_trace_id=True)` or `create_span_processor(link_trace_id=True)`). A value you pass always wins.
+- **Statuses.** An answer whose last call was cut off at the output-token limit (`finish_reason: length`, Anthropic's, Bedrock's and the Claude Agent SDK's `max_tokens`, Gemini's `MAX_TOKENS`) is `response_status: incomplete` with `error_type: length`, and a filtered one (`content_filter`) is `error`; in 0.4.0 a completed call was `success` whatever its `finish_reason`. The call keeps its tokens and cost. A run stopped at a turn or budget cap (`max_turns`, `max_budget_usd`) is `incomplete`, no longer `error`; `status_for_exception()` follows the same rules.
+- `paused` answers carry `pause_reason` (`approval`, `human_input`, `deferred_tool`, `auth_required`, else `other`).
+- **`trace_id` from spans is opt-in.** In 0.4.0 the tracing span processor set it from the first span started inside the interaction; now `trace_id` is sent only when you pass one (`trace_id=`, `set_trace_id()`) or register the processor with `link_trace_id=True` (`register_tracing(link_trace_id=True)` or `create_span_processor(link_trace_id=True)`). A value you pass always wins.
+- **Google provider labels.** `wrap_google_genai` reports `gcp.gemini` (was `google`) and `gcp.vertex_ai` (was `google.vertex`), the names LangChain, LiteLLM and the Claude Agent SDK already sent. Update dashboards and filters on `provider` / `primary_provider`.
+- **Gemini API and Vertex AI prices are separate.** Prices registered for `google` and `google.vertex` keep working (they price `gcp.gemini` and `gcp.vertex_ai`). If your Vertex AI calls relied on a price registered for `google`, also register it with `provider="gcp.vertex_ai"` ([Cloud model IDs and pricing](#cloud-model-ids-and-pricing)).
+- **OpenAI Agents SDK:** a Responses API run cut off at the output-token limit is `incomplete` with `error_type: length` and keeps its last call's usage (was `api_error` without it). A response item reported `incomplete` is `finish_reason: length` (was `incomplete`), and a `failed` one is a failed call.
+- **MCP `_meta`:** `rudderstack_mcp_tool_meta()` sends `com.rudderstack/trace_id` when the interaction has a `trace_id`, and `traceparent` only when `link_trace_id=True` linked it and the active span is in that trace (before: `traceparent` whenever an OpenTelemetry span was active).
+- **Event size.** An event over the 30,000-byte properties budget is trimmed ([Events](#events)) instead of being sent whole and rejected by RudderStack; a declared tool event is sent without its `properties()` output.
+- `flush()`, `aflush()` and a non-chained `ai_task` wait at most 10 seconds for the RudderStack clients; `flush()` returns `False` when one did not finish.
 - The `all` extra no longer installs `tracing`: add `rudderstack-ai[tracing]` if you export spans.
-- `google` (Gemini API) and `google.vertex` (Vertex AI) prices are now separate. If your Vertex AI calls relied on a price registered for `google`, also register it with `provider="google.vertex"`. A `google` price still prices LangChain's `gcp.gemini`, and a `google.vertex` price `gcp.vertex_ai` ([Cloud model IDs and pricing](#cloud-model-ids-and-pricing)).
+- Declared tool event names starting with `mcp_` are rejected, like `ai_`.
+- The classifier's default `outcomes` add `escalated`.
+- Masking also catches PEM private keys and Google `ya29.` tokens.
+- Claude Agent SDK calls carry `reasoning_tokens` when the CLI records `thinkingTokens`.
+- An OpenAI Responses or Anthropic stream that ends without its final event keeps the tokens seen so far (unpriced) on its failed call.
+
+New in 0.5.0: [MCP servers](#mcp-servers), [scores](#scores) (`evaluator`, `track_score`), `surface`, prompt attachments, the `accepted` / `rejected` / `edited` / `clicked_through` actions, `server_feedback`, service tiers, long-context and server-tool prices, and `RUDDERSTACK_AI_DEBUG`.
 
 ## Upgrading from 0.2.0
 
@@ -544,7 +574,9 @@ New since 0.2.0: identity from cookies and `rudderstack.ai.middleware`, intent c
 - A streamed LangChain `ChatOpenAI` call has no `response_id` (langchain-openai replaces it with a run ID).
 - claude-agent-sdk before 0.2.126 drops `ResultMessage.terminal_reason`: an aborted run is reported as a success, and a deferred tool is detected from `deferred_tool_use` only.
 - The `.stream()` helpers are observed through a private attribute of the SDK; if a future SDK renames it, calls still work but go untracked (CI's latest-versions job catches it).
-- Platform differences from the Node.js SDK: no Vercel AI SDK (JavaScript only); `flush()` is sync with an async `aflush()`; the Claude Agent SDK's Python parser drops `mcp_tool_use` blocks before the SDK sees them.
+- MCP: only servers are tracked (not MCP clients), on `mcp` 2.x and 1.x (2026-07-28 on 2.x only); windows and counters are in memory per server name, per process ([details](docs/mcp.md#limits)).
+- Python's own SDKs: the Claude Agent SDK's Python parser drops `mcp_tool_use` blocks before the SDK sees them; the OpenAI Agents SDK for Python drops a Chat Completions `finish_reason` (a completion cut off at the token limit is a `success` with `finish_reason: stop`) and reports a missing reasoning count as `0`.
+- Node.js only: the Vercel AI SDK integration (and with it the Vercel AI Gateway). Python only: the LiteLLM SDK integration (Node.js covers LiteLLM through its proxy), the Django and Flask middleware, and `aflush()` next to the synchronous `flush()`.
 
 ## Contributing
 

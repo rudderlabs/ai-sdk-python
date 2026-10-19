@@ -337,17 +337,18 @@ def configure(
 
 
 def flush(timeout: float | None = None) -> bool:
-    """Wait for pending intent classifications, then flush every RudderStack client the SDK used.
+    """Wait for pending classifications and evaluations, then flush every RudderStack client the SDK used.
 
     That is the :func:`configure` client and any client passed to :func:`ai_context`, an interaction, a
     wrapper or tracing. Call it before a script, worker or serverless handler exits (or at shutdown).
     Inside an event loop, use :func:`aflush`.
 
     Args:
-        timeout: Seconds to wait for classifications still running (default: the classifier's timeout
-            plus one second); those still running then are dropped.
+        timeout: Seconds to wait for classifications and evaluations still running (default: the longer
+            of the classifier's and the evaluator's timeouts, plus one second); those still running then
+            are dropped.
 
-    Each client flush is waited for at most :data:`CLIENT_FLUSH_TIMEOUT` seconds.
+    The client flushes share one deadline of :data:`CLIENT_FLUSH_TIMEOUT` seconds.
 
     Returns:
         ``True`` when every classification and every client flush finished in time.
