@@ -15,6 +15,7 @@ from typing import Any, cast
 
 from ._core import AnalyticsClient, Interaction, safe_call
 from ._intercept import BaseStreamObserver, build_interceptor, get
+from ._providers import gemini_finish_reason
 from ._proxy import ClientProxy, Interceptor, Path
 
 __all__ = ["wrap_google_genai"]
@@ -87,25 +88,6 @@ def _enum(value: Any) -> str | None:
     return str(raw) if raw else None
 
 
-_FINISH_REASONS = {
-    "STOP": "stop",
-    "MAX_TOKENS": "length",
-    **dict.fromkeys(
-        (
-            "SAFETY",
-            "RECITATION",
-            "BLOCKLIST",
-            "PROHIBITED_CONTENT",
-            "SPII",
-            "IMAGE_SAFETY",
-            "IMAGE_PROHIBITED_CONTENT",
-            "IMAGE_RECITATION",
-        ),
-        "content_filter",
-    ),
-}
-
-
 def _finish_reason(response: Any, called_tool: bool) -> str | None:
     """Gemini's finish reason as a spec ``finish_reason``; unknown values pass through.
 
@@ -119,7 +101,7 @@ def _finish_reason(response: Any, called_tool: bool) -> str | None:
         return "content_filter" if _enum(blocked) else None
     if raw == "STOP" and called_tool:
         return "tool_calls"
-    return _FINISH_REASONS.get(raw, raw)
+    return gemini_finish_reason(raw)
 
 
 # Gemini's hosted code execution tool: each ``executable_code`` part is one call it ran.
@@ -220,6 +202,7 @@ def _record_response(
         recorded = interaction.record_call(
             provider=provider,
             model=_field(response, "model_version", "modelVersion") or requested_model,
+            requested_model=requested_model,
             input_tokens=usage.input_tokens if usage else 0,
             output_tokens=usage.output_tokens if usage else 0,
             reasoning_tokens=usage.reasoning_tokens if usage else None,
@@ -481,10 +464,10 @@ def wrap_google_genai[ClientT](
         client: The client to wrap. It is not modified.
         analytics: RudderStack client for calls made through this wrapper when no interaction or
             context names one.
-        provider: Provider label sent as ``provider``. Defaults to ``google``, or ``google.vertex``
+        provider: Provider label sent as ``provider``. Defaults to ``gcp.gemini``, or ``gcp.vertex_ai``
             for a Vertex AI client.
     """
-    label = provider or ("google.vertex" if getattr(client, "vertexai", False) is True else "google")
+    label = provider or ("gcp.vertex_ai" if getattr(client, "vertexai", False) is True else "gcp.gemini")
     generate = _interceptor(analytics, label, stream=False)
     stream = _interceptor(analytics, label, stream=True)
     chats = _chats_create(analytics, label)

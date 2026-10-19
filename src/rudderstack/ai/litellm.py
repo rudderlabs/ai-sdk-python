@@ -30,9 +30,17 @@ from types import ModuleType
 from typing import Any, Protocol, cast
 
 from ._core import AnalyticsClient, Interaction, resolve_interaction_for_call, safe_call
-from ._intercept import BaseStreamObserver, get, guarded_stream, record_error, request_messages
+from ._intercept import (
+    BaseStreamObserver,
+    get,
+    guarded_stream,
+    parse_arguments,
+    record_error,
+    request_messages,
+)
 from ._providers import normalize_provider, reported_cost, router_vendor
 from ._proxy import AsyncStreamProxy, SyncStreamProxy
+from .openai import _chat_tool_arguments, _chat_tool_name, _record_chat_tool_results
 
 __all__ = ["instrument_litellm", "uninstrument_litellm"]
 
@@ -99,7 +107,7 @@ def _record(interaction: Interaction, response: Any, requested_model: str | None
     if choices:
         interaction._note_answer(get(get(choices[0], "message"), "content"))
     cost = reported_cost(get(hidden, "response_cost"))
-    interaction.record_call(
+    recorded = interaction.record_call(
         provider=_provider(response, requested_model),
         # Behind a LiteLLM proxy the body names the requested alias; the proxy's header the served deployment.
         model=get(get(hidden, "additional_headers"), "llm_provider-x-litellm-model-name")
@@ -117,6 +125,13 @@ def _record(interaction: Interaction, response: Any, requested_model: str | None
         usage_known=usage is not None,
         started_ns=started,
     )
+    tool_calls = [call for choice in choices for call in get(get(choice, "message"), "tool_calls") or []]
+    if recorded and tool_calls:  # a repeated response (same ID) must not add its tool calls again
+        interaction.record_tool_call(
+            tool_call_ids=[get(call, "id") for call in tool_calls],
+            tool_names=[_chat_tool_name(call) for call in tool_calls],
+            tool_args=[_chat_tool_arguments(call) for call in tool_calls],
+        )
 
 
 def _request(original: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -140,6 +155,10 @@ class _StreamObserver(BaseStreamObserver):
         self.requested_model = model
         self.started_ns = started
         self.injected = injected
+        # (choice index, tool call index) -> ID, name and arguments, as the OpenAI integration keeps them.
+        self.tool_ids: dict[tuple[Any, Any], str | None] = {}
+        self.tool_names_by_key: dict[tuple[Any, Any], str | None] = {}
+        self.arguments_by_key: dict[tuple[Any, Any], list[str]] = {}
 
     def on_chunk(self, chunk: Any) -> bool:
         self.model = get(chunk, "model") or self.model
@@ -159,10 +178,26 @@ class _StreamObserver(BaseStreamObserver):
                 self.interaction.mark_first_token()
             if text and get(choice, "index", 0) == 0:
                 self.text_parts.append(text)
+            for tool_call in get(get(choice, "delta"), "tool_calls") or []:
+                key = (get(choice, "index"), get(tool_call, "index"))
+                self.tool_ids[key] = self.tool_ids.get(key) or get(tool_call, "id")
+                self.tool_names_by_key[key] = self.tool_names_by_key.get(key) or _chat_tool_name(tool_call)
+                piece = get(get(tool_call, "function"), "arguments")
+                if piece:
+                    self.arguments_by_key.setdefault(key, []).append(piece)
             if get(choice, "finish_reason") and get(choice, "index", 0) == 0:
                 self.finish_reason = get(choice, "finish_reason")
         # Hide the usage-only chunk we asked for, so the caller sees no difference.
         return not (self.injected and not choices and usage is not None)
+
+    def finish(self, status: str | None, exc: BaseException | None) -> None:
+        self.tool_call_ids = list(self.tool_ids.values())
+        self.tool_names = [self.tool_names_by_key.get(key) for key in self.tool_ids]
+        self.tool_args = [
+            parse_arguments("".join(self.arguments_by_key[key])) if key in self.arguments_by_key else None
+            for key in self.tool_ids
+        ]
+        super().finish(status, exc)
 
 
 def _handle(
@@ -206,6 +241,7 @@ def _wrap(original: Any, analytics: AnalyticsClient | None) -> Any:
         interaction, ephemeral = resolved if resolved else (None, False)
         if interaction is not None:
             safe_call(interaction._note_request, request_messages(request))
+            safe_call(_record_chat_tool_results, interaction, request)  # results of earlier tool calls
         model = request.get("model")
         requested_model = model if isinstance(model, str) else None
         started = time.time_ns()

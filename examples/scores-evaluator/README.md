@@ -21,7 +21,7 @@ uv run main.py
 From the repository root, without API keys:
 
 ```bash
-uv run pytest -m e2e tests/e2e/test_examples.py -k scores-evaluator
+uv run pytest -m e2e tests/e2e/test_examples.py -k scores_evaluator
 ```
 
 Runs the example against the local mock LLM server and data plane, checks every event against the spec, and covers a 429 (no scores sent).
@@ -31,7 +31,7 @@ Runs the example against the local mock LLM server and data plane, checks every 
 With `OPENAI_API_KEY` exported (events still go to the mock data plane, so they can be checked):
 
 ```bash
-uv run pytest -m live tests/e2e/test_examples.py -k scores-evaluator
+uv run pytest -m live tests/e2e/test_examples.py -k scores_evaluator
 ```
 
 ## Validate

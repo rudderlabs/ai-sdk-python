@@ -336,7 +336,7 @@ def test_google_genai_example_matches_the_cassette(data_plane):
     # Cassette: call 1 = 55 prompt, 16 candidates; call 2 = 99 prompt, 16 candidates. No thinking tokens.
     assert (p["response_status"], p["primary_provider"], p["primary_model"]) == (
         "success",
-        "google",
+        "gcp.gemini",
         "gemini-3.5-flash-lite",
     )
     assert (p["finish_reason"], p["llm_call_count"], p["tool_call_count"]) == ("stop", 2, 1)
@@ -345,7 +345,7 @@ def test_google_genai_example_matches_the_cassette(data_plane):
     assert "total_reasoning_tokens" not in p
     assert p["usage_breakdown"] == [
         {
-            "provider": "google",
+            "provider": "gcp.gemini",
             "model": "gemini-3.5-flash-lite",
             "call_count": 2,
             "input_tokens": 154,

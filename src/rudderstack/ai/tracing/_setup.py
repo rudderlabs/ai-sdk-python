@@ -24,6 +24,7 @@ from .._core import (
     current_interaction,
     tracking_suppressed,
 )
+from .._mcp_meta import TRACE_LINKED
 from ._event import (
     ANONYMOUS_ID_ATTRIBUTE,
     CONVERSATION_ID_ATTRIBUTE,
@@ -128,6 +129,7 @@ class RudderStackSpanProcessor(SpanProcessor):
             self._pending[_key(span)] = tags
         if self._link_trace_id and interaction is not None and not interaction.trace_id:
             interaction.set_trace_id(format(span.get_span_context().trace_id, "032x"))
+            TRACE_LINKED.add(interaction)
 
     def _on_ending(self, span: Span) -> None:
         on_ending = getattr(self._inner, "_on_ending", None)

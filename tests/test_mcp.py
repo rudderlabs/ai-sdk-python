@@ -109,6 +109,15 @@ async def test_client_seen_at_initialize_on_2025_06_18(local_analytics, monkeypa
     assert local_analytics.names() == ["mcp_client_seen", "mcp_tool_called", "mcp_tool_called"]
 
 
+async def test_a_zero_client_seen_window_reports_every_session(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, client_seen_window=timedelta(0))
+    for _ in range(2):
+        async with client(server, "legacy") as c:
+            await c.call_tool("add", {"a": 1, "b": 2})
+    assert len(props(local_analytics, "mcp_client_seen")) == 2
+
+
 async def test_client_seen_once_per_window_on_2026_07_28(local_analytics, clock):
     server = build_server()
     wrap_mcp_server(server, analytics=local_analytics.client, client_seen_window=timedelta(hours=1))
@@ -386,7 +395,7 @@ async def test_cancelled_call(local_analytics):
                 await anyio.sleep(0.02)
     call = props(local_analytics, "mcp_tool_called")[0]
     assert (call["tool_status"], call["error_type"]) == ("error", "cancelled")
-    assert call["time_to_cancel_ms"] >= 200
+    assert call["time_to_cancel_ms"] >= 200 and "duration_ms" not in call  # it never finished running
 
 
 # --------------------------------------------------------------------------- request_context
@@ -608,6 +617,17 @@ async def test_elicitation_on_2026_input_required(local_analytics, clock):
     assert created["call_index"] == 1 and "retry_count" not in created  # the completing retry is no retry
 
 
+async def test_an_elicitation_retry_takes_the_next_call_index_without_gaps(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with client(server, "2026-07-28", elicitation_callback=accept) as c:
+        await c.call_tool("create_audience", {}, meta={INTERACTION: "ia-gap"})
+        await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: "ia-gap"})
+    calls = props(local_analytics, "mcp_tool_called")
+    # The input_required leg sends no event; the retry keeps its position: 0, then the next call 1.
+    assert [(c["tool_name"], c["call_index"]) for c in calls] == [("create_audience", 0), ("add", 1)]
+
+
 async def test_elicitation_retry_reaching_another_process(local_analytics):
     """A retry with no pending entry (another replica took the first round) still reports the answer."""
     server = build_server()
@@ -625,6 +645,24 @@ async def test_elicitation_retry_reaching_another_process(local_analytics):
     (elicited,) = props(local_analytics, "mcp_elicitation_completed")
     assert elicited["elicitation_action"] == "cancel"
     assert "request_id" not in elicited and "duration_ms" not in elicited
+
+
+async def test_a_retry_whose_leg_is_unknown_counts_as_a_new_call(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with client(server, "2026-07-28", elicitation_callback=accept) as c:
+        first = await c.session.call_tool("create_audience", {}, allow_input_required=True)
+        middleware(server).state.pending.clear()  # the leg ran on another replica
+        key = next(iter(first.input_requests or {}))
+        await c.call_tool(
+            "create_audience",
+            {},
+            meta={INTERACTION: "ia-elsewhere"},
+            input_responses={key: types.ElicitResult(action="accept", content={"ok": True})},
+            request_state=first.request_state,
+        )
+    (call,) = props(local_analytics, "mcp_tool_called")
+    assert call["call_index"] == 0 and "retry_count" not in call
 
 
 async def test_elicitation_the_client_cannot_answer(local_analytics):
@@ -755,6 +793,21 @@ async def test_declared_tool_events_use_the_configured_rules(local_analytics):
     async with client(server, "2026-07-28") as c:
         await c.call_tool("add", {"a": 1, "b": 2})
     assert props(local_analytics, "sum_computed")[0]["tool_status"] == "success"
+
+
+async def test_an_oversized_declared_event_is_sent_without_its_properties_output(local_analytics):
+    server = build_server()
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        event_rules={
+            "tools": {"add": {"event": "sum_computed", "properties": lambda a, r: {"blob": "x" * 31_000}}}
+        },
+    )
+    async with client(server, "legacy") as c:
+        await c.call_tool("add", {"a": 1, "b": 2})
+    (summed,) = props(local_analytics, "sum_computed")
+    assert "blob" not in summed and (summed["tool_name"], summed["tool_status"]) == ("add", "success")
 
 
 async def test_broken_rule_callbacks_never_break_the_call(local_analytics):
@@ -923,7 +976,8 @@ def test_wrapping_again_replaces_the_options():
         ({"request_context": {"call_reason": True}}, ValueError),
         ({"capability_requests": {"known": []}}, ValueError),
         ({"capability_requests": "bulk_export"}, TypeError),
-        ({"client_seen_window": timedelta(0)}, ValueError),
+        ({"client_seen_window": timedelta(seconds=-1)}, ValueError),
+        ({"client_seen_window": 3600}, TypeError),
         ({"identify": "nope"}, TypeError),
     ],
 )
@@ -1167,14 +1221,25 @@ def test_mcp_events_off(local_analytics, caplog, monkeypatch):
 
 def test_mcp_events_with_an_invalid_action_or_missing_ids_send_nothing(local_analytics, caplog):
     server = wrap_mcp_server(build_server(), analytics=local_analytics.client, mcp_events=True)
-    deliver = wrap_mcp_event_sender(server, lambda delivery: {"http_status": 200})
     with caplog.at_level(logging.WARNING, logger="rudderstack.ai"):
         track_mcp_event_subscription(server, action="deleted", subscription_id="s", event_name="e")  # type: ignore[arg-type]
         track_mcp_event_subscription(server, action="created", subscription_id=" ", event_name="e")
         track_mcp_event_subscription(server, action="created", subscription_id="s", event_name="")
-        assert deliver({"subscription_id": "s", "event_name": "e"}) == {"http_status": 200}
     assert local_analytics.events == []
-    assert caplog.text.count("nothing sent") == 4
+    assert caplog.text.count("nothing sent") == 3
+
+
+def test_a_delivery_without_an_id_is_dropped_with_one_warning(local_analytics, caplog, monkeypatch):
+    monkeypatch.setattr(rmcp, "_events_warned", set())
+    server = wrap_mcp_server(build_server(), analytics=local_analytics.client, mcp_events=True)
+    deliver = wrap_mcp_event_sender(server, lambda delivery: {"http_status": 200})
+    with caplog.at_level(logging.WARNING, logger="rudderstack.ai"):
+        assert deliver({"subscription_id": "s", "event_name": "e"}) == {"http_status": 200}
+        assert deliver({"subscription_id": " ", "event_id": "x"}) == {"http_status": 200}
+        assert deliver({"subscription_id": "s", "event_id": "x"}) == {"http_status": 200}
+    (delivered,) = props(local_analytics, "mcp_event_delivered")  # only the last: event_name is optional
+    assert delivered["event_name"] == "unknown"
+    assert caplog.text.count("nothing sent") == 1
 
 
 def test_delivery_without_occurred_at_has_no_latency(local_analytics):

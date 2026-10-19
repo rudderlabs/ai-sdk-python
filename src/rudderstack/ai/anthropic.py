@@ -99,6 +99,7 @@ def _record_message(provider: str) -> Any:
         interaction.record_call(
             provider=provider,
             model=get(message, "model") or requested_model,
+            requested_model=requested_model,
             input_tokens=total_in,
             output_tokens=get(usage, "output_tokens", 0) or 0,
             reasoning_tokens=_thinking_tokens(usage),
@@ -214,6 +215,7 @@ class _MessagesStreamObserver(BaseStreamObserver):
             self.interaction.record_call(
                 provider=self.provider,
                 model=self.model,
+                requested_model=self.requested_model,
                 input_tokens=self.input_tokens or 0,
                 output_tokens=self.output_tokens or 0,
                 reasoning_tokens=self.reasoning_tokens,

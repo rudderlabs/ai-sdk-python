@@ -240,3 +240,80 @@ def test_the_callers_kwargs_are_not_mutated(analytics):
     assert kwargs == {"model": "m", "messages": [], "stream": True}
     assert seen["stream_options"] == {"include_usage": True}
     uninstrument_litellm(module)
+
+
+TOOL_CALL = {
+    "id": "call_w",
+    "type": "function",
+    "function": {"name": "get_weather", "arguments": '{"city":"Paris"}'},
+}
+
+
+def test_tool_calls_their_results_and_declared_events_are_recorded(analytics, server, lite):
+    rudderstack.ai.configure(
+        tool_breakdown=True,
+        event_rules={"tools": {"get_weather": {"event": "weather_checked", "properties": lambda a, r: a}}},
+    )
+    called = {
+        **CHAT,
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": "tool_calls",
+                "message": {"role": "assistant", "content": None, "tool_calls": [TOOL_CALL]},
+            }
+        ],
+    }
+    server.script("chat", {"json": called}, {"json": {**CHAT, "id": "chatcmpl-2"}})
+    messages = [{"role": "user", "content": "Weather in Paris?"}]
+    with ai_interaction(user_id="u"):
+        litellm.completion(model="openai/gpt-4o-mini", messages=messages, **lite)
+        messages += [
+            {"role": "assistant", "content": None, "tool_calls": [TOOL_CALL]},
+            {"role": "tool", "tool_call_id": "call_w", "content": '{"tempC": 20}'},
+        ]
+        litellm.completion(model="openai/gpt-4o-mini", messages=messages, **lite)
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["tool_call_count"] == 1
+    assert [(e["tool_name"], e["call_count"]) for e in p["tool_breakdown"]] == [("get_weather", 1)]
+    event = analytics.one("weather_checked")["properties"]
+    assert (event["city"], event["tool_call_id"], event["tool_status"]) == ("Paris", "call_w", "unknown")
+
+
+def test_streamed_tool_calls_are_recorded(analytics, server, lite):
+    base = {"id": "chatcmpl-lt", "object": "chat.completion.chunk", "created": 1, "model": "gpt-4o-mini"}
+    first = {
+        "index": 0,
+        "id": "call_w",
+        "type": "function",
+        "function": {"name": "get_weather", "arguments": ""},
+    }
+    rest = {"index": 0, "function": {"arguments": '{"city":"Paris"}'}}
+    usage = {"prompt_tokens": 25, "completion_tokens": 2, "total_tokens": 27}
+    server.script(
+        "chat",
+        {
+            "sse": sse(
+                [
+                    {
+                        **base,
+                        "choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [first]}}],
+                    },
+                    {
+                        **base,
+                        "choices": [
+                            {"index": 0, "delta": {"tool_calls": [rest]}, "finish_reason": "tool_calls"}
+                        ],
+                    },
+                    {**base, "choices": [], "usage": usage},
+                ]
+            )
+        },
+    )
+    with ai_interaction(user_id="u"):
+        for _ in litellm.completion(
+            model="openai/gpt-4o-mini", messages=[{"role": "user", "content": "hi"}], stream=True, **lite
+        ):
+            pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["tool_call_count"], p["finish_reason"]) == (1, "tool_calls")

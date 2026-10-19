@@ -485,7 +485,8 @@ class BaseStreamObserver(StreamObserver):
         self.interaction = interaction
         self.ephemeral = ephemeral
         self.model = model
-        self.requested_model: str | None = None
+        # The request's model; sent only when the response names another (a dated snapshot is the same).
+        self.requested_model: str | None = model
         self.provider = provider
         self.response_id: str | None = None
         self.input_tokens: int | None = None
@@ -520,6 +521,7 @@ class BaseStreamObserver(StreamObserver):
                     self.interaction.record_call(
                         provider=self.provider,
                         model=self.model,
+                        requested_model=self.requested_model,
                         input_tokens=self.input_tokens or 0,
                         output_tokens=self.output_tokens or 0,
                         reasoning_tokens=self.reasoning_tokens,

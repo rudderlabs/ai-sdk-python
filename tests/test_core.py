@@ -1,4 +1,7 @@
 import asyncio
+import os
+import subprocess
+import sys
 import time
 import uuid
 from datetime import datetime
@@ -1275,3 +1278,36 @@ def test_parse_helper_finish_errors_name_the_reason(name, kind):
     from rudderstack.ai import error_type_for_exception
 
     assert error_type_for_exception(type(name, (Exception,), {})()) == kind
+
+
+@pytest.mark.parametrize("value", ["1", "0", ""])  # any non-empty value turns it on
+def test_rudderstack_ai_debug_logs_every_drop_at_debug_level(value):
+    script = (
+        "from rudderstack.ai import ai_interaction\n"
+        "for _ in range(2):\n"
+        "    with ai_interaction(user_id='u'):\n"
+        "        pass\n"
+    )
+    env = {**os.environ, "RUDDERSTACK_AI_DEBUG": value}
+    result = subprocess.run(
+        [sys.executable, "-c", script], env=env, capture_output=True, text=True, check=True
+    )
+    debug = "[rudderstack-ai] DEBUG rudderstack.ai: no RudderStack client"
+    assert (debug in result.stderr) is bool(value)
+    assert "no RudderStack client" in result.stderr  # the first drop warns either way
+
+
+def test_rudderstack_ai_debug_is_read_on_every_log_call_and_logs_errors_by_type(monkeypatch, caplog):
+    import logging
+
+    logger = logging.getLogger("rudderstack.ai")
+    caplog.handler.setLevel(logging.DEBUG)  # the logger keeps its default (WARNING) level
+    logger.debug("hidden")
+    monkeypatch.setenv("RUDDERSTACK_AI_DEBUG", "1")
+    try:
+        raise RuntimeError("secret payload")
+    except RuntimeError:
+        logger.debug("rudderstack.ai: tracking error (ignored)", exc_info=True)
+    messages = [r.getMessage() for r in caplog.records]
+    assert messages == ["rudderstack.ai: tracking error (ignored) (RuntimeError)"]
+    assert "secret payload" not in caplog.text

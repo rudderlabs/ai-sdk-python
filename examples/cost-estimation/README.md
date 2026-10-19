@@ -20,7 +20,7 @@ uv run main.py
 From the repository root, without API keys:
 
 ```bash
-uv run pytest -m e2e tests/e2e/test_examples.py -k cost-estimation
+uv run pytest -m e2e tests/e2e/test_examples.py -k cost_estimation
 ```
 
 Runs the example against the local mock LLM server and data plane, checks every event against the spec, checks `total_cost_usd` against the registered rates and the printed `estimate_cost` value, and covers an unpriced model.
@@ -30,7 +30,7 @@ Runs the example against the local mock LLM server and data plane, checks every 
 With `OPENAI_API_KEY` exported (events still go to the mock data plane, so they can be checked):
 
 ```bash
-uv run pytest -m live tests/e2e/test_examples.py -k cost-estimation
+uv run pytest -m live tests/e2e/test_examples.py -k cost_estimation
 ```
 
 ## Validate

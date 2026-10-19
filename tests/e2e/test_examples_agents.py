@@ -401,8 +401,7 @@ def _claude_subagents_check(events: list[dict[str, Any]], cassette: dict[str, An
         assert event["context"]["wrapperLibrary"]["integration"] == "claude-agent-sdk"
     calls = provider_facts(cassette)
     (expected,) = expected_interactions(calls, events[1:])
-    # The Claude Agent SDK integration reports no reasoning tokens (its modelUsage has no thinking split).
-    usage = expected["usage"] | {"reasoning": 0}
+    usage = expected["usage"]  # reasoning: modelUsage thinkingTokens, the recorded thinking_tokens
     assert_ai_events(events, expected | {"usage": usage, "identity": IDENTITY, "provider": "anthropic"})
 
     # Foreground delegation: the calls after the main loop's Agent call, up to its final answer,
@@ -519,8 +518,7 @@ def _claude_mcp_check(events: list[dict[str, Any]], cassette: dict[str, Any]) ->
         assert not conformance_errors(event), (event["event"], conformance_errors(event))
         assert event["context"]["wrapperLibrary"]["integration"] == "claude-agent-sdk"
     (expected,) = expected_interactions(provider_facts(cassette), events[1:])
-    # The Claude Agent SDK integration reports no reasoning tokens (its modelUsage has no thinking split).
-    usage = expected["usage"] | {"reasoning": 0}
+    usage = expected["usage"]  # reasoning: modelUsage thinkingTokens, the recorded thinking_tokens
     # `mcp__orders__lookup_order` matches the `lookup_order` row whose mcp_server is `orders`.
     assert_ai_events(events, expected | {"usage": usage, "identity": IDENTITY, "provider": "anthropic"})
     # Content capture is on; the cost is the SDK's own estimate.

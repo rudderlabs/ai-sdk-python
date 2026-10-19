@@ -259,6 +259,78 @@ async def test_function_tools_record_outcome_and_duration(analytics: Recorder) -
     assert all(e["duration_ms"] >= 0 for e in breakdown)
 
 
+class FakeMCPServer:
+    """An in-process Agents SDK MCP server with one tool, ``lookup``."""
+
+    def __new__(cls, name: str) -> Any:
+        from agents.mcp import MCPServer
+        from mcp import Tool
+        from mcp.types import CallToolResult, TextContent
+
+        class Server(MCPServer):
+            @property
+            def name(self) -> str:
+                return name
+
+            async def connect(self) -> None:
+                pass
+
+            async def cleanup(self) -> None:
+                pass
+
+            async def list_tools(self, run_context: Any = None, agent: Any = None) -> list[Any]:
+                return [Tool(name="lookup", inputSchema={"type": "object", "properties": {}})]
+
+            async def call_tool(self, tool_name: str, arguments: Any, meta: Any = None) -> Any:
+                return CallToolResult(content=[TextContent(type="text", text="found")])
+
+            async def list_prompts(self) -> Any:
+                raise NotImplementedError
+
+            async def get_prompt(self, name: str, arguments: Any = None) -> Any:
+                raise NotImplementedError
+
+        return Server()
+
+
+async def test_mcp_tools_carry_the_agent_side_server_name(analytics: Recorder) -> None:
+    import rudderstack.ai
+
+    rudderstack.ai.configure(analytics=analytics.client, tool_breakdown=True)
+    agent = Agent(
+        name="support",
+        model=ScriptedModel(
+            call("resp-m1", "lookup", "call-m1"),
+            call("resp-m2", "lookup_order", "call-m2"),
+            message("resp-m3"),
+        ),
+        tools=[tool("lookup_order")],
+        mcp_servers=[FakeMCPServer("workspace-mcp")],
+    )
+
+    await tracked_run(agent, "help", tracking=TRACKING)
+
+    breakdown = analytics.one("ai_response_received")["properties"]["tool_breakdown"]
+    by_tool = {e["tool_name"]: e for e in breakdown}
+    assert by_tool["lookup"]["mcp_server"] == "workspace-mcp"
+    assert (by_tool["lookup"]["call_count"], by_tool["lookup"]["error_count"]) == (1, 0)
+    assert "mcp_server" not in by_tool["lookup_order"]  # a function tool has none
+
+
+@pytest.mark.parametrize("mcp_data", [None, "workspace-mcp", {}, {"server": 7}, {"server": " "}])
+def test_a_missing_or_malformed_mcp_data_names_no_server(
+    monkeypatch: pytest.MonkeyPatch, mcp_data: Any
+) -> None:
+    from agents.tracing.span_data import FunctionSpanData
+
+    from rudderstack.ai import openai_agents
+
+    span = type("Span", (), {"span_data": FunctionSpanData(name="lookup", input=None, output=None)})()
+    span.span_data.mcp_data = mcp_data
+    monkeypatch.setattr(openai_agents, "get_current_span", lambda: span)
+    assert openai_agents._mcp_server_of_current_span() is None
+
+
 async def test_hosted_tool_counts(analytics: Recorder) -> None:
     import rudderstack.ai
 
@@ -588,3 +660,39 @@ async def test_mcp_tool_meta_joins_calls_made_inside_a_tracked_run(analytics: Re
     assert seen == [{"com.rudderstack/interaction_id": interaction_id, "tenant": "acme"}]
     assert await resolve(None) == {"tenant": "acme"}  # outside a run: the app's keys only
     assert await rudderstack_mcp_tool_meta()(None) is None
+
+
+async def test_mcp_tool_meta_forwards_the_runs_trace_id(analytics: Recorder) -> None:
+    from rudderstack.ai.openai_agents import rudderstack_mcp_tool_meta
+
+    seen: list[Any] = []
+    resolve = rudderstack_mcp_tool_meta()
+
+    class Capturing(ScriptedModel):
+        async def get_response(self, *args: Any, **kwargs: Any) -> ModelResponse:
+            seen.append(await resolve(None))
+            return await super().get_response(*args, **kwargs)
+
+    agent = Agent(name="mcp", model=Capturing(message("resp-mcp")))
+    await tracked_run(agent, "hi", tracking={**TRACKING, "trace_id": "app-trace"})
+
+    p = analytics.one("ai_response_received")["properties"]
+    assert seen == [
+        {"com.rudderstack/interaction_id": p["interaction_id"], "com.rudderstack/trace_id": "app-trace"}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [("incomplete", ("incomplete", "length", "length")), ("failed", ("error", "api_error", None))],
+)
+async def test_an_incomplete_response_is_cut_off_and_a_failed_one_an_error(
+    analytics: Recorder, status: str, expected: tuple[str, str, str | None]
+) -> None:
+    response = message("resp-cut")
+    response.output[0].status = status  # type: ignore[union-attr]
+    await tracked_run(Agent(name="writer", model=ScriptedModel(response)), "hi", tracking=TRACKING)
+
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["response_status"], p["error_type"], p.get("finish_reason")) == expected
+    assert p["total_output_tokens"] > 0  # billed either way

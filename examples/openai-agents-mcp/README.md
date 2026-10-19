@@ -1,6 +1,6 @@
 # OpenAI Agents SDK with an MCP server
 
-An agent (`tracked_run`) answers two questions with the `list_destinations` tool of [`../mcp-server`](../mcp-server), started once over stdio (`MCPServerStdio`) and kept open for both. `tool_meta_resolver=rudderstack_mcp_tool_meta(traceparent)` puts each answer's `interaction_id` and the app's `traceparent` in the `_meta` of every `tools/call`, so the server's `mcp_tool_called` joins the agent's `ai_response_received` on `interaction_id` and `trace_id`. With OpenTelemetry active, `rudderstack_mcp_tool_meta()` adds the active span's `traceparent` itself.
+An agent (`tracked_run`) answers two questions with the `list_destinations` tool of [`../mcp-server`](../mcp-server), started once over stdio (`MCPServerStdio`) and kept open for both. `tool_meta_resolver=rudderstack_mcp_tool_meta()` puts each answer's `interaction_id` and `trace_id` (`com.rudderstack/trace_id`) in the `_meta` of every `tools/call`, so the server's `mcp_tool_called` joins the agent's `ai_response_received` on `interaction_id` and `trace_id`. When a span processor registered with `link_trace_id=True` linked the `trace_id`, it also sends the active span's `traceparent`.
 
 ```bash
 cp .env.example .env   # OpenAI API key, RudderStack write key and data plane URL

@@ -27,7 +27,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_checkable
 
-from . import _classify
+from . import _classify, _debug  # noqa: F401  (_debug: RUDDERSTACK_AI_DEBUG logging)
 from ._classify import Classifier
 from ._cookies import CookieIdentity, CookieSource, cookie_header, read_identity, rudderstack_cookies
 from ._pricing import (
@@ -337,17 +337,18 @@ def configure(
 
 
 def flush(timeout: float | None = None) -> bool:
-    """Wait for pending intent classifications, then flush every RudderStack client the SDK used.
+    """Wait for pending classifications and evaluations, then flush every RudderStack client the SDK used.
 
     That is the :func:`configure` client and any client passed to :func:`ai_context`, an interaction, a
     wrapper or tracing. Call it before a script, worker or serverless handler exits (or at shutdown).
     Inside an event loop, use :func:`aflush`.
 
     Args:
-        timeout: Seconds to wait for classifications still running (default: the classifier's timeout
-            plus one second); those still running then are dropped.
+        timeout: Seconds to wait for classifications and evaluations still running (default: the longer
+            of the classifier's and the evaluator's timeouts, plus one second); those still running then
+            are dropped.
 
-    Each client flush is waited for at most :data:`CLIENT_FLUSH_TIMEOUT` seconds.
+    The client flushes share one deadline of :data:`CLIENT_FLUSH_TIMEOUT` seconds.
 
     Returns:
         ``True`` when every classification and every client flush finished in time.
@@ -540,6 +541,26 @@ def fit_properties(event: str, properties: dict[str, Any]) -> dict[str, Any]:
         if fits():
             return trimmed()
     return trimmed()
+
+
+def fit_tool_event_properties(
+    event: str, properties: dict[str, Any], custom: Iterable[str]
+) -> dict[str, Any]:
+    """A declared tool event's ``properties`` within :data:`MAX_PROPERTIES_BYTES` (internal).
+
+    When over, the rule's ``properties()`` output (the ``custom`` keys) is dropped and the SDK-owned
+    fields are kept, as when ``properties()`` raises: :func:`fit_properties` has nothing to trim on them.
+    """
+    if _properties_bytes(properties) <= MAX_PROPERTIES_BYTES:
+        return properties
+    p = {k: v for k, v in properties.items() if k not in set(custom)}
+    _warn_emit(
+        "tool_event_too_large",
+        "%s was over %d bytes; sent without its properties() output",
+        event,
+        MAX_PROPERTIES_BYTES,
+    )
+    return p
 
 
 def _emit(
@@ -1703,6 +1724,7 @@ class Interaction:
             except Exception:
                 logger.debug("rudderstack.ai: tool rule properties() failed for %s", call.name, exc_info=True)
         props = {str(k): v for k, v in custom.items() if k not in _TOOL_EVENT_RESERVED}
+        custom_keys = list(props)
         props.update(self._base_properties())
         props["trigger"] = self.trigger
         if call.agent_name:
@@ -1714,7 +1736,7 @@ class Interaction:
         # An unknown outcome never reports a 0 duration.
         if call.duration_ms is not None and not (call.error is None and call.duration_ms == 0):
             props["tool_duration_ms"] = round_half_up(call.duration_ms)
-        return props
+        return fit_tool_event_properties(rule.event, props, custom_keys)
 
     @property
     def _wants_text(self) -> bool:
@@ -1929,16 +1951,20 @@ class Interaction:
             self._fire_tool_event(call)
         self._tool_events_closed = True
         try:
-            computed = self._build_response_properties(status, error_type, response_text, pause_reason)
-            extras = {k: v for k, v in (extra_properties or {}).items() if k not in _RESERVED_PROPERTIES}
-            props = {**extras, **computed}
-        except Exception:
-            logger.debug("rudderstack.ai: failed to build response event", exc_info=True)
-            return None
-        self._send("ai_response_received", props)
-        self._evaluate_after(props["response_status"], response_text)
-        self._classify_after(props["response_status"], response_text)
-        return props
+            try:
+                computed = self._build_response_properties(status, error_type, response_text, pause_reason)
+                extras = {k: v for k, v in (extra_properties or {}).items() if k not in _RESERVED_PROPERTIES}
+                props = {**extras, **computed}
+            except Exception:
+                logger.debug("rudderstack.ai: failed to build response event", exc_info=True)
+                return None
+            self._send("ai_response_received", props)
+            self._evaluate_after(props["response_status"], response_text)
+            self._classify_after(props["response_status"], response_text)
+            return props
+        finally:
+            # The scheduled jobs took their copy: never keep the text, whether or not one runs.
+            self._prompt_text = self._request_messages = self._answer_text = None
 
     def _turn(self, classifier: Classifier | None, response_text: str | None) -> _classify.Turn:
         with self._lock:
@@ -1997,8 +2023,6 @@ class Interaction:
             self._classification = _classify.schedule(self, classifier, turn, send)
         except Exception:
             logger.debug("rudderstack.ai: failed to start classification", exc_info=True)
-        finally:
-            self._prompt_text = self._request_messages = self._answer_text = None
 
     def _build_response_properties(
         self,

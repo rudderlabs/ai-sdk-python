@@ -80,7 +80,7 @@ def test_thinking_cached_tool_use_tokens_parallel_calls_and_one_price(analytics,
     with ai_interaction(user_id="u"):
         wrap_google_genai(client(server)).models.generate_content(model=MODEL, contents="Weather?")
     p = analytics.one("ai_response_received")["properties"]
-    assert p["primary_provider"] == "google"
+    assert p["primary_provider"] == "gcp.gemini"
     assert (p["total_input_tokens"], p["total_output_tokens"], p["total_tokens"]) == (45, 20, 65)
     assert p["total_reasoning_tokens"] == 12 and p["total_cached_input_tokens"] == 10
     assert p["tool_call_count"] == 2 and p["finish_reason"] == "tool_calls"
@@ -95,6 +95,14 @@ def test_no_thoughts_means_no_reasoning_tokens(analytics, server):
     wrap_google_genai(client(server)).models.generate_content(model=MODEL, contents="Hi")
     p = analytics.one("ai_response_received")["properties"]
     assert "total_reasoning_tokens" not in p and "reasoning_tokens" not in p["usage_breakdown"][0]
+
+
+def test_requested_model_when_gemini_serves_another_model_for_an_alias(analytics, server):
+    body = reply([{"text": "Hi"}], {"promptTokenCount": 3, "candidatesTokenCount": 1})
+    server.script("google.generate", as_json({**body, "modelVersion": "gemini-3.6-flash"}))
+    wrap_google_genai(client(server)).models.generate_content(model="gemini-3.5-flash", contents="Hi")
+    (entry,) = analytics.one("ai_response_received")["properties"]["usage_breakdown"]
+    assert (entry["model"], entry["requested_model"]) == ("gemini-3.6-flash", "gemini-3.5-flash")
 
 
 def test_stream_takes_the_last_running_total_never_the_sum(analytics, server):
@@ -121,7 +129,18 @@ def test_stream_takes_the_last_running_total_never_the_sum(analytics, server):
     assert "time_to_first_token_ms" in p
 
 
-def test_vertex_chat_is_google_vertex_and_priced_from_a_google_vertex_price(analytics, server):
+def test_a_stream_sends_requested_model_when_gemini_serves_another_model(analytics, server):
+    body = reply([{"text": "Hi"}], {"promptTokenCount": 3, "candidatesTokenCount": 1})
+    server.script("google.stream", as_sse({**body, "modelVersion": "gemini-3.6-flash"}))
+    for _ in wrap_google_genai(client(server)).models.generate_content_stream(
+        model="gemini-3.5-flash", contents="Hi"
+    ):
+        pass
+    (entry,) = analytics.one("ai_response_received")["properties"]["usage_breakdown"]
+    assert (entry["model"], entry["requested_model"]) == ("gemini-3.6-flash", "gemini-3.5-flash")
+
+
+def test_vertex_chat_is_gcp_vertex_ai_and_priced_from_a_google_vertex_price(analytics, server):
     register_price(MODEL, input_per_mtok=9, output_per_mtok=9, provider="google")
     register_price(MODEL, input_per_mtok=1, output_per_mtok=2, provider="google.vertex")
     server.script(
@@ -131,7 +150,7 @@ def test_vertex_chat_is_google_vertex_and_priced_from_a_google_vertex_price(anal
     chat = wrap_google_genai(client(server, vertexai=True)).chats.create(model=MODEL)
     chat.send_message("hello")  # positional, as the SDK documents it
     p = analytics.one("ai_response_received")["properties"]
-    assert p["primary_provider"] == "google.vertex" and p["total_cost_usd"] == pytest.approx(6 / 1e6)
+    assert p["primary_provider"] == "gcp.vertex_ai" and p["total_cost_usd"] == pytest.approx(6 / 1e6)
     assert server.requests[0]["_path"] == f"/v1beta1/publishers/google/models/{MODEL}:generateContent"
 
 

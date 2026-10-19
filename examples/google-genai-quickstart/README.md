@@ -9,7 +9,7 @@ cp .env.example .env    # RUDDERSTACK_WRITE_KEY, RUDDERSTACK_DATA_PLANE_URL, GEM
 uv run python main.py
 ```
 
-`GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`. For Vertex AI, create the client with `genai.Client(vertexai=True, project=..., location=...)`; its calls report provider `google.vertex`, so register a price with `provider="google.vertex"` for them.
+`GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`. For Vertex AI, create the client with `genai.Client(vertexai=True, project=..., location=...)`; its calls report provider `gcp.vertex_ai`, so register a price with `provider="gcp.vertex_ai"` for them.
 
 ## Test without keys
 
@@ -24,7 +24,7 @@ From the repository root: runs the example with the real `google-genai` client a
 | Event | When | Key properties to check |
 | --- | --- | --- |
 | `ai_user_prompt_created` | Start of the interaction | `feature: google_genai_example`, `prompt_text` |
-| `ai_response_received` | After the streamed answer | `response_status: success`, `primary_provider: google`, `primary_model`, `llm_call_count: 2`, `tool_call_count: 1`, `finish_reason: stop`, `time_to_first_token_ms`, `tool_breakdown` `[{tool_name: get_weather, call_count: 1, error_count: 0}]`, `usage_breakdown`, `total_cost_usd`, `response_text`; `total_reasoning_tokens` (inside `total_output_tokens`) only when the model reports thinking tokens |
+| `ai_response_received` | After the streamed answer | `response_status: success`, `primary_provider: gcp.gemini`, `primary_model`, `llm_call_count: 2`, `tool_call_count: 1`, `finish_reason: stop`, `time_to_first_token_ms`, `tool_breakdown` `[{tool_name: get_weather, call_count: 1, error_count: 0}]`, `usage_breakdown`, `total_cost_usd`, `response_text`; `total_reasoning_tokens` (inside `total_output_tokens`) only when the model reports thinking tokens |
 | `ai_response_received` (provider error) | A failed call | `response_status: error`, `error_type: rate_limit` |
 
 Both events have `userId: user_42`, the forwarded `anonymousId`, and `context.wrapperLibrary.integration: google-genai`.
