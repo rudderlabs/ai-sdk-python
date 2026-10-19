@@ -588,3 +588,39 @@ async def test_mcp_tool_meta_joins_calls_made_inside_a_tracked_run(analytics: Re
     assert seen == [{"com.rudderstack/interaction_id": interaction_id, "tenant": "acme"}]
     assert await resolve(None) == {"tenant": "acme"}  # outside a run: the app's keys only
     assert await rudderstack_mcp_tool_meta()(None) is None
+
+
+async def test_mcp_tool_meta_forwards_the_runs_trace_id(analytics: Recorder) -> None:
+    from rudderstack.ai.openai_agents import rudderstack_mcp_tool_meta
+
+    seen: list[Any] = []
+    resolve = rudderstack_mcp_tool_meta()
+
+    class Capturing(ScriptedModel):
+        async def get_response(self, *args: Any, **kwargs: Any) -> ModelResponse:
+            seen.append(await resolve(None))
+            return await super().get_response(*args, **kwargs)
+
+    agent = Agent(name="mcp", model=Capturing(message("resp-mcp")))
+    await tracked_run(agent, "hi", tracking={**TRACKING, "trace_id": "app-trace"})
+
+    p = analytics.one("ai_response_received")["properties"]
+    assert seen == [
+        {"com.rudderstack/interaction_id": p["interaction_id"], "com.rudderstack/trace_id": "app-trace"}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [("incomplete", ("incomplete", "length", "length")), ("failed", ("error", "api_error", None))],
+)
+async def test_an_incomplete_response_is_cut_off_and_a_failed_one_an_error(
+    analytics: Recorder, status: str, expected: tuple[str, str, str | None]
+) -> None:
+    response = message("resp-cut")
+    response.output[0].status = status  # type: ignore[union-attr]
+    await tracked_run(Agent(name="writer", model=ScriptedModel(response)), "hi", tracking=TRACKING)
+
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["response_status"], p["error_type"], p.get("finish_reason")) == expected
+    assert p["total_output_tokens"] > 0  # billed either way

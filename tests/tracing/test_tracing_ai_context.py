@@ -325,14 +325,34 @@ def test_capture_content_is_read_at_export_time(make_harness: Any) -> None:
     assert "gen_ai.input.messages" in _otlp_attributes(event)
 
 
-def test_mcp_meta_carries_the_active_traceparent(make_harness: Any) -> None:
+def test_mcp_meta_sends_no_trace_by_default_even_with_a_span_active(make_harness: Any) -> None:
     from rudderstack.ai._mcp_meta import mcp_meta
 
     h = make_harness()
+    with ai_interaction() as interaction, h.tracer.start_as_current_span("chat", attributes=CHAT):
+        assert mcp_meta(interaction) == {"com.rudderstack/interaction_id": interaction.id}
+    with ai_interaction(trace_id="app-trace") as interaction, h.tracer.start_as_current_span("chat"):
+        assert mcp_meta(interaction) == {
+            "com.rudderstack/interaction_id": interaction.id,
+            "com.rudderstack/trace_id": "app-trace",
+        }
+
+
+def test_mcp_meta_with_link_trace_id_carries_the_linked_trace_id_and_traceparent(make_harness: Any) -> None:
+    from rudderstack.ai._mcp_meta import mcp_meta
+
+    h = make_harness(link_trace_id=True)
     with ai_interaction() as interaction, h.tracer.start_as_current_span("chat", attributes=CHAT) as span:
         ctx = span.get_span_context()
         meta = mcp_meta(interaction)
     assert meta == {
         "com.rudderstack/interaction_id": interaction.id,
+        "com.rudderstack/trace_id": f"{ctx.trace_id:032x}",
         "traceparent": f"00-{ctx.trace_id:032x}-{ctx.span_id:016x}-{int(ctx.trace_flags):02x}",
+    }
+    with ai_interaction(trace_id="app-trace") as interaction, h.tracer.start_as_current_span("chat"):
+        meta = mcp_meta(interaction)
+    assert meta == {  # not linked: the app's trace_id only, never another trace's traceparent
+        "com.rudderstack/interaction_id": interaction.id,
+        "com.rudderstack/trace_id": "app-trace",
     }

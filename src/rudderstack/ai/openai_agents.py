@@ -27,6 +27,7 @@ from typing import Any, TypedDict, cast
 from agents import Agent, Runner, RunResult, RunResultStreaming, add_trace_processor
 from agents.exceptions import (
     InputGuardrailTripwireTriggered,
+    ModelBehaviorError,
     OutputGuardrailTripwireTriggered,
     ToolInputGuardrailTripwireTriggered,
     ToolOutputGuardrailTripwireTriggered,
@@ -100,9 +101,43 @@ def _usage_fields(usage: Any) -> _UsageFields:
     }
 
 
-def _finish_reason(status: Any) -> str:
-    """``stop`` for a completed response, otherwise its status (``incomplete``, ``failed``)."""
-    return str(status) if _text(status) and status != "completed" else "stop"
+def _finish_reason(status: Any, incomplete_reason: Any = None) -> str:
+    """Chat Completions' terms for a Responses status.
+
+    ``stop`` when completed, ``length`` when cut off at the output-token limit, otherwise the incomplete
+    reason (``content_filter``) or status (``failed``). An output item reports ``incomplete`` without a
+    reason: the token limit is the reason it has.
+    """
+    if not _text(status) or status == "completed":
+        return "stop"
+    if status == "incomplete":
+        reason = _text(incomplete_reason)
+        return "length" if reason in (None, "max_output_tokens") else str(reason)
+    return str(status)
+
+
+def _call_error(finish_reason: str) -> str | None:
+    """A ``failed`` response is a failed call, not a finish."""
+    return "api_error" if finish_reason == "failed" else None
+
+
+def _truncated_response(error: BaseException) -> Any:
+    """The Responses response cut off at the output-token limit that ``error`` was raised for, else ``None``.
+
+    The Agents SDK raises ``ModelBehaviorError`` for it without keeping the response, so it is read
+    from the raising frame (best effort): the call is billed, and its usage is what the answer cost.
+    """
+    if not isinstance(error, ModelBehaviorError):
+        return None
+    tb = error.__traceback__
+    while tb is not None:
+        for name in ("response", "terminal_response"):
+            response = tb.tb_frame.f_locals.get(name)
+            if get(response, "status") == "incomplete" and get(response, "usage") is not None:
+                reason = get(get(response, "incomplete_details"), "reason")
+                return response if _finish_reason("incomplete", reason) == "length" else None
+        tb = tb.tb_next
+    return None
 
 
 def _response_id(response: Any) -> str | None:
@@ -189,12 +224,15 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
 
     def _record_response(self, agent: Any, response: Any) -> None:
         agent_name = _text(get(agent, "name"))
+        finish_reason = _finish_reason(_response_status(response))
+        error_type = _call_error(finish_reason)
         self.interaction.record_call(
             provider=self.provider,
             model=_model_name(agent),
             **_usage_fields(get(response, "usage")),
             response_id=_response_id(response),
-            finish_reason=_finish_reason(_response_status(response)),
+            finish_reason=None if error_type else finish_reason,
+            error_type=error_type,
             usage_known=get(response, "usage") is not None,
             agent_name=agent_name,
             integration=INTEGRATION,
@@ -249,12 +287,31 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
             )
         await self._forward("on_tool_end", context, agent, tool, result)
 
-    def fail_in_flight(self, error: BaseException) -> None:
-        """Record the model calls the run raised during, unless a wrapped client already did."""
+    def fail_in_flight(self, error: BaseException) -> bool:
+        """Record the model calls the run raised during, unless a wrapped client already did.
+
+        ``True`` when the run raised because its response was cut off at the output-token limit: that
+        call is recorded as a billed one with ``finish_reason: length``.
+        """
         agents = list(self._in_flight.values())
         self._in_flight.clear()
         if isinstance(error, _GUARDRAIL_ERRORS) or was_recorded(error):
-            return
+            return False
+        truncated = _truncated_response(error) if len(agents) == 1 else None
+        if truncated is not None:
+            usage = get(truncated, "usage")
+            self.interaction.record_call(
+                provider=self.provider,
+                model=_model_name(agents[0]),
+                **_usage_fields(usage),
+                response_id=_text(get(truncated, "id")),
+                finish_reason="length",
+                agent_name=_text(get(agents[0], "name")),
+                integration=INTEGRATION,
+                service_tier=_text(get(truncated, "service_tier")),
+                server_tool_calls=server_tool_calls(get(truncated, "output")),
+            )
+            return True
         for agent in agents:
             self.interaction.record_call(
                 provider=self.provider,
@@ -264,6 +321,7 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
                 agent_name=_text(get(agent, "name")),
                 integration=INTEGRATION,
             )
+        return False
 
 
 # Bounds on per-process state an SDK that never calls the end hooks (a crash, a cancelled task) would grow.
@@ -374,13 +432,17 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
         if not error and not usage:
             return
         model = _text(get(data, "model")) if kind == "generation" else _text(get(response, "model"))
+        finish_reason = _finish_reason(
+            get(response, "status"), get(get(response, "incomplete_details"), "reason")
+        )
+        error_type = "api_error" if error else _call_error(finish_reason)
         interaction.record_call(
             provider=run.provider,
             model=model,
             **_usage_fields(usage),
             response_id=_text(get(response, "id")),
-            finish_reason=None if error else _finish_reason(get(response, "status")),
-            error_type="api_error" if error else None,
+            finish_reason=None if error_type else finish_reason,
+            error_type=error_type,
             usage_known=usage is not None,
             agent_name=agent_name,
             integration=INTEGRATION,
@@ -472,8 +534,9 @@ class _Tracking:
         self._finished = True
         _runs.pop(self.interaction, None)
         if error is not None:
-            safe_call(self.hooks.fail_in_flight, error)
-            status, kind = _outcome(error)
+            # A run that raised because its last response hit the token limit is incomplete, not an error.
+            truncated = safe_call(self.hooks.fail_in_flight, error)
+            status, kind = ("incomplete", "length") if truncated else _outcome(error)
             safe_call(self.interaction.note_outcome, status, kind)
             if self.owned:
                 safe_call(self.interaction.end, status=status, error_type=kind)
@@ -605,9 +668,11 @@ def rudderstack_mcp_tool_meta(
 ) -> Callable[[Any], Any]:
     """An MCP server ``tool_meta_resolver`` that joins the server's events to the tracked run.
 
-    It adds ``com.rudderstack/interaction_id`` (and a W3C ``traceparent`` when an OpenTelemetry span is
-    active) to the ``_meta`` of each ``tools/call`` made inside a tracked run. Keys from ``resolver``, the
-    app's own, win. Example:
+    It adds ``com.rudderstack/interaction_id`` to the ``_meta`` of each ``tools/call`` made inside a
+    tracked run, ``com.rudderstack/trace_id`` when the run has a ``trace_id`` (set by the app or linked
+    from spans), and the active span's W3C ``traceparent`` only when a ``link_trace_id=True`` span
+    processor linked that ``trace_id`` and the span is in that trace. Keys from ``resolver``, the app's
+    own, win. Example:
     ``MCPServerStreamableHttp(params, tool_meta_resolver=rudderstack_mcp_tool_meta())``.
 
     Args:

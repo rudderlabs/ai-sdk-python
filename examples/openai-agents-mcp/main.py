@@ -1,17 +1,15 @@
 """OpenAI Agents SDK agent calling a tracked MCP server: the server's events join the agent's answers.
 
-``rudderstack_mcp_tool_meta()`` puts each answer's ``interaction_id`` (and the app's ``traceparent``) in the
-``_meta`` of every ``tools/call``; the server (``examples/mcp-server``, one process for the whole run)
-reads them into its ``mcp_tool_called`` events.
+``rudderstack_mcp_tool_meta()`` puts each answer's ``interaction_id`` and ``trace_id`` in the ``_meta`` of
+every ``tools/call``; the server (``examples/mcp-server``, one process for the whole run) reads them into
+its ``mcp_tool_called`` events.
 """
 
 import asyncio
 import os
-import secrets
 import sys
 import uuid
 from pathlib import Path
-from typing import Any
 from urllib.parse import urlparse
 
 import openai
@@ -20,7 +18,7 @@ from agents import Agent, OpenAIProvider, RunConfig
 from agents.mcp import MCPServerStdio
 from dotenv import load_dotenv
 
-from rudderstack.ai import configure, current_interaction
+from rudderstack.ai import configure
 from rudderstack.ai.openai_agents import rudderstack_mcp_tool_meta, tracked_run
 
 load_dotenv(Path(__file__).with_name(".env"))
@@ -48,21 +46,13 @@ USER_ID = "user_42"
 QUESTIONS = ["Which destinations does workspace ws_1 have?", "List the destinations of workspace ws_2."]
 
 
-def traceparent(context: Any) -> dict[str, str] | None:
-    """The app's own trace as a W3C traceparent; with OpenTelemetry active the SDK adds it itself."""
-    interaction = current_interaction()
-    if interaction is None or not interaction.trace_id:
-        return None
-    return {"traceparent": f"00-{interaction.trace_id}-{secrets.token_hex(8)}-01"}
-
-
 async def main() -> None:
     # One server process for the whole run, as a desktop client keeps a local server open.
     server = MCPServerStdio(
         params={"command": sys.executable, "args": [str(SERVER)], "env": dict(os.environ)},
         name="workspace-mcp",
         cache_tools_list=True,
-        tool_meta_resolver=rudderstack_mcp_tool_meta(traceparent),
+        tool_meta_resolver=rudderstack_mcp_tool_meta(),
     )
     async with server:
         agent = Agent(
