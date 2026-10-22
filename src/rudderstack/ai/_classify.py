@@ -25,6 +25,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+from ._errors import report, report_sdk
 from ._otel import suppress_instrumentation
 from ._pricing import estimate_cost, round_half_up
 from ._redact import has_sensitive
@@ -445,8 +446,25 @@ def _warn_dropped(interaction_id: str) -> None:
     )
 
 
+def _where(what: str) -> str:
+    return "evaluator" if what == "evaluation" else "classifier"
+
+
 def _failed(exc: BaseException, what: str = "classification") -> None:
-    warn_once("failed", "%s failed (%s: %s); no event", what, type(exc).__name__, exc)
+    """The classifier or evaluator raised: reported by type only (its message can hold secrets)."""
+    report("user_callback", _where(what), exc)
+
+
+def _timed_out(what: str) -> None:
+    report_sdk("user_callback", _where(what), f"{what} took longer than timeout_ms; no event")
+
+
+def _finish[R](finish: Callable[[R], None], labels: R, what: str) -> None:
+    """Send the result; a failure stays on the worker (never an unretrieved task or future exception)."""
+    try:
+        finish(labels)
+    except Exception as exc:
+        report("internal", f"{_where(what)}.send", exc)
 
 
 # --------------------------------------------------------------------------- labels
@@ -472,7 +490,7 @@ def _model_labels(classifier: Classifier, provider: str, reply: Any, started: fl
         tokens = (_count(_field(usage, "prompt_tokens")), _count(_field(usage, "completion_tokens")))
     parsed = parse_reply(text)
     if parsed is None:
-        warn_once("failed", "classifier reply is not a JSON object; no event")
+        report_sdk("user_callback", "classifier", "the classifier reply is not a JSON object; no event")
         return None
     model = _field(reply, "model") or classifier.model
     cost = None
@@ -491,7 +509,8 @@ def _model_labels(classifier: Classifier, provider: str, reply: Any, started: fl
 
 def _custom_labels(raw: Any, started: float) -> Labels | None:
     if not isinstance(raw, Mapping):
-        warn_once("failed", "classify() returned %s, not a mapping; no event", type(raw).__name__)
+        message = f"classify() returned {type(raw).__name__}, not a mapping; no event"
+        report_sdk("user_callback", "classifier", message)
         return None
     summary = raw.get("intent_summary", raw.get("intentSummary"))
     return Labels(raw.get("intent"), raw.get("outcome"), summary, "custom", None, _ms(started))
@@ -821,10 +840,10 @@ def _run_thread[R](
     # A sync function can't be interrupted: a late result is a timeout. It held a worker meanwhile, so a
     # classify function must enforce its own timeout.
     if time.monotonic() - started > timeout:
-        warn_once("failed", "%s took longer than timeout_ms; no event", what)
+        _timed_out(what)
         return
     if labels is not None:
-        finish(labels)
+        _finish(finish, labels, what)
 
 
 async def _run_task[R](
@@ -845,13 +864,13 @@ async def _run_task[R](
             with suppress_tracking():
                 labels = await asyncio.wait_for(awork(), limit_s)
     except TimeoutError:
-        warn_once("failed", "%s took longer than timeout_ms; no event", what)
+        _timed_out(what)
         return
     except Exception as exc:
         _failed(exc, what)
         return
     if labels is not None:
-        finish(labels)
+        _finish(finish, labels, what)
 
 
 def wait(timeout: float) -> bool:

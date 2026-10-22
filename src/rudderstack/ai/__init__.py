@@ -56,6 +56,7 @@ from ._core import (
 from ._core import (
     WRAPPER_NAME as LIBRARY_NAME,
 )
+from ._errors import ErrorInfo, ErrorKind, OnError, RudderStackAIError
 from ._pricing import LongContextPrice, Price, clear_prices, estimate_cost, register_price, register_prices
 from ._proxy import unwrap
 from ._version import __version__
@@ -69,14 +70,18 @@ __all__ = [
     "ActionType",
     "AnalyticsClient",
     "Classifier",
+    "ErrorInfo",
+    "ErrorKind",
     "EvaluateFn",
     "EvaluationTurn",
     "Interaction",
     "InteractionScope",
     "LongContextPrice",
+    "OnError",
     "PauseReason",
     "Price",
     "ResponseStatus",
+    "RudderStackAIError",
     "Surface",
     "ToolRule",
     "Trigger",

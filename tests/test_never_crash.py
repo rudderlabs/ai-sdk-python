@@ -5,6 +5,7 @@ import json
 import openai
 import pytest
 
+import rudderstack.ai
 from rudderstack.ai import _intercept, ai_interaction, bedrock, litellm
 from rudderstack.ai.bedrock import wrap_bedrock
 from rudderstack.ai.openai import wrap_openai
@@ -60,3 +61,36 @@ def test_a_failing_litellm_stream_proxy_returns_the_raw_stream(analytics, monkey
     with ai_interaction(user_id="u") as interaction:
         result = litellm._handle(raw, interaction, False, "m", 0, True, False, False)
     assert result is raw
+
+
+@pytest.fixture
+def errors():
+    seen = []
+    rudderstack.ai.configure(on_error=lambda error, info: seen.append(info))
+    yield seen
+    rudderstack.ai.configure(on_error=None)
+
+
+def test_a_failing_litellm_setup_still_makes_the_call(analytics, errors, monkeypatch):
+    import types
+
+    module = types.ModuleType("fake_litellm")
+    module.completion = lambda *args, **kwargs: "the answer"
+
+    async def acompletion(*args, **kwargs):
+        return "the async answer"
+
+    module.acompletion = acompletion
+    litellm.instrument_litellm(module)
+    try:
+        monkeypatch.setattr(litellm, "_request", broken)
+        with ai_interaction(user_id="u"):
+            assert module.completion(model="m", messages=[]) == "the answer"
+        assert errors[0] == {"kind": "internal", "where": "litellm.completion"}
+    finally:
+        litellm.uninstrument_litellm(module)
+
+
+@pytest.mark.parametrize("raw", ["[" * 100_000, "{bad", "1e999999"], ids=["deep", "invalid", "huge"])
+def test_parse_arguments_never_raises(raw):
+    assert _intercept.parse_arguments(raw) in (raw, float("inf"))

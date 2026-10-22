@@ -470,7 +470,7 @@ async def test_the_evaluator_never_fails_the_answer_and_scores_tasks(analytics, 
             pass
         await rudderstack.ai.aflush()
     assert analytics.names() == ["ai_response_received"]
-    assert "evaluation failed" in caplog.text
+    assert "evaluator failed (RuntimeError) [user_callback]" in caplog.text
 
     async def judge(turn: Any) -> Any:
         return {"evaluation_name": "ok", "score_value": 1, "evaluator": "code"}

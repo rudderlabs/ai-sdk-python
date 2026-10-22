@@ -30,6 +30,7 @@ from types import ModuleType
 from typing import Any, Protocol, cast
 
 from ._core import AnalyticsClient, Interaction, resolve_interaction_for_call, safe_call
+from ._errors import report
 from ._intercept import (
     BaseStreamObserver,
     get,
@@ -227,23 +228,48 @@ def _handle(
     return result
 
 
+@dataclass
+class _Prepared:
+    kwargs: dict[str, Any]
+    interaction: Interaction | None
+    ephemeral: bool
+    requested_model: str | None
+    stream: bool
+    injected: bool
+
+
+def _prepare(
+    original: Any, args: tuple[Any, ...], kwargs: dict[str, Any], analytics: AnalyticsClient | None
+) -> _Prepared:
+    request = _request(original, args, kwargs)
+    stream = request.get("stream") is True
+    injected = stream and request.get("stream_options") is None
+    if injected:  # usage arrives only when asked for; never mutate the caller's kwargs
+        kwargs = {**kwargs, "stream_options": {"include_usage": True}}
+    resolved = safe_call(resolve_interaction_for_call, analytics, INTEGRATION)
+    interaction, ephemeral = resolved if resolved else (None, False)
+    if interaction is not None:
+        safe_call(interaction._note_request, request_messages(request))
+        safe_call(_record_chat_tool_results, interaction, request)  # results of earlier tool calls
+    model = request.get("model")
+    requested_model = model if isinstance(model, str) else None
+    return _Prepared(kwargs, interaction, ephemeral, requested_model, stream, injected)
+
+
 def _wrap(original: Any, analytics: AnalyticsClient | None) -> Any:
     @functools.wraps(original)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
-        if _inside_call.get() or _fallback_attempt():  # a fallback attempt of the call being tracked
+        prepared: _Prepared | None = None
+        try:
+            # Not for a fallback attempt of the call being tracked.
+            if not (_inside_call.get() or _fallback_attempt()):
+                prepared = _prepare(original, args, kwargs, analytics)
+        except Exception as exc:  # the call still runs, untracked
+            report("internal", "litellm.completion", exc)
+        if prepared is None:
             return original(*args, **kwargs)
-        request = _request(original, args, kwargs)
-        stream = request.get("stream") is True
-        injected = stream and request.get("stream_options") is None
-        if injected:  # usage arrives only when asked for; never mutate the caller's kwargs
-            kwargs = {**kwargs, "stream_options": {"include_usage": True}}
-        resolved = safe_call(resolve_interaction_for_call, analytics, INTEGRATION)
-        interaction, ephemeral = resolved if resolved else (None, False)
-        if interaction is not None:
-            safe_call(interaction._note_request, request_messages(request))
-            safe_call(_record_chat_tool_results, interaction, request)  # results of earlier tool calls
-        model = request.get("model")
-        requested_model = model if isinstance(model, str) else None
+        kwargs, interaction, ephemeral = prepared.kwargs, prepared.interaction, prepared.ephemeral
+        requested_model, stream, injected = prepared.requested_model, prepared.stream, prepared.injected
         started = time.time_ns()
         token = _inside_call.set(True)
         try:

@@ -7,6 +7,7 @@ import pytest
 from opentelemetry.sdk.trace.export import SpanExportResult
 from opentelemetry.trace import Link, SpanKind, Status, StatusCode
 
+import rudderstack.ai
 from rudderstack.ai.tracing import RudderStackSpanExporter, __version__
 from tracing_support import GEN_AI_ATTRS, validate_event
 
@@ -181,7 +182,7 @@ def test_custom_identity_resolver_and_failure_fallback(
         [event] = h2.events()
     assert event.get("userId") is None
     assert event["anonymousId"] == event["properties"]["trace_id"]
-    assert "resolve_identity raised" in caplog.text
+    assert "tracing.resolve_identity failed (RuntimeError) [user_callback]" in caplog.text
 
 
 def test_extra_properties_static_and_per_span(make_harness: Any, caplog: pytest.LogCaptureFixture) -> None:
@@ -210,7 +211,7 @@ def test_extra_properties_static_and_per_span(make_harness: Any, caplog: pytest.
             pass
         [event] = h3.events()
     validate_event(event)
-    assert "extra_properties raised" in caplog.text
+    assert "tracing.extra_properties failed (RuntimeError) [user_callback]" in caplog.text
 
 
 def test_custom_event_name(make_harness: Any) -> None:
@@ -272,11 +273,16 @@ def test_exceptions_in_track_are_reported_not_raised(caplog: pytest.LogCaptureFi
     with provider.get_tracer("t").start_as_current_span("chat", attributes=GEN_AI_ATTRS):
         pass
     exporter = RudderStackSpanExporter(Exploding())
-    with caplog.at_level(logging.ERROR, "rudderstack.ai.tracing"):
-        assert exporter.export(memory.get_finished_spans()) is SpanExportResult.FAILURE
-        assert exporter.force_flush() is False
-    assert "RudderStack track call failed for span 'chat'" in caplog.text
-    assert "flushing the RudderStack client failed" in caplog.text
+    seen: list[Any] = []
+    rudderstack.ai.configure(on_error=lambda error, info: seen.append(info))
+    try:
+        with caplog.at_level(logging.DEBUG, "rudderstack.ai"):
+            assert exporter.export(memory.get_finished_spans()) is SpanExportResult.FAILURE
+            assert exporter.force_flush() is False
+    finally:
+        rudderstack.ai.configure(on_error=None)
+    assert seen == [{"kind": "internal", "where": "track"}]  # one call per kind per minute
+    assert "internal in tracing.flush (RuntimeError)" in caplog.text
     assert secret not in caplog.text and "Authorization" not in caplog.text
 
 
@@ -317,8 +323,20 @@ def test_mapping_errors_skip_the_span(make_harness: Any, caplog: pytest.LogCaptu
         raise RuntimeError("bad filter")
 
     h = make_harness(filter=broken)
-    with caplog.at_level(logging.ERROR, "rudderstack.ai.tracing"):
+    with caplog.at_level(logging.WARNING, "rudderstack.ai"):
         with h.tracer.start_as_current_span("chat", attributes=GEN_AI_ATTRS):
             pass
         assert h.events() == []
-    assert "failed to map span 'chat'" in caplog.text
+    assert "tracing.filter failed (RuntimeError) [user_callback]" in caplog.text
+
+
+def test_a_failing_span_mapping_skips_the_span(
+    make_harness: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = make_harness()
+    monkeypatch.setattr(RudderStackSpanExporter, "to_message", lambda self, span: 1 / 0)
+    with caplog.at_level(logging.WARNING, "rudderstack.ai"):
+        with h.tracer.start_as_current_span("chat", attributes=GEN_AI_ATTRS):
+            pass
+        assert h.events() == []
+    assert "tracing.export failed (ZeroDivisionError) [internal]" in caplog.text

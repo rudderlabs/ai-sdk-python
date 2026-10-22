@@ -72,6 +72,7 @@ from ._core import (
     start_interaction,
     status_for_exception,
 )
+from ._errors import guard, guarded, report
 from ._intercept import get, tool_result_value
 from ._pricing import round_cost, round_half_up
 from ._providers import normalize_provider
@@ -279,10 +280,14 @@ def usage_snapshot(result: ResultMessage | Any) -> dict[str, Any]:
     Returns:
         ``{"model_usage": ..., "total_cost_usd": ...}``.
     """
-    return {
-        "model_usage": copy.deepcopy(dict(get(result, "model_usage") or {})),
-        "total_cost_usd": get(result, "total_cost_usd"),
-    }
+    try:
+        return {
+            "model_usage": copy.deepcopy(dict(get(result, "model_usage") or {})),
+            "total_cost_usd": get(result, "total_cost_usd"),
+        }
+    except Exception as exc:
+        report("internal", "claude_agent_sdk.usage_snapshot", exc)
+        return {"model_usage": {}, "total_cost_usd": None}
 
 
 # The last result of each session seen in this process, so a session's next result counts its turn alone.
@@ -446,7 +451,8 @@ class _Recorder:
         self.task_agents: dict[str, str] = {}
         self.tool_started: dict[str, int] = {}  # tool_use ID -> time.monotonic_ns() it arrived
         if baseline is not None:
-            self._load(baseline)
+            with guard("claude_agent_sdk.usage_baseline"):  # a bad baseline counts the turn as fresh
+                self._load(baseline)
 
     def _load(self, baseline: Any) -> None:
         self.previous = {alias: _totals(u) for alias, u in (get(baseline, "model_usage") or {}).items()}
@@ -869,6 +875,7 @@ def _conclude(interaction: Interaction, result: Any, end: bool) -> dict[str, Any
     )
 
 
+@guarded("claude_agent_sdk.record_claude_result")
 def record_claude_result(
     result: ResultMessage | Any,
     interaction: Interaction | None = None,
@@ -1036,7 +1043,9 @@ async def _track(
             await closer()
         raise
     except BaseException as exc:
-        status, error_type = status_for_exception(exc), error_type_for_exception(exc)
+        status, error_type = "error", "api_error"
+        with guard("claude_agent_sdk.stream_error"):  # the user's exception is re-raised whatever happens
+            status, error_type = status_for_exception(exc), error_type_for_exception(exc)
         _finish(turns, outer, owned, saw_result, status, error_type)
         raise
     # The stream ended without a result.
