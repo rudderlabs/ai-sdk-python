@@ -149,7 +149,7 @@ def test_the_longest_matching_name_wins():
     assert lookup_price(None, "gpt-4o-2024-08-06-v1").input_per_mtok == 2
 
 
-@pytest.mark.parametrize("prefix", ["", "us.", "us-gov.", "eu.", "apac.", "jp.", "au.", "global."])
+@pytest.mark.parametrize("prefix", ["", "us.", "us-gov.", "eu.", "apac.", "jp.", "au.", "in.", "global."])
 def test_bedrock_ids_match_the_base_model(prefix):
     register_price("claude-sonnet-4-5", input_per_mtok=3, output_per_mtok=15)
     model = f"{prefix}anthropic.claude-sonnet-4-5-20250929-v2:0"
