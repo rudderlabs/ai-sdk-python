@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import logging
 import threading
+import time
 import weakref
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Unpack
@@ -161,10 +162,16 @@ class RudderStackSpanProcessor(SpanProcessor):
         self._inner.shutdown()
 
     def force_flush(self, timeout_millis: int = 30000) -> bool:
+        # One deadline for classifications, the span batch and the client.
+        deadline = time.monotonic() + max(timeout_millis, 0) / 1000
+
+        def left_ms() -> int:
+            return max(0, int((deadline - time.monotonic()) * 1000))
+
         with guard("tracing.force_flush"):
-            _classify.wait(min(timeout_millis / 1000, _default_wait()))
-        flushed = self._inner.force_flush(timeout_millis)
-        return self.exporter.force_flush(timeout_millis) and flushed
+            _classify.wait(min(left_ms() / 1000, _default_wait()))
+        flushed = self._inner.force_flush(left_ms())
+        return self.exporter.force_flush(left_ms()) and flushed
 
 
 def _key(span: ReadableSpan) -> tuple[int, int]:

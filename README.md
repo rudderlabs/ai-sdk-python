@@ -455,7 +455,21 @@ def handler(event: object, context: object) -> object:  # AWS Lambda
         rudderstack.ai.flush()  # inside an event loop: await rudderstack.ai.aflush()
 ```
 
-`flush()` waits for pending classifications and evaluations (up to the longer of their timeouts plus a second; `flush(timeout=...)` overrides it), then flushes every RudderStack client the SDK has used: the configured one and those passed to contexts, interactions, wrappers and tracing. It waits at most 10 seconds for the clients, so a data plane that never answers cannot hang the handler, and returns `False` when a classification, an evaluation or a client flush did not finish in time. A non-chained `ai_task` flushes for you, with the same limit. For a long-lived worker or web app, flush once at shutdown (FastAPI lifespan, `atexit.register(rudderstack.ai.flush)`). With tracing, also call `tracing.force_flush()` (or use `processor="simple"`), since spans wait in the span processor's batch.
+`flush()` waits for pending classifications and evaluations, then drains every RudderStack client the SDK has used (the configured one and those passed to contexts, interactions, wrappers and tracing) until its queue is empty, all within one deadline: 10 seconds, or `flush(timeout=...)`. It never raises, never ends open interactions, and returns `False` (reported as `flush_timeout`) when the deadline came first, so a data plane that never answers cannot hang the handler. With tracing, also call `tracing.force_flush()` (or use `processor="simple"`), since spans wait in the span processor's batch.
+
+A non-chained `ai_task` flushes for you: its classification (when opted in) and the flush share a 2 second deadline (`ai_task(..., flush={"timeout": 5})` changes it), and a plain `with` inside a running event loop flushes on a thread without waiting.
+
+**Long-running servers.** On shutdown, call `shutdown()`: it ends every interaction still open as `response_status: incomplete` with `end_reason: shutdown`, then flushes. It never closes your client, and the SDK installs no signal handlers:
+
+```python
+import signal
+
+signal.signal(signal.SIGTERM, lambda *_: rudderstack.ai.shutdown())  # or in your framework's shutdown hook
+```
+
+**Scripts that just end.** With `flush_on_exit` (on by default), an `atexit` hook flushes for at most 2 seconds when events were sent since the last flush. It runs before the RudderStack client's own exit hook, which sends only the batch in progress. `configure(flush_on_exit=False)` turns it off.
+
+**Production.** Tracking failures are contained and reported through `on_error` ([Troubleshooting](#troubleshooting)). Memory is capped by `limits` ([Configuration](#configuration)): past a cap new interactions run untracked, and an interaction left open for an hour is ended as `incomplete` with `end_reason: ttl_expired`. For bursty traffic, size the client: `upload_size` (events per request, 100 by default) and `max_queue_size` (10,000; past it events are dropped, reported as `limit_reached`).
 
 ## Events
 
@@ -491,6 +505,7 @@ Every event's `properties` stay within 30,000 serialized bytes, since RudderStac
 | `server_feedback` | `True` | `False` stops `track_action()` when the browser sends its own `ai_user_action`. |
 | `azure_deployment_models` | none | `{deployment: model}`: price Azure OpenAI deployments as that model ([Cloud model IDs](#cloud-model-ids-and-pricing)). |
 | `on_error` | one warning per kind | `(error, {"kind", "where"})`: told about every failure the SDK contained ([Troubleshooting](#troubleshooting)). |
+| `flush_on_exit` | `True` | Flush for at most 2 s at interpreter exit when events were sent since the last flush. |
 | `limits` | see [Limits](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/api.md) | `Limits(...)` or `{"max_open_interactions": ...}`: memory caps (10,000 open interactions, a 1 h interaction TTL, 1,000 stored calls per interaction, 10,000 entries per integration map). |
 
 `configure()` changes only the options you pass; `None` clears `analytics`, `event_rules`, `classifier`, `evaluator` and `azure_deployment_models`, and restores the default `redact`. **Prices** match a model exactly or followed by a version suffix (`-2025-04-14`, `-20251001`, `-0613`, `-v2`, `:0`, `@20241022`, `-latest`): `gpt-4o` prices `gpt-4o-2024-08-06`, never `gpt-4o-mini`. A price can also carry `tier_multipliers` (by `service_tier`), `long_context` rates and `server_tool_per_call` fees ([Cost](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/events.md#cost)). The full API is in [docs/api.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/api.md); every public function has a docstring and type hints.
@@ -504,7 +519,7 @@ Every event's `properties` stay within 30,000 serialized bytes, since RudderStac
 | Symptom | Cause |
 | --- | --- |
 | No events, warning "no RudderStack client" | `configure(analytics=...)` was not called before the first event. |
-| Events missing in a script, worker or Lambda | The process exited before the client's queue was sent: `flush()`. |
+| Events missing in a script, worker or Lambda | The process exited before the client's queue was sent: `flush()` (or `shutdown()` in a server). |
 | Every model call is its own `ai_response_received` | Calls run outside `ai_interaction`: in a thread pool (use `propagate`), in a stream that outlives the interaction (use `bind()`; a warning names the interaction), or with the LangChain handler on a model instead of the run config. |
 | No cost | No price registered for the model, or the name does not match ([Configuration](#configuration)). A compatible endpoint that rejects `stream_options` sends no usage for streamed calls. |
 | Cost column holds whole numbers | The warehouse created it as an integer: [docs/events.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/events.md#warehouse-column-types). |

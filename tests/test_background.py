@@ -227,7 +227,7 @@ class HungFlush(FlushRecorder):
 
 
 async def test_a_hung_client_flush_never_blocks_a_task_or_flush(analytics, monkeypatch):
-    monkeypatch.setattr(_core, "CLIENT_FLUSH_TIMEOUT", 0.05)
+    monkeypatch.setattr(_core, "TASK_FLUSH_TIMEOUT", 0.05)
     client = HungFlush(analytics.client)
     try:
         with ai_task("t", analytics=client):

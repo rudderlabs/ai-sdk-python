@@ -10,6 +10,7 @@ emission is wrapped in a catch-all and goes through the RudderStack client's que
 from __future__ import annotations
 
 import asyncio
+import atexit
 import contextlib
 import contextvars
 import functools
@@ -22,7 +23,7 @@ import time
 import uuid
 import weakref
 from collections import Counter
-from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterable, Iterator, Mapping
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_checkable
@@ -175,6 +176,7 @@ class _Config:
     classifier: Classifier | None = None
     evaluator: _classify.EvaluateFn | None = None
     server_feedback: bool = True
+    flush_on_exit: bool = True
 
     @property
     def limits(self) -> Limits:
@@ -252,6 +254,7 @@ def configure(
     server_feedback: bool = _UNSET,
     on_error: OnError | None = _UNSET,
     limits: Limits | Mapping[str, Any] | None = _UNSET,
+    flush_on_exit: bool = _UNSET,
 ) -> None:
     """Set process-wide defaults. Only the arguments you pass change.
 
@@ -305,6 +308,9 @@ def configure(
             current ones; ``None`` restores the defaults (10,000 open interactions, a 1 h interaction TTL,
             1,000 stored calls per interaction, 10,000 entries per integration map). Reaching one is
             reported as ``limit_reached``.
+        flush_on_exit: On by default: at interpreter exit (``atexit``), when events were sent since the last
+            flush, flush for at most 2 s, so a script that just ends still delivers. No signal handlers:
+            call :func:`shutdown` from your own SIGTERM handler.
 
     Raises:
         TypeError: ``redact``, ``azure_deployment_models``, ``evaluator``, ``on_error``, ``limits`` or a tool
@@ -359,33 +365,102 @@ def configure(
         _config.evaluator = evaluator
     if server_feedback is not _UNSET:
         _config.server_feedback = bool(server_feedback)
+    if flush_on_exit is not _UNSET:
+        _config.flush_on_exit = True if flush_on_exit is None else bool(flush_on_exit)
 
 
 def flush(timeout: float | None = None) -> bool:
-    """Wait for pending classifications and evaluations, then flush every RudderStack client the SDK used.
+    """Wait for pending classifications and evaluations, then drain every RudderStack client the SDK used.
 
     That is the :func:`configure` client and any client passed to :func:`ai_context`, an interaction, a
-    wrapper or tracing. Call it before a script, worker or serverless handler exits (or at shutdown).
-    Inside an event loop, use :func:`aflush`.
+    wrapper or tracing; each is flushed until its queue is empty. Call it before a script, worker or
+    serverless handler exits. Inside an event loop, use :func:`aflush`. Does not end open interactions
+    (see :func:`shutdown`). Never raises.
 
     Args:
-        timeout: Seconds to wait for classifications and evaluations still running (default: the longer
-            of the classifier's and the evaluator's timeouts, plus one second); those still running then
-            are dropped.
-
-    The client flushes share one deadline of :data:`CLIENT_FLUSH_TIMEOUT` seconds.
+        timeout: One deadline in seconds for the classifications and every client together (default
+            :data:`CLIENT_FLUSH_TIMEOUT`, 10 s). Work still running then goes on in the background.
 
     Returns:
-        ``True`` when every classification and every client flush finished in time.
+        ``True`` when everything finished in time; otherwise ``False``, reported as ``flush_timeout``.
     """
-    done = _classify.wait(_default_wait() if timeout is None else timeout)
-    return _flush_clients() and done
+    try:
+        seconds = _seconds(timeout, CLIENT_FLUSH_TIMEOUT)
+        deadline = time.monotonic() + seconds
+        _mark_flushed()
+        done = _classify.wait(min(seconds, _default_wait()))  # later results are dropped anyway
+        return _flushed(_drain_clients(remembered_clients(), deadline) and done, seconds)
+    except Exception as exc:
+        report("internal", "flush", exc)
+        return False
 
 
 async def aflush(timeout: float | None = None) -> bool:  # noqa: ASYNC109 - same signature as flush()
-    """Async :func:`flush`: await pending classifications, then flush every client the SDK used."""
-    done = await _classify.await_pending(_default_wait() if timeout is None else timeout)
-    return await asyncio.to_thread(_flush_clients) and done
+    """Async :func:`flush`: await pending classifications, then drain every client, within one deadline."""
+    try:
+        seconds = _seconds(timeout, CLIENT_FLUSH_TIMEOUT)
+        deadline = time.monotonic() + seconds
+        _mark_flushed()
+        done = await _classify.await_pending(min(seconds, _default_wait()))
+        drained = await asyncio.to_thread(_drain_clients, remembered_clients(), deadline)
+        return _flushed(drained and done, seconds)
+    except Exception as exc:
+        report("internal", "flush", exc)
+        return False
+
+
+def shutdown(timeout: float | None = None) -> bool:
+    """For a process about to stop (e.g. a SIGTERM handler): end open interactions, then :func:`flush`.
+
+    Every open interaction is ended as ``response_status: incomplete`` with ``end_reason: shutdown``; its
+    own end afterwards sends nothing. Never closes your RudderStack client, never raises, and is safe to
+    call more than once. Inside an event loop, use :func:`ashutdown`.
+
+    Args:
+        timeout: One deadline in seconds for the flush (default 10 s).
+
+    Returns:
+        What :func:`flush` returns.
+    """
+    _end_open_interactions()
+    return flush(timeout)
+
+
+async def ashutdown(timeout: float | None = None) -> bool:  # noqa: ASYNC109 - same signature as shutdown()
+    """Async :func:`shutdown`: end open interactions, then :func:`aflush`."""
+    _end_open_interactions()
+    return await aflush(timeout)
+
+
+def _end_open_interactions() -> None:
+    for interaction in list(_open_interactions.values()):
+        if not interaction.ended:
+            try:
+                interaction._end_by_sdk("shutdown")
+            except Exception as exc:
+                report("internal", "shutdown", exc)
+
+
+def _seconds(timeout: Any, default: float) -> float:
+    """A valid timeout in seconds, else ``default``."""
+    ok = isinstance(timeout, int | float) and not isinstance(timeout, bool) and math.isfinite(timeout)
+    return float(timeout) if ok and timeout >= 0 else default
+
+
+def _task_flush_timeout(seconds: float) -> None:
+    report_sdk(
+        "flush_timeout", "ai_task", f"ai_task's flush did not finish within {seconds:g} s; not waiting"
+    )
+
+
+def _flushed(ok: bool, seconds: float) -> bool:
+    if not ok:
+        report_sdk(
+            "flush_timeout",
+            "flush",
+            f"flush did not finish within {seconds:g} s; events still queued are sent later",
+        )
+    return ok
 
 
 def _running_loop() -> bool:
@@ -427,6 +502,7 @@ def note_client(analytics: Any) -> None:
             _clients[id(analytics)] = weakref.ref(analytics)
         except TypeError:
             _clients[id(analytics)] = functools.partial(lambda client: client, analytics)
+    _arm_exit_flush()
 
 
 def remembered_clients() -> list[Any]:
@@ -459,22 +535,140 @@ def _flush_in_thread(
     return worker
 
 
-def _warn_flush_timeout() -> None:
-    report_sdk("flush_timeout", "flush", "the analytics flush did not finish in time; not waiting")
+TASK_FLUSH_TIMEOUT = 2.0
+"""Longest an :func:`ai_task` waits on its classification and client flush together, in seconds."""
+
+EXIT_FLUSH_TIMEOUT = 2.0
+"""Longest the exit flush (``flush_on_exit``) delays the process exit, in seconds."""
+
+_RETRY_DELAY = 0.05  # pause before flushing again when a flush left the queue as it was
 
 
-def _flush_clients() -> bool:
-    """Flush every remembered client at once; ``False`` when one is still flushing at the deadline."""
-    clients = remembered_clients()
-    flushes = [f for f in (getattr(c, "flush", None) for c in clients) if callable(f)]
-    workers = [_flush_in_thread(f) for f in flushes]
-    deadline = time.monotonic() + CLIENT_FLUSH_TIMEOUT
+def _queued(client: Any) -> int | None:
+    """Events a client still holds: its queue's unfinished items, when it has a queue."""
+    q = getattr(client, "queue", None)
+    unfinished = getattr(q, "unfinished_tasks", None)
+    if isinstance(unfinished, int):
+        return unfinished
+    if isinstance(q, list):
+        return len(q)
+    return None
+
+
+def _upload_stopped(client: Any) -> bool:
+    """rudder-sdk-python with events queued but no live upload thread (a forked child): it never drains."""
+    consumers = getattr(client, "consumers", None)
+    if not isinstance(consumers, list) or any(getattr(c, "is_alive", lambda: True)() for c in consumers):
+        return False
+    return bool(_queued(client))
+
+
+def _drain_client(
+    client: Any, deadline: float, failures: list[BaseException] | None = None
+) -> bool | Awaitable[Any]:
+    """Flush ``client`` until its queue is empty, by ``deadline`` (``time.monotonic()``).
+
+    Each ``flush()`` runs on a daemon thread, so a hung data plane can't hold the caller past the deadline
+    (the flush itself goes on). ``False`` when the deadline came first; an async ``flush()``'s awaitable
+    is returned for the caller to await or drop. A ``flush()`` that raises ends the drain (logged at debug,
+    and added to ``failures``).
+    """
+    client_flush = getattr(client, "flush", None)
+    if not callable(client_flush):
+        return True
+    raised: list[BaseException] = []
+
+    def attempt() -> Any:
+        try:
+            return client_flush()
+        except Exception as exc:
+            raised.append(exc)
+            raise
+
+    while True:
+        if _upload_stopped(client):
+            return False
+        before = _queued(client)
+        result: list[Any] = []
+        worker = _flush_in_thread(attempt, result.append)
+        worker.join(max(0.0, deadline - time.monotonic()))
+        if worker.is_alive():
+            return False
+        if raised:
+            if failures is not None:
+                failures.extend(raised)
+            return True
+        if result and inspect.isawaitable(result[0]):
+            return result[0]
+        left = _queued(client)
+        if not left:
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        if before is not None and left >= before:
+            time.sleep(min(_RETRY_DELAY, remaining))
+
+
+def _drop_awaitable(pending: Awaitable[Any]) -> None:
+    if inspect.iscoroutine(pending):
+        pending.close()
+    _warn_emit("async_flush", "the client's flush() is async; use `async with ai_task(...)` or aflush()")
+
+
+def _drain_sync(client: Any, deadline: float, failures: list[BaseException] | None = None) -> bool:
+    """:func:`_drain_client` where nothing can be awaited."""
+    drained = _drain_client(client, deadline, failures)
+    if isinstance(drained, bool):
+        return drained
+    _drop_awaitable(drained)
+    return True
+
+
+def _drain_clients(clients: list[Any], deadline: float) -> bool:
+    """Drain every client at once, by one deadline; ``False`` when one did not finish."""
+    results: list[bool] = []
+    workers = [
+        threading.Thread(
+            target=lambda c=c: results.append(_drain_sync(c, deadline)),
+            name="rudderstack-ai-drain",
+            daemon=True,
+        )
+        for c in clients
+    ]
+    for worker in workers:
+        worker.start()
     for worker in workers:
         worker.join(max(0.0, deadline - time.monotonic()))
-    if any(worker.is_alive() for worker in workers):
-        _warn_flush_timeout()
-        return False
-    return True
+    return len(results) == len(workers) and all(results)
+
+
+_unflushed = False  # events were sent since the last flush: the exit flush has something to do
+
+
+def _mark_flushed() -> None:
+    global _unflushed
+    _unflushed = False
+
+
+def _exit_flush() -> None:
+    """``atexit``: flush for at most :data:`EXIT_FLUSH_TIMEOUT` when events were sent since the last flush."""
+    if not _config.flush_on_exit or not _unflushed:
+        return
+    try:
+        flush(EXIT_FLUSH_TIMEOUT)
+    except Exception as exc:
+        report("internal", "flush_on_exit", exc)
+
+
+def _arm_exit_flush() -> None:
+    """Register the exit flush again, so it runs before the ``atexit`` join of every client noted so far.
+
+    ``atexit`` runs handlers last-registered first; rudder-sdk-python registers its consumer join when the
+    client is created, and that join stops uploading after the current batch.
+    """
+    atexit.unregister(_exit_flush)
+    atexit.register(_exit_flush)
 
 
 _suppressed: contextvars.ContextVar[bool] = contextvars.ContextVar("rudderstack_ai_suppressed", default=False)
@@ -635,6 +829,9 @@ def _emit(
     # rudder-sdk-python returns (False, msg) when its queue is full and the event is dropped.
     if isinstance(queued, tuple) and queued and queued[0] is False:
         report_sdk("limit_reached", "track", "the RudderStack client's queue is full; events are dropped")
+        return
+    global _unflushed
+    _unflushed = True
 
 
 # --------------------------------------------------------------------------- request-scoped context
@@ -2925,10 +3122,16 @@ class AITask:
     """
 
     def __init__(
-        self, task_name: str, flush: bool | None, parent_interaction_id: Any, options: dict[str, Any]
+        self,
+        task_name: str,
+        flush: bool | None,
+        parent_interaction_id: Any,
+        options: dict[str, Any],
+        flush_timeout: float = TASK_FLUSH_TIMEOUT,
     ):
         self._task_name = task_name
         self._flush = flush
+        self._flush_timeout = flush_timeout
         self._parent_interaction_id = parent_interaction_id
         self._options = options
         # Runs entered with `with` / `async with`, per context (so concurrent entries don't mix).
@@ -2993,56 +3196,53 @@ class AITask:
             return None
 
     def _flush_sync(self, run: _TaskRun) -> None:
-        handle = run.interaction._classification or run.interaction._evaluation
-        if handle is not None and not handle.done():  # its own label goes out with this flush
-            if _running_loop():
-                # Blocking here would stall every request on the loop.
+        """Flush on exit, waiting at most the task's flush timeout for its classification and the client."""
+        client = run.interaction.analytics
+        seconds = TASK_FLUSH_TIMEOUT if self._flush_timeout is None else self._flush_timeout
+        if _running_loop():
+            # Waiting here would stall every request on the loop: flush on a thread, without waiting.
+            handle = run.interaction._classification or run.interaction._evaluation
+            if handle is not None and not handle.done():
                 logger.warning(
                     "rudderstack.ai: ai_task exited with `with` inside an event loop, so the flush does not "
                     "wait for its classification; use `async with ai_task(...)`"
                 )
-            else:
-                for work in (run.interaction._classification, run.interaction._evaluation):
-                    _classify.wait_one(work, _default_wait())
-        result: list[Any] = []
-        worker = _flush_in_thread(lambda: self._client_flush(run), result.append)
-        worker.join(CLIENT_FLUSH_TIMEOUT)
-        if worker.is_alive():
-            _warn_flush_timeout()
+            deadline = time.monotonic() + seconds
+            threading.Thread(
+                target=_drain_sync, args=(client, deadline), name="rudderstack-ai-drain", daemon=True
+            ).start()
             return
-        pending = result[0] if result else None
-        if inspect.isawaitable(pending):  # an async flush() can't be awaited from `with`
-            if inspect.iscoroutine(pending):
-                pending.close()
-            logger.warning("rudderstack.ai: the client's flush() is async; use `async with ai_task(...)`")
+        deadline = time.monotonic() + seconds
+        for work in (run.interaction._classification, run.interaction._evaluation):
+            _classify.wait_one(work, max(0.0, deadline - time.monotonic()))
+        if not _drain_sync(client, deadline):
+            _task_flush_timeout(seconds)
 
     async def _flush_async(self, run: _TaskRun) -> None:
-        await _classify.await_one(run.interaction._classification, _default_wait())
-        await _classify.await_one(run.interaction._evaluation, _default_wait())
+        """Flush on exit without blocking the loop, within the task's flush timeout."""
+        client = run.interaction.analytics
+        seconds = TASK_FLUSH_TIMEOUT if self._flush_timeout is None else self._flush_timeout
+        deadline = time.monotonic() + seconds
+
+        def remaining() -> float:
+            return max(0.0, deadline - time.monotonic())
+
         try:
-            async with asyncio.timeout(CLIENT_FLUSH_TIMEOUT):
-                if inspect.iscoroutinefunction(getattr(run.interaction.analytics, "flush", None)):
-                    pending = self._client_flush(run)
-                else:  # a sync flush() blocks: wait for it off the event loop
-                    loop = asyncio.get_running_loop()
-                    finished: asyncio.Future[Any] = loop.create_future()
-
-                    def resolve(value: Any) -> None:
-                        if not finished.done():
-                            finished.set_result(value)
-
-                    def settle(value: Any) -> None:
-                        with contextlib.suppress(RuntimeError):  # the loop closed meanwhile
-                            loop.call_soon_threadsafe(resolve, value)
-
-                    _flush_in_thread(lambda: self._client_flush(run), settle)
-                    pending = await finished
-                if inspect.isawaitable(pending):
-                    await pending
+            await _classify.await_one(run.interaction._classification, remaining())
+            await _classify.await_one(run.interaction._evaluation, remaining())
+            async with asyncio.timeout(remaining()):
+                if inspect.iscoroutinefunction(getattr(client, "flush", None)):
+                    drained: Any = self._client_flush(run)
+                else:  # a sync flush() blocks: drain on threads, never on the loop
+                    drained = await asyncio.to_thread(_drain_client, client, deadline)
+                if inspect.isawaitable(drained):
+                    await drained
+                elif drained is False:
+                    _task_flush_timeout(seconds)
         except TimeoutError:
-            _warn_flush_timeout()
-        except Exception:
-            logger.debug("rudderstack.ai: flush failed", exc_info=True)
+            _task_flush_timeout(seconds)
+        except Exception as exc:
+            report("internal", "ai_task", exc)
 
     def _enter(self) -> Interaction:
         run = self._open()
@@ -3156,7 +3356,7 @@ class AITask:
 def ai_task(
     task_name: str,
     *,
-    flush: bool | None = None,
+    flush: bool | Mapping[str, float] | None = None,
     parent_interaction_id: str | None = _UNSET,
     account_id: str | None = None,
     on_behalf_of: str | None = None,
@@ -3187,14 +3387,16 @@ def ai_task(
     background run is the system, so it never inflates a person's activity.
 
     On exit the interaction ends (an exception sets the status and is re-raised unchanged),
-    then, for a task not chained inside another running run, the client's ``flush()`` is called, so
-    short-lived workers and Lambdas deliver the events before they stop. A failing flush is
-    logged, never raised.
+    then, for a task not chained inside another running run, the client is flushed, so short-lived
+    workers and Lambdas deliver the events before they stop. The classification (when opted in) and the
+    flush share one 2 s deadline, so a task never waits long; a plain ``with`` inside a running event loop
+    flushes on a thread without waiting. A failing flush is reported, never raised.
 
     Args:
         task_name: The job or task being run, e.g. ``alert-triage``.
-        flush: Call the client's ``flush()`` on exit (awaited under ``async with``). Default: only when the
-            task is not chained to a current interaction that is still running (that run's owner flushes).
+        flush: Flush the client on exit (awaited under ``async with``); ``{"timeout": seconds}`` flushes with
+            another deadline than 2 s. Default: only when the task is not chained to a current interaction
+            that is still running (that run's owner flushes).
         parent_interaction_id: The interaction that started this run. Defaults to the current
             interaction; ``None`` opts out of chaining.
         account_id: Customer, workspace or tenant the work is for. Falls back to :func:`ai_context`.
@@ -3221,6 +3423,9 @@ def ai_task(
 
     Returns:
         An :class:`AITask`; entering it yields the active :class:`Interaction`.
+
+    Raises:
+        TypeError: ``flush`` is a mapping with keys other than ``timeout``.
     """
     options: dict[str, Any] = {
         "account_id": account_id,
@@ -3241,7 +3446,13 @@ def ai_task(
         "surface": surface,
         "trigger_event_id": trigger_event_id,
     }
-    return AITask(task_name, flush, parent_interaction_id, options)
+    flush_timeout = TASK_FLUSH_TIMEOUT
+    if isinstance(flush, Mapping):
+        if set(flush) - {"timeout"}:
+            raise TypeError('ai_task(flush=...) takes True, False, None or {"timeout": seconds}')
+        flush_timeout = _seconds(flush.get("timeout"), TASK_FLUSH_TIMEOUT)
+        flush = True
+    return AITask(task_name, flush, parent_interaction_id, options, flush_timeout)
 
 
 def track_action(

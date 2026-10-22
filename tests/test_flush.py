@@ -1,0 +1,299 @@
+"""flush(), shutdown(), the exit flush and ai_task's bounded auto-flush."""
+
+from __future__ import annotations
+
+import asyncio
+import queue
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+import uuid
+from typing import Any
+
+import pytest
+from rudderstack.analytics.client import Client
+
+import rudderstack.ai
+from rudderstack.ai import ErrorInfo, _core, ai_interaction, ai_task, configure, start_interaction
+
+
+@pytest.fixture
+def errors() -> Any:
+    seen: list[ErrorInfo] = []
+    configure(on_error=lambda error, info: seen.append(info))
+    yield seen
+    configure(on_error=None)
+
+
+@pytest.fixture
+def background(server: Any) -> Any:
+    """A real client with background uploads, as apps use it."""
+    write_key = f"wk_{uuid.uuid4().hex[:8]}"
+    client = Client(write_key, host=server.url, upload_interval=0.05, max_retries=0)
+    _core._clients.clear()
+    configure(analytics=client)
+    yield client, lambda: [e for e in server.events if e.get("_write_key") == write_key]
+    client.join()
+    configure(analytics=None)
+
+
+class Hung:
+    """A client whose flush() never returns, like rudder-sdk-python against a hung data plane."""
+
+    def __init__(self) -> None:
+        self.release = threading.Event()
+        self.flushes = 0
+
+    def track(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    def flush(self) -> None:
+        self.flushes += 1
+        self.release.wait()
+
+
+class OneBatch:
+    """A client that sends one event per flush(), as older clients do: flush() must loop."""
+
+    def __init__(self) -> None:
+        self.queue: queue.Queue[Any] = queue.Queue()
+        self.sent: list[Any] = []
+
+    def track(self, *args: Any, **kwargs: Any) -> tuple[bool, Any]:
+        self.queue.put(kwargs["event"])
+        return True, kwargs
+
+    def flush(self) -> None:
+        if not self.queue.empty():
+            self.sent.append(self.queue.get())
+            self.queue.task_done()
+
+
+# --------------------------------------------------------------------------- flush
+
+
+def test_flush_drains_the_client_queue(background):
+    client, events = background
+    for _ in range(25):
+        with ai_interaction(user_id="u"):
+            pass
+    assert rudderstack.ai.flush()
+    assert len([e for e in events() if e["event"] == "ai_response_received"]) == 25
+    assert client.queue.empty()
+
+
+def test_flush_calls_a_client_again_until_its_queue_is_empty(analytics):
+    client = OneBatch()
+    for _ in range(5):
+        with ai_interaction(user_id="u", analytics=client, emit_prompt=False):
+            pass
+    assert rudderstack.ai.flush(5)
+    assert len(client.sent) == 5
+
+
+def test_flush_has_one_deadline_and_reports_flush_timeout(analytics, errors):
+    client = Hung()
+    try:
+        _core.note_client(client)
+        started = time.monotonic()
+        assert rudderstack.ai.flush(timeout=0.2) is False
+        assert time.monotonic() - started < 1
+    finally:
+        client.release.set()
+    assert errors == [{"kind": "flush_timeout", "where": "flush"}]
+
+
+async def test_aflush_has_one_deadline(analytics, errors):
+    client = Hung()
+    try:
+        _core.note_client(client)
+        started = time.monotonic()
+        assert await rudderstack.ai.aflush(timeout=0.2) is False
+        assert time.monotonic() - started < 1
+    finally:
+        client.release.set()
+
+
+def test_flush_never_waits_on_a_client_whose_upload_thread_died(analytics, errors):
+    """After a fork the child has the parent's queue but not its consumer threads."""
+    client = Client("wk", host="http://127.0.0.1:9", upload_interval=0.01, max_retries=0)
+    client.join()  # the consumers are gone
+    client.queue.put({"event": "queued"})  # and an event stays
+    _core.note_client(client)
+    started = time.monotonic()
+    assert rudderstack.ai.flush(timeout=5) is False
+    assert time.monotonic() - started < 1
+    assert errors == [{"kind": "flush_timeout", "where": "flush"}]
+
+
+def test_flush_default_deadline_is_ten_seconds():
+    assert _core.CLIENT_FLUSH_TIMEOUT == 10.0
+
+
+# --------------------------------------------------------------------------- shutdown
+
+
+def test_shutdown_ends_open_interactions_then_flushes(background):
+    client, events = background
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_call(provider="openai", model="gpt-4o-mini", input_tokens=3)
+    assert rudderstack.ai.shutdown()
+    sent = [e["properties"] for e in events() if e["event"] == "ai_response_received"]
+    assert len(sent) == 1
+    assert sent[0]["response_status"] == "incomplete"
+    assert sent[0]["end_reason"] == "shutdown"
+    assert sent[0]["total_input_tokens"] == 3
+    assert "error_type" not in sent[0]
+    assert interaction.end() is None  # its own end sends nothing more
+    assert rudderstack.ai.shutdown()  # safe to call again
+    assert all(c.is_alive() for c in client.consumers)  # never closes the client
+
+
+async def test_ashutdown_inside_an_interaction(analytics):
+    async with ai_interaction(user_id="u") as interaction:
+        assert await rudderstack.ai.ashutdown()
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["interaction_id"] == interaction.id
+    assert props["end_reason"] == "shutdown"
+
+
+# --------------------------------------------------------------------------- the exit flush
+
+
+EXIT_SCRIPT = """
+import rudderstack.ai
+from rudderstack.analytics.client import Client
+
+client = Client("{key}", host="{host}", upload_size=10, upload_interval=0.5, max_retries=0)
+rudderstack.ai.configure(analytics=client, flush_on_exit={on})
+for _ in range(200):
+    with rudderstack.ai.ai_interaction(user_id="u", emit_prompt=False):
+        pass
+"""
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_the_exit_flush_delivers_what_the_clients_join_would_drop(server, on):
+    key = f"wk_{uuid.uuid4().hex[:8]}"
+    script = textwrap.dedent(EXIT_SCRIPT).format(key=key, host=server.url, on=on)
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=30)
+    delivered = len([e for e in server.events if e.get("_write_key") == key])
+    assert (delivered == 200) is on
+
+
+def test_the_exit_flush_runs_only_after_events_were_sent(analytics, monkeypatch):
+    flushes: list[float] = []
+    monkeypatch.setattr(_core, "flush", lambda timeout=None: flushes.append(timeout) or True)
+    _core._unflushed = False
+    _core._exit_flush()
+    assert flushes == []
+    with ai_interaction(user_id="u"):
+        pass
+    _core._exit_flush()
+    assert flushes == [_core.EXIT_FLUSH_TIMEOUT]
+    configure(flush_on_exit=False)
+    with ai_interaction(user_id="u"):
+        pass
+    _core._exit_flush()
+    assert flushes == [_core.EXIT_FLUSH_TIMEOUT]
+    configure(flush_on_exit=True)
+
+
+def test_a_failing_exit_flush_is_contained(analytics, errors, monkeypatch):
+    def broken(timeout: float | None = None) -> bool:
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(_core, "flush", broken)
+    _core._unflushed = True
+    _core._exit_flush()
+    assert errors == [{"kind": "internal", "where": "flush_on_exit"}]
+
+
+# --------------------------------------------------------------------------- ai_task
+
+
+def test_ai_task_waits_at_most_two_seconds_by_default():
+    assert _core.TASK_FLUSH_TIMEOUT == 2.0
+
+
+def test_ai_task_flush_is_bounded(analytics, errors, monkeypatch):
+    monkeypatch.setattr(_core, "TASK_FLUSH_TIMEOUT", 0.1)
+    client = Hung()
+    try:
+        started = time.monotonic()
+        with ai_task("t", analytics=client):
+            pass
+        assert time.monotonic() - started < 1
+    finally:
+        client.release.set()
+    assert errors == [{"kind": "flush_timeout", "where": "ai_task"}]
+
+
+def test_ai_task_flush_timeout_is_overridable(analytics, monkeypatch):
+    client = Hung()
+    try:
+        started = time.monotonic()
+        with ai_task("t", analytics=client, flush={"timeout": 0.1}):
+            pass
+        assert time.monotonic() - started < 1
+    finally:
+        client.release.set()
+    assert client.flushes == 1
+
+
+def test_ai_task_flush_option_is_validated():
+    with pytest.raises(TypeError):
+        ai_task("t", flush={"timeout_ms": 5})  # type: ignore[arg-type]
+
+
+async def test_ai_task_classification_and_flush_share_the_deadline(analytics, monkeypatch):
+    release = threading.Event()
+
+    def slow(turn: Any) -> dict[str, str]:
+        release.wait(5)
+        return {"intent": "a", "outcome": "resolved"}
+
+    configure(classifier={"classify": slow, "intents": ["a"]})
+    client = Hung()
+    try:
+        started = time.monotonic()
+        async with ai_task("t", analytics=client, classify=True, flush={"timeout": 0.2}) as task:
+            task.record_call(provider="openai", model="m", output_text="the answer")
+        assert task._classification is not None
+        assert time.monotonic() - started < 1
+    finally:
+        release.set()
+        client.release.set()
+
+
+async def test_a_sync_ai_task_inside_an_event_loop_never_blocks_it(analytics):
+    client = Hung()
+    try:
+        started = time.monotonic()
+        with ai_task("t", analytics=client):
+            pass
+        assert time.monotonic() - started < 0.1
+        await asyncio.sleep(0.05)
+        assert client.flushes == 1  # flushing on a thread, not awaited on the loop
+    finally:
+        client.release.set()
+
+
+# --------------------------------------------------------------------------- tracing
+
+
+def test_the_tracing_exporter_flush_honours_its_timeout(analytics):
+    pytest.importorskip("opentelemetry.sdk")
+    from rudderstack.ai.tracing import create_span_processor
+
+    client = Hung()
+    processor = create_span_processor(analytics=client)
+    try:
+        started = time.monotonic()
+        assert processor.force_flush(timeout_millis=100) is False
+        assert time.monotonic() - started < 1
+    finally:
+        client.release.set()
+        processor.shutdown()
