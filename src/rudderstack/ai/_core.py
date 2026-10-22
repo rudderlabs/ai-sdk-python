@@ -1079,6 +1079,13 @@ def _sweep_open(force: bool = False) -> None:
     )
 
 
+def _sweep_open_guarded() -> None:
+    try:
+        _sweep_open()
+    except Exception as exc:
+        report("internal", "interaction.end", exc)
+
+
 def _admit() -> bool:
     """Whether a new interaction may be tracked: fewer than ``limits.max_open_interactions`` are open."""
     try:
@@ -2192,7 +2199,7 @@ class Interaction:
             self._ending = self._ended = True
             return None
         try:
-            return self._end(
+            props = self._end(
                 status,
                 error_type,
                 response_text,
@@ -2207,6 +2214,8 @@ class Interaction:
             if _open_interactions.get(self.id) is self:
                 _open_interactions.pop(self.id, None)
             return None
+        _sweep_open_guarded()  # the TTL check also runs on ends (at most once a second)
+        return props
 
     def _end(
         self,

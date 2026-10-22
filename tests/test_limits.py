@@ -130,6 +130,20 @@ def test_an_interaction_open_past_the_ttl_ends_incomplete(analytics, errors):
     fresh.end()
 
 
+def test_the_ttl_check_also_runs_when_an_interaction_ends(analytics, errors):
+    configure(limits={"interaction_ttl_ms": 1000})
+    stale = start_interaction(user_id="u", emit_prompt=False)
+    other = start_interaction(user_id="u", emit_prompt=False)
+    stale._started -= 1.001
+    _core._next_sweep = 0.0
+    other.end()
+    assert stale.ended
+    assert [e["properties"].get("end_reason") for e in analytics.named("ai_response_received")] == [
+        None,
+        "ttl_expired",
+    ]
+
+
 # --------------------------------------------------------------------------- max_calls_per_interaction
 
 
