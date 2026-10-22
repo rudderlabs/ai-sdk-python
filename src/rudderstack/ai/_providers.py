@@ -8,6 +8,7 @@ and an unknown label is returned unchanged.
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 from ._pricing import _VERSION_SUFFIX
@@ -54,15 +55,27 @@ def _same(name: str, base: str) -> bool:
     return name.startswith(base) and _VERSION_SUFFIX.match(name[len(base) :]) is not None
 
 
+# Bedrock's ``[region.]anthropic.`` prefix and ``-v1:0`` suffix, and Vertex's ``@<date>``, name the same
+# model Anthropic serves as ``claude-…-<date>``.
+_BEDROCK_ANTHROPIC = re.compile(r"^(?:[a-z-]+\.)?anthropic\.(claude-.*?)(?:-v[0-9]+:[0-9]+)?$")
+_VERTEX_ANTHROPIC = re.compile(r"^(claude-.*)@([0-9]{8})$")
+
+
+def _bare_model(model: str) -> str:
+    name = _BEDROCK_ANTHROPIC.sub(r"\1", model.rsplit("/", 1)[-1].lower())
+    return _VERTEX_ANTHROPIC.sub(r"\1-\2", name)
+
+
 def routed_model(requested: str | None, served: str | None) -> str | None:
     """``requested`` when a router or fallback served another model, else ``None``.
 
-    The same model, with or without a vendor prefix, or a dated version of it is not a routing choice.
+    The same model, with or without a vendor prefix, as a Bedrock or Vertex ID, or a dated version of it
+    is not a routing choice.
     """
     if not requested or not served:
         return None
-    a = requested.rsplit("/", 1)[-1].lower()
-    b = served.rsplit("/", 1)[-1].lower()
+    a = _bare_model(requested)
+    b = _bare_model(served)
     return None if _same(b, a) or _same(a, b) else requested
 
 
