@@ -242,14 +242,14 @@ async def test_tool_called_success(local_analytics, mode):
     server = build_server()
     wrap_mcp_server(server, analytics=local_analytics.client)
     async with client(server, mode) as c:
-        result = await c.call_tool("add", {"a": 1, "b": 2})
+        result = await c.call_tool("add", {"b": 2, "a": 1})
     assert result.structured_content == {"result": 3}
 
     call = props(local_analytics, "mcp_tool_called")[0]
     assert call["tool_name"] == "add"
     assert call["tool_status"] == "success"
     assert call["is_error_result"] is False
-    assert call["argument_keys"] == ["a", "b"]
+    assert call["argument_keys"] == ["a", "b"]  # sorted, whatever order the client sent
     assert call["request_id"] and isinstance(call["request_id"], str)
     assert call["duration_ms"] >= 0
     assert call["result_content_types"] == ["text", "structured"]
@@ -995,6 +995,23 @@ def test_capability_options_accept_a_mapping():
     assert rmcp._capability_options({"capabilities": ["a", "a", " b "]}) == ("a", "b")
 
 
+def test_client_capabilities_are_sorted():
+    assert rmcp._capability_names({"sampling": {}, "elicitation": {}, "roots": {}}) == [
+        "elicitation",
+        "roots",
+        "sampling",
+    ]
+    # code point order, then capped
+    assert rmcp._sorted_names(["b", "\U0001f600", "a", "\uff5e", "B"]) == [
+        "B",
+        "a",
+        "b",
+        "\uff5e",
+        "\U0001f600",
+    ]
+    assert rmcp._sorted_names(f"k{i:03}" for i in range(150, -1, -1)) == [f"k{i:03}" for i in range(100)]
+
+
 def test_transport_detection():
     class Request:
         def __init__(self, query: dict[str, str]) -> None:
@@ -1086,7 +1103,7 @@ def test_subscription_changes_and_expiry(local_analytics):
         server,
         action="created",
         subscription_id="sub_1",
-        arguments={"destination_id": "dst_secret"},
+        arguments={"destination_id": "dst_secret", "account_id": "acme"},
         delivery_mode="webhook",
         ttl_ms=60_000,
         resumed_from_cursor=False,
@@ -1125,7 +1142,7 @@ def test_subscription_changes_and_expiry(local_analytics):
         "subscription_id": "sub_1",
         "event_name": "destination.delivery_failed",
         "server_name": "workspace-mcp",
-        "argument_keys": ["destination_id"],
+        "argument_keys": ["account_id", "destination_id"],
         "delivery_mode": "webhook",
         "ttl_ms": 60_000,
         "resumed_from_cursor": False,
