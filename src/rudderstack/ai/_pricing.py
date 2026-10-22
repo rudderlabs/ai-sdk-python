@@ -86,7 +86,7 @@ _VERSION_SUFFIX = re.compile(
 _PRICES: dict[tuple[str | None, str], Price] = {}
 # Azure deployment name -> registered model name, for price lookup only (configure(azure_deployment_models)).
 _AZURE_DEPLOYMENT_MODELS: dict[str, str] = {}
-_BEDROCK_PROFILE_PREFIXES = ("us.", "us-gov.", "eu.", "apac.", "jp.", "au.", "global.")
+_BEDROCK_PROFILE_PREFIXES = ("us.", "us-gov.", "eu.", "apac.", "jp.", "au.", "in.", "global.")
 _lock = threading.Lock()
 
 
