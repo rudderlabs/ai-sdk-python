@@ -1358,3 +1358,40 @@ async def test_a_failing_stream_keeps_the_users_error_when_tracking_fails(analyt
             pass
     assert raised.value is failure
     assert errors[0][1]["kind"] == "internal"
+
+
+@pytest.mark.parametrize(
+    ("store", "where"),
+    [("seen", "claude-agent-sdk.seenMessages"), ("tool_started", "claude-agent-sdk.toolStarts")],
+)
+def test_a_streams_per_message_state_is_bounded(analytics, errors, store, where):
+    from claude_agent_sdk import ToolUseBlock
+
+    from rudderstack.ai.claude_agent_sdk import _Recorder
+
+    rudderstack.ai.configure(limits={"max_map_entries": 2})
+    recorder = _Recorder(calls_by_model={})
+    with ai_interaction(user_id="u") as interaction:
+        for n in range(3):
+            if store == "seen":
+                message = AssistantMessage(content=[], model="claude-x", message_id=f"m{n}")
+            else:  # tool calls whose result never arrives
+                message = AssistantMessage(
+                    content=[ToolUseBlock(id=f"t{n}", name="Read", input={})], model="m"
+                )
+            recorder.observe(interaction, message)
+    assert len(getattr(recorder, store)) == 2
+    assert [info for _, info in errors] == [{"kind": "limit_reached", "where": where}]
+
+
+def test_prompts_sent_before_the_stream_is_read_are_bounded(errors):
+    from rudderstack.ai.claude_agent_sdk import _PromptWatch
+
+    rudderstack.ai.configure(limits={"max_map_entries": 2})
+    watch = _PromptWatch()
+    for n in range(3):
+        watch._sent({"type": "user", "message": {"content": f"p{n}"}})
+    assert [p.text for p in watch.pending] == ["p1", "p2"]
+    assert [info for _, info in errors] == [
+        {"kind": "limit_reached", "where": "claude-agent-sdk.pendingPrompts"}
+    ]

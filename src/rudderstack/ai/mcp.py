@@ -29,12 +29,12 @@ import re
 import threading
 import time
 import uuid
-from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal, cast
 
+from ._bounded import BoundedDict, limits
 from ._core import (
     _TOOL_EVENT_RESERVED,
     AnalyticsClient,
@@ -49,7 +49,7 @@ from ._core import (
     note_client,
     safe_call,
 )
-from ._errors import guard, guarded, report
+from ._errors import guard, guarded, report, report_sdk
 from ._pricing import round_half_up
 from ._redact import has_sensitive
 
@@ -123,13 +123,7 @@ _MCP_RESERVED = _TOOL_EVENT_RESERVED | {
     "protocol_version",
 }
 
-# In-memory state bounds: the oldest entries go first.
-_MAX_SERVERS = 1_000
-_MAX_SCOPES = 10_000
-_MAX_CALLS_PER_SCOPE = 1_000
-_MAX_CLIENTS = 50_000
-_MAX_PENDING = 10_000
-_MAX_EXPIRIES = 10_000
+# In-memory state is bounded by limits.max_map_entries per map: the oldest (least recently used) go first.
 _PENDING_TTL_S = 3600.0
 _LISTING_REFRESH_S = 60.0
 
@@ -320,11 +314,10 @@ def _access_token(request: Any) -> Any:
 
 
 class _Lru[K, V]:
-    """A bounded mapping: the least recently used entry goes first."""
+    """A mapping within ``limits.max_map_entries``: the least recently used entry goes first (reported)."""
 
-    def __init__(self, limit: int) -> None:
-        self.limit = limit
-        self._data: OrderedDict[K, V] = OrderedDict()
+    def __init__(self, where: str) -> None:
+        self._data: BoundedDict[K, V] = BoundedDict(where)
 
     def get(self, key: K) -> V | None:
         value = self._data.get(key)
@@ -334,12 +327,12 @@ class _Lru[K, V]:
 
     def set(self, key: K, value: V) -> None:
         self._data[key] = value
-        self._data.move_to_end(key)
-        while len(self._data) > self.limit:
-            self._data.popitem(last=False)
 
     def pop(self, key: K) -> V | None:
         return self._data.pop(key, None)
+
+    def items(self) -> list[tuple[K, V]]:
+        return list(self._data.items())
 
     def clear(self) -> None:
         self._data.clear()
@@ -352,7 +345,6 @@ class _Lru[K, V]:
 class _Scope:
     calls: int = 0
     last_end: float | None = None
-    seen: _Lru[tuple[str, str], int] = field(default_factory=lambda: _Lru(_MAX_CALLS_PER_SCOPE))
 
 
 @dataclass
@@ -383,12 +375,13 @@ class _Listing:
     """Tool input schemas and resource names, read from the server's own listings."""
 
     def __init__(self) -> None:
-        self._tools: dict[str, Any] = {}
-        self._resources: dict[str, str] = {}
-        self._templates: dict[str, Any] = {}  # uri_template -> parsed template (or None)
+        self._tools: BoundedDict[str, Any] = BoundedDict("mcp.toolSchemas")
+        self._resources: BoundedDict[str, str] = BoundedDict("mcp.resources")
+        # uri_template -> parsed template (or None)
+        self._templates: BoundedDict[str, Any] = BoundedDict("mcp.resourceTemplates")
         self._tools_at: float | None = None
         self._resources_at: float | None = None
-        self._validators: dict[str, tuple[Any, Any]] = {}
+        self._validators: BoundedDict[str, tuple[Any, Any]] = BoundedDict("mcp.validators")
 
     def remember_tools(self, tools: Any) -> None:
         for tool in tools if isinstance(tools, list) else []:
@@ -494,19 +487,28 @@ class _ServerState:
 
     lock: threading.Lock = field(default_factory=threading.Lock)
     seen: _Lru[tuple[str | None, str | None, str | None], float] = field(
-        default_factory=lambda: _Lru(_MAX_CLIENTS)
+        default_factory=lambda: _Lru("mcp.clientSeen")
     )
-    scopes: _Lru[tuple[str, str], _Scope] = field(default_factory=lambda: _Lru(_MAX_SCOPES))
+    scopes: _Lru[tuple[str, str], _Scope] = field(default_factory=lambda: _Lru("mcp.scopes"))
+    # Calls per scope and argument hash, for retry_count.
+    arg_hashes: _Lru[Any, int] = field(default_factory=lambda: _Lru("mcp.argHashes"))
     pending: _Lru[tuple[str, str, str, str | None], _Pending] = field(
-        default_factory=lambda: _Lru(_MAX_PENDING)
+        default_factory=lambda: _Lru("mcp.inputRequired")
     )
     listing: _Listing = field(default_factory=_Listing)
     middleware: _Middleware | None = None
     """The latest wrap's middleware: its options send the expiries."""
 
+    def add_pending(self, key: tuple[str, str, str, str | None], pending: _Pending) -> None:
+        """Keep an elicitation awaiting its retry; ones older than the TTL go first (oldest first)."""
+        cutoff = _now() - _PENDING_TTL_S
+        for old in [k for k, p in self.pending.items() if p.at < cutoff]:
+            self.pending.pop(old)
+        self.pending.set(key, pending)
+
 
 # Keyed by server name, not instance: a server rebuilt per request, or wrapped again, keeps its state.
-_states: _Lru[str, _ServerState] = _Lru(_MAX_SERVERS)
+_states: _Lru[str, _ServerState] = _Lru("mcp.servers")
 _states_lock = threading.Lock()
 
 
@@ -976,9 +978,9 @@ class _Middleware:
                 scope = _Scope()
                 self.state.scopes.set(key, scope)
             gap = None if scope.last_end is None else _ms(req.started - scope.last_end)
-            retries = scope.seen.get(digest) or 0
+            retries = self.state.arg_hashes.get((key, digest)) or 0
             if count_retry:
-                scope.seen.set(digest, retries + 1)
+                self.state.arg_hashes.set((key, digest), retries + 1)
             position = _Position(scope.calls, retries, gap)
             scope.calls += 1
         return position
@@ -1210,7 +1212,7 @@ class _Middleware:
             if _mapping(request).get("method") == "elicitation/create":
                 pending = _Pending(_now(), req.request_id, tool_name, position)
                 with self._lock:
-                    self.state.pending.set(
+                    self.state.add_pending(
                         (req.method, name, str(key), state if isinstance(state, str) else None), pending
                     )
 
@@ -1301,24 +1303,33 @@ class _Middleware:
 class _Expiries:
     """Subscription expiry deadlines, all on one daemon thread; bounded: the oldest is dropped first."""
 
-    def __init__(self, limit: int) -> None:
-        self.limit = limit
+    def __init__(self, limit: int | None = None) -> None:
+        self.limit = limit  # None: limits.max_map_entries
         self._due: dict[tuple[str, str], tuple[float, Callable[[], None]]] = {}
         self._wake = threading.Condition()
         self._thread: threading.Thread | None = None
 
     def schedule(self, key: tuple[str, str], delay: float, fire: Callable[[], None]) -> None:
+        dropped = 0
         with self._wake:
             self._due.pop(key, None)
             self._due[key] = (time.monotonic() + delay, fire)
-            while len(self._due) > self.limit:
+            cap = self.limit or limits().max_map_entries
+            while len(self._due) > cap:
                 self._due.pop(next(iter(self._due)))
+                dropped += 1
             if self._thread is None:
                 self._thread = threading.Thread(
                     target=self._run, name="rudderstack-ai-mcp-expiry", daemon=True
                 )
                 self._thread.start()
             self._wake.notify()
+        if dropped:  # reported outside the lock: on_error is the app's code
+            report_sdk(
+                "limit_reached",
+                "mcp.expiries",
+                f"mcp.expiries reached limits.max_map_entries ({cap}); dropped its oldest",
+            )
 
     def cancel(self, key: tuple[str, str]) -> bool:
         with self._wake:
@@ -1348,7 +1359,7 @@ class _Expiries:
             safe_call(fire)
 
 
-_expiries = _Expiries(_MAX_EXPIRIES)
+_expiries = _Expiries()
 
 
 # The request (and tool) an outgoing elicitation belongs to; each request runs in its own context.

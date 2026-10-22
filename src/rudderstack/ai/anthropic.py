@@ -194,7 +194,7 @@ class _MessagesStreamObserver(BaseStreamObserver):
             self.interaction.mark_first_token()
             delta = get(chunk, "delta")
             if get(delta, "type") == "text_delta":
-                self.text_parts.append(get(delta, "text") or "")
+                self.add_text(get(delta, "text") or "")
             elif get(delta, "type") == "input_json_delta":
                 self.input_json.setdefault(get(chunk, "index"), []).append(get(delta, "partial_json") or "")
         elif kind == "message_delta":

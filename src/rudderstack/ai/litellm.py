@@ -178,7 +178,7 @@ class _StreamObserver(BaseStreamObserver):
             if text or get(get(choice, "delta"), "tool_calls"):
                 self.interaction.mark_first_token()
             if text and get(choice, "index", 0) == 0:
-                self.text_parts.append(text)
+                self.add_text(text)
             for tool_call in get(get(choice, "delta"), "tool_calls") or []:
                 key = (get(choice, "index"), get(tool_call, "index"))
                 self.tool_ids[key] = self.tool_ids.get(key) or get(tool_call, "id")

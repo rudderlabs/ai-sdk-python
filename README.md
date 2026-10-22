@@ -491,6 +491,7 @@ Every event's `properties` stay within 30,000 serialized bytes, since RudderStac
 | `server_feedback` | `True` | `False` stops `track_action()` when the browser sends its own `ai_user_action`. |
 | `azure_deployment_models` | none | `{deployment: model}`: price Azure OpenAI deployments as that model ([Cloud model IDs](#cloud-model-ids-and-pricing)). |
 | `on_error` | one warning per kind | `(error, {"kind", "where"})`: told about every failure the SDK contained ([Troubleshooting](#troubleshooting)). |
+| `limits` | see [Limits](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/api.md) | `Limits(...)` or `{"max_open_interactions": ...}`: memory caps (10,000 open interactions, a 1 h interaction TTL, 1,000 stored calls per interaction, 10,000 entries per integration map). |
 
 `configure()` changes only the options you pass; `None` clears `analytics`, `event_rules`, `classifier`, `evaluator` and `azure_deployment_models`, and restores the default `redact`. **Prices** match a model exactly or followed by a version suffix (`-2025-04-14`, `-20251001`, `-0613`, `-v2`, `:0`, `@20241022`, `-latest`): `gpt-4o` prices `gpt-4o-2024-08-06`, never `gpt-4o-mini`. A price can also carry `tier_multipliers` (by `service_tier`), `long_context` rates and `server_tool_per_call` fees ([Cost](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/events.md#cost)). The full API is in [docs/api.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/api.md); every public function has a docstring and type hints.
 

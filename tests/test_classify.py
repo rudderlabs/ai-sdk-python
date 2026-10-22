@@ -333,7 +333,7 @@ def test_concurrency_cap_drops_with_a_warning(caplog):
     release.set()
     assert rudderstack.ai.flush(10)
     assert sent.count("ai_interaction_classified") == total - 5
-    dropped = [r for r in caplog.records if "not classified" in r.getMessage()]
+    dropped = [r for r in caplog.records if "classifier is busy" in r.getMessage()]
     assert len(dropped) == 1 and dropped[0].levelname == "WARNING"  # rate-limited, never debug-only
     reset()
 

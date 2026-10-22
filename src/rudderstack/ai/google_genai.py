@@ -297,8 +297,8 @@ class _GoogleStreamObserver(BaseStreamObserver):
             call = _function_call(part)
             if text or call is not None:
                 self.interaction.mark_first_token()
-            if text and not get(part, "thought") and self.interaction._wants_text:
-                self.text_parts.append(text)
+            if text and not get(part, "thought"):
+                self.add_text(text)
             if call is not None:
                 self._note_call(call)
             elif _executable_code(part) is not None:

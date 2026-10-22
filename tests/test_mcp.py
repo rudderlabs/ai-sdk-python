@@ -1403,3 +1403,80 @@ def test_track_mcp_event_subscription_never_raises(local_analytics, errors):
     wrap_mcp_server(server, analytics=local_analytics.client, mcp_events=True)
     track_mcp_event_subscription(server, action=["created"], subscription_id="s", event_name="e")  # type: ignore[arg-type]
     assert infos(errors) == [{"kind": "internal", "where": "mcp.track_mcp_event_subscription"}]
+
+
+# --------------------------------------------------------------------------- limits (SDK-5687)
+
+
+def limited(entries: int) -> list[Any]:
+    seen: list[Any] = []
+    rudderstack.ai.configure(
+        on_error=lambda error, info: seen.append(info), limits={"max_map_entries": entries}
+    )
+    return seen
+
+
+def test_server_states_are_capped_at_max_map_entries(local_analytics):
+    seen = limited(2)
+    for name in ("a", "b", "c"):
+        rmcp._state_for(name)
+    assert len(rmcp._states) == 2
+    assert seen == [{"kind": "limit_reached", "where": "mcp.servers"}]
+
+
+@pytest.mark.parametrize(
+    ("store", "where"),
+    [("seen", "mcp.clientSeen"), ("scopes", "mcp.scopes"), ("arg_hashes", "mcp.argHashes")],
+)
+def test_per_server_maps_are_capped_at_max_map_entries(local_analytics, store, where):
+    seen = limited(2)
+    lru = getattr(rmcp._ServerState(), store)
+    for i in range(3):
+        lru.set(("k", str(i)), i)
+    assert len(lru) == 2
+    assert lru.get(("k", "0")) is None
+    assert seen == [{"kind": "limit_reached", "where": where}]
+
+
+def test_pending_elicitations_are_capped_and_swept_on_insert(local_analytics, clock):
+    seen = limited(2)
+    state = rmcp._ServerState()
+    for i in range(3):
+        state.add_pending(("tools/call", "t", str(i), None), rmcp._Pending(rmcp._now(), None, "t", None))
+    assert len(state.pending) == 2
+    assert seen == [{"kind": "limit_reached", "where": "mcp.inputRequired"}]
+    clock.now += rmcp._PENDING_TTL_S + 1
+    state.add_pending(("tools/call", "t", "new", None), rmcp._Pending(rmcp._now(), None, "t", None))
+    assert len(state.pending) == 1  # the stale ones went when the new one arrived
+
+
+async def test_resource_and_tool_listings_are_capped(local_analytics):
+    seen = limited(2)
+    listing = rmcp._Listing()
+
+    async def fetch(method: str, api: str, key: str) -> list[Any]:
+        if key == "resources":
+            return [{"uri": f"r://{i}", "name": f"r{i}"} for i in range(3)]
+        return []
+
+    assert await listing.resource_name(fetch, "r://2") == "r2"
+    assert len(listing._resources) == 2
+    assert seen == [{"kind": "limit_reached", "where": "mcp.resources"}]
+
+
+def test_tool_schemas_are_capped(local_analytics):
+    seen = limited(2)
+    listing = rmcp._Listing()
+    listing.remember_tools([{"name": f"t{i}", "inputSchema": {}} for i in range(3)])
+    assert len(listing._tools) == 2
+    assert seen == [{"kind": "limit_reached", "where": "mcp.toolSchemas"}]
+
+
+def test_expiries_are_capped_at_max_map_entries(local_analytics):
+    seen = limited(2)
+    expiries = rmcp._Expiries()
+    for sid in ("a", "b", "c"):
+        expiries.schedule(("srv", sid), 30, lambda: None)
+    assert ("srv", "a") not in expiries
+    assert seen == [{"kind": "limit_reached", "where": "mcp.expiries"}]
+    expiries.clear()

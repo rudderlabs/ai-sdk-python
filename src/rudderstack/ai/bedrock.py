@@ -129,7 +129,7 @@ class _ConverseStreamObserver(BaseStreamObserver):
             self.interaction.mark_first_token()
             delta = get(delta_event, "delta")
             if get(delta, "text") is not None:
-                self.text_parts.append(get(delta, "text"))
+                self.add_text(get(delta, "text"))
             tool_delta = get(delta, "toolUse")
             if tool_delta is not None:
                 index = get(delta_event, "contentBlockIndex")

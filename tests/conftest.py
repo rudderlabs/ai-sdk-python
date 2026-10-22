@@ -121,6 +121,7 @@ def reset() -> None:
         server_feedback=True,
         azure_deployment_models=None,
         on_error=None,
+        limits=None,
     )
     _pricing.clear_prices()
     claude = sys.modules.get("rudderstack.ai.claude_agent_sdk")  # sessions remembered across results

@@ -14,6 +14,7 @@ from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
 
 from .. import _classify
+from .._bounded import BoundedDict, BoundedSet
 from .._cookies import CookieIdentity
 from .._core import (
     AIContext,
@@ -91,11 +92,11 @@ class RudderStackSpanProcessor(SpanProcessor):
         )
         # Spans started inside suppress_tracking (the classifier's own call), skipped when they end
         # even if that is outside the suppressed block.
-        self._suppressed: set[tuple[int, int]] = set()
+        self._suppressed: BoundedSet[tuple[int, int]] = BoundedSet("tracing.suppressed")
         # Identity of each started span, kept in memory so children inherit it from non-AI spans too.
         self._identities: weakref.WeakKeyDictionary[Any, dict[str, Any]] = weakref.WeakKeyDictionary()
         # Tags of spans that were not AI spans when they started, applied at the end if they became one.
-        self._pending: dict[tuple[int, int], dict[str, Any]] = {}
+        self._pending: BoundedDict[tuple[int, int], dict[str, Any]] = BoundedDict("tracing.pending")
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
         # The OTel SDK calls processors unguarded: nothing here may raise into the app's span start.
@@ -206,7 +207,9 @@ def _ai_context_attributes(interaction: Interaction | None) -> dict[str, Any]:
 
 
 # Each context's cookies are decoded once, however many spans start in it.
-_cookie_cache: dict[int, tuple[weakref.ref[AIContext], CookieIdentity]] = {}
+_cookie_cache: BoundedDict[int, tuple[weakref.ref[AIContext], CookieIdentity]] = BoundedDict(
+    "tracing.cookies"
+)
 _cookie_lock = threading.Lock()
 
 

@@ -287,3 +287,53 @@ def test_a_failing_classification_wait_never_fails_flush_or_shutdown(
     provider.shutdown()
     assert errors == [{"kind": "internal", "where": "tracing.force_flush"}]  # once per kind per minute
     assert len(server.events) == 1
+
+
+# --------------------------------------------------------------------------- limits (SDK-5687)
+
+
+def _limited(entries: int) -> list[Any]:
+    from rudderstack.ai import _core
+
+    _core._clients.clear()  # clients remembered by earlier tests would hit the cap first
+    seen: list[Any] = []
+    rudderstack.ai.configure(
+        on_error=lambda error, info: seen.append(info), limits={"max_map_entries": entries}
+    )
+    return seen
+
+
+def test_spans_left_open_never_grow_the_processor_past_max_map_entries(
+    server: MockServer, rudder_client: Client
+) -> None:
+    from rudderstack.ai._core import suppress_tracking
+
+    seen = _limited(2)
+    provider = TracerProvider()
+    processor = create_span_processor(rudder_client, processor="simple")
+    provider.add_span_processor(processor)
+    tracer = provider.get_tracer("t")
+    with ai_interaction(user_id="u", emit_prompt=False):
+        open_spans = [tracer.start_span(f"http {i}") for i in range(3)]  # not AI spans: tags held
+    assert len(processor._pending) == 2
+    assert seen == [{"kind": "limit_reached", "where": "tracing.pending"}]
+    with suppress_tracking():
+        suppressed = [tracer.start_span(f"classifier {i}") for i in range(3)]
+    assert len(processor._suppressed) == 2
+    for span in [*open_spans, *suppressed]:
+        span.end()
+    rudderstack.ai.configure(on_error=None, limits=None)
+    provider.shutdown()
+
+
+def test_the_cookie_identity_cache_is_capped(server: MockServer, rudder_client: Client) -> None:
+    from rudderstack.ai import AIContext
+    from rudderstack.ai.tracing import _setup
+
+    seen = _limited(2)
+    contexts = [AIContext(cookies={"rl_anonymous_id": f"a{i}"}) for i in range(3)]
+    for ctx in contexts:
+        _setup._context_cookies(ctx)
+    assert len(_setup._cookie_cache) <= 2
+    assert seen == [{"kind": "limit_reached", "where": "tracing.cookies"}]
+    rudderstack.ai.configure(on_error=None, limits=None)

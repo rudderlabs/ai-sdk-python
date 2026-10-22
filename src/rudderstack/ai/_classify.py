@@ -46,7 +46,6 @@ SUMMARY_WORDS = 25
 SUMMARY_CHARS = 280
 MAX_IN_FLIGHT = 16
 MAX_QUEUED = 1000  # beyond in-flight + queued, work is dropped rather than queued without bound
-DROP_WARNING_INTERVAL_S = 60.0
 _MAX_TOKENS = 300
 
 
@@ -411,7 +410,6 @@ def _count(value: Any) -> int:
 # --------------------------------------------------------------------------- warnings
 
 _warned: set[str] = set()
-_last_drop_warning = -math.inf
 
 
 def warn_once(kind: str, message: str, *args: Any) -> None:
@@ -426,23 +424,14 @@ def warn_once(kind: str, message: str, *args: Any) -> None:
 
 def reset_warnings() -> None:
     """Warn again after the classifier is reconfigured."""
-    global _last_drop_warning
     _warned.clear()
-    _last_drop_warning = -math.inf
 
 
 def _warn_dropped(interaction_id: str) -> None:
-    global _last_drop_warning
-    now = time.monotonic()
-    late = now - _last_drop_warning >= DROP_WARNING_INTERVAL_S
-    if late:
-        _last_drop_warning = now
-    logger.log(
-        logging.WARNING if late else logging.DEBUG,
-        "rudderstack.ai: classifier busy (%d running, %d queued); interaction %s not classified",
-        MAX_IN_FLIGHT,
-        MAX_QUEUED,
-        interaction_id,
+    report_sdk(
+        "limit_reached",
+        "classifier.queue",
+        f"the classifier is busy ({MAX_IN_FLIGHT} running, {MAX_QUEUED} queued); work is dropped",
     )
 
 
