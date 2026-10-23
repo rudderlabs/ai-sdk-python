@@ -1101,3 +1101,33 @@ def test_an_owned_interaction_untouched_for_ten_minutes_is_swept_as_cancelled(an
     now[0] += 30  # swept at most once a minute
     handler.on_chain_start({}, {}, run_id=uuid.uuid4(), metadata={"user_id": "u"})
     assert len(analytics.named("ai_response_received")) == 1
+
+
+def test_open_runs_are_bounded(analytics):
+    import uuid
+
+    seen = []
+    rudderstack.ai.configure(limits={"max_map_entries": 2}, on_error=lambda error, info: seen.append(info))
+    handler = RudderStackCallbackHandler()
+    with ai_interaction(user_id="u"):
+        for _ in range(3):
+            handler.on_chain_start({}, {}, run_id=uuid.uuid4())  # never end
+    assert len(handler._runs) == 2
+    assert seen == [{"kind": "limit_reached", "where": "langchain.runs"}]
+
+
+def test_runs_of_an_interaction_the_app_ended_are_swept(analytics, monkeypatch):
+    """App-owned runs whose callbacks never end are forgotten once the app ends their interaction."""
+    import uuid
+
+    import rudderstack.ai.langchain as integration
+
+    now = [1000.0]
+    monkeypatch.setattr(integration, "_clock", lambda: now[0])
+    handler = RudderStackCallbackHandler()
+    with ai_interaction(user_id="u"):
+        handler.on_chain_start({}, {}, run_id=uuid.uuid4())  # never ends
+    assert len(handler._runs) == 1
+    now[0] += 61
+    handler.on_chain_start({}, {}, run_id=uuid.uuid4(), metadata={"user_id": "u"})
+    assert len(handler._runs) == 1  # only the new run

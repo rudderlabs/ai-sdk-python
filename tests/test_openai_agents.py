@@ -52,6 +52,9 @@ def tracing() -> None:
     """Agents SDK tracing on but never exported: only RudderStack's processor."""
     set_tracing_disabled(False)
     set_trace_processors([register_openai_agents_tracing()])
+    import rudderstack.ai.openai_agents as module
+
+    module._runs.clear()  # runs a test left unfinished never count against another's cap
 
 
 class ScriptedModel(Model):
@@ -542,43 +545,119 @@ async def test_a_failing_span_start_never_breaks_the_run(
 
 
 def test_the_trace_processor_keeps_only_tracked_spans_and_a_bounded_number(
-    analytics: Recorder, monkeypatch: pytest.MonkeyPatch
+    analytics: Recorder, errors: Any
 ) -> None:
     import types
 
+    import rudderstack.ai
     import rudderstack.ai.openai_agents as module
 
-    monkeypatch.setattr(module, "_MAX_SPANS", 3)
+    rudderstack.ai.configure(limits={"max_map_entries": 3})
     processor = module.RudderStackAgentsTraceProcessor()
 
-    def span(n: int) -> Any:
+    def span(n: int, trace: str | None = None) -> Any:
         data = types.SimpleNamespace(type="function", name=None)
-        return types.SimpleNamespace(span_id=f"s{n}", parent_id=None, trace_id=f"t{n}", span_data=data)
+        return types.SimpleNamespace(
+            span_id=f"s{n}", parent_id=None, trace_id=trace or f"t{n}", span_data=data
+        )
 
     processor.on_span_start(span(0))  # outside any tracked run
-    assert processor._spans == {}
+    assert dict(processor._spans) == {}
     with ai_interaction(user_id="u") as interaction:
         module._runs[interaction] = module._Run(provider="openai")
-        for n in range(1, 6):
+        for n in range(1, 5):
             processor.on_span_start(span(n))
-    assert list(processor._spans) == ["s3", "s4", "s5"]
+    assert list(processor._spans) == ["s2", "s3", "s4"]
     assert len(processor._traces) == 3
+    assert [i for _, i in errors] == [{"kind": "limit_reached", "where": "openai-agents.spans"}]
 
 
-async def test_run_hooks_bound_calls_that_never_end(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_spans_of_one_trace_are_bounded(analytics: Recorder, errors: Any) -> None:
     import types
 
+    import rudderstack.ai
     import rudderstack.ai.openai_agents as module
 
-    monkeypatch.setattr(module, "_MAX_PENDING", 2)
+    rudderstack.ai.configure(limits={"max_map_entries": 3})
+    processor = module.RudderStackAgentsTraceProcessor()
+    with ai_interaction(user_id="u") as interaction:
+        module._runs[interaction] = module._Run(provider="openai")
+        for n in range(4):
+            processor._spans.clear()  # only the trace's span set reaches its cap
+            data = types.SimpleNamespace(type="function", name=None)
+            processor.on_span_start(
+                types.SimpleNamespace(span_id=f"s{n}", parent_id=None, trace_id="t", span_data=data)
+            )
+    assert list(processor._traces["t"]) == ["s1", "s2", "s3"]
+    assert [i for _, i in errors] == [{"kind": "limit_reached", "where": "openai-agents.traceSpans"}]
+
+
+def test_the_trace_ids_are_bounded(analytics: Recorder, errors: Any) -> None:
+    import types
+
+    import rudderstack.ai
+    import rudderstack.ai.openai_agents as module
+
+    rudderstack.ai.configure(limits={"max_map_entries": 2})
+    processor = module.RudderStackAgentsTraceProcessor()
+    with ai_interaction(user_id="u") as interaction:
+        module._runs[interaction] = module._Run(provider="openai")
+        for n in range(3):
+            processor._spans.clear()  # only the trace map reaches its cap
+            data = types.SimpleNamespace(type="function", name=None)
+            processor.on_span_start(
+                types.SimpleNamespace(span_id=f"s{n}", parent_id=None, trace_id=f"t{n}", span_data=data)
+            )
+    assert list(processor._traces) == ["t1", "t2"]
+    assert [i for _, i in errors] == [{"kind": "limit_reached", "where": "openai-agents.traces"}]
+
+
+async def test_run_hooks_bound_calls_that_never_end(errors: Any) -> None:
+    import types
+
+    import rudderstack.ai
+
+    rudderstack.ai.configure(limits={"max_map_entries": 2})
     with ai_interaction(user_id="u") as interaction:
         hooks = RudderStackRunHooks(interaction)
-        for n in range(5):
-            context = types.SimpleNamespace(tool_call_id=f"c{n}", tool_name="t", tool_arguments="{}")
-            await hooks.on_llm_start(context, types.SimpleNamespace(name=f"a{n}"), None, [])
-            await hooks.on_tool_start(context, None, None)
+        for n in range(3):
+            await hooks.on_llm_start(types.SimpleNamespace(), types.SimpleNamespace(name=f"a{n}"), None, [])
     assert len(hooks._in_flight) == 2
-    assert list(hooks._tool_starts) == ["c3", "c4"]
+    assert [i for _, i in errors] == [{"kind": "limit_reached", "where": "openai-agents.inFlight"}]
+
+
+async def test_run_hooks_bound_tools_that_never_end(errors: Any) -> None:
+    import types
+
+    import rudderstack.ai
+
+    rudderstack.ai.configure(limits={"max_map_entries": 2})
+    with ai_interaction(user_id="u") as interaction:
+        hooks = RudderStackRunHooks(interaction)
+        for n in range(3):
+            context = types.SimpleNamespace(tool_call_id=f"c{n}", tool_name="t", tool_arguments="{}")
+            await hooks.on_tool_start(context, None, None)
+    assert list(hooks._tool_starts) == ["c1", "c2"]
+    assert [i for _, i in errors] == [{"kind": "limit_reached", "where": "openai-agents.toolStarts"}]
+
+
+def test_runs_never_finished_are_bounded(analytics: Recorder, errors: Any) -> None:
+    import rudderstack.ai
+    import rudderstack.ai.openai_agents as module
+
+    rudderstack.ai.configure(limits={"max_map_entries": 2})
+    module._runs.clear()
+    interactions = [rudderstack.ai.start_interaction(user_id="u") for _ in range(3)]
+    for interaction in interactions:
+        module._runs[interaction] = module._Run(provider="openai")
+    assert list(module._runs) == interactions[1:]
+    assert [i for _, i in errors] == [{"kind": "limit_reached", "where": "openai-agents.runs"}]
+    interactions[1].end()
+    module._forget_ended_runs()
+    assert list(module._runs) == interactions[2:]
+    for interaction in interactions:
+        interaction.end()
+    module._runs.clear()
 
 
 def test_hooks_are_public() -> None:

@@ -43,7 +43,7 @@ import math
 import re
 import threading
 import time
-from collections import Counter, OrderedDict
+from collections import OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
@@ -59,6 +59,7 @@ from claude_agent_sdk.types import (
     UserMessage,
 )
 
+from ._bounded import BoundedDict, BoundedSet, limits
 from ._core import (
     AnalyticsClient,
     Interaction,
@@ -72,7 +73,7 @@ from ._core import (
     start_interaction,
     status_for_exception,
 )
-from ._errors import guard, guarded, report
+from ._errors import guard, guarded, report, report_sdk
 from ._intercept import get, tool_result_value
 from ._pricing import round_cost, round_half_up
 from ._providers import normalize_provider
@@ -290,6 +291,26 @@ def usage_snapshot(result: ResultMessage | Any) -> dict[str, Any]:
         return {"model_usage": {}, "total_cost_usd": None}
 
 
+class _Counts(BoundedDict[str, int]):
+    """API calls per model, bounded like every stream map; a missing model counts 0."""
+
+    def __init__(self, initial: Mapping[str, int]) -> None:
+        super().__init__("claude-agent-sdk.callsByModel")
+        for model, n in initial.items():
+            self[model] = n
+
+    def __missing__(self, key: str) -> int:
+        return 0
+
+
+def _previous(rows: Mapping[str, dict[str, Any]]) -> BoundedDict[str, dict[str, Any]]:
+    """The previous result's counters per ``model_usage`` alias, bounded."""
+    out: BoundedDict[str, dict[str, Any]] = BoundedDict("claude-agent-sdk.previous")
+    for alias, row in rows.items():
+        out[alias] = row
+    return out
+
+
 # The last result of each session seen in this process, so a session's next result counts its turn alone.
 _MAX_SESSIONS = 1000
 _sessions: OrderedDict[str, dict[str, Any]] = OrderedDict()
@@ -427,7 +448,7 @@ class _Recorder:
         remembered: bool = False,
         calls_by_model: Mapping[str, int] | None = None,
     ) -> None:
-        self.previous: dict[str, dict[str, Any]] = {}  # model_usage alias -> counters
+        self.previous = _previous({})  # model_usage alias -> counters
         self.previous_cost: Any = _FRESH
         # Resumed without a baseline: the next result's cumulative figures include restored turns.
         self.unknown_baseline = resumed and baseline is None
@@ -435,27 +456,35 @@ class _Recorder:
         # Look up the session's last result in this process (and detect cumulative usage) on the first result.
         self.remembered = remembered and baseline is None
         self.standalone = calls_by_model is None  # a result without its message stream
-        self.calls: Counter[str] = Counter(calls_by_model or {})
-        self.seen: set[str] = set()
+        self.calls = _Counts(calls_by_model or {})
+        self.seen: BoundedSet[str] = BoundedSet("claude-agent-sdk.seenMessages")
         self.main_model: str | None = None
         # Message ID -> (model, main loop, usage, agent name).
-        self.turn_calls: dict[str, tuple[str, bool, dict[str, Any], str | None]] = {}
+        self.turn_calls: BoundedDict[str, tuple[str, bool, dict[str, Any], str | None]] = BoundedDict(
+            "claude-agent-sdk.turnMessages"
+        )
         # This turn's subagent tool calls, those whose model is known, and the models they ran on.
-        self.subagent_launches: set[str] = set()
-        self.subagents_resolved: set[str] = set()
-        self.subagent_models: set[str] = set()
-        self.last_subagent_message: dict[str, str] = {}  # subagent tool-use ID -> its last streamed message
+        self.subagent_launches: BoundedSet[str] = BoundedSet("claude-agent-sdk.subagentLaunches")
+        self.subagents_resolved: BoundedSet[str] = BoundedSet("claude-agent-sdk.subagentsResolved")
+        self.subagent_models: BoundedSet[str] = BoundedSet("claude-agent-sdk.subagentModels")
+        # Subagent tool-use ID -> its last streamed message.
+        self.last_subagent_message: BoundedDict[str, str] = BoundedDict(
+            "claude-agent-sdk.lastSubagentMessage"
+        )
         # Tool-use ID -> tool name, and subagent tool-use ID -> its subagent_type: a subagent's messages
         # name their launching call. Kept for the stream, as background subagents outlive turns.
-        self.tool_names: dict[str, str] = {}
-        self.task_agents: dict[str, str] = {}
-        self.tool_started: dict[str, int] = {}  # tool_use ID -> time.monotonic_ns() it arrived
+        self.tool_names: BoundedDict[str, str] = BoundedDict("claude-agent-sdk.toolNamesById")
+        self.task_agents: BoundedDict[str, str] = BoundedDict("claude-agent-sdk.taskAgents")
+        # Tool_use ID -> time.monotonic_ns() it arrived.
+        self.tool_started: BoundedDict[str, int] = BoundedDict("claude-agent-sdk.toolStarts")
         if baseline is not None:
             with guard("claude_agent_sdk.usage_baseline"):  # a bad baseline counts the turn as fresh
                 self._load(baseline)
 
     def _load(self, baseline: Any) -> None:
-        self.previous = {alias: _totals(u) for alias, u in (get(baseline, "model_usage") or {}).items()}
+        self.previous = _previous(
+            {alias: _totals(u) for alias, u in (get(baseline, "model_usage") or {}).items()}
+        )
         cost = get(baseline, "total_cost_usd")
         self.previous_cost = None if cost is None else _number(cost)
         self.baseline_pending = True
@@ -507,7 +536,7 @@ class _Recorder:
                 usage,
                 agent_name,
             )
-        elif message_id in self.turn_calls:
+        elif message_id and message_id in self.turn_calls:
             # Streamed messages carry the stream-start usage: keep the highest output count seen.
             seen = self.turn_calls[message_id][2]
             seen["outputTokens"] = max(seen["outputTokens"], _int(get(message.usage, "output_tokens")))
@@ -530,7 +559,8 @@ class _Recorder:
                     parent_tool=parent_tool,
                 )
                 if tool_call_id:
-                    self.tool_started.setdefault(tool_call_id, time.monotonic_ns())
+                    if tool_call_id not in self.tool_started:
+                        self.tool_started[tool_call_id] = time.monotonic_ns()
                     if isinstance(block, ToolUseBlock) and block.name in _SUBAGENT_TOOLS:
                         self.subagent_launches.add(tool_call_id)
                     if tool_name := _string(name):
@@ -594,7 +624,7 @@ class _Recorder:
         """
         if self.standalone or not self.calls:
             return False
-        if self.subagent_launches - self.subagents_resolved:
+        if any(launch not in self.subagents_resolved for launch in self.subagent_launches):
             return False
         seen = set(self.calls) | {m for m in (self.main_model, primary_model) if m}
         if _matching_model_id(alias, seen) is not None:
@@ -622,7 +652,7 @@ class _Recorder:
             self._record_from_messages(interaction, result, model_usage)
         else:
             self._record_differences(interaction, result, model_usage, primary_model)
-        self.previous = {alias: _totals(u) for alias, u in model_usage.items()}
+        self.previous = _previous({alias: _totals(u) for alias, u in model_usage.items()})
         cost = get(result, "total_cost_usd")
         self.previous_cost = None if cost is None else _number(cost)
         self.calls.clear()
@@ -675,11 +705,11 @@ class _Recorder:
         if self.baseline_pending:
             self.baseline_pending = False
             if primary_alias and not self._includes_baseline(result, primary_alias, model_usage):
-                self.previous, self.previous_cost = {}, _FRESH
+                self.previous, self.previous_cost = _previous({}), _FRESH
         turns = max(_int(get(result, "num_turns")), 1)
         if self.standalone and primary_alias:
             # A standalone result has no per-call detail: num_turns for the main model, 1 for the others.
-            self.calls = Counter({self._api_model(primary_alias, main): turns})
+            self.calls = _Counts({self._api_model(primary_alias, main): turns})
         stop_reason = get(result, "stop_reason")
         groups, _ = self._message_groups(result)
         observed_by_model: dict[str, list[_Group]] = {}
@@ -1082,7 +1112,7 @@ class _PromptWatch:
     """User messages of a streaming-input prompt, as the SDK reads them."""
 
     def __init__(self) -> None:
-        self.pending: list[_SentPrompt] = []
+        self.pending: list[_SentPrompt] = []  # within limits.max_map_entries, oldest dropped
         self.listener: Callable[[_SentPrompt], Any] | None = None
 
     async def wrap(self, prompt: AsyncIterable[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
@@ -1098,6 +1128,15 @@ class _PromptWatch:
             self.listener(sent)
         else:
             self.pending.append(sent)
+            cap = limits().max_map_entries
+            if len(self.pending) > cap:
+                del self.pending[: len(self.pending) - cap]
+                report_sdk(
+                    "limit_reached",
+                    "claude-agent-sdk.pendingPrompts",
+                    f"claude-agent-sdk.pendingPrompts reached limits.max_map_entries ({cap}); "
+                    "dropped its oldest",
+                )
 
     def listen(self, listener: Callable[[_SentPrompt], Any]) -> None:
         """Deliver the prompts sent so far, then each one as it is sent."""

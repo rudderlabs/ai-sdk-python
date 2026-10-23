@@ -267,7 +267,7 @@ class _ChatStreamObserver(BaseStreamObserver):
             if get(delta, "content") or get(delta, "refusal") or get(delta, "tool_calls"):
                 self.interaction.mark_first_token()
             if get(delta, "content") and get(choice, "index", 0) == 0:  # the primary choice
-                self.text_parts.append(get(delta, "content"))
+                self.add_text(get(delta, "content"))
             for tool_call in get(delta, "tool_calls") or []:
                 key = (get(choice, "index"), get(tool_call, "index"))
                 self.tool_ids[key] = self.tool_ids.get(key) or get(tool_call, "id")

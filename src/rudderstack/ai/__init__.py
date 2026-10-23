@@ -23,6 +23,7 @@ Request middleware (no extra; imports no framework): ``rudderstack.ai.middleware
 Django and Flask, taking the browser's identity from the RudderStack JavaScript SDK's cookies.
 """
 
+from ._bounded import DEFAULT_LIMITS, Limits
 from ._classify import Classifier, EvaluateFn, EvaluationTurn, Turn
 from ._core import (
     SPEC_VERSION,
@@ -62,6 +63,7 @@ from ._proxy import unwrap
 from ._version import __version__
 
 __all__ = [
+    "DEFAULT_LIMITS",
     "LIBRARY_NAME",
     "SPEC_VERSION",
     "SYSTEM_ANONYMOUS_ID",
@@ -76,6 +78,7 @@ __all__ = [
     "EvaluationTurn",
     "Interaction",
     "InteractionScope",
+    "Limits",
     "LongContextPrice",
     "OnError",
     "PauseReason",

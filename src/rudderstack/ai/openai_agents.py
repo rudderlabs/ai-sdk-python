@@ -19,7 +19,6 @@ import asyncio
 import inspect
 import logging
 import time
-import weakref
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, TypedDict, cast
@@ -35,6 +34,7 @@ from agents.exceptions import (
 from agents.lifecycle import RunHooksBase
 from agents.tracing import TracingProcessor, get_current_span
 
+from ._bounded import BoundedDict, BoundedSet
 from ._core import (
     Interaction,
     current_interaction,
@@ -184,7 +184,14 @@ class _Run:
     tool_starts: dict[str, int] = field(default_factory=dict)
 
 
-_runs: weakref.WeakKeyDictionary[Interaction, _Run] = weakref.WeakKeyDictionary()
+# Strong keys: a _Run's hooks hold its interaction, so weak keys never let go. Bounded (oldest go), and
+# runs whose interaction ended (also by the TTL sweep) are forgotten when a new run starts.
+_runs: BoundedDict[Interaction, _Run] = BoundedDict("openai-agents.runs")
+
+
+def _forget_ended_runs() -> None:
+    for interaction in [i for i in _runs if i.ended]:
+        _runs.pop(interaction, None)
 
 
 class RudderStackRunHooks(RunHooksBase[Any, Any]):
@@ -203,8 +210,8 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         self.interaction = interaction
         self.provider = provider
         self.hooks = hooks
-        self._in_flight: dict[tuple[int, int], Any] = {}
-        self._tool_starts: dict[str, int] = {}
+        self._in_flight: BoundedDict[tuple[int, int], Any] = BoundedDict("openai-agents.inFlight")
+        self._tool_starts: BoundedDict[str, int] = BoundedDict("openai-agents.toolStarts")
 
     async def _forward(self, name: str, *args: Any) -> None:
         callback = get(self.hooks, name)
@@ -214,7 +221,7 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
     async def on_llm_start(self, context: Any, agent: Any, system_prompt: Any, input_items: Any) -> None:
         """Note the model call in flight, then forward."""
         with guard("openai_agents.on_llm_start"):  # the caller's hook stays outside: its errors are its own
-            _put_bounded(self._in_flight, (id(context), id(agent)), agent, _MAX_PENDING)
+            _put_bounded(self._in_flight, (id(context), id(agent)), agent)
             self.interaction.flush_prompt()
         await self._forward("on_llm_start", context, agent, system_prompt, input_items)
 
@@ -267,7 +274,7 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         with guard("openai_agents.on_tool_start"):
             call_id = _text(get(context, "tool_call_id"))
             if call_id:
-                _put_bounded(self._tool_starts, call_id, time.monotonic_ns(), _MAX_PENDING)
+                _put_bounded(self._tool_starts, call_id, time.monotonic_ns())
                 self.interaction.record_tool_call(
                     tool_call_ids=[call_id],
                     tool_names=[_text(get(context, "tool_name")) or _text(get(tool, "name"))],
@@ -338,16 +345,12 @@ def _mcp_server_of_current_span() -> str | None:
     return server if isinstance(server, str) and server.strip() else None
 
 
-# Bounds on per-process state an SDK that never calls the end hooks (a crash, a cancelled task) would grow.
-_MAX_SPANS = 10_000
-_MAX_PENDING = 1_000
+def _put_bounded[K, V](store: BoundedDict[K, V], key: K, value: V) -> None:
+    """``store[key] = value``, within ``limits.max_map_entries`` (the oldest dropped).
 
-
-def _put_bounded[K, V](store: dict[K, V], key: K, value: V, limit: int) -> None:
-    """``store[key] = value``, dropping the oldest entries beyond ``limit``."""
+    Bounds state an SDK that never calls the end hooks (a crash, a cancelled task) would grow.
+    """
     store[key] = value
-    while len(store) > limit:
-        del store[next(iter(store))]
 
 
 @dataclass
@@ -368,8 +371,8 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
     """
 
     def __init__(self) -> None:
-        self._spans: dict[str, _SpanNode] = {}
-        self._traces: dict[str, set[str]] = {}
+        self._spans: BoundedDict[str, _SpanNode] = BoundedDict("openai-agents.spans")
+        self._traces: BoundedDict[str, BoundedSet[str]] = BoundedDict("openai-agents.traces")
 
     def on_trace_start(self, trace: Any) -> None:
         """Nothing to do: spans are tracked as they start."""
@@ -377,7 +380,7 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
     @guarded("openai_agents.on_trace_end")
     def on_trace_end(self, trace: Any) -> None:
         """Forget the trace's spans."""
-        for span_id in self._traces.pop(get(trace, "trace_id"), set()):
+        for span_id in self._traces.pop(get(trace, "trace_id"), None) or ():
             self._spans.pop(span_id, None)
 
     def on_span_start(self, span: Any) -> None:
@@ -399,11 +402,10 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
                 agent_name=_text(get(data, "name")) if kind == "agent" else None,
                 interaction=interaction,
             ),
-            _MAX_SPANS,
         )
         trace_id = get(span, "trace_id")
         if trace_id not in self._traces:
-            _put_bounded(self._traces, trace_id, set(), _MAX_SPANS)
+            _put_bounded(self._traces, trace_id, BoundedSet("openai-agents.traceSpans"))
         self._traces[trace_id].add(span.span_id)
 
     def on_span_end(self, span: Any) -> None:
@@ -518,6 +520,7 @@ class _Tracking:
         self.interaction: Interaction = interaction
         self.hooks = RudderStackRunHooks(interaction, provider=provider, hooks=run_kwargs.get("hooks"))
         run_kwargs["hooks"] = self.hooks
+        _forget_ended_runs()
         _runs[interaction] = _Run(provider=provider, hooks=self.hooks)
         self._activation: Any = interaction.activate()
         self._active = False

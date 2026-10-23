@@ -506,8 +506,13 @@ class BaseStreamObserver(StreamObserver):
         self.tool_names: list[str | None] = []  # aligned with tool_call_ids
         self.tool_args: list[Any] = []  # aligned with tool_call_ids
         self.mcp_servers: list[str | None] = []  # aligned with tool_call_ids when populated
-        self.text_parts: list[str] = []  # the answer's text, for intent classification
+        self.text_parts: list[str] = []  # the answer's text, only for a classifier or evaluator
         self.started_ns: int | None = None  # set by the interceptor
+
+    def add_text(self, text: str) -> None:
+        """Keep a chunk of the answer's text, only when a classifier or evaluator will read it."""
+        if self.interaction._wants_text:
+            self.text_parts.append(text)
 
     def on_stream(self, stream: Any) -> None:
         """See the provider's stream object before its first chunk (e.g. its HTTP response headers)."""

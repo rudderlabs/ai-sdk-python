@@ -28,6 +28,8 @@ from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_checkable
 
 from . import _classify, _debug  # noqa: F401  (_debug: RUDDERSTACK_AI_DEBUG logging)
+from ._bounded import BoundedDict, Limits, limits_of, set_limits
+from ._bounded import limits as _limits
 from ._classify import Classifier
 from ._cookies import CookieIdentity, CookieSource, cookie_header, read_identity, rudderstack_cookies
 from ._errors import OnError, guarded, report, report_sdk, set_handler
@@ -174,6 +176,10 @@ class _Config:
     evaluator: _classify.EvaluateFn | None = None
     server_feedback: bool = True
 
+    @property
+    def limits(self) -> Limits:
+        return _limits()
+
 
 @dataclass(frozen=True)
 class ToolRule:
@@ -245,6 +251,7 @@ def configure(
     evaluator: _classify.EvaluateFn | None = _UNSET,
     server_feedback: bool = _UNSET,
     on_error: OnError | None = _UNSET,
+    limits: Limits | Mapping[str, Any] | None = _UNSET,
 ) -> None:
     """Set process-wide defaults. Only the arguments you pass change.
 
@@ -294,10 +301,14 @@ def configure(
             ``(error, {"kind", "where"})``; at most one call per kind per minute, and one that raises is
             ignored. Without it, the SDK logs one warning per kind, never the error's message. ``None``
             restores the warnings.
+        limits: Memory limits, a :class:`Limits` or a mapping of some of its fields merged into the
+            current ones; ``None`` restores the defaults (10,000 open interactions, a 1 h interaction TTL,
+            1,000 stored calls per interaction, 10,000 entries per integration map). Reaching one is
+            reported as ``limit_reached``.
 
     Raises:
-        TypeError: ``redact``, ``azure_deployment_models``, ``evaluator``, ``on_error`` or a tool rule has
-            the wrong type.
+        TypeError: ``redact``, ``azure_deployment_models``, ``evaluator``, ``on_error``, ``limits`` or a tool
+            rule has the wrong type, or a limit is not a positive integer.
         ValueError: A tool rule is invalid, e.g. its event name starts with ``ai_`` or ``mcp_``.
     """
     deployments = (
@@ -306,6 +317,7 @@ def configure(
         else None
     )
     rules = _tool_rules(event_rules) if event_rules is not _UNSET else None
+    new_limits = limits_of(limits) if limits is not _UNSET else None
     if evaluator is not _UNSET and evaluator is not None and not callable(evaluator):
         raise TypeError("evaluator must be a function (turn) -> score(s)")
     if redact is not _UNSET and not (redact is None or isinstance(redact, bool) or callable(redact)):
@@ -314,6 +326,8 @@ def configure(
         raise TypeError("on_error must be a function (error, info) -> None")
     if on_error is not _UNSET:
         set_handler(on_error)
+    if new_limits is not None:
+        set_limits(new_limits)
     if analytics is not _UNSET:
         _config.analytics = analytics
         note_client(analytics)
@@ -392,8 +406,9 @@ def _default_wait() -> float:
 
 
 # Every client events went through, so one flush() covers clients passed to wrappers and contexts too.
-_clients: weakref.WeakSet[Any] = weakref.WeakSet()
-_strong_clients: list[Any] = []  # clients that can't be weakly referenced
+# By id: a weak reference (or the client, when it can't be weakly referenced), oldest first, capped at
+# limits.max_map_entries. An evicted client is remembered again when the SDK next sends through it.
+_clients: BoundedDict[int, Callable[[], Any]] = BoundedDict("clients")
 _clients_lock = threading.Lock()
 
 
@@ -402,11 +417,22 @@ def note_client(analytics: Any) -> None:
     if analytics is None:
         return
     with _clients_lock:
+        ref = _clients.get(id(analytics))
+        if ref is not None and ref() is analytics:
+            return
+        if len(_clients) >= _limits().max_map_entries:  # forget collected clients before evicting live ones
+            for key in [k for k, r in _clients.items() if r() is None]:
+                del _clients[key]
         try:
-            _clients.add(analytics)
+            _clients[id(analytics)] = weakref.ref(analytics)
         except TypeError:
-            if not any(c is analytics for c in _strong_clients):
-                _strong_clients.append(analytics)
+            _clients[id(analytics)] = functools.partial(lambda client: client, analytics)
+
+
+def remembered_clients() -> list[Any]:
+    """The clients :func:`flush` flushes, oldest first (internal)."""
+    with _clients_lock:
+        return [c for c in (ref() for ref in _clients.values()) if c is not None]
 
 
 # Longest wait for client flushes, in seconds. rudder-sdk-python's flush() waits for its queue with no
@@ -439,8 +465,7 @@ def _warn_flush_timeout() -> None:
 
 def _flush_clients() -> bool:
     """Flush every remembered client at once; ``False`` when one is still flushing at the deadline."""
-    with _clients_lock:
-        clients = [*_clients, *_strong_clients]
+    clients = remembered_clients()
     flushes = [f for f in (getattr(c, "flush", None) for c in clients) if callable(f)]
     workers = [_flush_in_thread(f) for f in flushes]
     deadline = time.monotonic() + CLIENT_FLUSH_TIMEOUT
@@ -824,6 +849,7 @@ class _Call:
     ended_ns: int = 0
     matched: bool = False
     usage_known: bool = True
+    fold: _Fold | None = None  # set on a group of calls folded past max_calls_per_interaction
 
     def merge_twin(self, later: _Call) -> None:
         """Absorb the same call reported by the other source (a wrapper and a span)."""
@@ -868,6 +894,45 @@ class _Call:
         return abs(self.started_ns - later.started_ns) + abs(self.ended_ns - later.ended_ns)
 
 
+@dataclass
+class _Fold:
+    ok: bool  # a call of the group succeeded
+    unpriced_ok: bool  # a successful call of the group was not priced
+    unpriced_server_tools: bool
+
+
+def _fold_call(into: _Call, call: _Call) -> None:
+    """Add ``call`` to a folded group: totals summed; cost and fees known only when every call's is."""
+    fold = into.fold or _Fold(False, False, False)
+    into.fold = fold
+    fold.ok = fold.ok or call.error_type is None
+    fold.unpriced_ok = fold.unpriced_ok or (call.error_type is None and call.cost_usd is None)
+    fold.unpriced_server_tools = fold.unpriced_server_tools or bool(
+        call.server_tool_call_count and call.server_tool_cost_usd is None
+    )
+    into.call_count += call.call_count
+    into.error_count += call.error_count
+    into.input_tokens += call.input_tokens
+    into.output_tokens += call.output_tokens
+    if call.reasoning_tokens is not None:
+        into.reasoning_tokens = (into.reasoning_tokens or 0) + call.reasoning_tokens
+    into.cached_input_tokens += call.cached_input_tokens
+    into.cache_write_tokens += call.cache_write_tokens
+    into.cache_write_1h_tokens += call.cache_write_1h_tokens
+    into.server_tool_call_count += call.server_tool_call_count
+    into.server_tool_cost_usd = (
+        None
+        if fold.unpriced_server_tools
+        else (into.server_tool_cost_usd or 0.0) + (call.server_tool_cost_usd or 0.0)
+    )
+    if fold.unpriced_ok:
+        into.cost_usd = None
+    elif into.cost_usd is not None or call.cost_usd is not None:
+        into.cost_usd = (into.cost_usd or 0.0) + (call.cost_usd or 0.0)
+    # Read as one call by the totals: successful when any was.
+    into.error_type = None if fold.ok else (into.error_type or call.error_type)
+
+
 _TWIN_SLACK_NS = 1_000_000  # 1 ms on both ends, as the Node.js SDK (its clock has millisecond precision)
 
 
@@ -895,6 +960,7 @@ class _ToolCall:
     resolved: bool = False  # its outcome or result was reported
     fired: bool = False  # its declared tool event was sent
     span_matched: bool = False  # a tool span already reported this call's execution
+    calls: int = 1  # more than one: calls folded past max_calls_per_interaction (count only)
 
 
 # SDK-owned property names: custom properties never override them, so they can't bypass the
@@ -939,6 +1005,7 @@ _RESERVED_PROPERTIES = frozenset(
         "surface",
         "pause_reason",
         "client_disconnected",
+        "end_reason",
         "attachment_count",
         "attachment_types",
         "trigger_event_id",
@@ -980,6 +1047,64 @@ def _text_or_none(value: Any) -> str | None:
 # Interactions not yet ended, by id, so a span's rudderstack.interaction_id finds its interaction.
 # Weak values: an interaction that is never ended must not leak.
 _open_interactions: weakref.WeakValueDictionary[str, Interaction] = weakref.WeakValueDictionary()
+
+
+_next_sweep = 0.0
+SWEEP_EVERY_S = 1.0
+"""At most one TTL sweep per second, piggy-backed on interaction starts (no timer thread)."""
+_sweeping = threading.local()
+
+
+def _sweep_open(force: bool = False) -> None:
+    """End interactions open past ``limits.interaction_ttl_ms`` as ``incomplete`` (``ttl_expired``)."""
+    global _next_sweep
+    now = time.monotonic()
+    if (not force and now < _next_sweep) or getattr(_sweeping, "active", False):
+        return
+    _next_sweep = now + SWEEP_EVERY_S
+    cutoff = now - _limits().interaction_ttl_ms / 1000
+    stale = [i for i in list(_open_interactions.values()) if not i.ended and i._started < cutoff]
+    if not stale:
+        return
+    _sweeping.active = True  # ending one never starts another sweep
+    try:
+        for interaction in stale:
+            interaction._end_by_sdk("ttl_expired")
+    finally:
+        _sweeping.active = False
+    report_sdk(
+        "limit_reached",
+        "interactionTtlMs",
+        f"{len(stale)} interaction(s) stayed open past limits.interaction_ttl_ms; ended as incomplete",
+    )
+
+
+def _sweep_open_guarded() -> None:
+    try:
+        _sweep_open()
+    except Exception as exc:
+        report("internal", "interaction.end", exc)
+
+
+def _admit() -> bool:
+    """Whether a new interaction may be tracked: fewer than ``limits.max_open_interactions`` are open."""
+    try:
+        _sweep_open()
+        cap = _limits().max_open_interactions
+        if len(_open_interactions) >= cap:
+            _sweep_open(force=True)
+        if len(_open_interactions) < cap:
+            return True
+        report_sdk(
+            "limit_reached",
+            "maxOpenInteractions",
+            f"limits.max_open_interactions ({cap}) interactions are open; "
+            "new ones run untracked until some end",
+        )
+    except Exception as exc:
+        report("internal", "interaction.start", exc)
+        return True
+    return False
 
 
 def open_interaction(interaction_id: str) -> Interaction | None:
@@ -1112,6 +1237,9 @@ class Interaction:
             self._untracked = True
             report("internal", "interaction.start", exc)
             return
+        if not _admit():
+            self._untracked = True
+            return
         _open_interactions[self.id] = self
 
     def _init_state(self) -> None:
@@ -1119,7 +1247,13 @@ class Interaction:
         self._started_ns = time.time_ns()  # spans carry wall-clock times
         self._first_token: float | None = None
         self._span_response_text: str | None = None
-        self._calls: list[_Call] = []
+        self._calls: list[_Call] = []  # at most max_calls_per_interaction, then folded into _overflow
+        self._overflow: dict[tuple[str | None, ...], _Call] = {}
+        self._call_count = 0  # every call recorded, stored or folded
+        self._last_call: _Call | None = None
+        self._last_ok: tuple[_Call, int] | None = None  # the last successful call and its sequence number
+        self._tool_overflow: dict[tuple[str | None, str | None, str, str | None], _ToolCall] = {}
+        self._end_reason: str | None = None
         self._seen_response_ids: set[tuple[str, str]] = set()
         self._tool_calls: list[_ToolCall] = []
         self._tool_calls_by_id: dict[str, _ToolCall] = {}
@@ -1238,7 +1372,7 @@ class Interaction:
         Applies to the calls recorded so far: a later successful call takes over again.
         """
         with self._lock:
-            self._primary = (provider, model, len(self._calls))
+            self._primary = (provider, model, self._call_count)
 
     # ---------------------------------------------------------------- reporting API
 
@@ -1549,12 +1683,60 @@ class Interaction:
             if twins:
                 min(twins, key=lambda t: t[0])[1].merge_twin(call)
                 return False
-            if key is not None:
+            cap = _limits().max_calls_per_interaction
+            if key is not None and len(self._seen_response_ids) < cap:
                 self._seen_response_ids.add(key)
-            self._calls.append(call)
+            seq = self._call_count
+            self._call_count += 1
+            self._last_call = call
+            if call.error_type is None:
+                self._last_ok = (call, seq)
+            if len(self._calls) < cap:
+                self._calls.append(call)
+            else:
+                self._fold(call, cap)
         if _config.emit_llm_calls:
             self._emit_llm_call(call, response_id)
         return True
+
+    def _fold(self, call: _Call, cap: int) -> None:
+        """A call past ``max_calls_per_interaction``: only its totals are kept, in its breakdown group."""
+        if not self._overflow and not self._tool_overflow:
+            self._cap_reached(cap)
+        key = _breakdown_key(call)
+        folded = self._overflow.get(key)
+        if folded is not None:
+            _fold_call(folded, call)
+        else:
+            unpriced_tools = bool(call.server_tool_call_count and call.server_tool_cost_usd is None)
+            fold = _Fold(
+                call.error_type is None, call.error_type is None and call.cost_usd is None, unpriced_tools
+            )
+            self._overflow[key] = replace(call, matched=True, fold=fold)
+
+    def _cap_reached(self, cap: int) -> None:
+        report_sdk(
+            "limit_reached",
+            "maxCallsPerInteraction",
+            f"an interaction recorded more than limits.max_calls_per_interaction ({cap}) calls; "
+            "only its totals grow",
+        )
+
+    def _all_calls(self) -> list[_Call]:
+        """Stored calls, then the groups folded past the cap."""
+        return [*self._calls, *self._overflow.values()] if self._overflow else list(self._calls)
+
+    def _all_tools(self) -> list[_ToolCall]:
+        return (
+            [*self._tool_calls, *self._tool_overflow.values()]
+            if self._tool_overflow
+            else list(self._tool_calls)
+        )
+
+    def _end_by_sdk(self, reason: str) -> None:
+        """End an interaction the app left open (TTL, shutdown): ``incomplete`` with ``end_reason``."""
+        self._end_reason = reason
+        self.end(status="incomplete")
 
     def _emit_llm_call(self, call: _Call, response_id: str | None) -> None:
         props = self._base_properties()
@@ -1598,7 +1780,7 @@ class Interaction:
         Deprecated: internal (adapters only), removed in 1.0.
         """
         with self._lock:
-            self._outcome_hint = (status, error_type, len(self._calls), pause_reason)
+            self._outcome_hint = (status, error_type, self._call_count, pause_reason)
 
     @guarded("interaction.note_client_disconnected")
     def note_client_disconnected(self) -> None:
@@ -1702,11 +1884,25 @@ class Interaction:
                     parent_tool=parent,
                     span_matched=span,
                 )
+                cap = _limits().max_calls_per_interaction
+                if len(self._tool_calls) >= cap:  # past the cap: counted in its breakdown identity only
+                    self._fold_tool(call, cap)
+                    continue
                 self._tool_calls.append(call)
                 if tool_call_id:  # no (or an empty) ID: always counted
                     self._tool_calls_by_id[tool_call_id] = call
         for call in resolved:
             self._fire_tool_event(call)
+
+    def _fold_tool(self, call: _ToolCall, cap: int) -> None:
+        if not self._overflow and not self._tool_overflow:
+            self._cap_reached(cap)
+        key = (call.agent_name, call.mcp_server, call.name or UNKNOWN_TOOL, call.parent_tool)
+        folded = self._tool_overflow.get(key)
+        if folded is None:
+            self._tool_overflow[key] = replace(call, args=None, fired=True, resolved=True)
+        else:
+            folded.calls += 1
 
     @guarded("interaction.record_tool_result", default=False)
     def record_tool_result(
@@ -2003,7 +2199,7 @@ class Interaction:
             self._ending = self._ended = True
             return None
         try:
-            return self._end(
+            props = self._end(
                 status,
                 error_type,
                 response_text,
@@ -2018,6 +2214,8 @@ class Interaction:
             if _open_interactions.get(self.id) is self:
                 _open_interactions.pop(self.id, None)
             return None
+        _sweep_open_guarded()  # the TTL check also runs on ends (at most once a second)
+        return props
 
     def _end(
         self,
@@ -2080,7 +2278,7 @@ class Interaction:
 
     def _turn(self, classifier: Classifier | None, response_text: str | None) -> _classify.Turn:
         with self._lock:
-            tool_names = [c.name for c in self._tool_calls if c.name]
+            tool_names = [c.name for c in self._all_tools() if c.name]
         return _classify.build_turn(
             self.id,
             self.conversation_id,
@@ -2144,15 +2342,18 @@ class Interaction:
         pause_reason: str | None = None,
     ) -> dict[str, Any]:
         with self._lock:
-            calls = list(self._calls)
-            tool_calls = list(self._tool_calls)
-        successful = [c for c in calls if c.error_type is None]
+            calls = self._all_calls()
+            tool_calls = self._all_tools()
+            last, last_ok = self._last_call, self._last_ok
+            recorded = self._call_count
         hint = self._outcome_hint
-        if status is None and hint is not None and hint[2] == len(calls):
+        if self._end_reason is not None:  # the SDK closed an open interaction: the answer never finished
+            status = "incomplete"
+        if status is None and hint is not None and hint[2] == recorded:
             status, error_type, pause_reason = hint[0], error_type or hint[1], pause_reason or hint[3]
         if status is None:
-            last_error = calls[-1].error_type if calls else None
-            finished = _FINISH_OUTCOMES.get(calls[-1].finish_reason or "") if calls else None
+            last_error = last.error_type if last is not None else None
+            finished = _FINISH_OUTCOMES.get(last.finish_reason or "") if last is not None else None
             if last_error is not None:
                 status = last_error if last_error in ("timeout", "cancelled") else "error"
                 status = "incomplete" if last_error in _CAP_ERRORS else status
@@ -2166,6 +2367,8 @@ class Interaction:
 
         props = self._base_properties()
         props["response_status"] = status
+        if self._end_reason is not None:
+            props["end_reason"] = self._end_reason
         if status == "paused":
             if pause_reason is not None and pause_reason not in _PAUSE_REASONS:
                 _warn_emit("invalid_pause_reason", "invalid pause reason %r; sent as other", pause_reason)
@@ -2178,12 +2381,12 @@ class Interaction:
         primary: tuple[str | None, str | None] | None = None
         override = self._primary
         # An explicit primary model applies unless a successful call was recorded after it.
-        if override is not None and not any(c.error_type is None for c in calls[override[2] :]):
+        if override is not None and (last_ok[1] if last_ok is not None else -1) < override[2]:
             primary = (override[0], override[1])
-        if primary is None and successful:
-            primary = (successful[-1].provider, successful[-1].model)
-        elif primary is None and calls:  # no call succeeded: report the last attempted model
-            primary = (calls[-1].provider, calls[-1].model)
+        if primary is None and last_ok is not None:
+            primary = (last_ok[0].provider, last_ok[0].model)
+        elif primary is None and last is not None:  # no call succeeded: report the last attempted model
+            primary = (last.provider, last.model)
         if primary is not None:
             if primary[1]:
                 props["primary_model"] = primary[1]
@@ -2195,9 +2398,9 @@ class Interaction:
             props["time_to_first_token_ms"] = round_half_up((self._first_token - self._started) * 1000)
 
         props["llm_call_count"] = sum(c.call_count for c in calls)
-        props["tool_call_count"] = len(tool_calls)
+        props["tool_call_count"] = sum(c.calls for c in tool_calls)
         # A cancelled turn with no recorded call has unknown usage: omit it rather than report a free turn.
-        if status != "cancelled" or calls:
+        if status != "cancelled" or recorded:
             props["total_input_tokens"] = sum(c.input_tokens for c in calls)
             props["total_output_tokens"] = sum(c.output_tokens for c in calls)
             if any(c.reasoning_tokens is not None for c in calls):
@@ -2208,8 +2411,8 @@ class Interaction:
         total_cost = _priced_total(calls)
         if total_cost is not None:
             props["total_cost_usd"] = total_cost
-        if successful and successful[-1].finish_reason:
-            props["finish_reason"] = successful[-1].finish_reason
+        if last_ok is not None and last_ok[0].finish_reason:
+            props["finish_reason"] = last_ok[0].finish_reason
         if status != "success" and error_type:
             props["error_type"] = error_type
         if self.intent:
@@ -2241,11 +2444,16 @@ def _priced_total(calls: list[_Call]) -> float | None:
     return round_cost(sum(priced))
 
 
+def _breakdown_key(c: _Call) -> tuple[str | None, ...]:
+    """A call's ``usage_breakdown`` group."""
+    return (c.agent_name, c.provider, c.model, c.requested_model, c.service_tier)
+
+
 def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:
     groups: dict[tuple[str | None, ...], dict[str, Any]] = {}
     members: dict[tuple[str | None, ...], list[_Call]] = {}
     for c in calls:
-        key: tuple[str | None, ...] = (c.agent_name, c.provider, c.model, c.requested_model, c.service_tier)
+        key = _breakdown_key(c)
         entry = groups.setdefault(
             key,
             {
@@ -2367,7 +2575,7 @@ def _tool_breakdown(tool_calls: list[_ToolCall]) -> list[dict[str, Any]]:
     for key in sorted(groups, key=_tool_sort_key):
         agent_name, mcp_server, name, parent_tool = key
         members = groups[key]
-        entry: dict[str, Any] = {"tool_name": name, "call_count": len(members)}
+        entry: dict[str, Any] = {"tool_name": name, "call_count": sum(c.calls for c in members)}
         if agent_name is not None:
             entry["agent_name"] = agent_name
         if mcp_server is not None:

@@ -52,6 +52,7 @@ from uuid import UUID
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import ToolMessage
 
+from ._bounded import BoundedDict
 from ._core import (
     AnalyticsClient,
     Interaction,
@@ -325,7 +326,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         self.emit_prompt = emit_prompt
         self.trigger: Trigger = trigger
         self.agent_name = agent_name
-        self._runs: dict[UUID, _RunInfo] = {}
+        self._runs: BoundedDict[UUID, _RunInfo] = BoundedDict("langchain.runs")
         # LangChain can deliver descendants after their parent callback ended (notably failed subagents).
         # Remember recently detached IDs so those late callbacks do not open empty root interactions.
         self._closed_runs: set[UUID] = set()
@@ -417,6 +418,10 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                     seen = max(last_seen.get(key, (info.interaction, 0.0))[1], info.seen)
                     last_seen[key] = (info.interaction, seen)
             stale = [interaction for interaction, seen in last_seen.values() if now - seen > STALE_S]
+            # Runs of an interaction already ended (by the app, or the TTL) whose callbacks never came.
+            for run_id in [r for r, i in self._runs.items() if i.interaction.ended and i.open_call is None]:
+                self._remember_closed_locked(run_id)
+                del self._runs[run_id]
             for run_id in [r for r, i in self._runs.items() if any(i.interaction is s for s in stale)]:
                 if self._runs[run_id].open_call is None:
                     self._remember_closed_locked(run_id)
