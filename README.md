@@ -490,6 +490,7 @@ Every event's `properties` stay within 30,000 serialized bytes, since RudderStac
 | `evaluator` | none | `(turn) -> score(s)`, sync or async: sends `ai_interaction_scored` after each successful answer. |
 | `server_feedback` | `True` | `False` stops `track_action()` when the browser sends its own `ai_user_action`. |
 | `azure_deployment_models` | none | `{deployment: model}`: price Azure OpenAI deployments as that model ([Cloud model IDs](#cloud-model-ids-and-pricing)). |
+| `on_error` | one warning per kind | `(error, {"kind", "where"})`: told about every failure the SDK contained ([Troubleshooting](#troubleshooting)). |
 
 `configure()` changes only the options you pass; `None` clears `analytics`, `event_rules`, `classifier`, `evaluator` and `azure_deployment_models`, and restores the default `redact`. **Prices** match a model exactly or followed by a version suffix (`-2025-04-14`, `-20251001`, `-0613`, `-v2`, `:0`, `@20241022`, `-latest`): `gpt-4o` prices `gpt-4o-2024-08-06`, never `gpt-4o-mini`. A price can also carry `tier_multipliers` (by `service_tier`), `long_context` rates and `server_tool_per_call` fees ([Cost](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/events.md#cost)). The full API is in [docs/api.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/api.md); every public function has a docstring and type hints.
 
@@ -511,6 +512,18 @@ Every event's `properties` stay within 30,000 serialized bytes, since RudderStac
 | `register_tracing()` raises `RuntimeError` | The global provider is not an SDK `TracerProvider`, or already has a RudderStack processor. Use `create_span_processor()`. |
 
 Set `RUDDERSTACK_AI_DEBUG` to any non-empty value (`1`, even `0`; it is read on every log call) to log everything tracking drops or ignores at debug level on the `rudderstack.ai` and `rudderstack.ai.tracing` loggers: through your logging handlers when you configured any, else to stderr prefixed `[rudderstack-ai]`. Errors are logged by type only, never their message or traceback; event payloads and captured text are never logged. Without it, warnings still go the same way (most once each), and `logging.getLogger("rudderstack.ai").setLevel(logging.DEBUG)` turns on the debug records through your own handlers. Tracking never raises into your code.
+
+Tracking failures are contained: your call, your result and your exception are never changed. Each one is reported once per kind as a warning, or to your hook:
+
+```python
+def on_error(error: BaseException, info: rudderstack.ai.ErrorInfo) -> None:
+    metrics.increment("rudderstack_ai.error", tags={"kind": info["kind"], "where": info["where"]})
+
+
+rudderstack.ai.configure(on_error=on_error)  # at most one call per kind per minute
+```
+
+Kinds: `internal` (an SDK bug or a value it could not handle), `user_callback` (your `redact`, classifier, evaluator, event-rule or `identify` function raised; the documented fallback is used), `limit_reached` (a memory cap or the client's queue dropped data), `redaction_timeout`, `flush_timeout` and `client_outdated`. A hook that raises is ignored.
 
 ## Compatibility
 

@@ -444,3 +444,60 @@ async def test_unconvertible_results_and_listings_fall_back(local_analytics, mon
     assert {t.name for t in tools} >= {"add"}
     monkeypatch.setitem(server._mcp_server.request_handlers, types.ListToolsRequest, boom)
     assert await middleware._list(None, "tools/list", "list_tools", "tools") == []
+
+
+# --------------------------------------------------------------------------- containment (SDK-5687)
+
+
+@pytest.fixture
+def errors() -> Iterator[list[Any]]:
+    import rudderstack.ai
+
+    seen: list[Any] = []
+    rudderstack.ai.configure(on_error=lambda error, info: seen.append(info))
+    yield seen
+    rudderstack.ai.configure(on_error=None)
+
+
+async def test_a_failing_result_conversion_never_turns_a_success_into_an_error(
+    local_analytics, errors, monkeypatch
+):
+    def broken(value: Any) -> Any:
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(_mcp_v1, "_wire", broken)
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with connect(server) as c:
+        result = await c.call_tool("add", {"a": 1, "b": 2})
+    assert not result.isError and result.structuredContent == {"result": 3}
+    assert {"kind": "internal", "where": "mcp.v1.handle"} in errors
+
+
+async def test_a_middleware_failing_before_the_handler_still_serves(local_analytics, errors, monkeypatch):
+    async def broken(self: Any, ctx: Any, call_next: Any) -> Any:
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(rmcp._Middleware, "__call__", broken)
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with connect(server) as c:
+        result = await c.call_tool("add", {"a": 1, "b": 2})
+    assert result.structuredContent == {"result": 3}
+    assert errors == [{"kind": "internal", "where": "mcp.v1.handle"}]
+
+
+async def test_the_servers_own_error_wins_over_a_middleware_failure(local_analytics, errors, monkeypatch):
+    async def broken(self: Any, ctx: Any, call_next: Any) -> Any:
+        try:
+            return await call_next(ctx)
+        except Exception:
+            raise RuntimeError("tracking bug") from None
+
+    monkeypatch.setattr(rmcp._Middleware, "__call__", broken)
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with connect(server) as c:
+        with pytest.raises(McpError, match="Unknown resource"):
+            await c.read_resource("nowhere://x")  # type: ignore[arg-type]
+    assert errors == [{"kind": "internal", "where": "mcp.v1.handle"}]

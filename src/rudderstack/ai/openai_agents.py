@@ -44,6 +44,7 @@ from ._core import (
     status_for_exception,
     was_recorded,
 )
+from ._errors import guard, guarded, report
 from ._intercept import get, parse_arguments
 from ._mcp_meta import mcp_meta
 from .openai import server_tool_calls
@@ -212,14 +213,16 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
 
     async def on_llm_start(self, context: Any, agent: Any, system_prompt: Any, input_items: Any) -> None:
         """Note the model call in flight, then forward."""
-        _put_bounded(self._in_flight, (id(context), id(agent)), agent, _MAX_PENDING)
-        safe_call(self.interaction.flush_prompt)
+        with guard("openai_agents.on_llm_start"):  # the caller's hook stays outside: its errors are its own
+            _put_bounded(self._in_flight, (id(context), id(agent)), agent, _MAX_PENDING)
+            self.interaction.flush_prompt()
         await self._forward("on_llm_start", context, agent, system_prompt, input_items)
 
     async def on_llm_end(self, context: Any, agent: Any, response: Any) -> None:
         """Record the model call and the tools it asked for, then forward."""
-        self._in_flight.pop((id(context), id(agent)), None)
-        safe_call(self._record_response, agent, response)
+        with guard("openai_agents.on_llm_end"):
+            self._in_flight.pop((id(context), id(agent)), None)
+            self._record_response(agent, response)
         await self._forward("on_llm_end", context, agent, response)
 
     def _record_response(self, agent: Any, response: Any) -> None:
@@ -261,33 +264,33 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
 
     async def on_tool_start(self, context: Any, agent: Any, tool: Any) -> None:
         """Record the tool call and start timing it, then forward."""
-        call_id = _text(get(context, "tool_call_id"))
-        if call_id:
-            safe_call(
-                self.interaction.record_tool_call,
-                tool_call_ids=[call_id],
-                tool_names=[_text(get(context, "tool_name")) or _text(get(tool, "name"))],
-                tool_args=[parse_arguments(get(context, "tool_arguments"))],
-                agent_name=_text(get(agent, "name")),
-            )
-            _put_bounded(self._tool_starts, call_id, time.monotonic_ns(), _MAX_PENDING)
+        with guard("openai_agents.on_tool_start"):
+            call_id = _text(get(context, "tool_call_id"))
+            if call_id:
+                _put_bounded(self._tool_starts, call_id, time.monotonic_ns(), _MAX_PENDING)
+                self.interaction.record_tool_call(
+                    tool_call_ids=[call_id],
+                    tool_names=[_text(get(context, "tool_name")) or _text(get(tool, "name"))],
+                    tool_args=[parse_arguments(get(context, "tool_arguments"))],
+                    agent_name=_text(get(agent, "name")),
+                )
         await self._forward("on_tool_start", context, agent, tool)
 
     async def on_tool_end(self, context: Any, agent: Any, tool: Any, result: object) -> None:
         """Record the tool's outcome and duration, then forward."""
-        call_id = _text(get(context, "tool_call_id"))
-        if call_id:
-            started = self._tool_starts.pop(call_id, None)
-            server = safe_call(_mcp_server_of_current_span)
-            if server:
-                safe_call(self.interaction.record_tool_call, tool_call_ids=[call_id], mcp_servers=[server])
-            safe_call(
-                self.interaction.record_tool_result,
-                call_id,
-                error=isinstance(result, str) and result.startswith(_TOOL_ERROR_PREFIX),
-                duration_ms=(time.monotonic_ns() - started) / 1e6 if started is not None else None,
-                result=parse_arguments(result),
-            )
+        with guard("openai_agents.on_tool_end"):
+            call_id = _text(get(context, "tool_call_id"))
+            if call_id:
+                started = self._tool_starts.pop(call_id, None)
+                server = safe_call(_mcp_server_of_current_span)
+                if server:
+                    self.interaction.record_tool_call(tool_call_ids=[call_id], mcp_servers=[server])
+                self.interaction.record_tool_result(
+                    call_id,
+                    error=isinstance(result, str) and result.startswith(_TOOL_ERROR_PREFIX),
+                    duration_ms=(time.monotonic_ns() - started) / 1e6 if started is not None else None,
+                    result=parse_arguments(result),
+                )
         await self._forward("on_tool_end", context, agent, tool, result)
 
     def fail_in_flight(self, error: BaseException) -> bool:
@@ -371,6 +374,7 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
     def on_trace_start(self, trace: Any) -> None:
         """Nothing to do: spans are tracked as they start."""
 
+    @guarded("openai_agents.on_trace_end")
     def on_trace_end(self, trace: Any) -> None:
         """Forget the trace's spans."""
         for span_id in self._traces.pop(get(trace, "trace_id"), set()):
@@ -482,7 +486,7 @@ def _tracking(input: Any, tracking: Mapping[str, Any] | None, run_kwargs: dict[s
     except Exception as exc:
         run_kwargs.clear()
         run_kwargs.update(original)
-        logger.warning("rudderstack.ai: run not tracked: %s: %s", type(exc).__name__, exc)
+        report("internal", "openai_agents.start", exc)
         return None
 
 
@@ -519,16 +523,19 @@ class _Tracking:
         self._active = False
         self._finished = False
 
+    @guarded("openai_agents.run.enter")
     def enter(self) -> None:
         if not self._active:
             self._activation.__enter__()
             self._active = True
 
+    @guarded("openai_agents.run.exit")
     def exit(self) -> None:
         if self._active:
-            self._activation.__exit__(None, None, None)
             self._active = False
+            self._activation.__exit__(None, None, None)
 
+    @guarded("openai_agents.run.cancel")
     def cancel(self) -> None:
         """The caller stopped the stream: a cancelled run, without failing the call in flight."""
         if self._finished:
@@ -539,6 +546,7 @@ class _Tracking:
         if self.owned:
             safe_call(self.interaction.end, status="cancelled", error_type="cancelled")
 
+    @guarded("openai_agents.run.finish")
     def finish(self, result: Any = None, error: BaseException | None = None) -> None:
         if self._finished:
             return
@@ -547,7 +555,9 @@ class _Tracking:
         if error is not None:
             # A run that raised because its last response hit the token limit is incomplete, not an error.
             truncated = safe_call(self.hooks.fail_in_flight, error)
-            status, kind = ("incomplete", "length") if truncated else _outcome(error)
+            status, kind = "error", "api_error"
+            with guard("openai_agents.run.finish"):  # still ends the interaction when this fails
+                status, kind = ("incomplete", "length") if truncated else _outcome(error)
             safe_call(self.interaction.note_outcome, status, kind)
             if self.owned:
                 safe_call(self.interaction.end, status=status, error_type=kind)
@@ -631,8 +641,9 @@ class _TrackedStreamingResult:
         error: BaseException | None = None
         try:
             async for event in self._result.stream_events():
-                if "delta" in str(get(get(event, "data"), "type") or ""):
-                    safe_call(self._run.interaction.mark_first_token)
+                with guard("openai_agents.stream_events"):
+                    if "delta" in str(get(get(event, "data"), "type") or ""):
+                        self._run.interaction.mark_first_token()
                 yield event
         except (GeneratorExit, asyncio.CancelledError):
             error = _STOPPED

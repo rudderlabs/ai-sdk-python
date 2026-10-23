@@ -223,3 +223,67 @@ def test_batch_config_tunes_the_batch_processor(server: MockServer, rudder_clien
     assert [e["event"] for e in server.events] == ["ai_otel_span"]
     handle.shutdown()
     provider.shutdown()
+
+
+# --------------------------------------------------------------------------- containment (SDK-5687)
+
+
+def _boom(*args: Any, **kwargs: Any) -> Any:
+    raise RuntimeError("secret")
+
+
+@pytest.fixture
+def errors() -> Iterator[list[Any]]:
+    seen: list[Any] = []
+    rudderstack.ai.configure(on_error=lambda error, info: seen.append(info))
+    yield seen
+    rudderstack.ai.configure(on_error=None)
+
+
+@pytest.mark.parametrize(
+    ("target", "where"),
+    [
+        ("_tag", "tracing.on_start"),
+        ("_key", "tracing.on_end"),
+        ("record_span", "tracing.product_events"),
+    ],
+)
+def test_a_failing_processor_hook_never_reaches_the_app(
+    server: MockServer,
+    rudder_client: Client,
+    errors: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    target: str,
+    where: str,
+) -> None:
+    from rudderstack.ai.tracing import _setup
+
+    if target == "_tag":
+        monkeypatch.setattr(_setup.RudderStackSpanProcessor, "_tag", _boom)
+    else:
+        monkeypatch.setattr(_setup, target, _boom)
+    provider = TracerProvider()
+    provider.add_span_processor(create_span_processor(rudder_client, processor="simple", product_events=True))
+    with (
+        ai_interaction(user_id="u"),
+        provider.get_tracer("t").start_as_current_span("chat", attributes=GEN_AI_ATTRS),
+    ):
+        pass
+    assert {"kind": "internal", "where": where} in errors
+    provider.shutdown()
+
+
+def test_a_failing_classification_wait_never_fails_flush_or_shutdown(
+    server: MockServer, rudder_client: Client, errors: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rudderstack.ai import _classify
+
+    monkeypatch.setattr(_classify, "wait", _boom)
+    provider = TracerProvider()
+    provider.add_span_processor(create_span_processor(rudder_client, processor="simple"))
+    with provider.get_tracer("t").start_as_current_span("chat", attributes=GEN_AI_ATTRS):
+        pass
+    assert provider.force_flush()
+    provider.shutdown()
+    assert errors == [{"kind": "internal", "where": "tracing.force_flush"}]  # once per kind per minute
+    assert len(server.events) == 1

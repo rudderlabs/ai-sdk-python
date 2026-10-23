@@ -944,7 +944,8 @@ async def test_tracking_never_changes_the_outcome(local_analytics, caplog):
             assert (await c.call_tool("add", {"a": 1, "b": 2})).structured_content == {"result": 3}
             assert (await c.call_tool("create_audience", {})).structured_content == {"result": "accept"}
             assert (await c.read_resource("config://app")).contents[0].text == "debug=false"
-    assert "failed to send" in caplog.text
+    assert "track failed (RuntimeError) [internal]" in caplog.text
+    assert "mcp.identify failed (ZeroDivisionError) [user_callback]" in caplog.text
 
 
 async def test_uses_the_configured_client(local_analytics):
@@ -1303,3 +1304,102 @@ def test_mcp_events_identity_through_identify(local_analytics):
     assert [e.get("userId") for e in events] == ["u:s1", None, "s1"]
     assert events[1]["anonymousId"] == "ai_system"
     assert events[0]["properties"]["account_id"] == "acme"
+
+
+# --------------------------------------------------------------------------- containment (SDK-5687)
+
+
+class Boom(Exception):
+    pass
+
+
+def boom(*args: Any, **kwargs: Any) -> Any:
+    raise Boom("secret")
+
+
+@pytest.fixture
+def errors() -> Any:
+    seen: list[tuple[BaseException, Any]] = []
+    rudderstack.ai.configure(on_error=lambda error, info: seen.append((error, info)))
+    yield seen
+    rudderstack.ai.configure(on_error=None)
+
+
+def infos(errors: list[tuple[BaseException, Any]]) -> list[Any]:
+    return [info for _, info in errors]
+
+
+async def test_a_raising_identify_is_a_user_callback_and_the_call_goes_on(local_analytics, errors):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, identify=boom)
+    reset = auth_context_var.set(AuthenticatedUser(token()))
+    try:
+        async with client(server, "legacy") as c:
+            assert (await c.call_tool("add", {"a": 1, "b": 2})).structured_content == {"result": 3}
+    finally:
+        auth_context_var.reset(reset)
+    assert {"kind": "user_callback", "where": "mcp.identify"} in infos(errors)
+
+
+async def test_a_failing_initialize_step_keeps_the_handshake(local_analytics, errors, monkeypatch):
+    monkeypatch.setattr(rmcp._Middleware, "_client_seen", boom)
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with client(server, "legacy") as c:
+        assert (await c.call_tool("add", {"a": 1, "b": 2})).structured_content == {"result": 3}
+    assert {"kind": "internal", "where": "mcp.initialize"} in infos(errors)
+
+
+@pytest.mark.parametrize("mode", ERAS)
+async def test_a_failing_resource_step_keeps_the_result_and_the_servers_error(
+    local_analytics, errors, monkeypatch, mode
+):
+    monkeypatch.setattr(rmcp._Middleware, "_read_or_used", boom)
+    monkeypatch.setattr(rmcp, "_error_type", boom)
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with client(server, mode) as c:
+        assert (await c.read_resource("config://app")).contents[0].text == "debug=false"
+        with pytest.raises(MCPError):  # the server's own error, unchanged
+            await c.read_resource("nowhere://x")
+    assert {"kind": "internal", "where": "mcp.resource_or_prompt"} in infos(errors)
+
+
+async def test_a_failing_elicitation_watch_keeps_the_elicitation(local_analytics, errors, monkeypatch):
+    monkeypatch.setattr(rmcp, "_method", boom)
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with client(server, "legacy", elicitation_callback=accept) as c:
+        assert (await c.call_tool("create_audience", {})).structured_content == {"result": "accept"}
+    assert {"kind": "internal", "where": "mcp.elicitation"} in infos(errors)
+
+
+async def test_a_failing_elicitation_setup_keeps_the_call(local_analytics, errors, monkeypatch):
+    monkeypatch.setattr(rmcp, "_asking", None)  # .set() fails
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with client(server, "legacy", elicitation_callback=accept) as c:
+        assert (await c.call_tool("add", {"a": 1, "b": 2})).structured_content == {"result": 3}
+    assert {"kind": "internal", "where": "mcp.watch_elicitation"} in infos(errors)
+
+
+@pytest.mark.parametrize(
+    ("rule", "where"),
+    [({"when": boom}, "event_rules.when"), ({"properties": boom}, "event_rules.properties")],
+)
+async def test_raising_mcp_event_rule_callbacks_are_user_callbacks(local_analytics, errors, rule, where):
+    server = build_server()
+    wrap_mcp_server(
+        server, analytics=local_analytics.client, event_rules={"tools": {"add": {"event": "added", **rule}}}
+    )
+    async with client(server, "legacy") as c:
+        assert (await c.call_tool("add", {"a": 1, "b": 2})).structured_content == {"result": 3}
+    assert len(local_analytics.named("added")) == (0 if "when" in rule else 1)
+    assert infos(errors) == [{"kind": "user_callback", "where": where}]
+
+
+def test_track_mcp_event_subscription_never_raises(local_analytics, errors):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, mcp_events=True)
+    track_mcp_event_subscription(server, action=["created"], subscription_id="s", event_name="e")  # type: ignore[arg-type]
+    assert infos(errors) == [{"kind": "internal", "where": "mcp.track_mcp_event_subscription"}]

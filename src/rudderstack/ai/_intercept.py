@@ -97,7 +97,7 @@ def parse_arguments(raw: Any) -> Any:
         return raw
     try:
         return json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: deeply nested input
         return raw
 
 

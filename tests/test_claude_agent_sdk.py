@@ -1283,3 +1283,78 @@ async def test_main_loop_tier_web_searches_and_one_hour_writes(analytics):
     main = [c for c in calls if c.get("server_tool_call_count")]
     assert len(main) == 1
     assert (main[0]["service_tier"], main[0]["server_tool_call_count"]) == ("standard", 3)
+
+
+# --------------------------------------------------------------------------- containment
+
+
+@pytest.fixture
+def errors():
+    seen = []
+    rudderstack.ai.configure(on_error=lambda error, info: seen.append((error, info)))
+    yield seen
+    rudderstack.ai.configure(on_error=None)
+
+
+def _result():
+    return ResultMessage(
+        subtype="success",
+        duration_ms=1,
+        duration_api_ms=1,
+        is_error=False,
+        num_turns=1,
+        session_id="s",
+        total_cost_usd=0.01,
+        usage={"input_tokens": 5, "output_tokens": 2},
+    )
+
+
+def test_a_failing_record_claude_result_never_raises(analytics, errors, monkeypatch):
+    from rudderstack.ai import claude_agent_sdk as module
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("tracking bug")
+
+    monkeypatch.setattr(module, "_conclude", broken)
+    assert record_claude_result(_result(), user_id="u") is None
+    assert errors[0][1] == {"kind": "internal", "where": "claude_agent_sdk.record_claude_result"}
+
+
+def test_usage_snapshot_of_a_bad_result_never_raises(errors):
+    from rudderstack.ai.claude_agent_sdk import usage_snapshot
+
+    class Bad:
+        model_usage = 42  # not a mapping
+
+    assert usage_snapshot(Bad()) == {"model_usage": {}, "total_cost_usd": None}
+    assert errors[0][1] == {"kind": "internal", "where": "claude_agent_sdk.usage_snapshot"}
+
+
+async def test_a_bad_usage_baseline_never_fails_the_stream(analytics, errors):
+    async def stream():
+        yield _result()
+
+    out = [m async for m in tracked_messages(stream(), usage_baseline={"model_usage": 42}, user_id="u")]
+    assert len(out) == 1
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
+    assert errors[0][1] == {"kind": "internal", "where": "claude_agent_sdk.usage_baseline"}
+
+
+async def test_a_failing_stream_keeps_the_users_error_when_tracking_fails(analytics, errors, monkeypatch):
+    from rudderstack.ai import claude_agent_sdk as module
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("tracking bug")
+
+    monkeypatch.setattr(module, "status_for_exception", broken)
+    failure = ValueError("the user's")
+
+    async def stream():
+        yield AssistantMessage(content=[TextBlock(text="hi")], model="claude-sonnet-4-5")
+        raise failure
+
+    with pytest.raises(ValueError, match="the user's") as raised:
+        async for _ in tracked_messages(stream(), user_id="u"):
+            pass
+    assert raised.value is failure
+    assert errors[0][1]["kind"] == "internal"

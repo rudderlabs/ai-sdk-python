@@ -49,6 +49,7 @@ from ._core import (
     note_client,
     safe_call,
 )
+from ._errors import guard, guarded, report
 from ._pricing import round_half_up
 from ._redact import has_sensitive
 
@@ -761,8 +762,8 @@ class _Middleware:
             found = self.identify(token)
             if inspect.isawaitable(found):
                 found = await found
-        except Exception:
-            logger.debug("rudderstack.ai: identify() failed; the request is sent anonymously", exc_info=True)
+        except Exception as exc:  # sent anonymously
+            report("user_callback", "mcp.identify", exc)
             return _Identity(auth_method=identity.auth_method)
         found = _mapping(found)
         for key in ("user_id", "anonymous_id", "account_id", "oauth_client_id", "auth_method", "country"):
@@ -823,8 +824,8 @@ class _Middleware:
 
     async def _initialize(self, ctx: Any, call_next: Callable[[Any], Awaitable[Any]], req: _Request) -> Any:
         result = await call_next(ctx)
-        negotiated = _cap(_mapping(result).get("protocolVersion"))
-        safe_call(self._client_seen, req, negotiated)
+        with guard("mcp.initialize"):
+            self._client_seen(req, _cap(_mapping(result).get("protocolVersion")))
         return result
 
     # ------------------------------------------------------------------ tools/list
@@ -1076,16 +1077,16 @@ class _Middleware:
             try:
                 if not rule.when(dict(call.args), result):
                     return
-            except Exception:  # a broken filter can't say the call qualifies
-                logger.debug("rudderstack.ai: tool rule when() failed for %s", call.name, exc_info=True)
+            except Exception as exc:  # a broken filter can't say the call qualifies
+                report("user_callback", "event_rules.when", exc)
                 return
         custom: Mapping[str, Any] = {}
         if rule.properties is not None:
             try:
                 returned = rule.properties(dict(call.args), result)
                 custom = returned if isinstance(returned, Mapping) else {}
-            except Exception:
-                logger.debug("rudderstack.ai: tool rule properties() failed for %s", call.name, exc_info=True)
+            except Exception as exc:
+                report("user_callback", "event_rules.properties", exc)
         props = {str(k): v for k, v in custom.items() if k not in _MCP_RESERVED}
         custom_keys = list(props)
         props.update(self._common(req))
@@ -1139,13 +1140,15 @@ class _Middleware:
         try:
             result = await call_next(ctx)
         except BaseException as exc:
-            kind = "cancelled" if _is_cancel(exc) else _error_type(exc)
-            safe_call(self._read_or_used, req, resource, name, None, kind)
+            with guard("mcp.resource_or_prompt"):  # the server's own error is re-raised unchanged
+                kind = "cancelled" if _is_cancel(exc) else _error_type(exc)
+                self._read_or_used(req, resource, name, None, kind)
             raise
-        if _mapping(result).get("resultType") == "input_required":
-            safe_call(self._input_required, req, name, _mapping(result), None)
-        else:
-            safe_call(self._read_or_used, req, resource, name, result, None)
+        with guard("mcp.resource_or_prompt"):
+            if _mapping(result).get("resultType") == "input_required":
+                self._input_required(req, name, _mapping(result), None)
+            else:
+                self._read_or_used(req, resource, name, result, None)
         return result
 
     def _read_or_used(self, req: _Request, resource: bool, name: str, result: Any, error: str | None) -> None:
@@ -1161,6 +1164,7 @@ class _Middleware:
 
     # ------------------------------------------------------------------ elicitation
 
+    @guarded("mcp.watch_elicitation")
     def _watch_elicitation(self, ctx: Any, req: _Request, tool_name: str | None) -> None:
         """2025-06-18: time each ``elicitation/create`` sent while this request runs.
 
@@ -1174,8 +1178,10 @@ class _Middleware:
             return
 
         async def send_request(request: Any, *args: Any, **kwargs: Any) -> Any:
-            asking = _asking.get(None)
-            if asking is None or _method(request) != "elicitation/create":
+            asking = None
+            with guard("mcp.elicitation"):
+                asking = _asking.get(None) if _method(request) == "elicitation/create" else None
+            if asking is None:
                 return await original(request, *args, **kwargs)
             middleware, asked, tool = asking
             started = _now()
@@ -1191,7 +1197,7 @@ class _Middleware:
         send_request._rudderstack_ai = True  # type: ignore[attr-defined]
         try:
             session.send_request = send_request
-        except Exception:
+        except Exception:  # a session that refuses the attribute: elicitations go untimed
             logger.debug("rudderstack.ai: cannot observe elicitation on this session", exc_info=True)
 
     def _input_required(
@@ -1267,8 +1273,8 @@ class _Middleware:
                     if callable(close):
                         close()
                     found = None
-            except Exception:
-                logger.debug("rudderstack.ai: identify() failed; the call is sent anonymously", exc_info=True)
+            except Exception as exc:  # sent anonymously
+                report("user_callback", "mcp.identify", exc)
                 return _Identity(auth_method=identity.auth_method)
             found = _mapping(found)
             for key in ("user_id", "anonymous_id", "account_id"):
@@ -1372,6 +1378,7 @@ def _events_middleware(server: Any, api: str) -> _Middleware | None:
     return None
 
 
+@guarded("mcp.track_mcp_event_subscription")
 def track_mcp_event_subscription(
     server: Any,
     *,

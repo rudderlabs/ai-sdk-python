@@ -24,6 +24,7 @@ from .._core import (
     current_interaction,
     tracking_suppressed,
 )
+from .._errors import guard, report
 from .._mcp_meta import TRACE_LINKED
 from ._event import (
     ANONYMOUS_ID_ATTRIBUTE,
@@ -97,13 +98,14 @@ class RudderStackSpanProcessor(SpanProcessor):
         self._pending: dict[tuple[int, int], dict[str, Any]] = {}
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
-        if tracking_suppressed():  # the classifier's own call: not exported, not a product event
-            self._suppressed.add(_key(span))
-            return
+        # The OTel SDK calls processors unguarded: nothing here may raise into the app's span start.
         try:
+            if tracking_suppressed():  # the classifier's own call: not exported, not a product event
+                self._suppressed.add(_key(span))
+                return
             self._tag(span, parent_context)
-        except Exception:
-            logger.debug("failed to tag span %r from the AI context", span.name, exc_info=True)
+        except Exception as exc:
+            report("internal", "tracing.on_start", exc)
         self._inner.on_start(span, parent_context=parent_context)
 
     def _tag(self, span: Span, parent_context: Context | None) -> None:
@@ -137,26 +139,29 @@ class RudderStackSpanProcessor(SpanProcessor):
             on_ending(span)
 
     def on_end(self, span: ReadableSpan) -> None:
-        key = _key(span)
-        if key in self._suppressed:
-            self._suppressed.discard(key)
-            return
-        pending = self._pending.pop(key, None)
-        if pending and is_ai_span(span):
-            span = _with_attributes(span, pending)
+        try:
+            key = _key(span)
+            if key in self._suppressed:
+                self._suppressed.discard(key)
+                return
+            pending = self._pending.pop(key, None)
+            if pending and is_ai_span(span):
+                span = _with_attributes(span, pending)
+        except Exception as exc:
+            report("internal", "tracing.on_end", exc)
         if self._product_events:
-            try:
+            with guard("tracing.product_events"):
                 record_span(span, self.exporter.analytics)
-            except Exception:
-                logger.debug("failed to record span %r as a product event", span.name, exc_info=True)
         self._inner.on_end(span)
 
     def shutdown(self) -> None:
-        _classify.wait(_default_wait())  # their events go out with the final flush
+        with guard("tracing.shutdown"):
+            _classify.wait(_default_wait())  # their events go out with the final flush
         self._inner.shutdown()
 
     def force_flush(self, timeout_millis: int = 30000) -> bool:
-        _classify.wait(min(timeout_millis / 1000, _default_wait()))
+        with guard("tracing.force_flush"):
+            _classify.wait(min(timeout_millis / 1000, _default_wait()))
         flushed = self._inner.force_flush(timeout_millis)
         return self.exporter.force_flush(timeout_millis) and flushed
 

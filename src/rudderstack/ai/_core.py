@@ -30,6 +30,7 @@ from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_chec
 from . import _classify, _debug  # noqa: F401  (_debug: RUDDERSTACK_AI_DEBUG logging)
 from ._classify import Classifier
 from ._cookies import CookieIdentity, CookieSource, cookie_header, read_identity, rudderstack_cookies
+from ._errors import OnError, guarded, report, report_sdk, set_handler
 from ._pricing import (
     Price,
     price_call,
@@ -243,6 +244,7 @@ def configure(
     classifier: Classifier | Mapping[str, Any] | None = _UNSET,
     evaluator: _classify.EvaluateFn | None = _UNSET,
     server_feedback: bool = _UNSET,
+    on_error: OnError | None = _UNSET,
 ) -> None:
     """Set process-wide defaults. Only the arguments you pass change.
 
@@ -288,9 +290,14 @@ def configure(
             warning. Its own model calls are never tracked. ``None`` turns it off.
         server_feedback: Send ``ai_user_action`` from :func:`track_action`. ``False`` when the browser
             sends its own copy (``source: client``) and you want no server copy. On by default.
+        on_error: Told about every failure the SDK contained (it never raises into your code), as
+            ``(error, {"kind", "where"})``; at most one call per kind per minute, and one that raises is
+            ignored. Without it, the SDK logs one warning per kind, never the error's message. ``None``
+            restores the warnings.
 
     Raises:
-        TypeError: ``redact``, ``azure_deployment_models``, ``evaluator`` or a tool rule has the wrong type.
+        TypeError: ``redact``, ``azure_deployment_models``, ``evaluator``, ``on_error`` or a tool rule has
+            the wrong type.
         ValueError: A tool rule is invalid, e.g. its event name starts with ``ai_`` or ``mcp_``.
     """
     deployments = (
@@ -303,6 +310,10 @@ def configure(
         raise TypeError("evaluator must be a function (turn) -> score(s)")
     if redact is not _UNSET and not (redact is None or isinstance(redact, bool) or callable(redact)):
         raise TypeError("redact must be a callable, a bool or None")
+    if on_error is not _UNSET and on_error is not None and not callable(on_error):
+        raise TypeError("on_error must be a function (error, info) -> None")
+    if on_error is not _UNSET:
+        set_handler(on_error)
     if analytics is not _UNSET:
         _config.analytics = analytics
         note_client(analytics)
@@ -423,7 +434,7 @@ def _flush_in_thread(
 
 
 def _warn_flush_timeout() -> None:
-    _warn_emit("flush_timeout", "analytics flush did not finish in time; not waiting")
+    report_sdk("flush_timeout", "flush", "the analytics flush did not finish in time; not waiting")
 
 
 def _flush_clients() -> bool:
@@ -469,12 +480,12 @@ def mask_text(text: str) -> str | None:
         return masked
     try:
         result: Any = redact(masked)
-    except Exception:
-        logger.debug("rudderstack.ai: redact hook failed; text field dropped", exc_info=True)
+    except Exception as exc:
+        report("user_callback", "redact", exc)
         return None
     if isinstance(result, str):
         return result
-    logger.debug("rudderstack.ai: redact hook returned a non-string; text field dropped")
+    report_sdk("user_callback", "redact", "your redact function returned a non-string; the field was dropped")
     return None
 
 
@@ -585,7 +596,7 @@ def _emit(
     if timestamp is not None:
         kwargs["timestamp"] = timestamp
     try:
-        analytics.track(
+        queued = analytics.track(
             user_id=user_id,
             anonymous_id=anonymous_id,
             event=event,
@@ -594,12 +605,11 @@ def _emit(
             **kwargs,
         )
     except Exception as exc:
-        _warn_emit(
-            "track_failed",
-            "the RudderStack client failed to send %s (%s)",
-            event,
-            type(exc).__name__,
-        )
+        report("internal", "track", exc)
+        return
+    # rudder-sdk-python returns (False, msg) when its queue is full and the event is dropped.
+    if isinstance(queued, tuple) and queued and queued[0] is False:
+        report_sdk("limit_reached", "track", "the RudderStack client's queue is full; events are dropped")
 
 
 # --------------------------------------------------------------------------- request-scoped context
@@ -962,6 +972,11 @@ def _new_id() -> str:
     return str(uuid.uuid4())
 
 
+def _text_or_none(value: Any) -> str | None:
+    """A string field of the public API: anything else is unknown."""
+    return value if isinstance(value, str) else None
+
+
 # Interactions not yet ended, by id, so a span's rudderstack.interaction_id finds its interaction.
 # Weak values: an interaction that is never ended must not leak.
 _open_interactions: weakref.WeakValueDictionary[str, Interaction] = weakref.WeakValueDictionary()
@@ -1033,40 +1048,73 @@ class Interaction:
         surface: Surface | None = None,
         trigger_event_id: str | None = None,
     ) -> None:
-        ctx = _ctx_var.get() or AIContext()
-        # Explicit values > the context's > JavaScript SDK cookies (the interaction's, else the context's).
-        if identity_from_cookies is None:
-            identity_from_cookies = ctx.identity_from_cookies
-        source = _cookie_source(request, cookies)
-        cookie = _cookie_identity(ctx.cookies if source is None else source, identity_from_cookies)
-        self.user_id = user_id or ctx.user_id or _cookie_user(cookie, anonymous_id or ctx.anonymous_id)
-        self.anonymous_id = anonymous_id or ctx.anonymous_id or cookie.anonymous_id
-        self.session_id = cookie.session_id
-        self.conversation_id: str = conversation_id or ctx.conversation_id or _new_id()
-        self.id: str = interaction_id or _new_id()
-        self.feature = feature or ctx.feature
-        self.intent = intent
+        # Safe values first: when reading the arguments fails, the interaction runs untracked.
+        self._untracked = False
+        self.user_id: str | None = None
+        self.anonymous_id: str | None = None
+        self.session_id: int | None = None
+        self.conversation_id: str = _new_id()
+        self.id: str = interaction_id if isinstance(interaction_id, str) and interaction_id else _new_id()
+        self.feature: str | None = None
+        self.intent: str | None = None
         self.outcome: str | None = None
-        self.trace_id = trace_id
-        self.trigger: Trigger = trigger
-        self.account_id = account_id or ctx.account_id
-        self.on_behalf_of = on_behalf_of or ctx.on_behalf_of
-        self.trigger_source = trigger_source
-        self.task_name = task_name
-        self.parent_interaction_id = parent_interaction_id
-        self.trigger_event_id = trigger_event_id
-        # An explicit value wins, even an invalid one (then none is sent), as the interaction's own context.
-        self.surface = valid_surface(surface if surface is not None else ctx.surface)
-        self.capture_content = _config.capture_content if capture_content is None else capture_content
-        self.tool_breakdown = _config.tool_breakdown if tool_breakdown is None else tool_breakdown
-        # Classified by default when a person asked (trigger "user"), never for background runs.
-        self.classify = trigger == "user" if classify is None else classify
-        self.integration = integration
-        # Resolution order: explicit > context > adapter (adopt_analytics) > global.
-        self._analytics = analytics or ctx.analytics
+        self.trace_id: str | None = None
+        self.trigger: Trigger = "system"
+        self.account_id: str | None = None
+        self.on_behalf_of: str | None = None
+        self.trigger_source: str | None = None
+        self.task_name: str | None = None
+        self.parent_interaction_id: str | None = None
+        self.trigger_event_id: str | None = None
+        self.surface: str | None = None
+        self.capture_content = False
+        self.tool_breakdown = False
+        self.classify = False
+        self.integration: str | None = None
+        self._analytics: AnalyticsClient | None = None
         self._adapter_analytics: AnalyticsClient | None = None
-        self._track_context = context if context is not None else ctx.context
+        self._track_context: Mapping[str, Any] | None = None
+        self._request_state: RequestState | None = None
+        self._init_state()
+        try:
+            ctx = _ctx_var.get() or AIContext()
+            # Explicit values > the context's > JavaScript SDK cookies (the interaction's, else context's).
+            if identity_from_cookies is None:
+                identity_from_cookies = ctx.identity_from_cookies
+            source = _cookie_source(request, cookies)
+            cookie = _cookie_identity(ctx.cookies if source is None else source, identity_from_cookies)
+            self.user_id = user_id or ctx.user_id or _cookie_user(cookie, anonymous_id or ctx.anonymous_id)
+            self.anonymous_id = anonymous_id or ctx.anonymous_id or cookie.anonymous_id
+            self.session_id = cookie.session_id
+            self.conversation_id = conversation_id or ctx.conversation_id or self.conversation_id
+            self.feature = feature or ctx.feature
+            self.intent = intent
+            self.trace_id = trace_id
+            self.trigger = trigger
+            self.account_id = account_id or ctx.account_id
+            self.on_behalf_of = on_behalf_of or ctx.on_behalf_of
+            self.trigger_source = trigger_source
+            self.task_name = task_name
+            self.parent_interaction_id = parent_interaction_id
+            self.trigger_event_id = trigger_event_id
+            # An explicit value wins, even an invalid one (then none is sent), as the interaction's context.
+            self.surface = valid_surface(surface if surface is not None else ctx.surface)
+            self.capture_content = _config.capture_content if capture_content is None else capture_content
+            self.tool_breakdown = _config.tool_breakdown if tool_breakdown is None else tool_breakdown
+            # Classified by default when a person asked (trigger "user"), never for background runs.
+            self.classify = trigger == "user" if classify is None else classify
+            self.integration = integration
+            # Resolution order: explicit > context > adapter (adopt_analytics) > global.
+            self._analytics = analytics or ctx.analytics
+            self._track_context = context if context is not None else ctx.context
+            self._request_state = ctx.request_state
+        except Exception as exc:
+            self._untracked = True
+            report("internal", "interaction.start", exc)
+            return
+        _open_interactions[self.id] = self
 
+    def _init_state(self) -> None:
         self._started = time.monotonic()
         self._started_ns = time.time_ns()  # spans carry wall-clock times
         self._first_token: float | None = None
@@ -1076,7 +1124,6 @@ class Interaction:
         self._tool_calls: list[_ToolCall] = []
         self._tool_calls_by_id: dict[str, _ToolCall] = {}
         self._outcome_hint: tuple[ResponseStatus, str | None, int, str | None] | None = None
-        self._request_state = ctx.request_state
         self._client_disconnected = False
         self._primary: tuple[str | None, str | None, int] | None = None
         self._pending_prompt: dict[str, Any] | None = None
@@ -1094,7 +1141,6 @@ class Interaction:
         self._answer_text: str | None = None
         self._classification: _classify.Handle | None = None
         self._evaluation: _classify.Handle | None = None
-        _open_interactions[self.id] = self
 
     def __repr__(self) -> str:
         return f"<Interaction {self.id} conversation={self.conversation_id} ended={self._ended}>"
@@ -1116,6 +1162,7 @@ class Interaction:
         """Whether ``ai_response_received`` was already emitted."""
         return self._ended
 
+    @guarded("interaction.adopt_analytics")
     def adopt_analytics(self, analytics: AnalyticsClient | None) -> None:
         """Offer an adapter's client. Used only without an explicit or context client; first wins.
 
@@ -1127,6 +1174,7 @@ class Interaction:
             if self._adapter_analytics is None:
                 self._adapter_analytics = analytics
 
+    @guarded("interaction.note_integration")
     def note_integration(self, integration: str | None) -> None:
         """Record the reporting adapter for ``context.wrapperLibrary.integration``; first wins.
 
@@ -1135,7 +1183,10 @@ class Interaction:
         if integration and self.integration is None:
             self.integration = integration
 
+    @guarded("interaction.send")
     def _send(self, event: str, props: dict[str, Any], timestamp: datetime | None = None) -> None:
+        if self._untracked:
+            return
         _emit(
             self.analytics,
             event,
@@ -1180,6 +1231,7 @@ class Interaction:
         """Link the interaction to a tracing tool (Langfuse, LangSmith, OTel)."""
         self.trace_id = trace_id
 
+    @guarded("interaction.set_primary_model")
     def set_primary_model(self, model: str | None, provider: str | None = None) -> None:
         """Override which model produced the answer (default: the last successful call).
 
@@ -1190,6 +1242,7 @@ class Interaction:
 
     # ---------------------------------------------------------------- reporting API
 
+    @guarded("interaction.emit_prompt")
     def emit_prompt(
         self,
         *,
@@ -1211,6 +1264,8 @@ class Interaction:
             attachment_types: Kinds attached: ``image``, ``audio``, ``video``, ``pdf`` or ``file`` (any
                 other document), each sent once. Never file names or content.
         """
+        if self._untracked:
+            return
         props = self._base_properties()
         self._note_prompt(prompt_text)
         if input_method:
@@ -1224,6 +1279,7 @@ class Interaction:
             self._pending_prompt = props
             self._prompt_time = datetime.now(UTC)
 
+    @guarded("interaction.flush_prompt")
     def flush_prompt(self) -> None:
         """Send the held prompt event now. Adapters call this when a model call starts.
 
@@ -1239,6 +1295,7 @@ class Interaction:
         # A held prompt is sent late but must keep the time the user asked.
         self._send("ai_user_prompt_created", props, timestamp=self._prompt_time)
 
+    @guarded("interaction.record_call", default=False)
     def record_call(
         self,
         *,
@@ -1333,6 +1390,7 @@ class Interaction:
             server_tool_calls=server_tool_calls,
         )
 
+    @guarded("interaction.record_span_call", default=False)
     def record_span_call(
         self,
         *,
@@ -1387,6 +1445,15 @@ class Interaction:
         service_tier: str | None = None,
         server_tool_calls: Mapping[str, int] | None = None,
     ) -> bool:
+        if self._untracked:
+            return False
+        # Bad input is dropped, never raised: a non-string field is left out, the call still counts.
+        provider, model, requested_model = map(_text_or_none, (provider, model, requested_model))
+        agent_name, response_id, service_tier = map(_text_or_none, (agent_name, response_id, service_tier))
+        finish_reason = _text_or_none(finish_reason)
+        raw_error: Any = error_type
+        if raw_error is not None and not isinstance(raw_error, str):
+            error_type = "api_error"  # still a failed call
         self.flush_prompt()  # a call recorded by hand counts as the first call too
         tier = normalize_service_tier(provider, service_tier)
         provider = router_vendor(provider, model)
@@ -1518,6 +1585,7 @@ class Interaction:
         props.update({k: v for k, v in optional.items() if v is not None})
         self._send("ai_llm_response_received", props)
 
+    @guarded("interaction.note_outcome")
     def note_outcome(
         self, status: ResponseStatus, error_type: str | None = None, pause_reason: PauseReason | None = None
     ) -> None:
@@ -1532,6 +1600,7 @@ class Interaction:
         with self._lock:
             self._outcome_hint = (status, error_type, len(self._calls), pause_reason)
 
+    @guarded("interaction.note_client_disconnected")
     def note_client_disconnected(self) -> None:
         """Record that the request closed or the stream was aborted before the answer finished.
 
@@ -1540,6 +1609,7 @@ class Interaction:
         if not self._ending:
             self._client_disconnected = True
 
+    @guarded("interaction.record_tool_call")
     def record_tool_call(
         self,
         count: int = 1,
@@ -1572,16 +1642,20 @@ class Interaction:
                 of the earliest call of that tool still without an outcome and not yet matched by another
                 span, so it completes that call instead of counting again.
         """
+        if self._untracked:
+            return
         resolved: list[_ToolCall] = []
         with self._lock:
-            names = list(tool_names) if tool_names is not None else []
+            # Bad input is dropped, never raised: a non-string name or server is unknown, an ID a string.
+            names = [_text_or_none(n) for n in tool_names] if tool_names is not None else []
             args = list(tool_args) if tool_args is not None else []
-            servers = list(mcp_servers) if mcp_servers is not None else []
-            parents = list(parent_tools) if parent_tools is not None else []
+            servers = [_text_or_none(s) for s in mcp_servers] if mcp_servers is not None else []
+            parents = [_text_or_none(p) for p in parent_tools] if parent_tools is not None else []
+            parent_tool = _text_or_none(parent_tool)
             if tool_call_ids is None:
                 ids: list[str | None] = [None] * (len(names) if tool_names is not None else _count(count))
             else:
-                ids = list(tool_call_ids)
+                ids = [None if i is None else str(i) for i in tool_call_ids]
             for i, tool_call_id in enumerate(ids):
                 raw_name = names[i] if i < len(names) and names[i] else None
                 server = servers[i] if i < len(servers) and servers[i] else None
@@ -1634,6 +1708,7 @@ class Interaction:
         for call in resolved:
             self._fire_tool_event(call)
 
+    @guarded("interaction.record_tool_result", default=False)
     def record_tool_result(
         self,
         tool_call_id: str,
@@ -1698,8 +1773,8 @@ class Interaction:
             call.fired = True
         try:
             props = self._tool_event_properties(rule, call)
-        except Exception:
-            logger.debug("rudderstack.ai: failed to build tool event %s", rule.event, exc_info=True)
+        except Exception as exc:
+            report("internal", "event_rules", exc)
             return
         if props is not None:
             self.flush_prompt()  # the prompt came first
@@ -1711,8 +1786,8 @@ class Interaction:
             try:
                 if not rule.when(call.args, call.result):
                     return None
-            except Exception:  # a broken filter can't say the call qualifies
-                logger.debug("rudderstack.ai: tool rule when() failed for %s", call.name, exc_info=True)
+            except Exception as exc:  # a broken filter can't say the call qualifies
+                report("user_callback", "event_rules.when", exc)
                 return None
         if rule.properties is not None:
             try:
@@ -1720,9 +1795,13 @@ class Interaction:
                 if isinstance(returned, Mapping):
                     custom = returned
                 elif returned is not None:
-                    logger.debug("rudderstack.ai: tool rule properties() must return a mapping")
-            except Exception:
-                logger.debug("rudderstack.ai: tool rule properties() failed for %s", call.name, exc_info=True)
+                    report_sdk(
+                        "user_callback",
+                        "event_rules.properties",
+                        "your event rule's properties() returned a non-mapping; it was ignored",
+                    )
+            except Exception as exc:
+                report("user_callback", "event_rules.properties", exc)
         props = {str(k): v for k, v in custom.items() if k not in _TOOL_EVENT_RESERVED}
         custom_keys = list(props)
         props.update(self._base_properties())
@@ -1761,6 +1840,7 @@ class Interaction:
         if self._wants_text and isinstance(text, str) and text:
             self._answer_text = text
 
+    @guarded("interaction.mark_first_token")
     def mark_first_token(self) -> None:
         """Record time to first token. Only the first call counts.
 
@@ -1770,6 +1850,7 @@ class Interaction:
             if self._first_token is None:
                 self._first_token = time.monotonic()
 
+    @guarded("interaction.track_stream")
     def track_stream(self, stream: _OpenStream) -> None:
         """Register an open provider stream, so ending first still counts it (as cancelled).
 
@@ -1778,6 +1859,7 @@ class Interaction:
         with self._lock:
             self._open_streams.append(stream)
 
+    @guarded("interaction.untrack_stream")
     def untrack_stream(self, stream: _OpenStream) -> None:
         """Forget a stream registered with :meth:`track_stream`.
 
@@ -1915,8 +1997,38 @@ class Interaction:
                 the answer finished.
 
         Returns:
-            The emitted properties, or ``None`` when already ended.
+            The emitted properties, or ``None`` when already ended (or untracked). Never raises.
         """
+        if self._untracked:
+            self._ending = self._ended = True
+            return None
+        try:
+            return self._end(
+                status,
+                error_type,
+                response_text,
+                trace_id,
+                extra_properties,
+                pause_reason,
+                client_disconnected,
+            )
+        except Exception as exc:
+            report("internal", "interaction.end", exc)
+            self._ending = self._ended = True
+            if _open_interactions.get(self.id) is self:
+                _open_interactions.pop(self.id, None)
+            return None
+
+    def _end(
+        self,
+        status: ResponseStatus | None,
+        error_type: str | None,
+        response_text: str | None,
+        trace_id: str | None,
+        extra_properties: Mapping[str, Any] | None,
+        pause_reason: PauseReason | None,
+        client_disconnected: bool | None,
+    ) -> dict[str, Any] | None:
         if status is not None and status not in _RESPONSE_STATUSES:
             _warn_emit("invalid_status", "invalid status %r; derived from the calls instead", status)
             status = None
@@ -1934,8 +2046,8 @@ class Interaction:
         for stream in open_streams:
             try:
                 stream.finish_cancelled()
-            except Exception:
-                logger.debug("rudderstack.ai: failed to close stream", exc_info=True)
+            except Exception as exc:
+                report("internal", "interaction.end.stream", exc)
         with self._lock:
             self._ended = True
         if _open_interactions.get(self.id) is self:
@@ -1955,8 +2067,8 @@ class Interaction:
                 computed = self._build_response_properties(status, error_type, response_text, pause_reason)
                 extras = {k: v for k, v in (extra_properties or {}).items() if k not in _RESERVED_PROPERTIES}
                 props = {**extras, **computed}
-            except Exception:
-                logger.debug("rudderstack.ai: failed to build response event", exc_info=True)
+            except Exception as exc:
+                report("internal", "interaction.end", exc)
                 return None
             self._send("ai_response_received", props)
             self._evaluate_after(props["response_status"], response_text)
@@ -1997,8 +2109,8 @@ class Interaction:
                         self._send(_classify.SCORED_EVENT, {**base, **props})
 
             self._evaluation = _classify.schedule_evaluation(self, evaluator, turn, send)
-        except Exception:
-            logger.debug("rudderstack.ai: failed to start evaluation", exc_info=True)
+        except Exception as exc:
+            report("internal", "evaluator.start", exc)
 
     def _classify_after(self, status: str, response_text: str | None) -> None:
         """Start this interaction's classification in the background. Never raises or blocks."""
@@ -2021,8 +2133,8 @@ class Interaction:
                 self._send(_classify.EVENT, props)
 
             self._classification = _classify.schedule(self, classifier, turn, send)
-        except Exception:
-            logger.debug("rudderstack.ai: failed to start classification", exc_info=True)
+        except Exception as exc:
+            report("internal", "classifier.start", exc)
 
     def _build_response_properties(
         self,
@@ -3015,8 +3127,8 @@ def track_action(
             integration=MANUAL,
             context=_with_session(context if context is not None else ctx.context, cookie.session_id),
         )
-    except Exception:
-        logger.debug("rudderstack.ai: failed to track action", exc_info=True)
+    except Exception as exc:
+        report("internal", "track_action", exc)
 
 
 def track_score(
@@ -3106,8 +3218,8 @@ def track_score(
             integration=MANUAL,
             context=_with_session(context if context is not None else ctx.context, cookie.session_id),
         )
-    except Exception:
-        logger.debug("rudderstack.ai: failed to track a score", exc_info=True)
+    except Exception as exc:
+        report("internal", "track_score", exc)
 
 
 def _score_properties(score: Any, capture: bool) -> dict[str, Any] | str:
@@ -3224,8 +3336,16 @@ def error_type_for_exception(exc: BaseException) -> str:
     wrapper's last attempt (tenacity's ``RetryError``), its ``__cause__``, else the error it was raised
     while handling (``__context__``, unless suppressed with ``from None``). botocore errors add
     ``response["Error"]["Code"]`` to the name and ``response["ResponseMetadata"]["HTTPStatusCode"]`` as
-    the status.
+    the status. Never raises: an error it can't inspect is ``api_error``.
     """
+    try:
+        return _error_type_for_exception(exc)
+    except Exception as err:
+        report("internal", "error_type_for_exception", err)
+        return "api_error"
+
+
+def _error_type_for_exception(exc: BaseException) -> str:
     seen: set[int] = set()
     current: BaseException | None = exc
     while current is not None and id(current) not in seen:
@@ -3350,9 +3470,9 @@ def status_for_exception(exc: BaseException) -> ResponseStatus:
 
 
 def safe_call(fn: Any, *args: Any, **kwargs: Any) -> Any:
-    """Run tracking logic, swallowing any failure: tracking must never break the call."""
+    """Run tracking logic, reporting any failure: tracking must never break the call."""
     try:
         return fn(*args, **kwargs)
-    except Exception:
-        logger.debug("rudderstack.ai: tracking error (ignored)", exc_info=True)
+    except Exception as exc:
+        report("internal", getattr(fn, "__qualname__", None) or "tracking", exc)
         return None

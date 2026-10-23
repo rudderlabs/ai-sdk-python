@@ -20,7 +20,7 @@ from agents import (
     set_trace_processors,
     set_tracing_disabled,
 )
-from agents.exceptions import InputGuardrailTripwireTriggered
+from agents.exceptions import InputGuardrailTripwireTriggered, UserError
 from agents.usage import Usage
 from openai.types.responses import (
     Response,
@@ -523,7 +523,7 @@ async def test_a_bad_tracking_option_runs_untracked_with_a_warning(
         streamed = tracked_run_streamed(agent, "hello", tracking={"no_such_option": 1})
         events = [e async for e in streamed.stream_events()]
     assert result.final_output == "done" and events
-    assert "run not tracked" in caplog.text
+    assert "openai_agents.start failed (TypeError) [internal]" in caplog.text
     assert analytics.named("ai_response_received") == []
 
 
@@ -696,3 +696,144 @@ async def test_an_incomplete_response_is_cut_off_and_a_failed_one_an_error(
     p = analytics.one("ai_response_received")["properties"]
     assert (p["response_status"], p["error_type"], p.get("finish_reason")) == expected
     assert p["total_output_tokens"] > 0  # billed either way
+
+
+# --------------------------------------------------------------------------- containment
+
+
+@pytest.fixture
+def errors() -> Any:
+    import rudderstack.ai
+
+    seen: list[tuple[BaseException, Any]] = []
+    rudderstack.ai.configure(on_error=lambda error, info: seen.append((error, info)))
+    yield seen
+    rudderstack.ai.configure(on_error=None)
+
+
+def _tracking_bug(*args: Any, **kwargs: Any) -> Any:
+    raise RuntimeError("tracking bug")
+
+
+async def test_failing_hook_tracking_never_fails_the_run(
+    analytics: Recorder, errors: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import rudderstack.ai.openai_agents as module
+
+    monkeypatch.setattr(module, "_put_bounded", _tracking_bug)
+    monkeypatch.setattr(module, "parse_arguments", _tracking_bug)
+    agent = Agent(
+        name="orders",
+        model=ScriptedModel(call("resp-f1", "lookup_order", "call-f"), message("resp-f2")),
+        tools=[tool("lookup_order")],
+    )
+    result = await tracked_run(agent, "help", tracking=TRACKING)
+    assert result.final_output == "done"
+    assert analytics.one("ai_response_received")["properties"]["response_status"] == "success"
+    assert errors and errors[0][1]["kind"] == "internal"
+
+
+@pytest.mark.parametrize(
+    ("hook", "args", "where"),
+    [
+        ("on_llm_start", (None, []), "openai_agents.on_llm_start"),
+        ("on_llm_end", (None,), "openai_agents.on_llm_end"),
+        ("on_tool_start", (None,), "openai_agents.on_tool_start"),
+        ("on_tool_end", (None, "{}"), "openai_agents.on_tool_end"),
+    ],
+)
+async def test_a_failing_hook_still_forwards_to_the_callers_hook(
+    analytics: Recorder, errors: Any, monkeypatch: pytest.MonkeyPatch, hook: str, args: Any, where: str
+) -> None:
+    import types
+
+    import rudderstack.ai.openai_agents as module
+
+    for name in ("_put_bounded", "parse_arguments", "_text"):
+        monkeypatch.setattr(module, name, _tracking_bug)
+    forwarded: list[str] = []
+
+    class Hooks(RunHooks):
+        async def on_llm_start(self, *a: Any) -> None:
+            forwarded.append("on_llm_start")
+
+        async def on_llm_end(self, *a: Any) -> None:
+            forwarded.append("on_llm_end")
+
+        async def on_tool_start(self, *a: Any) -> None:
+            forwarded.append("on_tool_start")
+
+        async def on_tool_end(self, *a: Any) -> None:
+            forwarded.append("on_tool_end")
+
+    with ai_interaction(user_id="u") as interaction:
+        hooks = RudderStackRunHooks(interaction, hooks=Hooks())
+        context = types.SimpleNamespace(tool_call_id="c", tool_name="t", tool_arguments="{}")
+        await getattr(hooks, hook)(context, types.SimpleNamespace(name="a"), *args)
+    assert forwarded == [hook]
+    assert errors[0][1] == {"kind": "internal", "where": where}
+
+
+async def test_the_callers_hook_error_propagates_unchanged(analytics: Recorder) -> None:
+    class Failing(Exception):
+        pass
+
+    failure = Failing("the user's")
+
+    class Hooks(RunHooks):
+        async def on_tool_start(self, *args: Any) -> None:
+            raise failure
+
+    agent = Agent(
+        name="orders",
+        model=ScriptedModel(call("resp-h1", "lookup_order", "call-h"), message("resp-h2")),
+        tools=[tool("lookup_order")],
+    )
+    # The Agents SDK wraps a tool-time hook error in UserError; RudderStack's hook passes it on untouched.
+    with pytest.raises(UserError) as raised:
+        await tracked_run(agent, "help", tracking=TRACKING, hooks=Hooks())
+    assert raised.value.__cause__ is failure
+
+
+async def test_a_failing_activation_never_fails_the_run(
+    analytics: Recorder, errors: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rudderstack.ai import _core
+
+    class Broken:
+        def __enter__(self) -> None:
+            raise RuntimeError("tracking bug")
+
+        def __exit__(self, *args: Any) -> None:
+            raise RuntimeError("tracking bug")
+
+    monkeypatch.setattr(_core.Interaction, "activate", lambda self: Broken())
+    agent = Agent(name="triage", model=ScriptedModel(message("resp-a1")))
+    result = await tracked_run(agent, "hello", tracking=TRACKING)
+    assert result.final_output == "done"
+    assert ("internal", "openai_agents.run.enter") in {(i["kind"], i["where"]) for _, i in errors}
+
+
+async def test_a_failing_finish_keeps_the_users_error(
+    analytics: Recorder, errors: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import rudderstack.ai.openai_agents as module
+
+    monkeypatch.setattr(module, "_outcome", _tracking_bug)
+    failure = RuntimeError("model down")
+    agent = Agent(name="broken", model=ScriptedModel(failure))
+    with pytest.raises(RuntimeError) as raised:
+        await tracked_run(agent, "hello", tracking=TRACKING)
+    assert raised.value is failure
+    assert ("internal", "openai_agents.run.finish") in {(i["kind"], i["where"]) for _, i in errors}
+
+
+def test_a_trace_end_with_a_bad_trace_never_raises(errors: Any) -> None:
+    import types
+
+    import rudderstack.ai.openai_agents as module
+
+    processor = module.RudderStackAgentsTraceProcessor()
+    processor._traces["t"] = {"s"}  # an empty dict pops an unhashable key without hashing it
+    processor.on_trace_end(types.SimpleNamespace(trace_id=["unhashable"]))
+    assert errors[0][1] == {"kind": "internal", "where": "openai_agents.on_trace_end"}

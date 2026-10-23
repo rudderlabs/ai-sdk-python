@@ -19,6 +19,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from ._errors import report
 from .mcp import _cap, _header, _mapping, _Middleware, _wire
 
 logger = logging.getLogger("rudderstack.ai")
@@ -101,26 +102,46 @@ async def _handle(middleware: _V1Middleware, handler: _Handler, req: Any) -> Any
             request=context.request,
             protocol_version=_negotiated(context.session, context.request),
         )
-    except Exception:
-        logger.debug("rudderstack.ai: could not read the MCP request", exc_info=True)
+    except Exception as exc:
+        report("internal", "mcp.v1.request", exc)
         return await handler(req)
     served: Any = None
     wired: Any = None
+    ran = False
+    failure: BaseException | None = None
 
     async def call_next(next_ctx: _Context) -> Any:
-        nonlocal served, wired
+        nonlocal served, wired, ran, failure
         request = req if next_ctx.params is params else _rebuilt(req, next_ctx.params)
-        served = await handler(request)
+        ran = True
+        try:
+            served = await handler(request)
+        except BaseException as exc:
+            failure = exc
+            raise
         wired = _wire(getattr(served, "root", served))
         return wired
 
-    out = await middleware(ctx, call_next)
+    try:
+        out = await middleware(ctx, call_next)
+    except Exception as exc:
+        if exc is failure:
+            raise
+        report("internal", "mcp.v1.handle", exc)
+        broken = True
+    else:
+        broken = False
+    # An SDK failure never replaces the server's own error, nor turns its result into one.
+    if broken:
+        if failure is not None:
+            raise failure
+        return served if ran else await handler(req)
     if served is not None and out is wired:
         return served
     try:
         return _result(served, out)
-    except Exception:
-        logger.debug("rudderstack.ai: could not return the tracked result", exc_info=True)
+    except Exception as exc:
+        report("internal", "mcp.v1.result", exc)
         return served if served is not None else await handler(req)
 
 

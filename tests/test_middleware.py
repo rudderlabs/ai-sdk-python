@@ -194,6 +194,92 @@ def test_flask(analytics):
     assert_stitched(analytics)
 
 
+# --------------------------------------------------------------------------- containment
+
+
+@pytest.fixture
+def errors() -> Any:
+    from rudderstack.ai import configure
+
+    seen: list[Any] = []
+    configure(on_error=lambda error, info: seen.append(info))
+    yield seen
+    configure(on_error=None)
+
+
+@pytest.fixture
+def broken_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    import rudderstack.ai.middleware as module
+
+    def broken(**kwargs: Any) -> Any:
+        raise RuntimeError("tracking bug")
+
+    monkeypatch.setattr(module, "ai_context", broken)
+
+
+def test_a_failing_asgi_context_still_serves_the_request(analytics, errors, broken_context):
+    from starlette.testclient import TestClient
+
+    with TestClient(starlette_app()) as client:
+        assert client.get("/chat", headers={"cookie": BROWSER}).status_code == 200
+    assert errors[0] == {"kind": "internal", "where": "middleware.asgi"}
+
+
+def test_the_apps_asgi_error_propagates_unchanged(analytics):
+    failure = RuntimeError("the app's")
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        raise failure
+
+    import asyncio
+
+    with pytest.raises(RuntimeError) as raised:
+        asyncio.run(AIContextMiddleware(app)({"type": "http", "headers": []}, None, None))
+    assert raised.value is failure
+
+
+def test_a_failing_django_context_still_serves_the_request(analytics, errors, broken_context, django_app):
+    from django.test import Client
+
+    assert Client().get("/chat", HTTP_COOKIE=BROWSER).status_code == 200
+    assert errors[0] == {"kind": "internal", "where": "middleware.django"}
+
+
+async def test_a_failing_async_django_context_still_serves_the_request(errors, broken_context):
+    async def get_response(request: Any) -> str:
+        return "ok"
+
+    assert await DjangoAIContextMiddleware(get_response)({}) == "ok"
+    assert errors[0] == {"kind": "internal", "where": "middleware.django"}
+
+
+def test_a_failing_flask_context_still_serves_the_request(analytics, errors, broken_context):
+    from flask import Flask
+
+    app = init_flask(Flask(__name__))
+    app.get("/chat")(answer)
+    response = app.test_client(use_cookies=False).get("/chat", headers={"Cookie": BROWSER})
+    assert response.status_code == 200
+    assert errors[0] == {"kind": "internal", "where": "middleware.flask"}
+
+
+def test_a_failing_flask_teardown_never_raises(analytics, errors):
+    from flask import Flask, g
+
+    from rudderstack.ai import middleware
+
+    class Broken:
+        def close(self) -> None:
+            raise RuntimeError("tracking bug")
+
+    app = init_flask(Flask(__name__))
+    app.get("/chat")(answer)
+    app.teardown_request(lambda _: setattr(g, middleware._FLASK_SCOPE, Broken()))  # runs before ours
+    response = app.test_client(use_cookies=False).get("/chat", headers={"Cookie": BROWSER})
+    assert response.status_code == 200
+    assert errors[0] == {"kind": "internal", "where": "middleware.flask"}
+
+
 # --------------------------------------------------------------------------- imports
 
 

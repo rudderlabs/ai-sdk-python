@@ -18,18 +18,36 @@ from __future__ import annotations
 
 import contextlib
 import inspect
-import logging
-from collections.abc import Awaitable, Callable, MutableMapping
+from collections.abc import Awaitable, Callable, Iterator, MutableMapping
 from typing import Any
 
 from ._core import RequestState, ai_context, request_state
-
-logger = logging.getLogger("rudderstack.ai")
+from ._errors import guard, report
 
 __all__ = ["AIContextMiddleware", "DjangoAIContextMiddleware", "init_flask"]
 
 _Scope = MutableMapping[str, Any]
 _ASGIApp = Callable[[_Scope, Any, Any], Awaitable[None]]
+_Manager = Callable[[], contextlib.AbstractContextManager[Any]]
+
+
+def _open(where: str, *managers: _Manager) -> contextlib.ExitStack:
+    """Enter the request's context; when that fails the request runs untracked, never fails."""
+    scope = contextlib.ExitStack()
+    with guard(where):
+        for manager in managers:
+            scope.enter_context(manager())
+    return scope
+
+
+@contextlib.contextmanager
+def _request(where: str, *managers: _Manager) -> Iterator[None]:
+    scope = _open(where, *managers)
+    try:
+        yield  # the app's own exceptions pass through unchanged
+    finally:
+        with guard(where):
+            scope.close()
 
 
 class AIContextMiddleware:
@@ -54,7 +72,7 @@ class AIContextMiddleware:
                 state.disconnected = True
             return message
 
-        with ai_context(request=scope), request_state(state):
+        with _request("middleware.asgi", lambda: ai_context(request=scope), lambda: request_state(state)):
             await self.app(scope, watched, send)
 
 
@@ -74,11 +92,11 @@ class DjangoAIContextMiddleware:
         """Run the request inside :func:`~rudderstack.ai.ai_context`."""
         if self._async:
             return self._acall(request)
-        with ai_context(request=request):
+        with _request("middleware.django", lambda: ai_context(request=request)):
             return self.get_response(request)
 
     async def _acall(self, request: Any) -> Any:
-        with ai_context(request=request):
+        with _request("middleware.django", lambda: ai_context(request=request)):
             return await self.get_response(request)
 
 
@@ -95,9 +113,7 @@ def init_flask[AppT](app: AppT) -> AppT:
     def enter() -> None:
         from flask import g, request
 
-        scope = contextlib.ExitStack()
-        scope.enter_context(ai_context(request=request))
-        setattr(g, _FLASK_SCOPE, scope)
+        setattr(g, _FLASK_SCOPE, _open("middleware.flask", lambda: ai_context(request=request)))
 
     def leave(_: BaseException | None) -> None:
         from flask import g
@@ -108,7 +124,9 @@ def init_flask[AppT](app: AppT) -> AppT:
         try:
             scope.close()
         except ValueError:  # torn down in another contextvars context; the request's context ends anyway
-            logger.debug("rudderstack.ai: could not reset the request context", exc_info=True)
+            pass
+        except Exception as exc:
+            report("internal", "middleware.flask", exc)
 
     flask_app: Any = app  # a Flask app or blueprint; Flask is not a dependency
     flask_app.before_request(enter)

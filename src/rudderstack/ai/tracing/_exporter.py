@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
 from .._core import WRAPPER_NAME, AnalyticsClient, _config, mask_text, note_client
+from .._errors import report
 from .._version import __version__
 from ._event import (
     as_string,
@@ -46,8 +47,8 @@ class RudderStackSpanExporter(SpanExporter):
 
     Events go through the RudderStack client the app already has. Each event carries the span as
     a complete OTLP/JSON ``ExportTraceServiceRequest`` in ``properties.otlp`` plus a denormalised
-    summary for warehouse queries. Errors never reach the app: they are logged on the
-    ``rudderstack.ai.tracing`` logger, and a failing RudderStack client yields a failed export.
+    summary for warehouse queries. Errors never reach the app: they go to ``configure(on_error=...)`` (else
+    one warning per kind), and a failing RudderStack client yields a failed export.
 
     Args:
         analytics: A ``rudderstack.analytics.Client`` (or anything with ``track`` and ``flush``).
@@ -126,8 +127,8 @@ class RudderStackSpanExporter(SpanExporter):
                 ids = {k: v for k in ("user_id", "anonymous_id") if (v := as_string(custom.get(k)))}
                 if ids:
                     return cast("Identity", ids)
-            except Exception:
-                logger.warning("resolve_identity raised; using the default identity", exc_info=True)
+            except Exception as exc:  # the default identity is used
+                report("user_callback", "tracing.resolve_identity", exc)
         return default_resolve_identity(span)
 
     def _extras(self, span: ReadableSpan) -> Mapping[str, Any]:
@@ -137,8 +138,8 @@ class RudderStackSpanExporter(SpanExporter):
         if callable(extra):
             try:
                 return extra(span)
-            except Exception:
-                logger.warning("extra_properties raised; ignoring it", exc_info=True)
+            except Exception as exc:
+                report("user_callback", "tracing.extra_properties", exc)
                 return {}
         return extra
 
@@ -186,9 +187,13 @@ class RudderStackSpanExporter(SpanExporter):
             try:
                 if not self.should_export(span):
                     continue
+            except Exception as exc:  # a broken filter can't say the span qualifies
+                report("user_callback", "tracing.filter", exc)
+                continue
+            try:
                 message = self.to_message(span)
-            except Exception:
-                logger.exception("failed to map span %r; skipped", span.name)
+            except Exception as exc:
+                report("internal", "tracing.export", exc)
                 continue
             if message is None:
                 continue
@@ -206,11 +211,7 @@ class RudderStackSpanExporter(SpanExporter):
                     message_id=message["messageId"],
                 )
             except Exception as exc:
-                logger.error(
-                    "RudderStack track call failed for span %r (%s)",
-                    span.name,
-                    type(exc).__name__,
-                )
+                report("internal", "track", exc)
                 result = SpanExportResult.FAILURE
         return result
 
@@ -221,7 +222,7 @@ class RudderStackSpanExporter(SpanExporter):
             if flush is not None:
                 flush()
         except Exception as exc:
-            logger.error("flushing the RudderStack client failed (%s)", type(exc).__name__)
+            report("internal", "tracing.flush", exc)
             return False
         return True
 
