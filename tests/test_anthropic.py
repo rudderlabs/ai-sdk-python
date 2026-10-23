@@ -170,7 +170,15 @@ def test_stream_with_cache_write(analytics, client, messages, prices):
     assert p["total_cost_usd"] == pytest.approx((120 * 1.00 + 500 * 1.25 + 15 * 5.00) / 1e6)
 
 
-@pytest.mark.parametrize(("requested", "sent"), [("claude-haiku-4-5", None), ("claude-test", "claude-test")])
+@pytest.mark.parametrize(
+    ("requested", "sent"),
+    [
+        ("claude-haiku-4-5", None),
+        ("us.anthropic.claude-haiku-4-5-20251001-v1:0", None),  # Bedrock
+        ("claude-haiku-4-5@20251001", None),  # Vertex
+        ("claude-test", "claude-test"),
+    ],
+)
 def test_a_stream_sends_requested_model_only_when_another_model_served_it(
     analytics, client, messages, requested, sent
 ):

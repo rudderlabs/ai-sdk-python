@@ -268,9 +268,14 @@ def _names(values: Any) -> list[str]:
     return names[:LIST_MAX_ITEMS]
 
 
+def _sorted_names(values: Any) -> list[str]:
+    """``_names`` sorted by code point first, so every SDK sends the same list whatever the client's order."""
+    return _names(sorted(str(value) for value in values))
+
+
 def _capability_names(capabilities: Any) -> list[str] | None:
     raw = _mapping(_wire(capabilities))
-    return _names(k for k, v in raw.items() if v is not None) or None
+    return _sorted_names(k for k, v in raw.items() if v is not None) or None
 
 
 def _trace_id(meta: Mapping[str, Any]) -> str | None:
@@ -1028,7 +1033,7 @@ class _Middleware:
         props["request_id"] = req.request_id or "unknown"
         props["tool_name"] = call.name
         props["duration_ms"] = _ms(_now() - req.started)
-        props["argument_keys"] = _names(call.args)
+        props["argument_keys"] = _sorted_names(call.args)
         if failed and call.schema is not None:
             _put(
                 props,
@@ -1445,7 +1450,7 @@ def track_mcp_event_subscription(
         "event_name": name,
         "server_name": mw.server_name,
     }
-    _put(props, "argument_keys", _names(arguments or ()))
+    _put(props, "argument_keys", _sorted_names(arguments or ()))
     _put(props, "delivery_mode", _cap(delivery_mode, LABEL_MAX_CHARS))
     ttl = ttl_ms if isinstance(ttl_ms, int) and not isinstance(ttl_ms, bool) and ttl_ms >= 0 else None
     _put(props, "ttl_ms", ttl)
