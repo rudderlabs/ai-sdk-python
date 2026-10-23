@@ -3869,8 +3869,8 @@ def mark_recorded(exc: BaseException) -> None:
     """Flag an exception whose failed call was already recorded (by a provider wrapper)."""
     try:
         setattr(exc, _RECORDED, True)
-    except Exception:  # exceptions without a __dict__
-        logger.debug("rudderstack.ai: could not mark %r as recorded", exc)
+    except Exception:  # exceptions without a __dict__; type only, as the repr can hold content
+        logger.debug("rudderstack.ai: could not mark %s as recorded", type(exc).__name__)
 
 
 def was_recorded(exc: BaseException) -> bool:
