@@ -151,6 +151,22 @@ def test_shutdown_ends_open_interactions_then_flushes(background):
     assert all(c.is_alive() for c in client.consumers)  # never closes the client
 
 
+@pytest.mark.parametrize("use_async", [False, True], ids=["shutdown", "ashutdown"])
+async def test_shutdown_stops_new_classifications_and_evaluations(analytics, use_async):
+    calls: list[str] = []
+    configure(
+        classifier={"classify": lambda turn: calls.append("classify") or {"intent": "a", "outcome": "a"}},
+        evaluator=lambda turn: calls.append("evaluate") or [],
+    )
+    assert await rudderstack.ai.ashutdown() if use_async else rudderstack.ai.shutdown()
+    with ai_interaction(user_id="u", prompt_text="q") as interaction:
+        interaction.end(response_text="a")
+    assert interaction._classification is None and interaction._evaluation is None
+    assert rudderstack.ai.flush(5)
+    assert calls == []
+    assert analytics.names() == ["ai_user_prompt_created", "ai_response_received"]  # tracking goes on
+
+
 async def test_ashutdown_inside_an_interaction(analytics):
     async with ai_interaction(user_id="u") as interaction:
         assert await rudderstack.ai.ashutdown()

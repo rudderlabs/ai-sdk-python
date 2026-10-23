@@ -412,9 +412,10 @@ async def aflush(timeout: float | None = None) -> bool:  # noqa: ASYNC109 - same
 def shutdown(timeout: float | None = None) -> bool:
     """For a process about to stop (e.g. a SIGTERM handler): end open interactions, then :func:`flush`.
 
-    Every open interaction is ended as ``response_status: incomplete`` with ``end_reason: shutdown``; its
-    own end afterwards sends nothing. Never closes your RudderStack client, never raises, and is safe to
-    call more than once. Inside an event loop, use :func:`ashutdown`.
+    From then on no new classification or evaluation starts; events are still tracked. Every open
+    interaction is ended as ``response_status: incomplete`` with ``end_reason: shutdown``; its own end
+    afterwards sends nothing. Never closes your RudderStack client, never raises, and is safe to call more
+    than once. Inside an event loop, use :func:`ashutdown`.
 
     Args:
         timeout: One deadline in seconds for the flush (default 10 s).
@@ -433,6 +434,7 @@ async def ashutdown(timeout: float | None = None) -> bool:  # noqa: ASYNC109 - s
 
 
 def _end_open_interactions() -> None:
+    _classify.stopped = True
     for interaction in list(_open_interactions.values()):
         if not interaction.ended:
             try:

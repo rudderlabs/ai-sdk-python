@@ -125,9 +125,10 @@ def reset() -> None:
     )
     _pricing.clear_prices()
     # Interactions an earlier test left open would otherwise be ended by a later test's shutdown().
-    from rudderstack.ai import _core
+    from rudderstack.ai import _classify, _core
 
     _core._open_interactions.clear()
+    _classify.stopped = False  # an earlier test's shutdown() would stop classification for good
     claude = sys.modules.get("rudderstack.ai.claude_agent_sdk")  # sessions remembered across results
     if claude is not None:
         claude._sessions.clear()

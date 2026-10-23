@@ -671,6 +671,7 @@ class _Pending:
 
 
 pending = _Pending()
+stopped = False  # set by shutdown(): no new classification or evaluation starts
 
 
 def _reset_after_fork() -> None:
@@ -775,6 +776,9 @@ def _submit[R](
     finish: Callable[[R], None],
     what: str,
 ) -> Handle | None:
+    if stopped:
+        logger.debug("rudderstack.ai: shutting down; %s dropped", what)
+        return None
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:

@@ -459,7 +459,7 @@ def handler(event: object, context: object) -> object:  # AWS Lambda
 
 A non-chained `ai_task` flushes for you: its classification (when opted in) and the flush share a 2 second deadline (`ai_task(..., flush={"timeout": 5})` changes it), and a plain `with` inside a running event loop flushes on a thread without waiting.
 
-**Long-running servers.** On shutdown, call `shutdown()`: it ends every interaction still open as `response_status: incomplete` with `end_reason: shutdown`, then flushes. It never closes your client, and the SDK installs no signal handlers:
+**Long-running servers.** On shutdown, call `shutdown()`: it stops starting new classifications and evaluations, ends every interaction still open as `response_status: incomplete` with `end_reason: shutdown`, then flushes. It never closes your client, and the SDK installs no signal handlers:
 
 ```python
 import signal
