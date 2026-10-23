@@ -3,12 +3,21 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
-from .._core import WRAPPER_NAME, AnalyticsClient, _config, mask_text, note_client
+from .._core import (
+    CLIENT_FLUSH_TIMEOUT,
+    WRAPPER_NAME,
+    AnalyticsClient,
+    _config,
+    _drain_sync,
+    mask_text,
+    note_client,
+)
 from .._errors import report
 from .._version import __version__
 from ._event import (
@@ -216,19 +225,20 @@ class RudderStackSpanExporter(SpanExporter):
         return result
 
     def force_flush(self, timeout_millis: int = 30000) -> bool:
-        """Flush the RudderStack client's queue."""
+        """Drain the RudderStack client's queue, waiting at most ``timeout_millis``."""
+        failures: list[BaseException] = []
         try:
-            flush = getattr(self._analytics, "flush", None)
-            if flush is not None:
-                flush()
+            drained = _drain_sync(self._analytics, time.monotonic() + max(timeout_millis, 0) / 1000, failures)
         except Exception as exc:
-            report("internal", "tracing.flush", exc)
+            failures.append(exc)
+        if failures:
+            report("internal", "tracing.flush", failures[0])
             return False
-        return True
+        return drained
 
     def shutdown(self) -> None:
         """Flush the RudderStack client and stop exporting. The client itself stays open."""
         if self._shutdown:
             return
         self._shutdown = True
-        self.force_flush()
+        self.force_flush(int(CLIENT_FLUSH_TIMEOUT * 1000))  # bounded: a hung data plane can't hang shutdown

@@ -197,10 +197,6 @@ def test_no_text_is_kept_without_a_classifier(analytics):
         )
 
 
-def test_shutdown_is_gone():
-    assert not hasattr(rudderstack.ai, "shutdown")  # flush() is the one call
-
-
 def test_flush_flushes_every_client_the_sdk_sent_through(analytics, make_client, server):
     """Serverless: one flush() covers the configured client and clients passed to wrappers and contexts."""
     flushed: list[str] = []

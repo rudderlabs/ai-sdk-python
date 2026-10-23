@@ -324,6 +324,9 @@ class Driver:
             client_disconnected=step.get("client_disconnected"),
         )
 
+    async def op_shutdown(self, step: dict[str, Any]) -> None:
+        await rudderstack.ai.ashutdown()
+
     async def op_record_call(self, step: dict[str, Any]) -> None:
         self.interactions[-1].record_call(**{k: v for k, v in step.items() if k != "op"})
 

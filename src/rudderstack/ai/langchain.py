@@ -136,6 +136,14 @@ def _is_interrupt(error: BaseException) -> bool:
     )
 
 
+def _already_recorded(error: BaseException) -> bool:
+    """A wrapped provider client may have counted this failure already; LangChain can rethrow it wrapped."""
+    return any(
+        isinstance(e, BaseException) and was_recorded(e)
+        for e in (error, error.__cause__, getattr(error, "error", None))
+    )
+
+
 def _is_resume(inputs: Any) -> bool:
     """A LangGraph ``Command`` (e.g. ``Command(resume=...)`` after an interrupt): no new prompt."""
     return type(inputs).__name__ == "Command" and type(inputs).__module__.startswith("langgraph")
@@ -616,11 +624,8 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         if info is None:
             return
         kind = error_type_for_exception(error)
-        # A wrapped provider client may have counted this failure already; LangChain can rethrow it wrapped.
-        if not any(
-            isinstance(e, BaseException) and was_recorded(e)
-            for e in (error, error.__cause__, getattr(error, "error", None))
-        ):
+        # Guarded: LangChain logs a callback's exception with repr(), which can hold the provider's body.
+        if not safe_call(_already_recorded, error):
             mark_recorded(error)
             fields = _call_fields(info)
             if kind != "cancelled":

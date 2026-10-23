@@ -1131,3 +1131,46 @@ def test_runs_of_an_interaction_the_app_ended_are_swept(analytics, monkeypatch):
     now[0] += 61
     handler.on_chain_start({}, {}, run_id=uuid.uuid4(), metadata={"user_id": "u"})
     assert len(handler._runs) == 1  # only the new run
+
+
+SECRET = "my card is 4111 1111 1111 1111"
+
+
+class Frozen(Exception):
+    """A provider error that takes no attributes, its message holding the prompt."""
+
+    def __setattr__(self, name, value):
+        raise AttributeError(name)
+
+
+class LazyBody(Exception):
+    """A provider error whose ``error`` property fails while parsing a body that holds the prompt."""
+
+    @property
+    def error(self):
+        raise ValueError(f"unparsable body: {SECRET}")
+
+
+def _failing_model(error):
+    from langchain_core.language_models.chat_models import BaseChatModel
+
+    class Failing(BaseChatModel):
+        @property
+        def _llm_type(self):
+            return "failing"
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            raise error
+
+    return Failing()
+
+
+@pytest.mark.parametrize("error", [Frozen(SECRET), LazyBody(SECRET)], ids=["frozen", "lazy-body"])
+def test_a_failed_call_logs_the_error_type_only(analytics, caplog, error):
+    with caplog.at_level("DEBUG"), pytest.raises(type(error)):
+        _failing_model(error).invoke(
+            "q", config={"callbacks": [RudderStackCallbackHandler()], "metadata": {"user_id": "u"}}
+        )
+    assert SECRET not in caplog.text  # neither our debug log nor LangChain's repr() of a callback error
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == "error" and p["llm_call_count"] == 1

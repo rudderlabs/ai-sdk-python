@@ -6,7 +6,7 @@ model calls, agents or tool steps it took, joined to the prompt and to later fee
 
 Core API (this module): :func:`configure`, :func:`register_price`, :func:`ai_context`,
 :func:`ai_interaction`, :func:`ai_task`, :func:`start_interaction`, :func:`track_action`, :func:`track_score`,
-:func:`flush`.
+:func:`flush`, :func:`shutdown`.
 
 Integrations (import explicitly; each needs its extra installed):
 
@@ -43,12 +43,14 @@ from ._core import (
     ai_context,
     ai_interaction,
     ai_task,
+    ashutdown,
     configure,
     current_context,
     current_interaction,
     error_type_for_exception,
     flush,
     propagate,
+    shutdown,
     start_interaction,
     status_for_exception,
     track_action,
@@ -94,6 +96,7 @@ __all__ = [
     "ai_context",
     "ai_interaction",
     "ai_task",
+    "ashutdown",
     "clear_prices",
     "configure",
     "current_context",
@@ -104,6 +107,7 @@ __all__ = [
     "propagate",
     "register_price",
     "register_prices",
+    "shutdown",
     "start_interaction",
     "status_for_exception",
     "track_action",
