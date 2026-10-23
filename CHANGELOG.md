@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.6.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.5.0...v0.6.0) (2026-10-23)
+
+
+### Features
+
+* cap every in-memory store with configurable limits ([#43](https://github.com/rudderlabs/ai-sdk-python/issues/43)) ([1406c84](https://github.com/rudderlabs/ai-sdk-python/commit/1406c840b0b4f6a742b68694e5e45ac434f80b3a))
+* contain every tracking failure and report it through on_error ([#42](https://github.com/rudderlabs/ai-sdk-python/issues/42)) ([de80990](https://github.com/rudderlabs/ai-sdk-python/commit/de809909e0de0d31d4c6494ec2e6b70432a0859a))
+* drain clients on flush, add shutdown() and an exit flush ([#44](https://github.com/rudderlabs/ai-sdk-python/issues/44)) ([363e03f](https://github.com/rudderlabs/ai-sdk-python/commit/363e03f89d1adccf8953806753da6d521e89c4e6))
+
+
+### Bug Fixes
+
+* match Node and Go on Bedrock/Vertex requested_model and MCP key order ([#41](https://github.com/rudderlabs/ai-sdk-python/issues/41)) ([af9aee9](https://github.com/rudderlabs/ai-sdk-python/commit/af9aee975191fbd1b24113f26ad05399fceb6c5d))
+* **pricing:** price India-region Bedrock inference profiles ([#40](https://github.com/rudderlabs/ai-sdk-python/issues/40)) ([ee381ed](https://github.com/rudderlabs/ai-sdk-python/commit/ee381ed60e5006c5636883dc373f6dfae04a293b))
+
+
+### Miscellaneous
+
+* fix git credentials in the branch-cleanup job ([#38](https://github.com/rudderlabs/ai-sdk-python/issues/38)) ([4c717e9](https://github.com/rudderlabs/ai-sdk-python/commit/4c717e931ccdedfc73d62d47fa86817bf9a21ef4))
+
 ## [0.5.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.4.0...v0.5.0) (2026-10-19)
 
 
