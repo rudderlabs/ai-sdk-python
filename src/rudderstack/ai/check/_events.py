@@ -293,7 +293,7 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
             c[("ai_response_received", "server")] or c[("ai_response_received (paused)", "server")]
         ):
             problems.append(f"interaction {iid}: server prompt without a server ai_response_received")
-        # exempt only a known server-only surface; an ID without server events (stale browser ID) stays checked
+        # exempt only a known server-only surface; an ID with no server event (stale browser ID) stays checked
         server_only = opts.client_surface and iid in surfaces and surfaces[iid] not in opts.client_surface
         if (has_client_copies or opts.expect_joins) and iid not in run_ids and not server_only:
             if c[("ai_user_prompt_created", "client")] and not c[("ai_user_prompt_created", "server")]:
