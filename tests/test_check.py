@@ -211,3 +211,42 @@ def test_without_the_check_extra_the_command_names_it():
         done.stderr
         == "error: rudderstack.ai.check needs the `check` extra: pip install 'rudderstack-ai[check]'\n"
     )
+
+
+def test_invalid_schema_override_exits_2(tmp_path):
+    bad = tmp_path / "bad-pattern.json"
+    bad.write_text('{"$id": "https://example.com/c", "$defs": {"ai_user_action": {"pattern": "["}}}')
+    empty = str(FIXTURES / "migration-check" / "empty.jsonl")
+    assert run_cli(empty, "--no-ai-events", "--client-schema", str(bad)) == (
+        2,
+        "",
+        f"error: {bad}: cannot read schema\n",
+    )
+
+
+def test_additional_properties_skip_pattern_properties(tmp_path):
+    schema = tmp_path / "pattern.json"
+    schema.write_text(
+        json.dumps(
+            {
+                "$id": "https://example.com/p",
+                "$defs": {
+                    "ai_user_action": {
+                        "properties": {"source": {}, "a": {}},
+                        "patternProperties": {"^x": {"type": "integer"}},
+                        "additionalProperties": False,
+                    }
+                },
+            }
+        )
+    )
+    capture = tmp_path / "c.jsonl"
+    capture.write_text(
+        json.dumps({"event": "ai_user_action", "properties": {"source": "client", "xa": "s", "yb": 1}}) + "\n"
+    )
+    _, out, _ = run_cli(str(capture), "--client-schema", str(schema))
+    fails = [line for line in out.splitlines() if "(client schema)" in line]
+    assert fails == [
+        "FAIL: #0 ai_user_action (client schema): properties.xa: not of type integer",
+        "FAIL: #0 ai_user_action (client schema): properties: unexpected 'yb'",
+    ]

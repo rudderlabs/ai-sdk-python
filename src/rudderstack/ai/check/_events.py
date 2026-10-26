@@ -59,10 +59,10 @@ KNOWN_EVENTS = (
     SPEC_EVENTS | MCP_EVENTS | CLIENT_ONLY | {"ai_otel_span"}
 )  # ai_otel_span: rudderstack.ai.tracing
 TURN_EVENTS = {"ai_user_prompt_created", "ai_response_received"}  # the surface of a turn comes from these
+# intent_summary is not here: the classifier's own intent_summary option sends it, whatever the capture switch
 CONTENT = {
     "prompt_text",
     "response_text",
-    "intent_summary",
     "explanation",
     "call_reason",
     "capability_detail",
@@ -112,6 +112,7 @@ class Options:
     feature: list[str] = field(default_factory=list)
     surface: list[str] = field(default_factory=list)
     user_id: str | None = None
+    mcp_user_id: str | None = None
     expect_session: bool = False
     expect_joins: bool = False
     client_surface: list[str] = field(default_factory=list)
@@ -244,6 +245,9 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
                 problems.append(f"{where}: userId {user!r}, expected {opts.user_id!r}")
             if opts.expect_session and not context.get("sessionId"):
                 problems.append(f"{where}: no context.sessionId (cookies not read?)")
+        # feedback endpoints pass the real user or none (never a placeholder): only a present one is compared
+        if opts.user_id and not is_client and name == "ai_user_action" and user and user != opts.user_id:
+            problems.append(f"{where}: userId {user!r}, expected {opts.user_id!r}")
         if system and name == "ai_response_received" and not is_client:
             if not props.get("task_name"):
                 notes.append(
@@ -255,6 +259,10 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
             leaked = RAW_MCP & props.keys() if name in MCP_EVENTS else set()
             if leaked:
                 problems.append(f"{where}: raw MCP payload keys {sorted(leaked)}")
+            if opts.mcp_user_id and not user:
+                problems.append(f"{where}: no userId, expected {opts.mcp_user_id!r} (identify not wired?)")
+            elif opts.mcp_user_id and user != opts.mcp_user_id:
+                problems.append(f"{where}: userId {user!r}, expected {opts.mcp_user_id!r}")
             if opts.mcp_server and props.get("server_name") not in opts.mcp_server:
                 problems.append(f"{where}: server_name {props.get('server_name')!r} not in {opts.mcp_server}")
             argument_keys = props.get("argument_keys")

@@ -13,7 +13,7 @@ import re
 from typing import Any, TextIO
 
 from ._capture import obj, tracks
-from ._events import CLIENT_COPIES, CLIENT_ONLY
+from ._events import CLIENT_COPIES, CLIENT_ONLY, SDK_NAMES
 
 DROP = {"messageId", "timestamp", "originalTimestamp", "sentAt", "receivedAt", "_metadata"}  # envelope only
 # \Z, not $: Python's $ also matches before a final newline, unlike JavaScript and Go.
@@ -37,11 +37,13 @@ _TYPE_NAMES = {
 }
 
 
-def _row_key(
-    m: dict[str, Any],
-) -> str:  # browser AI copies are their own rows; a legacy event's source is payload
-    browser = obj(m.get("properties")).get("source") == "client" and m["event"] in CLIENT_COPIES | CLIENT_ONLY
-    return str(m["event"]) + (" (browser)" if browser else "")
+def _row_key(m: dict[str, Any]) -> str:
+    """Browser AI copies are their own rows, and so is a legacy event that uses an AI name."""
+    name: str = m["event"]
+    if obj(m.get("properties")).get("source") == "client" and name in CLIENT_COPIES | CLIENT_ONLY:
+        return name + " (browser)"
+    sdk = obj(obj(m.get("context")).get("wrapperLibrary")).get("name") in SDK_NAMES
+    return name + (" (legacy)" if not sdk and name.startswith(("ai_", "mcp_")) else "")
 
 
 def _redact(value: Any, key: str = "") -> Any:

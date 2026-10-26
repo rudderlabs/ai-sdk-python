@@ -36,7 +36,9 @@ check flags (repeat the list flags once per value):
   --no-ai-events                captured with the AI events switch off: no AI event may appear
   --feature <value>             allowed feature values
   --surface <value>             allowed surface values
-  --user-id <id>                userId expected on user-triggered server prompts and answers
+  --user-id <id>                userId expected on user-triggered server prompts and answers, and on server
+                                feedback that carries one
+  --mcp-user-id <id>            userId every MCP event carries (the identified subject)
   --expect-session              user-triggered server prompts and answers carry context.sessionId
   --expect-joins                the browser was driven with the server's IDs: every client/server gap fails
   --client-surface <surface>    a surface with a browser client: only its turns need client copies
@@ -80,6 +82,7 @@ def _check_parser() -> argparse.ArgumentParser:
     p.add_argument("--client-opt-out", action="append", default=[], choices=OPT_OUTS)
     p.add_argument("--feedback-endpoint", action="append", default=[])
     p.add_argument("--user-id")
+    p.add_argument("--mcp-user-id")
     return p
 
 

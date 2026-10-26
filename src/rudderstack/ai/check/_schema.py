@@ -5,6 +5,7 @@ the schema value and the instance location, and never echoes the captured value.
 """
 
 import json
+import re
 from collections.abc import Iterator
 from importlib import resources
 from typing import Any
@@ -13,6 +14,7 @@ from ._capture import EXTRA_HINT, CaptureError
 
 try:
     from jsonschema import Draft202012Validator, ValidationError
+    from jsonschema.exceptions import SchemaError
     from referencing import Registry, Resource
     from referencing.jsonschema import DRAFT202012
 except ImportError as exc:  # pragma: no cover - covered in a subprocess without the extra
@@ -62,6 +64,10 @@ def load_schema(path: str) -> dict[str, Any]:
         or not isinstance(schema.get("$defs"), dict)
     ):
         raise CaptureError(f"{path}: cannot read schema")
+    try:  # an invalid schema (a bad pattern, say) fails here, not halfway through a capture
+        Draft202012Validator.check_schema(schema)
+    except SchemaError as exc:
+        raise CaptureError(f"{path}: cannot read schema") from exc
     return schema
 
 
@@ -85,9 +91,10 @@ def _messages(e: ValidationError) -> Iterator[str]:
             if isinstance(instance, dict) and name not in instance:
                 yield f"{at}: missing required {name!r}"
     elif keyword == "additionalProperties":
-        allowed = e.schema.get("properties", {}) if isinstance(e.schema, dict) else {}
+        parent = e.schema if isinstance(e.schema, dict) else {}
+        allowed, patterns = parent.get("properties", {}), parent.get("patternProperties", {})
         for name in instance:
-            if name not in allowed:
+            if name not in allowed and not any(re.search(p, name) for p in patterns):
                 yield f"{at}: unexpected {name!r}"
     elif keyword == "type":
         yield f"{at}: not of type {_types(value)}"
