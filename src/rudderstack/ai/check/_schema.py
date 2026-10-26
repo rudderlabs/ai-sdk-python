@@ -16,6 +16,7 @@ try:
     from jsonschema import Draft202012Validator, ValidationError
     from jsonschema.exceptions import SchemaError
     from referencing import Registry, Resource
+    from referencing.exceptions import Unresolvable
     from referencing.jsonschema import DRAFT202012
 except ImportError as exc:  # pragma: no cover - covered in a subprocess without the extra
     raise ImportError(EXTRA_HINT) from exc
@@ -32,8 +33,8 @@ def bundled(name: str) -> str:
 class Schemas:
     """The spec and browser-event schemas, validating one ``$defs`` entry at a time."""
 
-    def __init__(self, spec: dict[str, Any], client: dict[str, Any]) -> None:
-        self.spec, self.client = spec, client
+    def __init__(self, spec: dict[str, Any], client: dict[str, Any], paths: dict[str, str]) -> None:
+        self.spec, self.client, self._paths = spec, client, paths
         self._registry: Registry[Any] = Registry().with_resources(
             # a schema without $schema is read as draft 2020-12, as the other SDKs' checkers do
             (s["$id"], Resource.from_contents(s, default_specification=DRAFT202012))
@@ -47,7 +48,10 @@ class Schemas:
         if key not in self._validators:
             ref = {"$ref": f"{schema['$id']}#/$defs/{name}"}
             self._validators[key] = Draft202012Validator(ref, registry=self._registry)
-        found = {m for e in self._validators[key].iter_errors(instance) for m in _messages(e)}
+        try:
+            found = {m for e in self._validators[key].iter_errors(instance) for m in _messages(e)}
+        except Unresolvable as exc:  # a missing $defs entry or a dangling $ref in an override
+            raise CaptureError(f"{self._paths[schema['$id']]}: cannot read schema") from exc
         return sorted(found)
 
 

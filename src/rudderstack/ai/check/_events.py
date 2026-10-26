@@ -113,6 +113,7 @@ class Options:
     surface: list[str] = field(default_factory=list)
     user_id: str | None = None
     mcp_user_id: str | None = None
+    mcp_anonymous: bool = False
     expect_session: bool = False
     expect_joins: bool = False
     client_surface: list[str] = field(default_factory=list)
@@ -203,12 +204,13 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
             if props.get("source") == "client" and name not in CLIENT_COPIES:
                 problems.append(f"{where}: source: client on an event the browser never sends")
             problems += [f"{where} (spec): {e}" for e in schemas.errors(spec, definition, props)]
-            if not is_client and w.get("specVersion") != SPEC_VERSION:
-                problems.append(f"{where}: context.wrapperLibrary.specVersion is {w.get('specVersion')!r}")
-            if not is_client and w.get("name") not in SDK_NAMES:
-                problems.append(
-                    f"{where}: context.wrapperLibrary.name is {w.get('name')!r}, not one of {list(SDK_NAMES)}"
-                )
+        # wrapper metadata on every SDK event; tracing spans (ai_otel_span) carry no specVersion
+        if not is_client and w.get("integration") != "tracing" and w.get("specVersion") != SPEC_VERSION:
+            problems.append(f"{where}: context.wrapperLibrary.specVersion is {w.get('specVersion')!r}")
+        if not is_client and w.get("name") not in SDK_NAMES:
+            problems.append(
+                f"{where}: context.wrapperLibrary.name is {w.get('name')!r}, not one of {list(SDK_NAMES)}"
+            )
         # trackAction takes no feature, so server ai_user_action has none; MCP events have none either;
         # OPTIONAL_FEATURE events are checked only when they carry one
         optional_feature = name in OPTIONAL_FEATURE and "feature" not in props
@@ -263,6 +265,10 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
                 problems.append(f"{where}: no userId, expected {opts.mcp_user_id!r} (identify not wired?)")
             elif opts.mcp_user_id and user != opts.mcp_user_id:
                 problems.append(f"{where}: userId {user!r}, expected {opts.mcp_user_id!r}")
+            if opts.mcp_anonymous and user:
+                problems.append(f"{where}: userId {user!r} on an unauthenticated MCP server (expected none)")
+            elif opts.mcp_anonymous and anon != "ai_system":
+                problems.append(f"{where}: anonymousId {anon!r}, expected 'ai_system'")
             if opts.mcp_server and props.get("server_name") not in opts.mcp_server:
                 problems.append(f"{where}: server_name {props.get('server_name')!r} not in {opts.mcp_server}")
             argument_keys = props.get("argument_keys")

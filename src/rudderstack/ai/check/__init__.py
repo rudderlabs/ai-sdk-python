@@ -38,7 +38,9 @@ check flags (repeat the list flags once per value):
   --surface <value>             allowed surface values
   --user-id <id>                userId expected on user-triggered server prompts and answers, and on server
                                 feedback that carries one
-  --mcp-user-id <id>            userId every MCP event carries (the identified subject)
+  --mcp-user-id <id>            userId every MCP event carries: the authenticated subject
+  --mcp-anonymous               the MCP server runs without auth: MCP events carry no userId and
+                                anonymousId ai_system (not with --mcp-user-id)
   --expect-session              user-triggered server prompts and answers carry context.sessionId
   --expect-joins                the browser was driven with the server's IDs: every client/server gap fails
   --client-surface <surface>    a surface with a browser client: only its turns need client copies
@@ -82,7 +84,9 @@ def _check_parser() -> argparse.ArgumentParser:
     p.add_argument("--client-opt-out", action="append", default=[], choices=OPT_OUTS)
     p.add_argument("--feedback-endpoint", action="append", default=[])
     p.add_argument("--user-id")
-    p.add_argument("--mcp-user-id")
+    mcp_identity = p.add_mutually_exclusive_group()
+    mcp_identity.add_argument("--mcp-user-id")
+    mcp_identity.add_argument("--mcp-anonymous", action="store_true")
     return p
 
 
@@ -105,10 +109,11 @@ def run(argv: Sequence[str], out: TextIO, err: TextIO) -> int:
             from ._schema import CLIENT_FILE, SPEC_FILE, Schemas, bundled, load_schema
         except ImportError as exc:  # pragma: no cover - covered in a subprocess without the extra
             raise CaptureError(EXTRA_HINT) from exc
-        spec = load_schema(ns.spec or bundled(SPEC_FILE))
-        client = load_schema(ns.client_schema or bundled(CLIENT_FILE))
+        spec_path, client_path = ns.spec or bundled(SPEC_FILE), ns.client_schema or bundled(CLIENT_FILE)
+        spec, client = load_schema(spec_path), load_schema(client_path)
         fields = {k: v for k, v in vars(ns).items() if k not in ("events", "spec", "client_schema")}
-        return check(events, Schemas(spec, client), Options(**fields), out)
+        schemas = Schemas(spec, client, {spec["$id"]: spec_path, client["$id"]: client_path})
+        return check(events, schemas, Options(**fields), out)
     except _UsageError as exc:
         err.write(f"error: {exc}\n{USAGE}")
         return 2

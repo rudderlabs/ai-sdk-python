@@ -250,3 +250,15 @@ def test_additional_properties_skip_pattern_properties(tmp_path):
         "FAIL: #0 ai_user_action (client schema): properties.xa: not of type integer",
         "FAIL: #0 ai_user_action (client schema): properties: unexpected 'yb'",
     ]
+
+
+@pytest.mark.parametrize(
+    ("flag", "defs"),
+    [("--spec", {}), ("--client-schema", {"ai_user_action": {"$ref": "#/$defs/missing"}})],
+    ids=["missing definition", "dangling ref"],
+)
+def test_unresolvable_schema_override_exits_2(tmp_path, flag, defs):
+    schema = tmp_path / "schema.json"
+    schema.write_text(json.dumps({"$id": "https://example.com/s", "$defs": defs}))
+    capture = str(FIXTURES / "migration-check" / "pass.jsonl")
+    assert run_cli(capture, flag, str(schema)) == (2, "", f"error: {schema}: cannot read schema\n")
