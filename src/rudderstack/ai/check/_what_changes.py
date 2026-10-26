@@ -73,7 +73,7 @@ def _fields(message: dict[str, Any], prefix: str = "") -> dict[str, str]:
             not prefix and k in DROP
         ):  # envelope only: a payload's own messageId or timestamp is compared by type
             continue
-        path = f"{prefix}{k}"
+        path = prefix + k.replace("\\", "\\\\").replace(".", "\\.")  # a literal dot is not nesting
         if isinstance(v, dict) and v and k not in PERSONAL:
             out.update(_fields(v, path + "."))
         else:

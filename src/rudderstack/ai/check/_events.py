@@ -55,6 +55,10 @@ REQUEST_CONTEXT_FIELDS = {
     "user_sentiment",
     "call_reason",
 }  # what the SDK reads from request_context
+KNOWN_EVENTS = (
+    SPEC_EVENTS | MCP_EVENTS | CLIENT_ONLY | {"ai_otel_span"}
+)  # ai_otel_span: rudderstack.ai.tracing
+TURN_EVENTS = {"ai_user_prompt_created", "ai_response_received"}  # the surface of a turn comes from these
 CONTENT = {
     "prompt_text",
     "response_text",
@@ -112,6 +116,7 @@ class Options:
     expect_joins: bool = False
     client_surface: list[str] = field(default_factory=list)
     client_opt_out: list[str] = field(default_factory=list)
+    feedback_endpoint: list[str] = field(default_factory=list)
     failed_interaction: list[str] = field(default_factory=list)
     mcp_server: list[str] = field(default_factory=list)
     mcp_intent: list[str] = field(default_factory=list)
@@ -140,6 +145,10 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
     legacy: collections.Counter[str] = collections.Counter()
     clients_seen: collections.Counter[str] = collections.Counter()
     answers: dict[str, dict[str, Any]] = {}
+    declared: collections.Counter[str] = collections.Counter()  # non-MCP declared tool events per interaction
+    actions: dict[str, dict[str, collections.Counter[str]]] = collections.defaultdict(
+        lambda: {"server": collections.Counter(), "client": collections.Counter()}
+    )
     surfaces: dict[str, Any] = {}
     runs: list[dict[str, Any]] = []
     tool_calls: list[dict[str, Any]] = []
@@ -177,21 +186,19 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
             continue
         names[name] += 1
         is_mcp = name in MCP_EVENTS or w.get("integration") == "mcp"
-        is_declared = not name.startswith(("ai_", "mcp_")) and "tool_status" in props
-        if not (name.startswith(("ai_", "mcp_")) or is_declared):
-            continue
+        # past the legacy branch, an event with a customer name was sent by an AI SDK: a declared tool event
+        is_declared = not name.startswith(("ai_", "mcp_"))
         if not user and not anon and not is_client:
             problems.append(f"{where}: no userId or anonymousId")
+        if not is_declared and not is_client and name not in KNOWN_EVENTS:
+            problems.append(f"{where}: not an AI events spec name (misspelled?)")
         if name in CLIENT_ONLY and not is_client:
             problems.append(f"{where}: client-only event without source: client")
-        if is_client:
-            if name in client["$defs"]:
-                problems += [f"{where} (client schema): {e}" for e in schemas.errors(client, name, props)]
-            else:
-                problems.append(f"{where}: not a client event name")
+        if is_client:  # client_names come from the client schema's $defs
+            problems += [f"{where} (client schema): {e}" for e in schemas.errors(client, name, props)]
         definition = ("mcp_declared_tool_event" if is_mcp else "declared_tool_event") if is_declared else name
         if name in SPEC_EVENTS | MCP_EVENTS or is_declared:  # client copies: spec and client schema
-            if is_client and name not in CLIENT_COPIES:
+            if props.get("source") == "client" and name not in CLIENT_COPIES:
                 problems.append(f"{where}: source: client on an event the browser never sends")
             problems += [f"{where} (spec): {e}" for e in schemas.errors(spec, definition, props)]
             if not is_client and w.get("specVersion") != SPEC_VERSION:
@@ -236,14 +243,15 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
                 problems.append(f"{where}: userId {user!r}, expected {opts.user_id!r}")
             if opts.expect_session and not context.get("sessionId"):
                 problems.append(f"{where}: no context.sessionId (cookies not read?)")
-        if system and name == "ai_response_received":
+        if system and name == "ai_response_received" and not is_client:
             if not props.get("task_name"):
                 notes.append(
                     f"{where}: system answer without task_name (a call outside any interaction or task?)"
                 )
             runs.append(props)
         if is_mcp:
-            leaked = RAW_MCP & props.keys()
+            # declared tool events carry the properties their rule chose; only SDK-owned events are guarded
+            leaked = RAW_MCP & props.keys() if name in MCP_EVENTS else set()
             if leaked:
                 problems.append(f"{where}: raw MCP payload keys {sorted(leaked)}")
             if opts.mcp_server and props.get("server_name") not in opts.mcp_server:
@@ -280,7 +288,12 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
             conversation = _key(props.get("conversation_id"))
             if conversation:
                 conversations[iid].add(conversation)
-            if not is_client and props.get("surface") and name in CLIENT_COPIES:
+            if is_declared:
+                declared[iid] += 1
+            action = props.get("action_type")
+            if name == "ai_user_action" and isinstance(action, str):
+                actions[iid]["client" if is_client else "server"][action] += 1
+            if not is_client and props.get("surface") and name in TURN_EVENTS:  # not later feedback
                 surfaces[iid] = props["surface"]
             if name == "ai_response_received" and not is_client and (not paused or iid not in answers):
                 answers[iid] = props
@@ -290,6 +303,8 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         c[("ai_response_received", "client")] or c[("ai_user_prompt_created", "client")]
         for c in by_interaction.values()
     )
+    # feedback types with a server endpoint: planned, or sent by the server here; others are browser-only
+    server_actions = set(opts.feedback_endpoint) | {a for sides in actions.values() for a in sides["server"]}
     run_ids = {_key(r.get("interaction_id")) for r in runs}
     gap = problems.append if opts.expect_joins else notes.append
     for iid, c in by_interaction.items():
@@ -337,11 +352,31 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
                     f"interaction {iid}: client answer with no server answer "
                     "(request never reached the SDK, or a different ID)"
                 )
+            for action in sorted(server_actions):
+                server, browser = actions[iid]["server"][action], actions[iid]["client"][action]
+                if server and not browser and "client_feedback" not in opts.client_opt_out:
+                    gap(
+                        f"interaction {iid}: server ai_user_action {action} with no client copy "
+                        "(browser handler not wired?)"
+                    )
+                if browser and not server and "server_feedback" not in opts.client_opt_out:
+                    gap(
+                        f"interaction {iid}: client ai_user_action {action} with no server copy "
+                        "(endpoint not wired, or a different ID)"
+                    )
         # An opted-out copy was dropped from the plan, so sending it is a regression, not a gap.
         if "client_prompt" in opts.client_opt_out and c[("ai_user_prompt_created", "client")]:
             problems.append(f"interaction {iid}: client prompt copy sent, but the plan opts it out")
         if "client_response" in opts.client_opt_out and c[("ai_response_received", "client")]:
             problems.append(f"interaction {iid}: client answer copy sent, but the plan opts it out")
+        if "client_feedback" in opts.client_opt_out and any(
+            actions[iid]["client"][a] for a in server_actions
+        ):
+            problems.append(f"interaction {iid}: client feedback copy sent, but the plan opts it out")
+        if "server_feedback" in opts.client_opt_out and actions[iid]["server"].total():
+            problems.append(
+                f"interaction {iid}: server ai_user_action sent, but the plan opts it out (server_feedback)"
+            )
         responses = sum(
             c[(e, side)]
             for e in ("ai_response_received", "ai_response_received (paused)")
@@ -350,6 +385,11 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         for event in ("ai_user_action", "ai_interaction_scored"):
             if (c[(event, "server")] or c[(event, "client")]) and not responses:
                 gap(f"interaction {iid}: {event} for an answer not in this capture")
+        if declared[iid] and not responses:
+            gap(
+                f"interaction {iid}: declared tool event {sorted(n for (n, _) in c if n not in SPEC_EVENTS)} "
+                "for an answer not in this capture"
+            )
         if len(conversations[iid]) > 1:
             problems.append(f"interaction {iid}: several conversation_id values {sorted(conversations[iid])}")
 

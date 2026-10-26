@@ -40,13 +40,18 @@ check flags (repeat the list flags once per value):
   --expect-session              user-triggered server prompts and answers carry context.sessionId
   --expect-joins                the browser was driven with the server's IDs: every client/server gap fails
   --client-surface <surface>    a surface with a browser client: only its turns need client copies
-  --client-opt-out <copy>       client_prompt or client_response: a browser copy the plan opts out of
+  --client-opt-out <copy>       client_prompt, client_response, client_feedback or server_feedback:
+                                a copy the plan opts out of (fails if sent)
+  --feedback-endpoint <type>    action_type with a planned endpoint: its browser copy needs a server one
   --failed-interaction <id>     interaction the app failed and caught: its answer must report the failure
   --mcp-server <name>           allowed MCP server_name values
   --mcp-intent <intent>         allowed request_context intents (other is implied)
 
 exit code: 0 pass, 1 a check failed, 2 bad usage or an unreadable file
 """
+
+
+OPT_OUTS = ["client_prompt", "client_response", "client_feedback", "server_feedback"]
 
 
 class _Parser(argparse.ArgumentParser):
@@ -70,9 +75,8 @@ def _check_parser() -> argparse.ArgumentParser:
     p.add_argument("--client-surface", action="append", default=[])
     p.add_argument("--mcp-server", action="append", default=[])
     p.add_argument("--mcp-intent", action="append", default=[])
-    p.add_argument(
-        "--client-opt-out", action="append", default=[], choices=["client_prompt", "client_response"]
-    )
+    p.add_argument("--client-opt-out", action="append", default=[], choices=OPT_OUTS)
+    p.add_argument("--feedback-endpoint", action="append", default=[])
     p.add_argument("--user-id")
     return p
 

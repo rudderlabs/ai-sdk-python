@@ -38,41 +38,47 @@ class Recorder:
     def __init__(self, path: str = "events.jsonl") -> None:
         self.path = path
         self._lock = threading.Lock()
-        open(
-            path, "a"
-        ).close()  # a run that sends nothing (AI switch off, new install) still leaves a capture
+        # a run that sends nothing (AI switch off, new install) still leaves a capture; never truncated
+        open(path, "a").close()
 
-    def _record(self, kind: str, args: tuple[Any, ...], message: dict[str, Any]) -> None:
+    def _record(
+        self, kind: str, args: tuple[Any, ...], message: dict[str, Any]
+    ) -> tuple[bool, dict[str, Any]]:
         names = _PARAMS[kind]
         if len(args) > len(names):
             raise TypeError(f"Recorder.{kind} takes at most {len(names)} arguments")
-        line = json.dumps({"type": kind, **dict(zip(names, args, strict=False)), **message}, default=str)
+        fields = {
+            k: v for k, v in {**dict(zip(names, args, strict=False)), **message}.items() if v is not None
+        }
+        recorded = {"type": kind, **fields}
+        line = json.dumps(recorded, default=str)
         with self._lock, open(self.path, "a", encoding="utf-8") as f:
             f.write(line + "\n")
+        return True, recorded  # what rudder-sdk-python returns for a queued message
 
-    def track(self, *args: Any, **message: Any) -> None:
+    def track(self, *args: Any, **message: Any) -> tuple[bool, dict[str, Any]]:
         """Record a track call."""
-        self._record("track", args, message)
+        return self._record("track", args, message)
 
-    def identify(self, *args: Any, **message: Any) -> None:
+    def identify(self, *args: Any, **message: Any) -> tuple[bool, dict[str, Any]]:
         """Record an identify call."""
-        self._record("identify", args, message)
+        return self._record("identify", args, message)
 
-    def page(self, *args: Any, **message: Any) -> None:
+    def page(self, *args: Any, **message: Any) -> tuple[bool, dict[str, Any]]:
         """Record a page call."""
-        self._record("page", args, message)
+        return self._record("page", args, message)
 
-    def screen(self, *args: Any, **message: Any) -> None:
+    def screen(self, *args: Any, **message: Any) -> tuple[bool, dict[str, Any]]:
         """Record a screen call."""
-        self._record("screen", args, message)
+        return self._record("screen", args, message)
 
-    def group(self, *args: Any, **message: Any) -> None:
+    def group(self, *args: Any, **message: Any) -> tuple[bool, dict[str, Any]]:
         """Record a group call."""
-        self._record("group", args, message)
+        return self._record("group", args, message)
 
-    def alias(self, *args: Any, **message: Any) -> None:
+    def alias(self, *args: Any, **message: Any) -> tuple[bool, dict[str, Any]]:
         """Record an alias call."""
-        self._record("alias", args, message)
+        return self._record("alias", args, message)
 
     def flush(self) -> None:
         """Writes are unbuffered: nothing to send."""

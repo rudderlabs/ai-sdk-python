@@ -55,6 +55,7 @@ def test_the_fixtures_cover_every_flag():
         "--expect-joins",
         "--client-opt-out",
         "--client-surface",
+        "--feedback-endpoint",
         "--failed-interaction",
         "--mcp-server",
         "--mcp-intent",
@@ -80,6 +81,10 @@ def test_schema_overrides(tmp_path):
     code, out, err = run_cli(capture, "--spec", str(broken))
     assert (code, out) == (2, "")
     assert err == f"error: {broken}: cannot read schema\n"
+    no_dialect = tmp_path / "no-dialect.json"
+    no_dialect.write_text('{"$id": "https://example.com/client", "$defs": {}}')
+    empty_capture = str(FIXTURES / "migration-check" / "empty.jsonl")
+    assert run_cli(empty_capture, "--no-ai-events", "--client-schema", str(no_dialect))[0] == 0
     no_defs = tmp_path / "no-defs.json"
     no_defs.write_text('{"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": "x"}')
     empty = str(FIXTURES / "migration-check" / "empty.jsonl")
@@ -156,7 +161,10 @@ def test_recorder_creates_the_capture_and_never_truncates_it(tmp_path):
 def test_recorder_stands_in_for_the_apps_client(tmp_path):
     path = tmp_path / "events.jsonl"
     rec = Recorder(str(path))
-    rec.track("u1", "chatTurnCompleted", {"cost": 0.01})
+    assert rec.track("u1", "chatTurnCompleted", {"cost": 0.01}, None) == (
+        True,
+        {"type": "track", "user_id": "u1", "event": "chatTurnCompleted", "properties": {"cost": 0.01}},
+    )
     rec.identify(user_id="u1", traits={"plan": "pro"})
     rec.page("u1", "docs", "Home")
     rec.screen(user_id="u1", name="Chat")

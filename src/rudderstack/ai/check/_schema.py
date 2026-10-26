@@ -14,6 +14,7 @@ from ._capture import EXTRA_HINT, CaptureError
 try:
     from jsonschema import Draft202012Validator, ValidationError
     from referencing import Registry, Resource
+    from referencing.jsonschema import DRAFT202012
 except ImportError as exc:  # pragma: no cover - covered in a subprocess without the extra
     raise ImportError(EXTRA_HINT) from exc
 
@@ -32,7 +33,9 @@ class Schemas:
     def __init__(self, spec: dict[str, Any], client: dict[str, Any]) -> None:
         self.spec, self.client = spec, client
         self._registry: Registry[Any] = Registry().with_resources(
-            (s["$id"], Resource.from_contents(s)) for s in (spec, client)
+            # a schema without $schema is read as draft 2020-12, as the other SDKs' checkers do
+            (s["$id"], Resource.from_contents(s, default_specification=DRAFT202012))
+            for s in (spec, client)
         )
         self._validators: dict[tuple[str, str], Draft202012Validator] = {}
 
