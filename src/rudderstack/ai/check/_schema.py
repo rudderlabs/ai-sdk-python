@@ -53,7 +53,11 @@ def load_schema(path: str) -> dict[str, Any]:
             schema = json.load(f)
     except (OSError, ValueError) as exc:
         raise CaptureError(f"{path}: cannot read schema") from exc
-    if not isinstance(schema, dict) or not isinstance(schema.get("$id"), str):
+    if (
+        not isinstance(schema, dict)
+        or not isinstance(schema.get("$id"), str)
+        or not isinstance(schema.get("$defs"), dict)
+    ):
         raise CaptureError(f"{path}: cannot read schema")
     return schema
 

@@ -80,6 +80,14 @@ def test_schema_overrides(tmp_path):
     code, out, err = run_cli(capture, "--spec", str(broken))
     assert (code, out) == (2, "")
     assert err == f"error: {broken}: cannot read schema\n"
+    no_defs = tmp_path / "no-defs.json"
+    no_defs.write_text('{"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": "x"}')
+    empty = str(FIXTURES / "migration-check" / "empty.jsonl")
+    assert run_cli(empty, "--no-ai-events", "--client-schema", str(no_defs)) == (
+        2,
+        "",
+        f"error: {no_defs}: cannot read schema\n",
+    )
     code, _, err = run_cli(capture, "--client-schema", str(tmp_path / "missing.json"))
     assert code == 2
     assert "cannot read schema" in err

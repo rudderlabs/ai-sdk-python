@@ -48,6 +48,13 @@ MCP_EVENTS = {
     "mcp_event_subscription_changed",
     "mcp_event_delivered",
 }
+# a standalone score carries a feature only when given; ai_otel_span (tracing) carries none by default
+OPTIONAL_FEATURE = {"ai_interaction_scored", "ai_otel_span"}
+REQUEST_CONTEXT_FIELDS = {
+    "intent",
+    "user_sentiment",
+    "call_reason",
+}  # what the SDK reads from request_context
 CONTENT = {
     "prompt_text",
     "response_text",
@@ -194,8 +201,8 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
                     f"{where}: context.wrapperLibrary.name is {w.get('name')!r}, not one of {list(SDK_NAMES)}"
                 )
         # trackAction takes no feature, so server ai_user_action has none; MCP events have none either;
-        # a standalone score carries one only when given, so check it only when present
-        optional_feature = name == "ai_interaction_scored" and "feature" not in props
+        # OPTIONAL_FEATURE events are checked only when they carry one
+        optional_feature = name in OPTIONAL_FEATURE and "feature" not in props
         if (
             opts.feature
             and not is_mcp
@@ -243,7 +250,13 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
                 problems.append(f"{where}: server_name {props.get('server_name')!r} not in {opts.mcp_server}")
             argument_keys = props.get("argument_keys")
             if isinstance(argument_keys, list) and "request_context" in argument_keys:
-                problems.append(f"{where}: request_context reached the tool (argument_keys)")
+                # A tool declaring its own request_context gets it untouched; the SDK reads nothing from it.
+                if REQUEST_CONTEXT_FIELDS & props.keys():
+                    problems.append(f"{where}: request_context reached the tool (argument_keys)")
+                else:
+                    notes.append(
+                        f"{where}: request_context in argument_keys (fine if the tool declares its own)"
+                    )
             if opts.mcp_intent and "intent" in props and props["intent"] not in [*opts.mcp_intent, "other"]:
                 problems.append(f"{where}: intent {props['intent']!r} not in the server's list")
             if name == "mcp_client_seen":
