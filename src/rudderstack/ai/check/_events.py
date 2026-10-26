@@ -161,6 +161,9 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
     surfaces: dict[str, Any] = {}
     client_surfaces: dict[str, Any] = {}
     features: dict[str, Any] = {}  # a turn's feature, like its surface
+    scopes: dict[str, dict[str, set[str]]] = collections.defaultdict(
+        lambda: {"feature": set(), "surface": set()}
+    )
     client_features: dict[str, Any] = {}
     runs: list[dict[str, Any]] = []
     tool_calls: list[dict[str, Any]] = []
@@ -314,6 +317,10 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
             conversation = _key(props.get("conversation_id"))
             if conversation:
                 conversations[iid].add(conversation)
+            for key in ("feature", "surface"):  # every copy of a turn lands in the same dashboard segment
+                value = props.get(key)
+                if isinstance(value, str) and value:
+                    scopes[iid][key].add(value)
             if is_declared:
                 declared[iid] += 1
             action = props.get("action_type")
@@ -362,10 +369,14 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
     run_ids = {_key(r.get("interaction_id")) for r in runs}
     gap = problems.append if opts.expect_joins else notes.append
     for iid, c in by_interaction.items():
-        for side in ("server", "client"):
-            if c[("ai_response_received", side)] > 1:
-                count = c[("ai_response_received", side)]
-                problems.append(f"interaction {iid}: {count} {side} ai_response_received (expected 1)")
+        # one browser copy per answer the browser rendered: a paused one and the resumed final one
+        shown = max(1, c[("ai_response_received", "server")] + c[("ai_response_received (paused)", "server")])
+        for side, limit in (("server", 1), ("client", shown)):
+            if c[("ai_response_received", side)] > limit:
+                count, at_most = c[("ai_response_received", side)], "at most " if limit > 1 else ""
+                problems.append(
+                    f"interaction {iid}: {count} {side} ai_response_received (expected {at_most}{limit})"
+                )
             if c[("ai_user_prompt_created", side)] > 1:
                 count = c[("ai_user_prompt_created", side)]
                 problems.append(
@@ -454,6 +465,9 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
                 f"interaction {iid}: declared tool event {sorted(n for (n, _) in c if n not in SPEC_EVENTS)} "
                 "for an answer not in this capture"
             )
+        for key in ("feature", "surface"):
+            if len(scopes[iid][key]) > 1:
+                problems.append(f"interaction {iid}: several {key} values {sorted(scopes[iid][key])}")
         if len(conversations[iid]) > 1:
             problems.append(f"interaction {iid}: several conversation_id values {sorted(conversations[iid])}")
 

@@ -38,6 +38,14 @@ _TYPE_NAMES = {
 }
 
 
+def _without_otlp(m: dict[str, Any]) -> dict[str, Any]:
+    """OTLP attributes hold identities as key/value pairs (user.id) the name-based redaction misses."""
+    props = m.get("properties")
+    if isinstance(props, dict) and "otlp" in props:
+        m = {**m, "properties": {k: v for k, v in props.items() if k != "otlp"}}
+    return m
+
+
 def _row_key(m: dict[str, Any]) -> str:
     """Own rows for browser AI copies, legacy events with AI names, and SDK events with customer names."""
     name: str = m["event"]
@@ -104,9 +112,9 @@ def what_changes(before: list[dict[str, Any]], after: list[dict[str, Any]], out:
     """Print the event table and the changed events' redacted pairs; always returns 0."""
     by_b: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
     by_a: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
-    for m in tracks(before):
+    for m in map(_without_otlp, tracks(before)):
         by_b[_row_key(m)].append(m)
-    for m in tracks(after):
+    for m in map(_without_otlp, tracks(after)):
         by_a[_row_key(m)].append(m)
 
     print("| Event | Status | Before | After |\n|---|---|---|---|", file=out)
