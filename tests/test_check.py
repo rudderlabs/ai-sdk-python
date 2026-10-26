@@ -280,3 +280,14 @@ def test_recorder_type_follows_the_method(tmp_path):
     path = tmp_path / "events.jsonl"
     Recorder(str(path)).track(type="page", event="chatTurnCompleted", user_id="u1")
     assert json.loads(path.read_text()) == {"type": "track", "event": "chatTurnCompleted", "user_id": "u1"}
+
+
+@pytest.mark.parametrize("existing", ['{"event":"first"}', '{"event":"first"}\n', ""])
+def test_recorder_starts_a_new_line_after_an_existing_capture(tmp_path, existing):
+    path = tmp_path / "events.jsonl"
+    path.write_text(existing)
+    Recorder(str(path)).track(event="second", user_id="u1")
+    lines = path.read_text().splitlines()
+    assert [json.loads(line)["event"] for line in lines if line] == (["first"] if existing else []) + [
+        "second"
+    ]

@@ -404,7 +404,7 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
                     "(browser copy not sent, or a different ID)"
                 )
             if (
-                c[("ai_response_received", "server")]
+                (c[("ai_response_received", "server")] or c[("ai_response_received (paused)", "server")])
                 and not c[("ai_response_received", "client")]
                 and "client_response" not in opts.client_opt_out
             ):
