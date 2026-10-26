@@ -366,6 +366,8 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         matching = (acts for (f, s), acts in planned.items() if f in (None, feature) and s in (None, surface))
         return inferred[(feature, surface)].union(*matching)
 
+    # --client-surface [feature:]surface: the turns that have a browser client
+    client_scopes = [(f or None, s) for f, _, s in (c.rpartition(":") for c in opts.client_surface)]
     run_ids = {_key(r.get("interaction_id")) for r in runs}
     gap = problems.append if opts.expect_joins else notes.append
     for iid, c in by_interaction.items():
@@ -387,7 +389,11 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         ):
             problems.append(f"interaction {iid}: server prompt without a server ai_response_received")
         # exempt only a known server-only surface; an ID with no server event (stale browser ID) stays checked
-        server_only = opts.client_surface and iid in surfaces and surfaces[iid] not in opts.client_surface
+        server_only = (
+            opts.client_surface
+            and iid in surfaces
+            and not any(s == surfaces[iid] and f in (None, features.get(iid)) for f, s in client_scopes)
+        )
         if (has_client_copies or opts.expect_joins) and iid not in run_ids and not server_only:
             if c[("ai_user_prompt_created", "client")] and not c[("ai_user_prompt_created", "server")]:
                 gap(

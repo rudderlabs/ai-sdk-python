@@ -18,7 +18,7 @@ from ._events import CLIENT_COPIES, CLIENT_ONLY, SDK_NAMES
 
 DROP = {"messageId", "timestamp", "originalTimestamp", "sentAt", "receivedAt", "_metadata"}  # envelope only
 # \Z, not $: Python's $ also matches before a final newline, unlike JavaScript and Go.
-ID_KEY = re.compile(r"(^|_)id\Z|Id\Z|^on_behalf_of\Z|[eE]mail")
+ID_KEY = re.compile(r"(^|_)(id|ID)\Z|Id\Z|[a-z0-9]ID\Z|^on_behalf_of\Z|[eE]mail")
 PERSONAL = {"traits"}  # identify() traits (email, name, ...) ride along in context
 # Spelled out rather than \s and \w, which differ between regex engines.
 EMAIL = re.compile(r'[^ \t\n\r\f\v@"]+@[^ \t\n\r\f\v@"]+\.[A-Za-z0-9_]+')
