@@ -58,6 +58,12 @@ REQUEST_CONTEXT_FIELDS = {
 KNOWN_EVENTS = (
     SPEC_EVENTS | MCP_EVENTS | CLIENT_ONLY | {"ai_otel_span"}
 )  # ai_otel_span: rudderstack.ai.tracing
+ANSWER_BOUND = (
+    "ai_user_action",
+    "ai_interaction_scored",
+    "ai_interaction_classified",
+    "ai_llm_response_received",
+)
 TURN_EVENTS = {"ai_user_prompt_created", "ai_response_received"}  # the surface of a turn comes from these
 # intent_summary is not here: the classifier's own intent_summary option sends it, whatever the capture switch
 CONTENT = {
@@ -422,7 +428,8 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
             for e in ("ai_response_received", "ai_response_received (paused)")
             for side in ("server", "client")
         )
-        for event in ("ai_user_action", "ai_interaction_scored"):
+        # events bound to an answer: without one, the final answer was lost or sent under another ID
+        for event in ANSWER_BOUND:
             if (c[(event, "server")] or c[(event, "client")]) and not responses:
                 gap(f"interaction {iid}: {event} for an answer not in this capture")
         if declared[iid] and not responses:

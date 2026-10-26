@@ -262,3 +262,15 @@ def test_unresolvable_schema_override_exits_2(tmp_path, flag, defs):
     schema.write_text(json.dumps({"$id": "https://example.com/s", "$defs": defs}))
     capture = str(FIXTURES / "migration-check" / "pass.jsonl")
     assert run_cli(capture, flag, str(schema)) == (2, "", f"error: {schema}: cannot read schema\n")
+
+
+@pytest.mark.parametrize("dialect", ["http://json-schema.org/draft-07/schema#", "foo"])
+def test_schema_override_in_another_dialect_exits_2(tmp_path, dialect):
+    schema = tmp_path / "schema.json"
+    schema.write_text(json.dumps({"$schema": dialect, "$id": "https://example.com/s", "$defs": {}}))
+    empty = str(FIXTURES / "migration-check" / "empty.jsonl")
+    assert run_cli(empty, "--no-ai-events", "--client-schema", str(schema)) == (
+        2,
+        "",
+        f"error: {schema}: cannot read schema\n",
+    )

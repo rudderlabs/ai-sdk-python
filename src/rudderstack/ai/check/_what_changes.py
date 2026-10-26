@@ -38,12 +38,15 @@ _TYPE_NAMES = {
 
 
 def _row_key(m: dict[str, Any]) -> str:
-    """Browser AI copies are their own rows, and so is a legacy event that uses an AI name."""
+    """Own rows for browser AI copies, legacy events with AI names, and SDK events with customer names."""
     name: str = m["event"]
     if obj(m.get("properties")).get("source") == "client" and name in CLIENT_COPIES | CLIENT_ONLY:
         return name + " (browser)"
     sdk = obj(obj(m.get("context")).get("wrapperLibrary")).get("name") in SDK_NAMES
-    return name + (" (legacy)" if not sdk and name.startswith(("ai_", "mcp_")) else "")
+    reserved = name.startswith(("ai_", "mcp_"))
+    if sdk and not reserved:  # a declared tool event may share a legacy event's name
+        return name + " (AI SDK)"
+    return name + (" (legacy)" if not sdk and reserved else "")
 
 
 def _redact(value: Any, key: str = "") -> Any:

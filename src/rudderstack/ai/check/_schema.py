@@ -21,6 +21,7 @@ try:
 except ImportError as exc:  # pragma: no cover - covered in a subprocess without the extra
     raise ImportError(EXTRA_HINT) from exc
 
+DIALECT = "https://json-schema.org/draft/2020-12/schema"  # the only one the three SDKs' checkers implement
 SPEC_FILE = "ai-events-v0.3.schema.json"
 CLIENT_FILE = "ai-client-events-v0.2.schema.json"
 
@@ -67,6 +68,8 @@ def load_schema(path: str) -> dict[str, Any]:
         or not isinstance(schema.get("$id"), str)
         or not isinstance(schema.get("$defs"), dict)
     ):
+        raise CaptureError(f"{path}: cannot read schema")
+    if schema.get("$schema", DIALECT) not in (DIALECT, DIALECT + "#"):  # other drafts read differently
         raise CaptureError(f"{path}: cannot read schema")
     try:  # an invalid schema (a bad pattern, say) fails here, not halfway through a capture
         Draft202012Validator.check_schema(schema)
