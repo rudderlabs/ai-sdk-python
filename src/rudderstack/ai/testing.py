@@ -47,9 +47,10 @@ class Recorder:
         names = _PARAMS[kind]
         if len(args) > len(names):
             raise TypeError(f"Recorder.{kind} takes at most {len(names)} arguments")
+        given = {**dict(zip(names, args, strict=False)), **message}
         fields = {
-            k: v for k, v in {**dict(zip(names, args, strict=False)), **message}.items() if v is not None
-        }
+            k: v for k, v in given.items() if v is not None and k != "type"
+        }  # the method names the type
         recorded = {"type": kind, **fields}
         line = json.dumps(recorded, default=str)
         with self._lock, open(self.path, "a", encoding="utf-8") as f:

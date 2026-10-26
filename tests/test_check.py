@@ -274,3 +274,9 @@ def test_schema_override_in_another_dialect_exits_2(tmp_path, dialect):
         "",
         f"error: {schema}: cannot read schema\n",
     )
+
+
+def test_recorder_type_follows_the_method(tmp_path):
+    path = tmp_path / "events.jsonl"
+    Recorder(str(path)).track(type="page", event="chatTurnCompleted", user_id="u1")
+    assert json.loads(path.read_text()) == {"type": "track", "event": "chatTurnCompleted", "user_id": "u1"}

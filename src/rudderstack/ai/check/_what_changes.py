@@ -2,9 +2,10 @@
 
 before: AI events switched off (the app as it was); after: AI events on. Prints the event table (counts per
 capture) and, per changed event, a redacted before/after JSON pair with the differing fields and values.
-Every occurrence is compared in capture order; the pair shown is the first that differs. Fields that differ
-on every run (IDs, timestamps, durations) count by presence and type only, inside lists too. IDs, user and
-account IDs, on_behalf_of, emails, traits and timestamps are redacted; check the rest before sharing.
+Every occurrence is compared in capture order, an unmatched one with the other capture's first; the pair
+shown is the first that differs. Fields that differ on every run (IDs, timestamps, durations) count by
+presence and type only, inside lists too. IDs, user and account IDs, on_behalf_of, emails, traits and
+timestamps are redacted; check the rest before sharing.
 """
 
 import collections
@@ -24,7 +25,7 @@ EMAIL = re.compile(r'[^ \t\n\r\f\v@"]+@[^ \t\n\r\f\v@"]+\.[A-Za-z0-9_]+')
 VARY = re.compile(
     r"^(interaction_id|conversation_id|parent_interaction_id|trace_id|anonymousId|anonymous_id|sessionId)\Z"
     # start_time, end_time (ai_otel_span) and OTLP's startTimeUnixNano vary on every run too
-    r"|_ms\Z|[Ll]atency|[Dd]uration|At\Z|[Tt]imestamp|(^|_)time\Z|Time(UnixNano)?\Z"
+    r"|_ms\Z|[Ll]atency|[Dd]uration|At\Z|_at\Z|[Tt]imestamp|(^|_)time\Z|Time(UnixNano)?\Z"
 )
 _TYPE_NAMES = {
     str: "str",
@@ -120,7 +121,13 @@ def what_changes(before: list[dict[str, Any]], after: list[dict[str, Any]], out:
             # Compare every occurrence in capture order; a change in a later turn counts too.
             diff: list[str] = []
             pair = (by_b[name][0], by_a[name][0])
-            for mb, ma in zip(by_b[name], by_a[name], strict=False):
+            # unmatched occurrences (added or removed turns) are compared with the other side's first one
+            pairs = [
+                *zip(by_b[name], by_a[name], strict=False),
+                *[(by_b[name][0], m) for m in by_a[name][nb:]],
+                *[(m, by_a[name][0]) for m in by_b[name][na:]],
+            ]
+            for mb, ma in pairs:
                 d = _diff(_fields(mb), _fields(ma))
                 if d and not diff:
                     pair = (mb, ma)  # show the first pair that actually differs

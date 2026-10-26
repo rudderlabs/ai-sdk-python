@@ -64,6 +64,7 @@ ANSWER_BOUND = (
     "ai_interaction_classified",
     "ai_llm_response_received",
 )
+TRACING = ("tracing", "tracing/vercel-ai-sdk")  # integrations of span events, which carry no specVersion
 TURN_EVENTS = {"ai_user_prompt_created", "ai_response_received"}  # the surface of a turn comes from these
 # intent_summary is not here: the classifier's own intent_summary option sends it, whatever the capture switch
 CONTENT = {
@@ -159,6 +160,8 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
     )
     surfaces: dict[str, Any] = {}
     client_surfaces: dict[str, Any] = {}
+    features: dict[str, Any] = {}  # a turn's feature, like its surface
+    client_features: dict[str, Any] = {}
     runs: list[dict[str, Any]] = []
     tool_calls: list[dict[str, Any]] = []
 
@@ -195,11 +198,13 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
             continue
         names[name] += 1
         is_mcp = name in MCP_EVENTS or w.get("integration") == "mcp"
-        # past the legacy branch, an event with a customer name was sent by an AI SDK: a declared tool event
-        is_declared = not name.startswith(("ai_", "mcp_"))
+        # a raw tracing span may carry a custom eventName; past the legacy branch, any other event with a
+        # customer name was sent by an AI SDK as a declared tool event
+        is_span = name == "ai_otel_span" or (w.get("integration") in TRACING and name not in KNOWN_EVENTS)
+        is_declared = not name.startswith(("ai_", "mcp_")) and not is_span
         if not user and not anon and not is_client:
             problems.append(f"{where}: no userId or anonymousId")
-        if not is_declared and not is_client and name not in KNOWN_EVENTS:
+        if not is_declared and not is_span and not is_client and name not in KNOWN_EVENTS:
             problems.append(f"{where}: not an AI events spec name (misspelled?)")
         if name in CLIENT_ONLY and not is_client:
             problems.append(f"{where}: client-only event without source: client")
@@ -211,7 +216,7 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
                 problems.append(f"{where}: source: client on an event the browser never sends")
             problems += [f"{where} (spec): {e}" for e in schemas.errors(spec, definition, props)]
         # wrapper metadata on every SDK event; tracing spans (ai_otel_span) carry no specVersion
-        if not is_client and w.get("integration") != "tracing" and w.get("specVersion") != SPEC_VERSION:
+        if not is_client and w.get("integration") not in TRACING and w.get("specVersion") != SPEC_VERSION:
             problems.append(f"{where}: context.wrapperLibrary.specVersion is {w.get('specVersion')!r}")
         if not is_client and w.get("name") not in SDK_NAMES:
             problems.append(
@@ -219,7 +224,7 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
             )
         # trackAction takes no feature, so server ai_user_action has none; MCP events have none either;
         # OPTIONAL_FEATURE events are checked only when they carry one
-        optional_feature = name in OPTIONAL_FEATURE and "feature" not in props
+        optional_feature = (name in OPTIONAL_FEATURE or is_span) and "feature" not in props
         if (
             opts.feature
             and not is_mcp
@@ -318,6 +323,10 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
                 surfaces[iid] = props["surface"]
             if is_client and props.get("surface"):
                 client_surfaces.setdefault(iid, props["surface"])
+            if not is_client and props.get("feature") and name in TURN_EVENTS:
+                features[iid] = props["feature"]
+            if is_client and props.get("feature"):
+                client_features.setdefault(iid, props["feature"])
             if name == "ai_response_received" and not is_client and (not paused or iid not in answers):
                 answers[iid] = props
 
@@ -327,22 +336,28 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         for c in by_interaction.values()
     )
 
-    # feedback types with a server endpoint, per surface: planned ([surface:]action_type), or sent by
-    # the server on that surface's turns; others are browser-only
-    def turn_surface(iid: str) -> str | None:
+    # feedback types with a server endpoint, per (feature, surface): planned
+    # ([[feature:]surface:]action_type), or sent by the server on that feature's turns on that surface;
+    # others are browser-only
+    def turn_scope(iid: str) -> tuple[str | None, str | None]:
+        feature = features.get(iid) or client_features.get(iid)
         surface = surfaces.get(iid) or client_surfaces.get(iid)
-        return surface if isinstance(surface, str) else None
+        return (feature if isinstance(feature, str) else None, surface if isinstance(surface, str) else None)
 
-    endpoints: dict[str | None, set[str]] = collections.defaultdict(set)
-    for planned in opts.feedback_endpoint:
-        surface, _, action_type = planned.rpartition(":")
-        endpoints[surface or None].add(action_type)
+    Scope = tuple[str | None, str | None]
+    planned: dict[Scope, set[str]] = collections.defaultdict(set)
+    inferred: dict[Scope, set[str]] = collections.defaultdict(set)
+    for endpoint in opts.feedback_endpoint:
+        *parts, action_type = endpoint.split(":")
+        scope = [None] * (2 - len(parts)) + parts[-2:]
+        planned[(scope[0] or None, scope[1] or None)].add(action_type)  # a part left out matches every turn
     for iid, sides in actions.items():
-        endpoints[turn_surface(iid)] |= set(sides["server"])
+        inferred[turn_scope(iid)] |= set(sides["server"])  # exact scope, unknown parts included
 
     def server_actions(iid: str) -> set[str]:
-        turn = turn_surface(iid)
-        return endpoints[None] | (endpoints[turn] if turn else set())
+        feature, surface = turn_scope(iid)
+        matching = (acts for (f, s), acts in planned.items() if f in (None, feature) and s in (None, surface))
+        return inferred[(feature, surface)].union(*matching)
 
     run_ids = {_key(r.get("interaction_id")) for r in runs}
     gap = problems.append if opts.expect_joins else notes.append
@@ -386,7 +401,9 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
                     f"interaction {iid}: server answer with no client copy "
                     "(not shown, client left, or client event lost)"
                 )
-            if c[("ai_response_received", "client")] and not c[("ai_response_received", "server")]:
+            if c[("ai_response_received", "client")] and not (
+                c[("ai_response_received", "server")] or c[("ai_response_received (paused)", "server")]
+            ):  # the browser sends a success copy for an approval pause
                 gap(
                     f"interaction {iid}: client answer with no server answer "
                     "(request never reached the SDK, or a different ID)"
