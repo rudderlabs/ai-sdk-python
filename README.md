@@ -516,13 +516,12 @@ Every event's `properties` stay within 30,000 serialized bytes, since RudderStac
 
 ## Checking a migration
 
-Moving AI events your app already sends through RudderStack to this SDK? The `check` extra adds a migration check; production code never imports it. Record the events while you drive the app, once per switch setting:
+Moving AI events your app already sends through RudderStack to this SDK? The `check` extra adds a migration check; production code never imports it. Record the events while you drive the app, once per switch setting. In the test or harness, make the recorder the app's own RudderStack client where the app builds it, before the app calls `configure()` and reads its switches, so legacy calls and switch-off runs are recorded too:
 
 ```python
-from rudderstack.ai import configure
 from rudderstack.ai.testing import Recorder
 
-configure(analytics=Recorder("events.jsonl"))  # in the test or harness, not in production
+app.analytics = Recorder("events.jsonl")  # wherever the app's rudderstack.analytics client comes from
 ```
 
 ```bash
@@ -534,7 +533,7 @@ python -m rudderstack.ai.check ai-off.jsonl --no-ai-events --expect-legacy chatT
 python -m rudderstack.ai.check what-changes ai-off.jsonl events.jsonl  # redacted before/after diff for the PR
 ```
 
-`check` validates every event against the spec this version emits (and browser copies against the browser-event schema), and checks that legacy events keep sending (`--expect-legacy`) or stop when their switch is off (`--absent`, counted by provenance: events without `context.wrapperLibrary`, so an AI event with the same name does not count), that no AI event is sent with the AI switch off (`--no-ai-events`), client/server joins in both directions (`--expect-joins`, honouring `--client-opt-out client_prompt|client_response`), that app-caught failures are not reported as success (`--failed-interaction <id>`), plus identity, content capture and MCP flags (`--help`). Exit code 0 passes, 1 fails, 2 is bad usage or an unreadable file. The Node.js (`npx @rudderstack/ai check`) and Go (`aicheck`) SDKs ship the same check, with the same output.
+`check` validates every event against the spec this version emits (and browser copies against the browser-event schema), and checks that legacy events keep sending (`--expect-legacy`) or stop when their switch is off (`--absent`, counted by provenance: events without `context.wrapperLibrary`, so an AI event with the same name does not count), that no AI event is sent with the AI switch off (`--no-ai-events`), client/server joins in both directions (`--expect-joins`, honouring `--client-opt-out client_prompt|client_response` and `--client-surface` for surfaces with a browser client), that app-caught failures are not reported as success (`--failed-interaction <id>`), plus identity, content capture and MCP flags (`--help`). Exit code 0 passes, 1 fails, 2 is bad usage or an unreadable file. The Node.js (`npx @rudderstack/ai check`) and Go (`aicheck`) SDKs ship the same check, with the same output.
 
 ## Troubleshooting
 

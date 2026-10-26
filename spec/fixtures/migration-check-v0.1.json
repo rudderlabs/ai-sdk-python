@@ -656,7 +656,7 @@
         "22222222-2222-4222-8222-222222222222"
       ],
       "exit_code": 1,
-      "stdout": "events: {'ai_user_prompt_created': 4, 'ai_response_received': 4, 'ai_user_action': 1}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 5}\ninteractions: 2\nFAIL: failed interaction 22222222-2222-4222-8222-222222222222: response_status 'paused', expected one of ['cancelled', 'error', 'incomplete', 'timeout']\nRESULT: FAIL\n"
+      "stdout": "events: {'ai_user_prompt_created': 4, 'ai_response_received': 4, 'ai_user_action': 1}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 5}\ninteractions: 2\nnote: interaction 22222222-2222-4222-8222-222222222222: client answer with no server answer (request never reached the SDK, or a different ID)\nFAIL: failed interaction 22222222-2222-4222-8222-222222222222: response_status 'paused', expected one of ['cancelled', 'error', 'incomplete', 'timeout']\nRESULT: FAIL\n"
     },
     {
       "name": "failure without error_type",
@@ -799,6 +799,145 @@
       ],
       "exit_code": 1,
       "stdout": "mcp call: {'server_name': 'docs', 'client_name': None, 'protocol_version': None, 'tool_name': 'search', 'tool_status': 'success', 'error_type': None, 'intent': None, 'user_sentiment': None} \nmcp client_name: on 0 of 1 tool calls\nevents: {'ai_user_prompt_created': 4, 'ai_response_received': 4, 'ai_user_action': 2, 'mcp_tool_called': 1}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 7}\ninteractions: 3\nnote: interaction 77777777-7777-4777-8777-777777777777: ai_user_action for an answer not in this capture\nFAIL: #10 ai_user_action (spec): properties.action_type: not one of ['feedback_given', 'feedback_retracted', 'copied_response', 'shared', 'reported', 'regenerated', 'accepted', 'rejected', 'edited', 'clicked_through']\nFAIL: #11 mcp_tool_called (spec): properties: missing required 'request_id'\nRESULT: FAIL\n"
+    },
+    {
+      "name": "legacy event with a non-AI wrapperLibrary",
+      "command": "check",
+      "captures": [
+        "legacy_foreign_wrapper"
+      ],
+      "args": [
+        "--no-ai-events",
+        "--expect-legacy",
+        "chatTurnCompleted"
+      ],
+      "exit_code": 0,
+      "stdout": "events: {}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'acme-analytics': 1}\ninteractions: 0\nRESULT: PASS\n"
+    },
+    {
+      "name": "legacy event with a non-AI wrapperLibrary, legacy switch off",
+      "command": "check",
+      "captures": [
+        "legacy_foreign_wrapper"
+      ],
+      "args": [
+        "--absent",
+        "chatTurnCompleted"
+      ],
+      "exit_code": 1,
+      "stdout": "events: {}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'acme-analytics': 1}\ninteractions: 0\nFAIL: legacy chatTurnCompleted sent 1 times; its switch is off\nFAIL: no AI events captured (recorder not wired, or the AI events switch is off)\nRESULT: FAIL\n"
+    },
+    {
+      "name": "AI event with a non-AI wrapperLibrary",
+      "command": "check",
+      "captures": [
+        "ai_foreign_wrapper"
+      ],
+      "args": [
+        "--expect-legacy",
+        "chatTurnCompleted"
+      ],
+      "exit_code": 1,
+      "stdout": "events: {'ai_user_prompt_created': 4, 'ai_response_received': 5, 'ai_user_action': 1}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 5, 'acme-analytics': 1}\ninteractions: 2\nFAIL: #10 ai_response_received: context.wrapperLibrary.name is 'acme-analytics', not one of ['@rudderstack/ai', 'ai-sdk-go', 'rudderstack-ai']\nFAIL: interaction 11111111-1111-4111-8111-111111111111: 2 server ai_response_received (expected 1)\nRESULT: FAIL\n"
+    },
+    {
+      "name": "paused then resumed answer",
+      "command": "check",
+      "captures": [
+        "paused_resumed"
+      ],
+      "args": [
+        "--expect-legacy",
+        "chatTurnCompleted"
+      ],
+      "exit_code": 0,
+      "stdout": "events: {'ai_user_prompt_created': 4, 'ai_response_received': 5, 'ai_user_action': 1}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 6}\ninteractions: 2\nRESULT: PASS\n"
+    },
+    {
+      "name": "paused then resumed answer, failed interaction",
+      "command": "check",
+      "captures": [
+        "paused_resumed"
+      ],
+      "args": [
+        "--expect-legacy",
+        "chatTurnCompleted",
+        "--failed-interaction",
+        "11111111-1111-4111-8111-111111111111"
+      ],
+      "exit_code": 1,
+      "stdout": "events: {'ai_user_prompt_created': 4, 'ai_response_received': 5, 'ai_user_action': 1}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 6}\ninteractions: 2\nFAIL: failed interaction 11111111-1111-4111-8111-111111111111: response_status 'success', expected one of ['cancelled', 'error', 'incomplete', 'timeout']\nRESULT: FAIL\n"
+    },
+    {
+      "name": "two final answers",
+      "command": "check",
+      "captures": [
+        "two_finals"
+      ],
+      "args": [
+        "--expect-legacy",
+        "chatTurnCompleted"
+      ],
+      "exit_code": 1,
+      "stdout": "events: {'ai_user_prompt_created': 4, 'ai_response_received': 5, 'ai_user_action': 1}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 6}\ninteractions: 2\nFAIL: interaction 11111111-1111-4111-8111-111111111111: 2 server ai_response_received (expected 1)\nRESULT: FAIL\n"
+    },
+    {
+      "name": "server-only surface without --client-surface",
+      "command": "check",
+      "captures": [
+        "api_server_only"
+      ],
+      "args": [
+        "--expect-joins",
+        "--expect-legacy",
+        "chatTurnCompleted",
+        "--surface",
+        "web",
+        "--surface",
+        "api"
+      ],
+      "exit_code": 1,
+      "stdout": "events: {'ai_user_prompt_created': 5, 'ai_response_received': 5, 'ai_user_action': 1}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 7}\ninteractions: 3\nFAIL: interaction 88888888-8888-4888-8888-888888888888: server prompt with no client copy (browser copy not sent, or a different ID)\nFAIL: interaction 88888888-8888-4888-8888-888888888888: server answer with no client copy (not shown, client left, or client event lost)\nRESULT: FAIL\n"
+    },
+    {
+      "name": "server-only surface with --client-surface web",
+      "command": "check",
+      "captures": [
+        "api_server_only"
+      ],
+      "args": [
+        "--expect-joins",
+        "--expect-legacy",
+        "chatTurnCompleted",
+        "--surface",
+        "web",
+        "--surface",
+        "api",
+        "--client-surface",
+        "web"
+      ],
+      "exit_code": 0,
+      "stdout": "events: {'ai_user_prompt_created': 5, 'ai_response_received': 5, 'ai_user_action': 1}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 7}\ninteractions: 3\nRESULT: PASS\n"
+    },
+    {
+      "name": "--client-surface api only",
+      "command": "check",
+      "captures": [
+        "api_server_only"
+      ],
+      "args": [
+        "--expect-joins",
+        "--expect-legacy",
+        "chatTurnCompleted",
+        "--surface",
+        "web",
+        "--surface",
+        "api",
+        "--client-surface",
+        "api"
+      ],
+      "exit_code": 1,
+      "stdout": "events: {'ai_user_prompt_created': 5, 'ai_response_received': 5, 'ai_user_action': 1}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 7}\ninteractions: 3\nFAIL: interaction 88888888-8888-4888-8888-888888888888: server prompt with no client copy (browser copy not sent, or a different ID)\nFAIL: interaction 88888888-8888-4888-8888-888888888888: server answer with no client copy (not shown, client left, or client event lost)\nRESULT: FAIL\n"
     },
     {
       "name": "printed values: nested, quoted, non-ASCII, floats, big ints",

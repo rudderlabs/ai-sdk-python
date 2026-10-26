@@ -54,6 +54,7 @@ def test_the_fixtures_cover_every_flag():
         "--expect-session",
         "--expect-joins",
         "--client-opt-out",
+        "--client-surface",
         "--failed-interaction",
         "--mcp-server",
         "--mcp-intent",
@@ -135,11 +136,29 @@ def test_recorder_capture_of_the_sdk_passes_the_check(tmp_path):
     assert code == 0, out
 
 
-def test_recorder_takes_keyword_arguments_only(tmp_path):
-    rec = Recorder(str(tmp_path / "events.jsonl"))
-    with pytest.raises(TypeError):
-        rec.track("u1", "event")
+def test_recorder_stands_in_for_the_apps_client(tmp_path):
+    path = tmp_path / "events.jsonl"
+    rec = Recorder(str(path))
+    rec.track("u1", "chatTurnCompleted", {"cost": 0.01})
+    rec.identify(user_id="u1", traits={"plan": "pro"})
+    rec.page("u1", "docs", "Home")
+    rec.screen(user_id="u1", name="Chat")
+    rec.group("u1", "g1")
+    rec.alias("a1", "u1")
     rec.flush()
+    rec.join()
+    rec.shutdown()
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    assert lines[0] == {
+        "type": "track",
+        "user_id": "u1",
+        "event": "chatTurnCompleted",
+        "properties": {"cost": 0.01},
+    }
+    assert [m["type"] for m in lines] == ["track", "identify", "page", "screen", "group", "alias"]
+    assert lines[5] == {"type": "alias", "previous_id": "a1", "user_id": "u1"}
+    with pytest.raises(TypeError):
+        rec.alias(*range(7))
 
 
 BLOCK_JSONSCHEMA = """

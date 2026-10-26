@@ -1,11 +1,14 @@
-"""A RudderStack client that records events to a JSONL file, for ``python -m rudderstack.ai.check``.
+"""A RudderStack client that records every call to a JSONL file, for ``python -m rudderstack.ai.check``.
 
-Use it in the harness or test that drives your app, never in production::
+Use it in the harness or test that drives your app, never in production. Make it the app's own RudderStack
+client where the app builds that client (its factory, module or dependency injection; in tests, the existing
+mock or override), before the app calls :func:`rudderstack.ai.configure` and reads its switches. Then the AI
+events, the app's legacy calls and the captures with a switch off all go through it. Calling ``configure()``
+with a recorder after the app started would miss the legacy calls::
 
-    from rudderstack.ai import configure
     from rudderstack.ai.testing import Recorder
 
-    configure(analytics=Recorder("events.jsonl"))
+    app.analytics = Recorder("events.jsonl")  # wherever the app's rudderstack.analytics client comes from
 """
 
 import json
@@ -14,21 +17,65 @@ from typing import Any
 
 __all__ = ["Recorder"]
 
+# rudder-sdk-python's Client parameter order, so positional calls record the same keys as keyword calls.
+_TAIL = ("context", "timestamp", "anonymous_id", "integrations", "message_id")
+_PARAMS = {
+    "track": ("user_id", "event", "properties", *_TAIL),
+    "identify": ("user_id", "traits", *_TAIL),
+    "page": ("user_id", "category", "name", "properties", *_TAIL),
+    "screen": ("user_id", "category", "name", "properties", *_TAIL),
+    "group": ("user_id", "group_id", "traits", *_TAIL),
+    "alias": ("previous_id", "user_id", "context", "timestamp", "integrations", "message_id"),
+}
+
 
 class Recorder:
-    """Appends every track call to a JSONL file, one ``{"type": "track", ...}`` object per line."""
+    """Stands in for a ``rudderstack.analytics`` client: appends each call as one ``{"type": ..., ...}`` line.
+
+    Lines are written as calls arrive, so a crash still leaves a capture. Thread-safe.
+    """
 
     def __init__(self, path: str = "events.jsonl") -> None:
         self.path = path
         self._lock = threading.Lock()
 
-    def track(self, *args: Any, **message: Any) -> None:
-        """Record one track call (rudder-sdk-python keyword arguments: ``user_id``, ``event``, ...)."""
-        if args:
-            raise TypeError("Recorder.track takes keyword arguments only, as rudderstack-ai passes them")
-        line = json.dumps({"type": "track", **message}, default=str)
+    def _record(self, kind: str, args: tuple[Any, ...], message: dict[str, Any]) -> None:
+        names = _PARAMS[kind]
+        if len(args) > len(names):
+            raise TypeError(f"Recorder.{kind} takes at most {len(names)} arguments")
+        line = json.dumps({"type": kind, **dict(zip(names, args, strict=False)), **message}, default=str)
         with self._lock, open(self.path, "a", encoding="utf-8") as f:
             f.write(line + "\n")
 
+    def track(self, *args: Any, **message: Any) -> None:
+        """Record a track call."""
+        self._record("track", args, message)
+
+    def identify(self, *args: Any, **message: Any) -> None:
+        """Record an identify call."""
+        self._record("identify", args, message)
+
+    def page(self, *args: Any, **message: Any) -> None:
+        """Record a page call."""
+        self._record("page", args, message)
+
+    def screen(self, *args: Any, **message: Any) -> None:
+        """Record a screen call."""
+        self._record("screen", args, message)
+
+    def group(self, *args: Any, **message: Any) -> None:
+        """Record a group call."""
+        self._record("group", args, message)
+
+    def alias(self, *args: Any, **message: Any) -> None:
+        """Record an alias call."""
+        self._record("alias", args, message)
+
     def flush(self) -> None:
         """Writes are unbuffered: nothing to send."""
+
+    def join(self) -> None:
+        """Nothing runs in the background."""
+
+    def shutdown(self) -> None:
+        """Nothing to close."""

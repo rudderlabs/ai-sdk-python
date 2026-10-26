@@ -103,6 +103,7 @@ class Options:
     user_id: str | None = None
     expect_session: bool = False
     expect_joins: bool = False
+    client_surface: list[str] = field(default_factory=list)
     client_opt_out: list[str] = field(default_factory=list)
     failed_interaction: list[str] = field(default_factory=list)
     mcp_server: list[str] = field(default_factory=list)
@@ -132,6 +133,7 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
     legacy: collections.Counter[str] = collections.Counter()
     clients_seen: collections.Counter[str] = collections.Counter()
     answers: dict[str, dict[str, Any]] = {}
+    surfaces: dict[str, Any] = {}
     runs: list[dict[str, Any]] = []
     tool_calls: list[dict[str, Any]] = []
 
@@ -143,7 +145,11 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         w = obj(context.get("wrapperLibrary"))
         is_client = props.get("source") == "client"
         where = f"#{i} {name}"
-        if not w and not is_client:  # not sent through the AI SDK: legacy or other analytics
+        # Provenance: only an AI SDK's wrapperLibrary marks an AI send; another adapter's tag is legacy,
+        # unless the event uses an AI name (then it falls through and fails the SDK-name check).
+        ai_name = name in SPEC_EVENTS | MCP_EVENTS | CLIENT_ONLY
+        foreign = w and w.get("name") not in SDK_NAMES and not ai_name
+        if (not w or foreign) and not is_client:  # not sent through the AI SDK: legacy or other analytics
             legacy[name] += 1
             if (
                 name in CLIENT_ONLY and name not in opts.expect_legacy
@@ -249,11 +255,17 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
             continue  # MCP interaction_id joins the calling answer; it is not an answer of its own
         iid = _key(props.get("interaction_id"))
         if iid:
-            by_interaction[iid][(name, "client" if is_client else "server")] += 1
+            # a paused run resumes under the same interaction_id: count only final answers
+            paused = name == "ai_response_received" and props.get("response_status") == "paused"
+            by_interaction[iid][
+                (name + (" (paused)" if paused else ""), "client" if is_client else "server")
+            ] += 1
             conversation = _key(props.get("conversation_id"))
             if conversation:
                 conversations[iid].add(conversation)
-            if name == "ai_response_received" and not is_client:
+            if not is_client and props.get("surface") and name in CLIENT_COPIES:
+                surfaces[iid] = props["surface"]
+            if name == "ai_response_received" and not is_client and (not paused or iid not in answers):
                 answers[iid] = props
 
     # Server rows are the counted ones; client copies (source: client) sit alongside them, one per side.
@@ -273,9 +285,12 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
                 problems.append(
                     f"interaction {iid}: {count} {side} ai_user_prompt_created (expected at most 1)"
                 )
-        if c[("ai_user_prompt_created", "server")] and not c[("ai_response_received", "server")]:
+        if c[("ai_user_prompt_created", "server")] and not (
+            c[("ai_response_received", "server")] or c[("ai_response_received (paused)", "server")]
+        ):
             problems.append(f"interaction {iid}: server prompt without a server ai_response_received")
-        if (has_client_copies or opts.expect_joins) and iid not in run_ids:
+        server_only = opts.client_surface and surfaces.get(iid) not in opts.client_surface
+        if (has_client_copies or opts.expect_joins) and iid not in run_ids and not server_only:
             if c[("ai_user_prompt_created", "client")] and not c[("ai_user_prompt_created", "server")]:
                 gap(
                     f"interaction {iid}: client prompt with no server prompt "
@@ -309,7 +324,11 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
             problems.append(f"interaction {iid}: client prompt copy sent, but the plan opts it out")
         if "client_response" in opts.client_opt_out and c[("ai_response_received", "client")]:
             problems.append(f"interaction {iid}: client answer copy sent, but the plan opts it out")
-        responses = c[("ai_response_received", "server")] + c[("ai_response_received", "client")]
+        responses = sum(
+            c[(e, side)]
+            for e in ("ai_response_received", "ai_response_received (paused)")
+            for side in ("server", "client")
+        )
         for event in ("ai_user_action", "ai_interaction_scored"):
             if (c[(event, "server")] or c[(event, "client")]) and not responses:
                 gap(f"interaction {iid}: {event} for an answer not in this capture")
@@ -356,23 +375,26 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
             problems.append(f"legacy {name} sent {legacy[name]} times; its switch is off")
     # browser AI events carry no wrapperLibrary: trackAi must follow the switch too
     client_names = {n for n in client["$defs"] if n.startswith("ai_")}
-    sdk = [m for m in events if obj(obj(m.get("context")).get("wrapperLibrary"))]
+    sdk_events = sum(
+        1 for m in events if obj(obj(m.get("context")).get("wrapperLibrary")).get("name") in SDK_NAMES
+    )
     browser_events = sum(
         1 for m in events if obj(m.get("properties")).get("source") == "client" and m["event"] in client_names
     )
-    if opts.no_ai_events and sdk:
-        problems.append(f"{len(sdk)} AI SDK events sent with the AI events switch off")
+    if opts.no_ai_events and sdk_events:
+        problems.append(f"{sdk_events} AI SDK events sent with the AI events switch off")
     if opts.no_ai_events and browser_events:
         problems.append(
             f"{browser_events} browser AI events sent with the AI events switch off (trackAi not gated on it)"
         )
-    if not opts.no_ai_events and not sdk and not browser_events:  # a silent recorder must not pass
+    if not opts.no_ai_events and not sdk_events and not browser_events:  # a silent recorder must not pass
         problems.append("no AI events captured (recorder not wired, or the AI events switch is off)")
 
     sdks: collections.Counter[str] = collections.Counter(
         repr(obj(obj(m.get("context")).get("wrapperLibrary")).get("name"))
-        for m in sdk
+        for m in events
         if obj(m.get("properties")).get("source") != "client"
+        and obj(obj(m.get("context")).get("wrapperLibrary"))
     )
     print("events:", dict(names), file=out)
     print("legacy or other events (no wrapperLibrary):", dict(legacy), file=out)
