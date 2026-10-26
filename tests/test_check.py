@@ -1,0 +1,169 @@
+"""The migration check (python -m rudderstack.ai.check) and the recording client.
+
+spec/fixtures/migration-check-v0.1.json is shared byte for byte with the Node.js and Go checkers;
+its format and output rules: spec/fixtures/MIGRATION-CHECK-FORMAT.md.
+"""
+
+import io
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+import rudderstack.ai as ai
+from rudderstack.ai.check import run
+from rudderstack.ai.check._schema import CLIENT_FILE, SPEC_FILE, bundled
+from rudderstack.ai.testing import Recorder
+
+ROOT = Path(__file__).parents[1]
+FIXTURES = ROOT / "spec" / "fixtures"
+CASES = json.loads((FIXTURES / "migration-check-v0.1.json").read_text(encoding="utf-8"))["cases"]
+
+
+def run_cli(*argv: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    code = run(list(argv), out, err)
+    return code, out.getvalue(), err.getvalue()
+
+
+def fixture_argv(case: dict) -> list[str]:
+    paths = [str(FIXTURES / "migration-check" / f"{c}.jsonl") for c in case["captures"]]
+    return (["what-changes"] if case["command"] == "what-changes" else []) + paths + case["args"]
+
+
+@pytest.mark.parametrize("case", CASES, ids=lambda c: c["name"])
+def test_shared_fixture(case):
+    code, out, err = run_cli(*fixture_argv(case))
+    assert code == case["exit_code"], err
+    if case["stdout"] is not None:
+        assert out == case["stdout"]
+
+
+def test_the_fixtures_cover_every_flag():
+    used = {a.split("=")[0] for c in CASES for a in c["args"] if a.startswith("--")}
+    flags = {
+        "--capture-content",
+        "--expect-legacy",
+        "--absent",
+        "--no-ai-events",
+        "--feature",
+        "--surface",
+        "--user-id",
+        "--expect-session",
+        "--expect-joins",
+        "--client-opt-out",
+        "--failed-interaction",
+        "--mcp-server",
+        "--mcp-intent",
+    }
+    assert flags <= used
+
+
+def test_bundled_schemas_are_the_spec():
+    assert Path(bundled(SPEC_FILE)).read_bytes() == (ROOT / "spec" / SPEC_FILE).read_bytes()
+    assert Path(bundled(CLIENT_FILE)).read_bytes() == (ROOT / "spec" / CLIENT_FILE).read_bytes()
+    assert json.loads(Path(bundled(SPEC_FILE)).read_text())["$id"].endswith(ai.SPEC_VERSION)
+
+
+def test_schema_overrides(tmp_path):
+    capture = str(FIXTURES / "migration-check" / "pass.jsonl")
+    spec, client = str(ROOT / "spec" / SPEC_FILE), str(ROOT / "spec" / CLIENT_FILE)
+    code, out, _ = run_cli(
+        capture, "--spec", spec, "--client-schema", client, "--expect-legacy", "chatTurnCompleted"
+    )
+    assert code == 0, out
+    broken = tmp_path / "broken.json"
+    broken.write_text("[]")
+    code, out, err = run_cli(capture, "--spec", str(broken))
+    assert (code, out) == (2, "")
+    assert err == f"error: {broken}: cannot read schema\n"
+    code, _, err = run_cli(capture, "--client-schema", str(tmp_path / "missing.json"))
+    assert code == 2
+    assert "cannot read schema" in err
+
+
+def test_help_and_usage_errors():
+    code, out, _ = run_cli("--help")
+    assert code == 0
+    assert out.startswith("usage: python -m rudderstack.ai.check <events.jsonl> [flags]")
+    code, out, err = run_cli("x.jsonl", "--expect-everything")
+    assert (code, out) == (2, "")
+    assert err.startswith("error: ") and "usage:" in err
+
+
+def test_module_entry_point():
+    capture = str(FIXTURES / "migration-check" / "empty.jsonl")
+    done = subprocess.run(
+        [sys.executable, "-m", "rudderstack.ai.check", capture, "--no-ai-events"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (done.returncode, done.stdout.splitlines()[-1]) == (0, "RESULT: PASS")
+
+
+def test_check_imports_nothing_into_the_package():
+    done = subprocess.run(
+        [sys.executable, "-c", "import sys, rudderstack.ai; print('jsonschema' in sys.modules)"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert done.stdout.strip() == "False"
+
+
+def test_recorder_capture_of_the_sdk_passes_the_check(tmp_path):
+    path = tmp_path / "events.jsonl"
+    ai.configure(analytics=Recorder(str(path)))
+    try:
+        with ai.ai_interaction(
+            user_id="u1", feature="support_bot", surface="web", conversation_id="c1"
+        ) as turn:
+            turn.record_call(provider="openai", model="gpt-4o", input_tokens=10, output_tokens=5)
+        ai.track_action(
+            "copied_response", interaction_id=turn.interaction_id, user_id="u1", conversation_id="c1"
+        )
+        ai.flush()
+    finally:
+        ai.configure(analytics=None)
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [m["type"] for m in lines] == ["track"] * len(lines)
+    assert {m["event"] for m in lines} >= {"ai_user_prompt_created", "ai_response_received", "ai_user_action"}
+    code, out, _ = run_cli(str(path), "--feature", "support_bot", "--surface", "web", "--user-id", "u1")
+    assert code == 0, out
+
+
+def test_recorder_takes_keyword_arguments_only(tmp_path):
+    rec = Recorder(str(tmp_path / "events.jsonl"))
+    with pytest.raises(TypeError):
+        rec.track("u1", "event")
+    rec.flush()
+
+
+BLOCK_JSONSCHEMA = """
+import importlib.abc, runpy, sys
+
+class _NoCheckExtra(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in ("jsonschema", "referencing"):
+            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+        return None
+
+sys.meta_path.insert(0, _NoCheckExtra())
+sys.argv = ["rudderstack.ai.check", sys.argv[1]]
+runpy.run_module("rudderstack.ai.check", run_name="__main__")
+"""
+
+
+def test_without_the_check_extra_the_command_names_it():
+    capture = str(FIXTURES / "migration-check" / "pass.jsonl")
+    done = subprocess.run(
+        [sys.executable, "-c", BLOCK_JSONSCHEMA, capture], capture_output=True, text=True, check=False
+    )
+    assert (done.returncode, done.stdout) == (2, "")
+    assert (
+        done.stderr
+        == "error: rudderstack.ai.check needs the `check` extra: pip install 'rudderstack-ai[check]'\n"
+    )

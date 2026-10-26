@@ -1,0 +1,127 @@
+"""The ``what-changes`` command: a redacted before/after diff of two captures of the same driven traffic.
+
+before: AI events switched off (the app as it was); after: AI events on. Prints the event table (counts per
+capture) and, per changed event, a redacted before/after JSON pair with the differing fields and values.
+Every occurrence is compared in capture order; the pair shown is the first that differs. Fields that differ
+on every run (IDs, timestamps, durations) count by presence and type only, inside lists too. IDs, user and
+account IDs, on_behalf_of, emails, traits and timestamps are redacted; check the rest before sharing.
+"""
+
+import collections
+import json
+import re
+from typing import Any, TextIO
+
+from ._capture import obj, tracks
+
+DROP = {"messageId", "timestamp", "originalTimestamp", "sentAt", "receivedAt", "_metadata"}  # envelope only
+# \Z, not $: Python's $ also matches before a final newline, unlike JavaScript and Go.
+ID_KEY = re.compile(r"(^|_)id\Z|Id\Z|^on_behalf_of\Z|[eE]mail")
+PERSONAL = {"traits"}  # identify() traits (email, name, ...) ride along in context
+# Spelled out rather than \s and \w, which differ between regex engines.
+EMAIL = re.compile(r'[^ \t\n\r\f\v@"]+@[^ \t\n\r\f\v@"]+\.[A-Za-z0-9_]+')
+VARY = re.compile(
+    r"^(interaction_id|conversation_id|parent_interaction_id|trace_id|anonymousId|anonymous_id|sessionId)\Z"
+    r"|_ms\Z|[Ll]atency|[Dd]uration|At\Z|[Tt]imestamp"
+)
+_TYPE_NAMES = {
+    str: "str",
+    int: "int",
+    float: "float",
+    bool: "bool",
+    type(None): "NoneType",
+    dict: "dict",
+    list: "list",
+}
+
+
+def _row_key(m: dict[str, Any]) -> str:  # browser copies are their own rows
+    return str(m["event"]) + (" (browser)" if obj(m.get("properties")).get("source") == "client" else "")
+
+
+def _redact(value: Any, key: str = "") -> Any:
+    if key in PERSONAL or (value is not None and not isinstance(value, dict | list) and ID_KEY.search(key)):
+        return f"<{key}>"
+    if isinstance(value, dict):
+        return {k: _redact(v, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact(v, key) for v in value]
+    if isinstance(value, str):
+        return EMAIL.sub("<email>", value)
+    return value
+
+
+def _shown(message: dict[str, Any]) -> Any:  # envelope fields are per send; nested ones are payload and stay
+    return _redact({k: v for k, v in message.items() if k not in DROP})
+
+
+def _norm(value: Any, key: str = "") -> Any:
+    """Comparable form: run-varying and redacted fields keep only their type, at any depth (lists too)."""
+    if VARY.search(key) or ID_KEY.search(key) or key in PERSONAL:
+        return _TYPE_NAMES[type(value)]
+    if isinstance(value, dict):
+        return {k: _norm(v, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_norm(v, key) for v in value]
+    return _redact(value, key)
+
+
+def _fields(message: dict[str, Any], prefix: str = "") -> dict[str, str]:
+    out = {}
+    for k, v in message.items():
+        if (
+            not prefix and k in DROP
+        ):  # envelope only: a payload's own messageId or timestamp is compared by type
+            continue
+        path = f"{prefix}{k}"
+        if isinstance(v, dict) and v and k not in PERSONAL:
+            out.update(_fields(v, path + "."))
+        else:
+            out[path] = json.dumps(_norm(v, k), sort_keys=True)
+    return out
+
+
+def _diff(fb: dict[str, str], fa: dict[str, str]) -> list[str]:
+    return (
+        [f"+ {k}" for k in sorted(fa.keys() - fb.keys())]
+        + [f"- {k}" for k in sorted(fb.keys() - fa.keys())]
+        + [f"~ {k} ({fb[k]} -> {fa[k]})" for k in sorted(fb.keys() & fa.keys()) if fb[k] != fa[k]]
+    )
+
+
+def what_changes(before: list[dict[str, Any]], after: list[dict[str, Any]], out: TextIO) -> int:
+    """Print the event table and the changed events' redacted pairs; always returns 0."""
+    by_b: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    by_a: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    for m in tracks(before):
+        by_b[_row_key(m)].append(m)
+    for m in tracks(after):
+        by_a[_row_key(m)].append(m)
+
+    print("| Event | Status | Before | After |\n|---|---|---|---|", file=out)
+    changed = []
+    for name in sorted(by_b.keys() | by_a.keys()):
+        nb, na = len(by_b[name]), len(by_a[name])
+        if not nb:
+            status = "new"
+        elif not na:
+            status = "removed"
+        else:
+            # Compare every occurrence in capture order; a change in a later turn counts too.
+            diff: list[str] = []
+            pair = (by_b[name][0], by_a[name][0])
+            for mb, ma in zip(by_b[name], by_a[name], strict=False):
+                d = _diff(_fields(mb), _fields(ma))
+                if d and not diff:
+                    pair = (mb, ma)  # show the first pair that actually differs
+                diff += [line for line in d if line not in diff]
+            status = "changed" if diff or nb != na else "unchanged"
+            if status == "changed":
+                changed.append((name, diff, pair))
+        print(f"| `{name}` | {status} | {nb} | {na} |", file=out)
+
+    for name, diff, (mb, ma) in changed:
+        print(f"\n#### `{name}`\n\nDiffering fields: {', '.join(diff) or 'count only'}\n", file=out)
+        print("Before:\n```json\n" + json.dumps(_shown(mb), indent=2, sort_keys=True) + "\n```", file=out)
+        print("After:\n```json\n" + json.dumps(_shown(ma), indent=2, sort_keys=True) + "\n```", file=out)
+    return 0

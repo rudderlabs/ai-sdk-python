@@ -49,6 +49,9 @@ tracing = [
     "opentelemetry-sdk>=1.30.0,<2",
     "opentelemetry-exporter-otlp-proto-common>=1.30.0,<2",
 ]
+# python -m rudderstack.ai.check only (the migration check); the rest of the package never imports it.
+# 4.18.0: the first release on the referencing library, which resolves the schemas' cross-$id refs.
+check = ["jsonschema>=4.18.0,<5"]
 all = ["rudderstack-ai[openai,anthropic,bedrock,google-genai,langchain,claude-agent-sdk,openai-agents,litellm,mcp]"]
 
 [project.urls]

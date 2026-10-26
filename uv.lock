@@ -4438,6 +4438,9 @@ bedrock = [
     { name = "boto3" },
     { name = "botocore" },
 ]
+check = [
+    { name = "jsonschema" },
+]
 claude-agent-sdk = [
     { name = "claude-agent-sdk" },
 ]
@@ -4549,6 +4552,7 @@ requires-dist = [
     { name = "botocore", marker = "extra == 'bedrock'", specifier = ">=1.37.24,<2" },
     { name = "claude-agent-sdk", marker = "extra == 'claude-agent-sdk'", specifier = ">=0.2.82,<0.3" },
     { name = "google-genai", marker = "extra == 'google-genai'", specifier = ">=2.0.0,<3" },
+    { name = "jsonschema", marker = "extra == 'check'", specifier = ">=4.18.0,<5" },
     { name = "langchain-core", marker = "extra == 'langchain'", specifier = ">=1.2.0,<2" },
     { name = "litellm", marker = "extra == 'litellm'", specifier = ">=1.88.6,<2" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.30.0,<3" },
@@ -4559,7 +4563,7 @@ requires-dist = [
     { name = "opentelemetry-sdk", marker = "extra == 'tracing'", specifier = ">=1.30.0,<2" },
     { name = "rudderstack-ai", extras = ["openai", "anthropic", "bedrock", "google-genai", "langchain", "claude-agent-sdk", "openai-agents", "litellm", "mcp"], marker = "extra == 'all'" },
 ]
-provides-extras = ["openai", "anthropic", "bedrock", "langchain", "claude-agent-sdk", "google-genai", "openai-agents", "litellm", "mcp", "tracing", "all"]
+provides-extras = ["openai", "anthropic", "bedrock", "langchain", "claude-agent-sdk", "google-genai", "openai-agents", "litellm", "mcp", "tracing", "check", "all"]
 
 [package.metadata.requires-dev]
 dev = [

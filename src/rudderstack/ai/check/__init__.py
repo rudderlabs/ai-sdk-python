@@ -1,0 +1,111 @@
+"""Migration check for apps that move their own AI events to rudderstack-ai.
+
+Needs the ``check`` extra (``pip install 'rudderstack-ai[check]'``); production code never imports it::
+
+    python -m rudderstack.ai.check events.jsonl --expect-legacy chatTurnCompleted --expect-joins
+    python -m rudderstack.ai.check what-changes before.jsonl after.jsonl
+
+``check`` validates a JSONL capture (written by :class:`rudderstack.ai.testing.Recorder`) against the AI
+events spec this package emits and the browser-event schema, and checks legacy events, the AI events switch,
+client/server joins and app-caught failures. Exit code 0: pass, 1: a check failed, 2: bad usage or an
+unreadable file. ``what-changes`` prints a redacted before/after diff of two captures for a PR description.
+The Node.js (``npx @rudderstack/ai check``) and Go (``aicheck``) checkers print the same lines.
+"""
+
+import argparse
+import sys
+from collections.abc import Sequence
+from typing import NoReturn, TextIO
+
+from ._capture import EXTRA_HINT, CaptureError, load
+from ._events import Options, check
+from ._what_changes import what_changes
+
+__all__ = ["main"]
+
+USAGE = """\
+usage: python -m rudderstack.ai.check <events.jsonl> [flags]
+       python -m rudderstack.ai.check what-changes <before.jsonl> <after.jsonl>
+
+check flags (repeat the list flags once per value):
+  --spec <file>                 AI events spec schema (default: the one this SDK emits)
+  --client-schema <file>        browser AI events schema (default: the one shipped with this SDK)
+  --capture-content             the plan sets capture_content: true
+  --expect-legacy <event>       legacy event that must still be sent
+  --absent <event>              legacy event that must not appear (its switch is off)
+  --no-ai-events                captured with the AI events switch off: no AI event may appear
+  --feature <value>             allowed feature values
+  --surface <value>             allowed surface values
+  --user-id <id>                userId expected on user-triggered server prompts and answers
+  --expect-session              user-triggered server prompts and answers carry context.sessionId
+  --expect-joins                the browser was driven with the server's IDs: every client/server gap fails
+  --client-opt-out <copy>       client_prompt or client_response: a browser copy the plan opts out of
+  --failed-interaction <id>     interaction the app failed and caught: its answer must report the failure
+  --mcp-server <name>           allowed MCP server_name values
+  --mcp-intent <intent>         allowed request_context intents (other is implied)
+
+exit code: 0 pass, 1 a check failed, 2 bad usage or an unreadable file
+"""
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        raise _UsageError(message)
+
+
+class _UsageError(Exception):
+    pass
+
+
+def _check_parser() -> argparse.ArgumentParser:
+    p = _Parser(add_help=False, allow_abbrev=False)
+    p.add_argument("events")
+    p.add_argument("--spec")
+    p.add_argument("--client-schema")
+    for flag in ("--capture-content", "--no-ai-events", "--expect-session", "--expect-joins"):
+        p.add_argument(flag, action="store_true")
+    for flag in ("--expect-legacy", "--absent", "--feature", "--surface", "--failed-interaction"):
+        p.add_argument(flag, action="append", default=[])
+    p.add_argument("--mcp-server", action="append", default=[])
+    p.add_argument("--mcp-intent", action="append", default=[])
+    p.add_argument(
+        "--client-opt-out", action="append", default=[], choices=["client_prompt", "client_response"]
+    )
+    p.add_argument("--user-id")
+    return p
+
+
+def run(argv: Sequence[str], out: TextIO, err: TextIO) -> int:
+    """Run the checker with command-line arguments (without the program name); returns the exit code."""
+    args = list(argv)
+    if any(a in ("-h", "--help") for a in args):
+        out.write(USAGE)
+        return 0
+    try:
+        if args[:1] == ["what-changes"]:
+            p = _Parser(add_help=False, allow_abbrev=False)
+            p.add_argument("before")
+            p.add_argument("after")
+            paths = p.parse_args(args[1:])
+            return what_changes(load(paths.before), load(paths.after), out)
+        ns = _check_parser().parse_args(args)
+        events = load(ns.events)
+        try:  # jsonschema only here: what-changes and the package import work without the extra
+            from ._schema import CLIENT_FILE, SPEC_FILE, Schemas, bundled, load_schema
+        except ImportError as exc:  # pragma: no cover - covered in a subprocess without the extra
+            raise CaptureError(EXTRA_HINT) from exc
+        spec = load_schema(ns.spec or bundled(SPEC_FILE))
+        client = load_schema(ns.client_schema or bundled(CLIENT_FILE))
+        fields = {k: v for k, v in vars(ns).items() if k not in ("events", "spec", "client_schema")}
+        return check(events, Schemas(spec, client), Options(**fields), out)
+    except _UsageError as exc:
+        err.write(f"error: {exc}\n{USAGE}")
+        return 2
+    except CaptureError as exc:
+        err.write(f"error: {exc}\n")
+        return 2
+
+
+def main() -> NoReturn:
+    """Entry point of ``python -m rudderstack.ai.check``."""
+    sys.exit(run(sys.argv[1:], sys.stdout, sys.stderr))

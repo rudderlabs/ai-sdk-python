@@ -19,7 +19,7 @@ your request handler ── ai_interaction ── wrapped client / LangChain han
 
 ## Install
 
-Python 3.12 or later. Install the extra for each library you use: `openai`, `anthropic`, `google-genai` (Gemini API or Vertex AI), `bedrock` (boto3 Bedrock Runtime), `langchain` (LangChain, LangGraph, Deep Agents), `openai-agents` (OpenAI Agents SDK), `claude-agent-sdk`, `litellm` (LiteLLM SDK), `mcp` (MCP servers built on the official `mcp` package), and `tracing` for OpenTelemetry spans (`rudderstack.ai.tracing`). `all` installs every integration extra, not `tracing`.
+Python 3.12 or later. Install the extra for each library you use: `openai`, `anthropic`, `google-genai` (Gemini API or Vertex AI), `bedrock` (boto3 Bedrock Runtime), `langchain` (LangChain, LangGraph, Deep Agents), `openai-agents` (OpenAI Agents SDK), `claude-agent-sdk`, `litellm` (LiteLLM SDK), `mcp` (MCP servers built on the official `mcp` package), and `tracing` for OpenTelemetry spans (`rudderstack.ai.tracing`); `check` is only for the [migration check](#checking-a-migration). `all` installs every integration extra, not `tracing` or `check`.
 
 ```bash
 pip install "rudderstack-ai[openai]"  # or: uv add "rudderstack-ai[openai]"
@@ -513,6 +513,28 @@ Every event's `properties` stay within 30,000 serialized bytes, since RudderStac
 ## Advanced: OpenTelemetry export
 
 `rudderstack.ai.tracing` (the `tracing` extra) sends each AI span from your OpenTelemetry instrumentation to RudderStack as one `ai_otel_span` event, or, with `register_tracing(product_events=True)`, builds the product events from spans instead of wrapping clients. Add `create_span_processor()` next to your vendor's processor, or let `register_tracing()` set one up. The span events join `ai_response_received` on `interaction_id`; `trace_id` is set from the spans only when you register the processor with `link_trace_id=True` ([the join](docs/tracing.md#joined-to-the-product-events)). Options, event shape and limits: [docs/tracing.md](docs/tracing.md).
+
+## Checking a migration
+
+Moving AI events your app already sends through RudderStack to this SDK? The `check` extra adds a migration check; production code never imports it. Record the events while you drive the app, once per switch setting:
+
+```python
+from rudderstack.ai import configure
+from rudderstack.ai.testing import Recorder
+
+configure(analytics=Recorder("events.jsonl"))  # in the test or harness, not in production
+```
+
+```bash
+pip install "rudderstack-ai[check]"
+python -m rudderstack.ai.check events.jsonl --expect-legacy chatTurnCompleted \
+  --feature support_bot --surface web --user-id demo_user_1 --expect-joins
+python -m rudderstack.ai.check legacy-off.jsonl --absent chatTurnCompleted
+python -m rudderstack.ai.check ai-off.jsonl --no-ai-events --expect-legacy chatTurnCompleted
+python -m rudderstack.ai.check what-changes ai-off.jsonl events.jsonl  # redacted before/after diff for the PR
+```
+
+`check` validates every event against the spec this version emits (and browser copies against the browser-event schema), and checks that legacy events keep sending (`--expect-legacy`) or stop when their switch is off (`--absent`, counted by provenance: events without `context.wrapperLibrary`, so an AI event with the same name does not count), that no AI event is sent with the AI switch off (`--no-ai-events`), client/server joins in both directions (`--expect-joins`, honouring `--client-opt-out client_prompt|client_response`), that app-caught failures are not reported as success (`--failed-interaction <id>`), plus identity, content capture and MCP flags (`--help`). Exit code 0 passes, 1 fails, 2 is bad usage or an unreadable file. The Node.js (`npx @rudderstack/ai check`) and Go (`aicheck`) SDKs ship the same check, with the same output.
 
 ## Troubleshooting
 

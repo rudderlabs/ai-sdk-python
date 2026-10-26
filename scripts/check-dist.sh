@@ -20,7 +20,9 @@ uv run --no-sync check-wheel-contents "$wheel"
 contents=$(python3 -m zipfile -l "$wheel")
 for required in rudderstack/ai/__init__.py rudderstack/ai/py.typed rudderstack/ai/openai.py \
   rudderstack/ai/litellm.py rudderstack/ai/middleware.py rudderstack/ai/_cookies.py \
-  rudderstack/ai/tracing/__init__.py rudderstack/ai/tracing/_exporter.py; do
+  rudderstack/ai/tracing/__init__.py rudderstack/ai/tracing/_exporter.py rudderstack/ai/testing.py \
+  rudderstack/ai/check/__main__.py rudderstack/ai/check/ai-events-v0.3.schema.json \
+  rudderstack/ai/check/ai-client-events-v0.2.schema.json; do
   grep -qE "^${required}[[:space:]]" <<<"$contents" || { echo "wheel is missing $required" >&2; exit 1; }
 done
 if grep -qE '^rudderstack/__init__.py[[:space:]]' <<<"$contents"; then
@@ -67,6 +69,15 @@ else:
     raise AssertionError("rudderstack.ai.tracing imported without the tracing extra")
 print("without the tracing extra: no OpenTelemetry installed or loaded")
 PY
+# The migration check names its extra until it is installed, then checks a capture with the bundled schemas.
+if "$smoke/venv/bin/python" -m rudderstack.ai.check spec/fixtures/migration-check/pass.jsonl 2>"$smoke/err"; then
+  echo "rudderstack.ai.check ran without the check extra" >&2
+  exit 1
+fi
+grep -q "rudderstack-ai\[check\]" "$smoke/err" || { cat "$smoke/err" >&2; exit 1; }
+uv pip install --quiet --python "$smoke/venv" "${wheel}[check]"
+"$smoke/venv/bin/python" -m rudderstack.ai.check spec/fixtures/migration-check/pass.jsonl \
+  --expect-legacy chatTurnCompleted --expect-joins | tail -n 1
 uv pip install --quiet --python "$smoke/venv" "${wheel}[tracing]"
 "$smoke/venv/bin/python" -c 'import rudderstack.ai.tracing as t; print(f"with the tracing extra: {t.__name__} {t.__version__}")'
 echo "dist checks passed"
