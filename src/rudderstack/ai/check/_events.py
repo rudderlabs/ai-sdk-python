@@ -137,13 +137,17 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
     runs: list[dict[str, Any]] = []
     tool_calls: list[dict[str, Any]] = []
 
+    # browser AI event names: only these count as AI traffic when they carry source: client
+    client_names = {n for n in client["$defs"] if n.startswith("ai_")}
     for i, m in enumerate(events):
         name, props = m["event"], obj(m.get("properties"))
         user = m.get("userId") or m.get("user_id")
         anon = m.get("anonymousId") or m.get("anonymous_id")
         context = obj(m.get("context"))
         w = obj(context.get("wrapperLibrary"))
-        is_client = props.get("source") == "client"
+        is_client = (
+            props.get("source") == "client" and name in client_names
+        )  # a legacy event may use source too
         where = f"#{i} {name}"
         # Provenance: only an AI SDK's wrapperLibrary marks an AI send; another adapter's tag is legacy,
         # unless the event uses an AI name (then it falls through and fails the SDK-name check).
@@ -289,7 +293,8 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
             c[("ai_response_received", "server")] or c[("ai_response_received (paused)", "server")]
         ):
             problems.append(f"interaction {iid}: server prompt without a server ai_response_received")
-        server_only = opts.client_surface and surfaces.get(iid) not in opts.client_surface
+        # exempt only a known server-only surface; an ID without server events (stale browser ID) stays checked
+        server_only = opts.client_surface and iid in surfaces and surfaces[iid] not in opts.client_surface
         if (has_client_copies or opts.expect_joins) and iid not in run_ids and not server_only:
             if c[("ai_user_prompt_created", "client")] and not c[("ai_user_prompt_created", "server")]:
                 gap(
@@ -374,7 +379,6 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         if legacy[name]:
             problems.append(f"legacy {name} sent {legacy[name]} times; its switch is off")
     # browser AI events carry no wrapperLibrary: trackAi must follow the switch too
-    client_names = {n for n in client["$defs"] if n.startswith("ai_")}
     sdk_events = sum(
         1 for m in events if obj(obj(m.get("context")).get("wrapperLibrary")).get("name") in SDK_NAMES
     )

@@ -38,6 +38,9 @@ class Recorder:
     def __init__(self, path: str = "events.jsonl") -> None:
         self.path = path
         self._lock = threading.Lock()
+        open(
+            path, "a"
+        ).close()  # a run that sends nothing (AI switch off, new install) still leaves a capture
 
     def _record(self, kind: str, args: tuple[Any, ...], message: dict[str, Any]) -> None:
         names = _PARAMS[kind]

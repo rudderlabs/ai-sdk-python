@@ -136,6 +136,15 @@ def test_recorder_capture_of_the_sdk_passes_the_check(tmp_path):
     assert code == 0, out
 
 
+def test_recorder_creates_the_capture_and_never_truncates_it(tmp_path):
+    path = tmp_path / "events.jsonl"
+    Recorder(str(path))
+    assert path.read_text() == ""  # a run that sends nothing still leaves a capture
+    path.write_text('{"type": "track"}\n')
+    Recorder(str(path))
+    assert path.read_text() == '{"type": "track"}\n'
+
+
 def test_recorder_stands_in_for_the_apps_client(tmp_path):
     path = tmp_path / "events.jsonl"
     rec = Recorder(str(path))
