@@ -13,6 +13,7 @@ import re
 from typing import Any, TextIO
 
 from ._capture import obj, tracks
+from ._events import CLIENT_COPIES, CLIENT_ONLY
 
 DROP = {"messageId", "timestamp", "originalTimestamp", "sentAt", "receivedAt", "_metadata"}  # envelope only
 # \Z, not $: Python's $ also matches before a final newline, unlike JavaScript and Go.
@@ -22,7 +23,8 @@ PERSONAL = {"traits"}  # identify() traits (email, name, ...) ride along in cont
 EMAIL = re.compile(r'[^ \t\n\r\f\v@"]+@[^ \t\n\r\f\v@"]+\.[A-Za-z0-9_]+')
 VARY = re.compile(
     r"^(interaction_id|conversation_id|parent_interaction_id|trace_id|anonymousId|anonymous_id|sessionId)\Z"
-    r"|_ms\Z|[Ll]atency|[Dd]uration|At\Z|[Tt]imestamp"
+    # start_time, end_time (ai_otel_span) and OTLP's startTimeUnixNano vary on every run too
+    r"|_ms\Z|[Ll]atency|[Dd]uration|At\Z|[Tt]imestamp|(^|_)time\Z|Time(UnixNano)?\Z"
 )
 _TYPE_NAMES = {
     str: "str",
@@ -35,8 +37,11 @@ _TYPE_NAMES = {
 }
 
 
-def _row_key(m: dict[str, Any]) -> str:  # browser copies are their own rows
-    return str(m["event"]) + (" (browser)" if obj(m.get("properties")).get("source") == "client" else "")
+def _row_key(
+    m: dict[str, Any],
+) -> str:  # browser AI copies are their own rows; a legacy event's source is payload
+    browser = obj(m.get("properties")).get("source") == "client" and m["event"] in CLIENT_COPIES | CLIENT_ONLY
+    return str(m["event"]) + (" (browser)" if browser else "")
 
 
 def _redact(value: Any, key: str = "") -> Any:

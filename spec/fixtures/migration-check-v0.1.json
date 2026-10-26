@@ -1134,6 +1134,195 @@
       "stdout": "events: {'ai_user_prompt_created': 4, 'ai_response_received': 4, 'ai_user_action': 3}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 5}\ninteractions: 2\nFAIL: interaction 22222222-2222-4222-8222-222222222222: client ai_user_action feedback_given with no server copy (endpoint not wired, or a different ID)\nRESULT: FAIL\n"
     },
     {
+      "name": "tracing span without feature (skill capture)",
+      "command": "check",
+      "captures": [
+        "span_no_feature"
+      ],
+      "args": [
+        "--expect-legacy",
+        "chatTurnCompleted",
+        "--feature",
+        "support_bot"
+      ],
+      "exit_code": 0,
+      "stdout": "events: {'ai_user_prompt_created': 4, 'ai_response_received': 4, 'ai_user_action': 2, 'ai_otel_span': 1}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 6}\ninteractions: 2\nRESULT: PASS\n"
+    },
+    {
+      "name": "tracing span with a wrong feature",
+      "command": "check",
+      "captures": [
+        "span_wrong_feature"
+      ],
+      "args": [
+        "--expect-legacy",
+        "chatTurnCompleted",
+        "--feature",
+        "support_bot"
+      ],
+      "exit_code": 1,
+      "stdout": "events: {'ai_user_prompt_created': 4, 'ai_response_received': 4, 'ai_user_action': 2, 'ai_otel_span': 1}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 6}\ninteractions: 2\nFAIL: #11 ai_otel_span: feature 'other_bot' not in ['support_bot']\nRESULT: FAIL\n"
+    },
+    {
+      "name": "tool's own request_context (skill capture)",
+      "command": "check",
+      "captures": [
+        "rc_own"
+      ],
+      "args": [
+        "--expect-legacy",
+        "chatTurnCompleted"
+      ],
+      "exit_code": 0,
+      "stdout": "mcp call: {'server_name': 'docs', 'client_name': None, 'protocol_version': None, 'tool_name': 'search', 'tool_status': 'success', 'error_type': None, 'intent': None, 'user_sentiment': None} \nmcp client_name: on 0 of 1 tool calls\nevents: {'ai_user_prompt_created': 4, 'ai_response_received': 4, 'ai_user_action': 2, 'mcp_tool_called': 1}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 6}\ninteractions: 2\nnote: #11 mcp_tool_called: request_context in argument_keys (fine if the tool declares its own)\nRESULT: PASS\n"
+    },
+    {
+      "name": "request_context with intent",
+      "command": "check",
+      "captures": [
+        "rc_intent"
+      ],
+      "args": [
+        "--expect-legacy",
+        "chatTurnCompleted",
+        "--capture-content"
+      ],
+      "exit_code": 1,
+      "stdout": "mcp call: {'server_name': 'docs', 'client_name': None, 'protocol_version': None, 'tool_name': 'search', 'tool_status': 'success', 'error_type': None, 'intent': 'other', 'user_sentiment': None} \nmcp client_name: on 0 of 1 tool calls\nevents: {'ai_user_prompt_created': 4, 'ai_response_received': 4, 'ai_user_action': 2, 'mcp_tool_called': 1}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 6}\ninteractions: 2\nFAIL: #11 mcp_tool_called: request_context reached the tool (argument_keys)\nRESULT: FAIL\n"
+    },
+    {
+      "name": "two server feedback events, one client copy",
+      "command": "check",
+      "captures": [
+        "fb_two_server"
+      ],
+      "args": [
+        "--expect-legacy",
+        "chatTurnCompleted",
+        "--expect-joins"
+      ],
+      "exit_code": 1,
+      "stdout": "events: {'ai_user_prompt_created': 4, 'ai_response_received': 4, 'ai_user_action': 3}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 6}\ninteractions: 2\nFAIL: interaction 11111111-1111-4111-8111-111111111111: 2 server and 1 client ai_user_action feedback_given (one copy per side per click: one lost or sent twice)\nRESULT: FAIL\n"
+    },
+    {
+      "name": "one server feedback event, two client copies",
+      "command": "check",
+      "captures": [
+        "fb_two_client"
+      ],
+      "args": [
+        "--expect-legacy",
+        "chatTurnCompleted",
+        "--expect-joins"
+      ],
+      "exit_code": 1,
+      "stdout": "events: {'ai_user_prompt_created': 4, 'ai_response_received': 4, 'ai_user_action': 3}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 5}\ninteractions: 2\nFAIL: interaction 11111111-1111-4111-8111-111111111111: 1 server and 2 client ai_user_action feedback_given (one copy per side per click: one lost or sent twice)\nRESULT: FAIL\n"
+    },
+    {
+      "name": "two feedback events on each side",
+      "command": "check",
+      "captures": [
+        "fb_two_both"
+      ],
+      "args": [
+        "--expect-legacy",
+        "chatTurnCompleted",
+        "--expect-joins"
+      ],
+      "exit_code": 0,
+      "stdout": "events: {'ai_user_prompt_created': 4, 'ai_response_received': 4, 'ai_user_action': 4}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 6}\ninteractions: 2\nRESULT: PASS\n"
+    },
+    {
+      "name": "feedback counts with client_feedback opted out",
+      "command": "check",
+      "captures": [
+        "fb_two_server_optout"
+      ],
+      "args": [
+        "--expect-legacy",
+        "chatTurnCompleted",
+        "--expect-joins",
+        "--client-opt-out",
+        "client_feedback"
+      ],
+      "exit_code": 0,
+      "stdout": "events: {'ai_user_prompt_created': 4, 'ai_response_received': 4, 'ai_user_action': 2}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 6}\ninteractions: 2\nRESULT: PASS\n"
+    },
+    {
+      "name": "server action on another surface",
+      "command": "check",
+      "captures": [
+        "fb_surface_scope"
+      ],
+      "args": [
+        "--expect-legacy",
+        "chatTurnCompleted",
+        "--expect-joins",
+        "--client-surface",
+        "web",
+        "--surface",
+        "api",
+        "--surface",
+        "web"
+      ],
+      "exit_code": 0,
+      "stdout": "events: {'ai_user_prompt_created': 5, 'ai_response_received': 5, 'ai_user_action': 4}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 8}\ninteractions: 3\nRESULT: PASS\n"
+    },
+    {
+      "name": "--feedback-endpoint web:<action>",
+      "command": "check",
+      "captures": [
+        "fb_surface_scope"
+      ],
+      "args": [
+        "--expect-legacy",
+        "chatTurnCompleted",
+        "--expect-joins",
+        "--client-surface",
+        "web",
+        "--feedback-endpoint",
+        "web:copied_response"
+      ],
+      "exit_code": 1,
+      "stdout": "events: {'ai_user_prompt_created': 5, 'ai_response_received': 5, 'ai_user_action': 4}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 8}\ninteractions: 3\nFAIL: interaction 11111111-1111-4111-8111-111111111111: client ai_user_action copied_response with no server copy (endpoint not wired, or a different ID)\nRESULT: FAIL\n"
+    },
+    {
+      "name": "--feedback-endpoint api:<action>",
+      "command": "check",
+      "captures": [
+        "fb_surface_scope"
+      ],
+      "args": [
+        "--expect-legacy",
+        "chatTurnCompleted",
+        "--expect-joins",
+        "--client-surface",
+        "web",
+        "--feedback-endpoint",
+        "api:copied_response"
+      ],
+      "exit_code": 0,
+      "stdout": "events: {'ai_user_prompt_created': 5, 'ai_response_received': 5, 'ai_user_action': 4}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 8}\ninteractions: 3\nRESULT: PASS\n"
+    },
+    {
+      "name": "--feedback-endpoint without a surface",
+      "command": "check",
+      "captures": [
+        "fb_surface_scope"
+      ],
+      "args": [
+        "--expect-legacy",
+        "chatTurnCompleted",
+        "--expect-joins",
+        "--client-surface",
+        "web",
+        "--feedback-endpoint",
+        "copied_response"
+      ],
+      "exit_code": 1,
+      "stdout": "events: {'ai_user_prompt_created': 5, 'ai_response_received': 5, 'ai_user_action': 4}\nlegacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}\nsdks: {'rudderstack-ai': 8}\ninteractions: 3\nFAIL: interaction 11111111-1111-4111-8111-111111111111: client ai_user_action copied_response with no server copy (endpoint not wired, or a different ID)\nRESULT: FAIL\n"
+    },
+    {
       "name": "stale browser ID with --client-surface",
       "command": "check",
       "captures": [
@@ -1661,6 +1850,17 @@
       "args": [],
       "exit_code": 0,
       "stdout": "| Event | Status | Before | After |\n|---|---|---|---|\n| `billed` | changed | 1 | 1 |\n\n#### `billed`\n\nDiffering fields: + properties.billing.cost, - properties.billing\\.cost\n\nBefore:\n```json\n{\n  \"event\": \"billed\",\n  \"properties\": {\n    \"billing.cost\": 1\n  },\n  \"type\": \"track\",\n  \"userId\": \"<userId>\"\n}\n```\nAfter:\n```json\n{\n  \"event\": \"billed\",\n  \"properties\": {\n    \"billing\": {\n      \"cost\": 1\n    }\n  },\n  \"type\": \"track\",\n  \"userId\": \"<userId>\"\n}\n```\n"
+    },
+    {
+      "name": "span timestamps and a legacy source property",
+      "command": "what-changes",
+      "captures": [
+        "wc_time_before",
+        "wc_time_after"
+      ],
+      "args": [],
+      "exit_code": 0,
+      "stdout": "| Event | Status | Before | After |\n|---|---|---|---|\n| `ai_otel_span` | unchanged | 1 | 1 |\n| `chatTurnCompleted` | changed | 1 | 1 |\n\n#### `chatTurnCompleted`\n\nDiffering fields: ~ properties.cost (0.01 -> 0.02), ~ properties.source (\"client\" -> \"server\")\n\nBefore:\n```json\n{\n  \"event\": \"chatTurnCompleted\",\n  \"properties\": {\n    \"cost\": 0.01,\n    \"source\": \"client\"\n  },\n  \"type\": \"track\",\n  \"userId\": \"<userId>\"\n}\n```\nAfter:\n```json\n{\n  \"event\": \"chatTurnCompleted\",\n  \"properties\": {\n    \"cost\": 0.02,\n    \"source\": \"server\"\n  },\n  \"type\": \"track\",\n  \"userId\": \"<userId>\"\n}\n```\n"
     },
     {
       "name": "empty before",

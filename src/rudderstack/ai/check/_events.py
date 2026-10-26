@@ -150,6 +150,7 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         lambda: {"server": collections.Counter(), "client": collections.Counter()}
     )
     surfaces: dict[str, Any] = {}
+    client_surfaces: dict[str, Any] = {}
     runs: list[dict[str, Any]] = []
     tool_calls: list[dict[str, Any]] = []
 
@@ -295,6 +296,8 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
                 actions[iid]["client" if is_client else "server"][action] += 1
             if not is_client and props.get("surface") and name in TURN_EVENTS:  # not later feedback
                 surfaces[iid] = props["surface"]
+            if is_client and props.get("surface"):
+                client_surfaces.setdefault(iid, props["surface"])
             if name == "ai_response_received" and not is_client and (not paused or iid not in answers):
                 answers[iid] = props
 
@@ -303,8 +306,24 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         c[("ai_response_received", "client")] or c[("ai_user_prompt_created", "client")]
         for c in by_interaction.values()
     )
-    # feedback types with a server endpoint: planned, or sent by the server here; others are browser-only
-    server_actions = set(opts.feedback_endpoint) | {a for sides in actions.values() for a in sides["server"]}
+
+    # feedback types with a server endpoint, per surface: planned ([surface:]action_type), or sent by
+    # the server on that surface's turns; others are browser-only
+    def turn_surface(iid: str) -> str | None:
+        surface = surfaces.get(iid) or client_surfaces.get(iid)
+        return surface if isinstance(surface, str) else None
+
+    endpoints: dict[str | None, set[str]] = collections.defaultdict(set)
+    for planned in opts.feedback_endpoint:
+        surface, _, action_type = planned.rpartition(":")
+        endpoints[surface or None].add(action_type)
+    for iid, sides in actions.items():
+        endpoints[turn_surface(iid)] |= set(sides["server"])
+
+    def server_actions(iid: str) -> set[str]:
+        turn = turn_surface(iid)
+        return endpoints[None] | (endpoints[turn] if turn else set())
+
     run_ids = {_key(r.get("interaction_id")) for r in runs}
     gap = problems.append if opts.expect_joins else notes.append
     for iid, c in by_interaction.items():
@@ -352,17 +371,24 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
                     f"interaction {iid}: client answer with no server answer "
                     "(request never reached the SDK, or a different ID)"
                 )
-            for action in sorted(server_actions):
+            for action in sorted(server_actions(iid)):
                 server, browser = actions[iid]["server"][action], actions[iid]["client"][action]
                 if server and not browser and "client_feedback" not in opts.client_opt_out:
                     gap(
                         f"interaction {iid}: server ai_user_action {action} with no client copy "
                         "(browser handler not wired?)"
                     )
-                if browser and not server and "server_feedback" not in opts.client_opt_out:
+                elif browser and not server and "server_feedback" not in opts.client_opt_out:
                     gap(
                         f"interaction {iid}: client ai_user_action {action} with no server copy "
                         "(endpoint not wired, or a different ID)"
+                    )
+                elif server != browser and not {"client_feedback", "server_feedback"} & set(
+                    opts.client_opt_out
+                ):
+                    gap(
+                        f"interaction {iid}: {server} server and {browser} client ai_user_action {action} "
+                        "(one copy per side per click: one lost or sent twice)"
                     )
         # An opted-out copy was dropped from the plan, so sending it is a regression, not a gap.
         if "client_prompt" in opts.client_opt_out and c[("ai_user_prompt_created", "client")]:
@@ -370,7 +396,7 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         if "client_response" in opts.client_opt_out and c[("ai_response_received", "client")]:
             problems.append(f"interaction {iid}: client answer copy sent, but the plan opts it out")
         if "client_feedback" in opts.client_opt_out and any(
-            actions[iid]["client"][a] for a in server_actions
+            actions[iid]["client"][a] for a in server_actions(iid)
         ):
             problems.append(f"interaction {iid}: client feedback copy sent, but the plan opts it out")
         if "server_feedback" in opts.client_opt_out and actions[iid]["server"].total():
