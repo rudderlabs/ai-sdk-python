@@ -232,7 +232,7 @@ class RudderStackSpanExporter(SpanExporter):
         except Exception as exc:
             failures.append(exc)
         if failures:
-            report("internal", "tracing.flush", failures[0])
+            report("flush_failed", "tracing.flush", failures[0])
             return False
         return drained
 
