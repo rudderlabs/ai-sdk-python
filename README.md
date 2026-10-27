@@ -580,6 +580,14 @@ Kinds: `internal` (an SDK bug or a value it could not handle), `user_callback` (
 | `rudder-sdk-python` | 2.x, or any object with its `track()` signature | 2.1.9 |
 | Web frameworks (middleware) | Starlette/FastAPI, Django, Flask | Starlette 1.7, Django 6.1, Flask 3.1 |
 
+## Upgrading to 0.7.0
+
+No API was removed.
+
+- **`app_error`**: an answer that fails in your own code after a successful model call has `error_type: app_error`, not `api_error`. An error from a model call, or one that carries a provider signal (HTTP status, provider error code or provider error class), keeps its type. Update queries that count `api_error` as all failures.
+- **Usage on failed streams**: a streamed call that fails partway keeps the tokens it already reported and still counts in `llm_call_count` (unpriced). A Claude Agent SDK run that ends without a result counts the calls its assistant messages reported.
+- **MCP**: a request that sends `"_meta": null` is now tracked like one without `_meta`.
+
 ## Upgrading from 0.4.0 to 0.5.0
 
 No API was removed. Events follow spec v0.3 (`context.wrapperLibrary.specVersion` `0.3.0`): no field was renamed or removed, and every new field is optional. Behaviour changes:
