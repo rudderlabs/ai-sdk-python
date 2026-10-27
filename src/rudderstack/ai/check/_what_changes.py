@@ -85,7 +85,9 @@ def _norm(value: Any, key: str = "") -> Any:
     if isinstance(value, dict):
         return {k: _norm(v, k) for k, v in value.items()}
     if isinstance(value, list):
-        return [_norm(v, key) for v in value]
+        items = [_norm(v, key) for v in value]
+        # argument_keys is unordered (known limit argument_keys_unordered): compare it as a set
+        return sorted(items, key=lambda v: json.dumps(v, sort_keys=True)) if key == "argument_keys" else items
     return _redact(value, key)
 
 
