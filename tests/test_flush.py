@@ -358,6 +358,20 @@ async def test_a_cancelled_aflush_still_passes_a_later_client_flush_error_on(ana
     assert received == [(client.error, {"kind": "flush_failed", "where": "flush"})]
 
 
+@pytest.mark.parametrize("error", [ConnectionError("rejected"), TimeoutError("the client's own timeout")])
+async def test_async_ai_task_passes_an_async_client_flush_error_on(analytics, received, error):
+    class AsyncFailing:
+        def track(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def flush(self) -> None:
+            raise error
+
+    async with ai_task("t", analytics=AsyncFailing()):
+        pass
+    assert received == [(error, {"kind": "flush_failed", "where": "ai_task"})]
+
+
 def test_ai_task_passes_a_client_flush_error_on(analytics, received):
     client = Failing()
     with ai_task("t", analytics=client):
