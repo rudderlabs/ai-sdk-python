@@ -317,7 +317,8 @@ _MAX_SESSIONS = 1000
 _sessions: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _sessions_lock = threading.Lock()
 # The conversation each session's turns were reported under, so resuming it keeps that conversation.
-_conversations: dict[str, str] = {}
+# Every remembered session has one, so bounding it (oldest first) bounds _sessions too.
+_conversations: OrderedDict[str, str] = OrderedDict()
 
 
 def _remember(result: Any, conversation_id: str) -> None:
@@ -329,9 +330,10 @@ def _remember(result: Any, conversation_id: str) -> None:
         _sessions[session_id] = snapshot
         _sessions.move_to_end(session_id)
         _conversations[session_id] = conversation_id
-        while len(_sessions) > _MAX_SESSIONS:
-            oldest, _ = _sessions.popitem(last=False)
-            _conversations.pop(oldest, None)
+        _conversations.move_to_end(session_id)
+        while len(_conversations) > _MAX_SESSIONS:
+            oldest, _ = _conversations.popitem(last=False)
+            _sessions.pop(oldest, None)
 
 
 def _forget(session_id: str | None) -> None:

@@ -1542,3 +1542,17 @@ async def test_a_resumed_turn_after_an_unfinished_one_reports_only_its_own_usage
     assert (a["total_input_tokens"], b["total_input_tokens"]) == (100, 200)
     assert (c["total_input_tokens"], c["total_output_tokens"]) == (300, 30)
     assert "total_cost_usd" not in c  # the session's cost covers B too: never reported as C's
+
+
+def test_completed_then_unfinished_sessions_keep_both_caches_bounded(monkeypatch):
+    import rudderstack.ai.claude_agent_sdk as claude
+
+    monkeypatch.setattr(claude, "_MAX_SESSIONS", 3)
+    monkeypatch.setattr(claude, "_conversations", type(claude._conversations)())
+    for n in range(10):
+        session = f"sess_{n}"
+        claude._remember({"session_id": session, "modelUsage": {}}, f"conv_{n}")  # a completed turn
+        claude._forget(session)  # then an unfinished one drops its snapshot
+    assert len(claude._sessions) <= 3 and len(claude._conversations) <= 3
+    assert claude._conversation_of("sess_9") == "conv_9"  # retained sessions keep their conversation
+    assert claude._conversation_of("sess_0") is None
