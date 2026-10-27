@@ -187,9 +187,9 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         )  # a legacy event may use source too
         where = f"#{i} {name}"
         # Provenance: only an AI SDK's wrapperLibrary marks an AI send; another adapter's tag is legacy,
-        # unless the event uses an AI name (then it falls through and fails the SDK-name check).
+        # unless the event uses an AI name not listed in --expect-legacy (then it fails the SDK-name check).
         ai_name = name in SPEC_EVENTS | MCP_EVENTS | CLIENT_ONLY
-        foreign = w and w.get("name") not in SDK_NAMES and not ai_name
+        foreign = w and w.get("name") not in SDK_NAMES and (not ai_name or name in opts.expect_legacy)
         if (not w or foreign) and not is_client:  # not sent through the AI SDK: legacy or other analytics
             legacy[name] += 1
             if (
