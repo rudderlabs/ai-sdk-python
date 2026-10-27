@@ -232,11 +232,7 @@ class RudderStackSpanExporter(SpanExporter):
             drained = _drain_sync(self._analytics, time.monotonic() + max(timeout_millis, 0) / 1000, failures)
         except Exception as exc:
             failures.add(exc)
-        errors = failures.close()
-        if errors:
-            report("flush_failed", "tracing.flush", errors[0])
-            return False
-        return drained
+        return failures.finish() and drained
 
     def shutdown(self) -> None:
         """Flush the RudderStack client and stop exporting. The client itself stays open."""

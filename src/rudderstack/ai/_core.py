@@ -395,7 +395,7 @@ def flush(timeout: float | None = None) -> bool:
         failures = _Failures("flush")
         drained = _drain_clients(remembered_clients(), deadline, failures)
         in_time = _flushed(drained and done, seconds)
-        return _no_failure(failures.close(), "flush") and in_time  # both reported, whichever happened
+        return failures.finish() and in_time  # both reported, whichever happened
     except Exception as exc:
         report("internal", "flush", exc)
         return False
@@ -412,10 +412,10 @@ async def aflush(timeout: float | None = None) -> bool:  # noqa: ASYNC109 - same
         try:
             drained = await asyncio.to_thread(_drain_clients, remembered_clients(), deadline, failures)
         except BaseException:  # cancelled: still pass on errors collected so far, and later ones as they come
-            _no_failure(failures.close(), "flush")
+            failures.finish()
             raise
         in_time = _flushed(drained and done, seconds)
-        return _no_failure(failures.close(), "flush") and in_time  # both reported, whichever happened
+        return failures.finish() and in_time  # both reported, whichever happened
     except Exception as exc:
         report("internal", "flush", exc)
         return False
@@ -487,11 +487,15 @@ class _Failures:
                 return
         report("flush_failed", self.where, error)
 
-    def close(self) -> list[BaseException]:
-        """Stop collecting; the errors collected so far."""
+    def finish(self) -> bool:
+        """Stop collecting and report the first error collected; ``False`` when there was one.
+
+        Reported under the lock, so a late error (reported by :meth:`add` once this returns) never takes the
+        ``flush_failed`` slot of the rate limit ahead of the error the caller collected.
+        """
         with self._lock:
             self._closed = True
-            return list(self._items)
+            return _no_failure(self._items, self.where)
 
 
 def _no_failure(failures: list[BaseException], where: str) -> bool:
@@ -3263,7 +3267,7 @@ class AITask:
             def drain_in_background() -> None:
                 failures = _Failures("ai_task")
                 _drain_sync(client, deadline, failures)
-                _no_failure(failures.close(), "ai_task")
+                failures.finish()
 
             threading.Thread(target=drain_in_background, name="rudderstack-ai-drain", daemon=True).start()
             return
@@ -3273,7 +3277,7 @@ class AITask:
         failures = _Failures("ai_task")
         if not _drain_sync(client, deadline, failures):
             _task_flush_timeout(seconds)
-        _no_failure(failures.close(), "ai_task")
+        failures.finish()
 
     async def _flush_async(self, run: _TaskRun) -> None:
         """Flush on exit without blocking the loop, within the task's flush timeout."""
@@ -3305,7 +3309,7 @@ class AITask:
         except Exception as exc:
             report("internal", "ai_task", exc)
         finally:  # also when cancelled: errors so far, and later ones as they come, still reach on_error
-            _no_failure(failures.close(), "ai_task")
+            failures.finish()
 
     def _enter(self) -> Interaction:
         run = self._open()
