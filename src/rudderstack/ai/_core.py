@@ -3881,7 +3881,11 @@ def answer_error_type_for_exception(exc: BaseException) -> str:
     if kind != "api_error":
         return kind
     try:
-        if any(was_recorded(e) or _provider_signal(e) for e in _error_tree(exc)):
+        errors = list(_error_tree(exc))
+        recorded = next((e for e in errors if was_recorded(e)), None)
+        if recorded is not None:
+            return error_type_for_exception(recorded)  # that failed call's type, e.g. a group member's
+        if any(_provider_signal(e) for e in errors):
             return kind
     except Exception as err:
         report("internal", "answer_error_type_for_exception", err)

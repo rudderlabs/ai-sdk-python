@@ -1458,8 +1458,15 @@ def _group_member_errors() -> list[Any]:
     recorded = RuntimeError("model call failed")
     mark_recorded(recorded)
     provider = openai.APIError("x", request=httpx.Request("POST", "https://api.example.com"), body=None)
+    rate_limited = openai.RateLimitError(
+        "slow down",
+        response=httpx.Response(429, request=httpx.Request("POST", "https://api.example.com")),
+        body=None,
+    )
+    mark_recorded(rate_limited)
     return [
         pytest.param(recorded, "api_error", id="recorded"),
+        pytest.param(rate_limited, "rate_limit", id="recorded-429"),
         pytest.param(provider, "api_error", id="provider"),
         pytest.param(ValueError("app bug"), "app_error", id="app"),
     ]
