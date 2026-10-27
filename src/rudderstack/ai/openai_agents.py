@@ -234,7 +234,11 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         with guard("openai_agents.on_llm_start"):  # the caller's hook stays outside: its errors are its own
             _put_bounded(self._in_flight, (id(context), id(agent)), agent)
             self.interaction.flush_prompt()
-        await self._forward("on_llm_start", context, agent, system_prompt, input_items)
+        try:
+            await self._forward("on_llm_start", context, agent, system_prompt, input_items)
+        except BaseException:
+            self._in_flight.pop((id(context), id(agent)), None)  # the caller's hook failed: no call started
+            raise
 
     async def on_llm_end(self, context: Any, agent: Any, response: Any) -> None:
         """Record the model call and the tools it asked for, then forward."""

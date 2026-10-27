@@ -999,3 +999,27 @@ async def test_a_run_failing_in_app_code_is_app_error_and_in_a_model_call_api_er
 
     kinds = [e["properties"]["error_type"] for e in analytics.named("ai_response_received")]
     assert kinds == ["app_error", "api_error"]
+
+
+@pytest.mark.parametrize("failing_call", [1, 2])
+async def test_a_failing_on_llm_start_hook_is_an_app_error_not_a_failed_call(
+    analytics: Recorder, failing_call: int
+) -> None:
+    class FailingStart(RunHooks[Any]):
+        calls = 0
+
+        async def on_llm_start(self, context: Any, agent: Any, system_prompt: Any, input_items: Any) -> None:
+            self.calls += 1
+            if self.calls == failing_call:
+                raise ValueError("hook failed")
+
+    agent = Agent(
+        name="support",
+        model=ScriptedModel(call("resp-1", "lookup_order", "call-1"), message("resp-2")),
+        tools=[tool("lookup_order")],
+    )
+    with pytest.raises(ValueError, match="hook failed"):
+        await tracked_run(agent, "hi", tracking=TRACKING, hooks=FailingStart())
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["response_status"], p["error_type"]) == ("error", "app_error")
+    assert p["llm_call_count"] == failing_call - 1
