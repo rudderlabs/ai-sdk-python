@@ -340,3 +340,32 @@ def test_embed_content_passes_through_untracked(analytics, server):
 def test_unwrap_returns_the_original_client(server):
     original = client(server)
     assert unwrap(wrap_google_genai(original)) is original
+
+
+def test_a_stream_failing_after_its_usage_keeps_it_and_counts_every_request(analytics, server):
+    rudderstack.ai.configure(emit_llm_calls=True)
+    server.script(
+        "google.stream",
+        as_sse(
+            reply(
+                [weather("w1")], {"promptTokenCount": 10, "candidatesTokenCount": 3, "thoughtsTokenCount": 2}
+            )
+        ),
+        {"status": 429, "json": {"error": {"code": 429, "message": "quota", "status": "RESOURCE_EXHAUSTED"}}},
+    )
+    chunks = []
+
+    def read():
+        stream = wrap_google_genai(client(server)).models.generate_content_stream(
+            model=MODEL, contents="Weather in Paris?", config=types.GenerateContentConfig(tools=[get_weather])
+        )
+        for chunk in stream:
+            chunks.append(chunk)
+
+    with pytest.raises(errors.ClientError), ai_interaction(user_id="u"):
+        read()
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["response_status"], p["error_type"]) == ("error", "rate_limit")
+    if any(c.function_calls for c in chunks):  # older SDKs don't stream the function-calling request
+        assert (p["llm_call_count"], p["total_input_tokens"], p["total_output_tokens"]) == (2, 10, 5)
+        assert p["total_reasoning_tokens"] == 2

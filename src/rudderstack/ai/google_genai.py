@@ -333,6 +333,8 @@ class _GoogleStreamObserver(BaseStreamObserver):
                         self.tool_args.append(get(call, "args"))
             self.call_count += unseen
             self.usage_complete = False
+        if status == "error" and self._request_finished and self._request_called_tool:
+            self.call_count += 1  # automatic function calling's next request is the one that failed
         super().finish(status, exc)
 
     def _note_call(self, call: Any) -> None:

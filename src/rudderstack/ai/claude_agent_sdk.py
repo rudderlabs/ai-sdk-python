@@ -664,6 +664,29 @@ class _Recorder:
         self.main_model = None
         _remember(result, interaction.conversation_id)
 
+    def record_unfinished(self, interaction: Interaction) -> None:
+        """A turn that ended without a result: the calls its messages showed, with the usage they reported.
+
+        Each API response's usage is counted once (by message ID); priced with registered prices.
+        """
+        groups, main = self._message_groups(None)
+        for group in sorted(groups, key=lambda g: g is main):
+            interaction.record_call(
+                provider=_provider(None),
+                model=group.model,
+                input_tokens=group.input + group.cache_read + group.cache_write,
+                output_tokens=group.output,
+                cached_input_tokens=group.cache_read,
+                cache_write_tokens=group.cache_write,
+                call_count=group.calls,
+                agent_name=group.agent_name,
+            )
+        if self.main_model:
+            interaction.set_primary_model(self.main_model, _provider(None))
+        self.calls.clear()
+        self.turn_calls.clear()
+        self.main_model = None
+
     def _looks_cumulative(self, result: Any, model_usage: Mapping[str, Any]) -> bool:
         """The main model's row holds more input than this turn's main loop and subagents sent.
 
@@ -1067,6 +1090,7 @@ async def _track(
                         safe_call(_conclude, interaction, message, False)
             yield message
     except GeneratorExit:
+        _record_unfinished(recorder, turns, outer, owned)
         _finish(turns, outer, owned, saw_result, "cancelled", "cancelled")
         closer = getattr(messages, "aclose", None)
         if closer is not None:
@@ -1076,10 +1100,21 @@ async def _track(
         status, error_type = "error", "api_error"
         with guard("claude_agent_sdk.stream_error"):  # the user's exception is re-raised whatever happens
             status, error_type = status_for_exception(exc), error_type_for_exception(exc)
+        _record_unfinished(recorder, turns, outer, owned)
         _finish(turns, outer, owned, saw_result, status, error_type)
         raise
     # The stream ended without a result.
+    _record_unfinished(recorder, turns, outer, owned)
     _finish(turns, outer, owned, saw_result, "error", "no_result")
+
+
+def _record_unfinished(
+    recorder: _Recorder, turns: list[Interaction], outer: Interaction | None, owned: bool
+) -> None:
+    """Record the calls of a turn the stream left without a result (it failed, closed or ended)."""
+    interaction = (turns[0] if turns else None) if owned else outer
+    if interaction is not None:
+        safe_call(recorder.record_unfinished, interaction)
 
 
 def _finish(

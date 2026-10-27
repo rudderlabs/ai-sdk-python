@@ -530,6 +530,8 @@ class BaseStreamObserver(StreamObserver):
                         input_tokens=self.input_tokens or 0,
                         output_tokens=self.output_tokens or 0,
                         reasoning_tokens=self.reasoning_tokens,
+                        call_count=self.call_count,  # earlier requests of the stream (Google AFC)
+                        error_count=1,
                         cached_input_tokens=self.cached_input_tokens,
                         cache_write_tokens=self.cache_write_tokens,
                         cache_write_1h_tokens=getattr(self, "cache_write_1h", 0),

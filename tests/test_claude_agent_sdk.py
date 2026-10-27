@@ -4,6 +4,7 @@ The examples' end-to-end tests run the bundled Claude Code CLI against the mock 
 """
 
 import asyncio
+import contextlib
 import dataclasses
 import json
 
@@ -1395,3 +1396,45 @@ def test_prompts_sent_before_the_stream_is_read_are_bounded(errors):
     assert [info for _, info in errors] == [
         {"kind": "limit_reached", "where": "claude-agent-sdk.pendingPrompts"}
     ]
+
+
+def _with_usage(frame, **usage):
+    return {**frame, "message": {**frame["message"], "usage": usage}}
+
+
+FAILED_RUN = [
+    _with_usage(SCRIPT[0], input_tokens=100, output_tokens=5, cache_read_input_tokens=1000),
+    # The same API response's next content block repeats its usage: counted once, highest output kept.
+    _with_usage(SCRIPT[1], input_tokens=100, output_tokens=40, cache_read_input_tokens=1000),
+    _with_usage(SCRIPT[2], input_tokens=30, output_tokens=7, cache_creation_input_tokens=200),
+]
+
+
+@pytest.mark.parametrize(
+    ("fail_with", "status", "error_type"),
+    [(ConnectionError("CLI died"), "error", "connection_error"), (None, "error", "no_result")],
+)
+async def test_a_run_ending_without_a_result_keeps_the_usage_its_messages_reported(
+    analytics, fail_with, status, error_type
+):
+    rudderstack.ai.configure(emit_llm_calls=True)
+    transport = ScriptedCLITransport(FAILED_RUN, fail_with=fail_with)
+    with contextlib.suppress(ConnectionError):
+        async for _ in tracked_query(prompt="q", transport=transport, user_id="u"):
+            pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["response_status"], p["error_type"]) == (status, error_type)
+    assert p["llm_call_count"] == 2
+    assert (p["total_input_tokens"], p["total_output_tokens"]) == (100 + 1000 + 30 + 200, 47)
+    assert (p["total_cached_input_tokens"], p["total_cache_write_tokens"]) == (1000, 200)
+    calls = {c["properties"]["model"]: c["properties"] for c in analytics.named("ai_llm_response_received")}
+    assert calls[MAIN]["output_tokens"] == 40 and calls[SUB]["input_tokens"] == 230
+
+
+async def test_a_run_failing_inside_a_caller_interaction_keeps_its_usage(analytics):
+    transport = ScriptedCLITransport(FAILED_RUN[:2], fail_with=ConnectionError("CLI died"))
+    with pytest.raises(ConnectionError), ai_interaction(user_id="u"):
+        async for _ in tracked_query(prompt="q", transport=transport):
+            pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["total_input_tokens"], p["total_output_tokens"]) == (1, 1100, 40)

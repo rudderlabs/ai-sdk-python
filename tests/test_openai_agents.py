@@ -916,3 +916,55 @@ def test_a_trace_end_with_a_bad_trace_never_raises(errors: Any) -> None:
     processor._traces["t"] = {"s"}  # an empty dict pops an unhashable key without hashing it
     processor.on_trace_end(types.SimpleNamespace(trace_id=["unhashable"]))
     assert errors[0][1] == {"kind": "internal", "where": "openai_agents.on_trace_end"}
+
+
+FAILED_RESPONSE = {
+    "id": "resp_failed",
+    "object": "response",
+    "created_at": 1,
+    "status": "failed",
+    "model": "gpt-test",
+    "output": [],
+    "error": {"code": "server_error", "message": "boom"},
+    "usage": {
+        "input_tokens": 40,
+        "output_tokens": 6,
+        "total_tokens": 46,
+        "input_tokens_details": {"cached_tokens": 0},
+        "output_tokens_details": {"reasoning_tokens": 0},
+    },
+    "parallel_tool_calls": True,
+    "tool_choice": "auto",
+    "tools": [],
+}
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("wrapped", [False, True])
+async def test_a_failed_response_keeps_its_usage_on_the_failed_call(
+    analytics: Recorder, server: Any, streamed: bool, wrapped: bool
+) -> None:
+    from agents.exceptions import ModelBehaviorError
+
+    from mock_server import responses_sse
+
+    server.script(
+        "responses", {"sse": responses_sse(FAILED_RESPONSE)} if streamed else {"json": FAILED_RESPONSE}
+    )
+    agent = Agent(name="support", model="gpt-test")
+    config = provider_config(server, wrapped=wrapped)
+
+    async def run() -> None:
+        if streamed:
+            result = tracked_run_streamed(agent, "hi", tracking=TRACKING, run_config=config)
+            async for _ in result.stream_events():
+                pass
+        else:
+            await tracked_run(agent, "hi", tracking=TRACKING, run_config=config)
+
+    with pytest.raises(ModelBehaviorError):
+        await run()
+
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["response_status"], p["error_type"]) == ("error", "api_error")
+    assert (p["llm_call_count"], p["total_input_tokens"], p["total_output_tokens"]) == (1, 40, 6)

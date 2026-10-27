@@ -357,3 +357,16 @@ def test_unwrapped_and_other_methods_pass_through():
     client = wrap_bedrock(fake)
     assert client.unwrapped is fake
     assert client.list_foundation_models() == "untracked"
+
+
+def test_a_stream_failing_after_its_metadata_keeps_its_usage(analytics):
+    rudderstack.ai.configure(emit_llm_calls=True)
+    fake = FakeBedrock(
+        stream=EventStream(STREAM, client_error("throttlingException", None, EventStreamError))
+    )
+    with pytest.raises(EventStreamError), ai_interaction(user_id="u"):
+        list(wrap_bedrock(fake).converse_stream(modelId=MODEL, messages=USER)["stream"])
+    call = analytics.one("ai_llm_response_received")["properties"]
+    assert (call["input_tokens"], call["output_tokens"], call["error_type"]) == (45, 8, "rate_limit")
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["total_input_tokens"], p["error_type"]) == (1, 45, "rate_limit")

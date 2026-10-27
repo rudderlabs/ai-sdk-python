@@ -433,6 +433,12 @@ class _ResponsesStreamObserver(BaseStreamObserver):
             self.model = get(response, "model") or self.model
             self.response_id = get(response, "id") or self.response_id
             self.service_tier = _tier(response) or self.service_tier
+            usage = get(response, "usage")
+            if usage is not None:  # only a terminal event's: kept if the stream fails after it
+                self.input_tokens = get(usage, "input_tokens", 0) or 0
+                self.output_tokens = get(usage, "output_tokens", 0) or 0
+                self.reasoning_tokens = get(get(usage, "output_tokens_details"), "reasoning_tokens")
+                self.cached_input_tokens = get(get(usage, "input_tokens_details"), "cached_tokens", 0) or 0
         if kind in ("response.completed", "response.incomplete", "response.failed", "response.cancelled"):
             self.final_response = get(chunk, "response")
         elif kind == "response.output_item.added":
