@@ -144,6 +144,12 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
     """Print the report for ``messages``; returns 1 when a check fails, else 0."""
     spec, client = schemas.spec, schemas.client
     problems: list[str] = []
+    mcp_intents: dict[str | None, set[str]] = collections.defaultdict(
+        set
+    )  # server (None: every one) -> intents
+    for entry in opts.mcp_intent:
+        server_name, _, intent_name = entry.rpartition(":")
+        mcp_intents[server_name or None].add(intent_name)
     notes: list[str] = []
     events = tracks(messages)
     by_interaction: dict[str, collections.Counter[tuple[str, str]]] = collections.defaultdict(
@@ -294,8 +300,13 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
                     notes.append(
                         f"{where}: request_context in argument_keys (fine if the tool declares its own)"
                     )
-            if opts.mcp_intent and "intent" in props and props["intent"] not in [*opts.mcp_intent, "other"]:
-                problems.append(f"{where}: intent {props['intent']!r} not in the server's list")
+            server = props.get("server_name")
+            allowed = (
+                mcp_intents[None] | (mcp_intents[server] if isinstance(server, str) else set()) | {"other"}
+            )
+            intent = props.get("intent")
+            if opts.mcp_intent and "intent" in props and not (isinstance(intent, str) and intent in allowed):
+                problems.append(f"{where}: intent {intent!r} not in {server!r}'s list")
             if name == "mcp_client_seen":
                 seen = (
                     props.get("server_name"),
