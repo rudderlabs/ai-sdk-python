@@ -1449,3 +1449,41 @@ def test_an_httpx_raise_for_status_error_is_api_error(analytics):
     with pytest.raises(httpx.HTTPStatusError), ai_interaction(user_id="u"):
         response.raise_for_status()
     assert analytics.one("ai_response_received")["properties"]["error_type"] == "api_error"
+
+
+def _group_member_errors() -> list[Any]:
+    import httpx
+    import openai
+
+    recorded = RuntimeError("model call failed")
+    mark_recorded(recorded)
+    provider = openai.APIError("x", request=httpx.Request("POST", "https://api.example.com"), body=None)
+    return [
+        pytest.param(recorded, "api_error", id="recorded"),
+        pytest.param(provider, "api_error", id="provider"),
+        pytest.param(ValueError("app bug"), "app_error", id="app"),
+    ]
+
+
+@pytest.mark.parametrize(("error", "kind"), _group_member_errors())
+async def test_an_error_out_of_a_task_group_keeps_its_members_provenance(analytics, error, kind):
+    async def fail() -> None:
+        raise error
+
+    async def run() -> None:
+        async with asyncio.TaskGroup() as group:
+            group.create_task(fail())
+
+    with pytest.raises(ExceptionGroup):
+        async with ai_interaction(user_id="u"):
+            await run()
+    assert analytics.one("ai_response_received")["properties"]["error_type"] == kind
+
+
+def test_a_self_nested_exception_group_is_walked_once():
+    from rudderstack.ai._core import answer_error_type_for_exception
+
+    inner = ValueError("app bug")
+    group = ExceptionGroup("outer", [inner])
+    inner.__context__ = group  # a cycle through the group
+    assert answer_error_type_for_exception(group) == "app_error"

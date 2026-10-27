@@ -3874,18 +3874,36 @@ def answer_error_type_for_exception(exc: BaseException) -> str:
     As :func:`error_type_for_exception`, except that ``api_error`` becomes ``app_error`` unless a
     wrapped model call already failed with an error of the chain (it keeps that call's type) or the
     chain carries a provider signal: an integer HTTP status, a provider error code, or a provider SDK
-    error (openai or anthropic ``APIError``, botocore ``ClientError``, google-genai ``APIError``).
+    error (openai or anthropic ``APIError``, botocore ``ClientError``, google-genai ``APIError``). The
+    members of an exception group (``asyncio.TaskGroup``) and their chains count as the chain too.
     """
     kind = error_type_for_exception(exc)
     if kind != "api_error":
         return kind
     try:
-        if any(was_recorded(e) or _provider_signal(e) for e in _error_chain(exc)):
+        if any(was_recorded(e) or _provider_signal(e) for e in _error_tree(exc)):
             return kind
     except Exception as err:
         report("internal", "answer_error_type_for_exception", err)
         return kind
     return "app_error"
+
+
+_MAX_ERRORS_WALKED = 100
+
+
+def _error_tree(exc: BaseException) -> Iterator[BaseException]:
+    """The chain of ``exc`` and of every exception group member in it, each error once (at most 100)."""
+    seen: set[int] = set()
+    pending = [exc]
+    while pending and len(seen) < _MAX_ERRORS_WALKED:
+        for error in _error_chain(pending.pop()):
+            if id(error) in seen or len(seen) >= _MAX_ERRORS_WALKED:
+                continue
+            seen.add(id(error))
+            yield error
+            if isinstance(error, BaseExceptionGroup):
+                pending.extend(error.exceptions)
 
 
 # Provider SDK error base classes, by module; looked up only when the module is already imported.
