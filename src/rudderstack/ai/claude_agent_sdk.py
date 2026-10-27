@@ -334,6 +334,13 @@ def _remember(result: Any, conversation_id: str) -> None:
             _conversations.pop(oldest, None)
 
 
+def _forget(session_id: str | None) -> None:
+    """Drop a session's last result: usage recorded since makes it no baseline for the next one."""
+    if session_id:
+        with _sessions_lock:
+            _sessions.pop(session_id, None)
+
+
 def _conversation_of(session_id: str) -> str | None:
     with _sessions_lock:
         return _conversations.get(session_id)
@@ -460,6 +467,7 @@ class _Recorder:
         self.calls = _Counts(calls_by_model or {})
         self.seen: BoundedSet[str] = BoundedSet("claude-agent-sdk.seenMessages")
         self.main_model: str | None = None
+        self.session_id: str | None = None  # the stream's session, from its messages and results
         # Message ID -> (model, main loop, usage, agent name).
         self.turn_calls: BoundedDict[str, tuple[str, bool, dict[str, Any], str | None]] = BoundedDict(
             "claude-agent-sdk.turnMessages"
@@ -515,6 +523,7 @@ class _Recorder:
             return
         if not isinstance(message, AssistantMessage):
             return
+        self.session_id = _string(getattr(message, "session_id", None)) or self.session_id
         parent_tool_use_id = message.parent_tool_use_id
         if parent_tool_use_id is None:
             self.main_model = message.model or self.main_model
@@ -634,6 +643,7 @@ class _Recorder:
 
     def record(self, interaction: Interaction, result: Any, primary_model: str | None = None) -> None:
         """Record one result's calls (this turn's part of it) into ``interaction``."""
+        self.session_id = _string(get(result, "session_id")) or self.session_id
         model_usage: dict[str, Any] = dict(get(result, "model_usage") or {})
         if self.remembered:
             self.remembered = False
@@ -685,6 +695,12 @@ class _Recorder:
             )
         if self.main_model:
             interaction.set_primary_model(self.main_model, _provider(None))
+        if self.turn_calls:
+            # The session's next result counts these calls too: no earlier result is its baseline any
+            # more, so it is recorded from its own messages (as a resumed turn without a baseline).
+            self.previous, self.previous_cost = _previous({}), _FRESH
+            self.unknown_baseline, self.remembered = True, False
+            _forget(self.session_id)
         self.calls.clear()
         self.turn_calls.clear()
         self.main_model = None

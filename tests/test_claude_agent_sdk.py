@@ -1500,3 +1500,45 @@ async def test_a_turn_after_a_result_that_ends_without_one_fails_the_callers_int
             pass
     p = analytics.one("ai_response_received")["properties"]
     assert (p["response_status"], p["error_type"]) == ("error", "no_result")
+
+
+def _turn_frames(message_id, inputs, outputs, cumulative=None, session="sess_r"):
+    frame = _with_usage(
+        {**assistant(message_id, MAIN, [{"type": "text", "text": "ok"}]), "session_id": session},
+        input_tokens=inputs,
+        output_tokens=outputs,
+    )
+    if cumulative is None:
+        return [frame]
+    total_in, total_out, cost = cumulative
+    result = {
+        **result_frame(),
+        "session_id": session,
+        "num_turns": 1,
+        "usage": {"input_tokens": inputs, "output_tokens": outputs},
+        "modelUsage": {MAIN: {"inputTokens": total_in, "outputTokens": total_out, "costUSD": cost}},
+        "total_cost_usd": cost,
+    }
+    return [frame, result]
+
+
+async def test_a_resumed_turn_after_an_unfinished_one_reports_only_its_own_usage(analytics):
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    # Turn A completes, turn B ends without a result (its calls are recorded from its messages),
+    # then turn C resumes the session: its cumulative usage includes B, which was already reported.
+    first = [*_turn_frames("a1", 100, 10, (100, 10, 0.01)), *_turn_frames("b1", 200, 20)]
+    async for _ in tracked_query(prompt="a", transport=ScriptedCLITransport(first), user_id="u"):
+        pass
+    resumed = _turn_frames("c1", 300, 30, (600, 60, 0.06))
+    async for _ in tracked_query(
+        prompt="c",
+        transport=ScriptedCLITransport(resumed),
+        user_id="u",
+        options=ClaudeAgentOptions(resume="sess_r"),
+    ):
+        pass
+    a, b, c = (e["properties"] for e in analytics.named("ai_response_received"))
+    assert (a["total_input_tokens"], b["total_input_tokens"]) == (100, 200)
+    assert (c["total_input_tokens"], c["total_output_tokens"]) == (300, 30)
+    assert "total_cost_usd" not in c  # the session's cost covers B too: never reported as C's
