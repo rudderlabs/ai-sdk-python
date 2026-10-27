@@ -78,16 +78,19 @@ def _shown(message: dict[str, Any]) -> Any:  # envelope fields are per send; nes
     return _redact({k: v for k, v in message.items() if k not in DROP})
 
 
-def _norm(value: Any, key: str = "") -> Any:
+def _norm(value: Any, key: str = "", field: bool = True) -> Any:
     """Comparable form: run-varying and redacted fields keep only their type, at any depth (lists too)."""
     if VARY.search(key) or ID_KEY.search(key) or key in PERSONAL:
         return _TYPE_NAMES[type(value)]
     if isinstance(value, dict):
         return {k: _norm(v, k) for k, v in value.items()}
     if isinstance(value, list):
-        items = [_norm(v, key) for v in value]
-        # argument_keys is unordered (known limit argument_keys_unordered): compare it as a set
-        return sorted(items, key=lambda v: json.dumps(v, sort_keys=True)) if key == "argument_keys" else items
+        items = [_norm(v, key, False) for v in value]
+        # the argument_keys field is unordered (known limit argument_keys_unordered): compare it as a set;
+        # lists nested inside it keep their order
+        if key == "argument_keys" and field:
+            return sorted(items, key=lambda v: json.dumps(v, sort_keys=True))
+        return items
     return _redact(value, key)
 
 
