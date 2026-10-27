@@ -693,7 +693,9 @@ class _Middleware:
         try:
             req = await self._request(ctx)
             # 2026-07-28: no handshake, client details on every request.
-            stateless = req.method != "initialize" and META_PROTOCOL_VERSION in req.params.get("_meta", {})
+            stateless = req.method != "initialize" and META_PROTOCOL_VERSION in _mapping(
+                req.params.get("_meta")
+            )
             if not stateless and not self.handshake_seen:
                 self._client_seen(req)
         except Exception:
