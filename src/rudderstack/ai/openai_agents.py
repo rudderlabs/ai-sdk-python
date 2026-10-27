@@ -250,7 +250,8 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
             response_id=_response_id(response),
             finish_reason=None if error_type else finish_reason,
             error_type=error_type,
-            usage_known=get(response, "usage") is not None,
+            # No output: a failed or incomplete response the SDK (before 0.22) returned without its status.
+            usage_known=get(response, "usage") is not None and bool(get(response, "output")),
             agent_name=agent_name,
             integration=INTEGRATION,
             server_tool_calls=server_tool_calls(get(response, "output")),

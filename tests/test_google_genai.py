@@ -369,3 +369,36 @@ def test_a_stream_failing_after_its_usage_keeps_it_and_counts_every_request(anal
     if any(c.function_calls for c in chunks):  # older SDKs don't stream the function-calling request
         assert (p["llm_call_count"], p["total_input_tokens"], p["total_output_tokens"]) == (2, 10, 5)
         assert p["total_reasoning_tokens"] == 2
+
+
+def test_a_tool_failing_during_automatic_function_calling_counts_no_extra_call(analytics, server):
+    # The SDK runs tools before it yields the chunk that called them; an unknown name raises there.
+    unknown = {"functionCall": {"id": "u1", "name": "not_a_tool", "args": {}}}
+    server.script(
+        "google.stream", as_sse(reply([unknown], {"promptTokenCount": 10, "candidatesTokenCount": 3}))
+    )
+    with pytest.raises(KeyError), ai_interaction(user_id="u"):
+        list(
+            wrap_google_genai(client(server)).models.generate_content_stream(
+                model=MODEL, contents="Hi", config=types.GenerateContentConfig(tools=[get_weather])
+            )
+        )
+    assert len(server.requests) == 1
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
+
+
+def test_only_a_failed_request_after_a_tool_call_counts_as_another_call(analytics):
+    from google.genai import errors as genai_errors
+
+    from rudderstack.ai.google_genai import _GoogleStreamObserver
+
+    chunk = types.GenerateContentResponse.model_validate(
+        reply([weather("w1")], {"promptTokenCount": 10, "candidatesTokenCount": 3})
+    )
+    for exc in (RuntimeError("after the tool ran"), genai_errors.APIError(429, {})):
+        with ai_interaction(user_id="u") as interaction:
+            observer = _GoogleStreamObserver(interaction, False, MODEL, "google")
+            observer.on_chunk(chunk)
+            observer.finish("error", exc)
+    counts = [e["properties"]["llm_call_count"] for e in analytics.named("ai_response_received")]
+    assert counts == [1, 2]

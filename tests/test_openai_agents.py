@@ -951,6 +951,9 @@ async def test_a_failed_response_keeps_its_usage_on_the_failed_call(
     server.script(
         "responses", {"sse": responses_sse(FAILED_RESPONSE)} if streamed else {"json": FAILED_RESPONSE}
     )
+    import rudderstack.ai
+
+    rudderstack.ai.register_price("gpt-test", input_per_mtok=1, output_per_mtok=1)
     agent = Agent(name="support", model="gpt-test")
     config = provider_config(server, wrapped=wrapped)
 
@@ -974,6 +977,7 @@ async def test_a_failed_response_keeps_its_usage_on_the_failed_call(
     if raised:
         assert (p["response_status"], p["error_type"]) == ("error", "api_error")
     assert (p["llm_call_count"], p["total_input_tokens"], p["total_output_tokens"]) == (1, 40, 6)
+    assert "total_cost_usd" not in p  # a failed response is never priced, even when the SDK hides it
 
 
 async def test_a_run_failing_in_app_code_is_app_error_and_in_a_model_call_api_error(

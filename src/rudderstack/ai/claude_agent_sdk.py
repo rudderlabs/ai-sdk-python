@@ -69,6 +69,7 @@ from ._core import (
     current_context,
     current_interaction,
     error_type_for_exception,
+    mark_recorded,
     safe_call,
     start_interaction,
     status_for_exception,
@@ -667,19 +668,20 @@ class _Recorder:
     def record_unfinished(self, interaction: Interaction) -> None:
         """A turn that ended without a result: the calls its messages showed, with the usage they reported.
 
-        Each API response's usage is counted once (by message ID); priced with registered prices.
+        Each API response is its own call, its usage counted once (by message ID) and priced with
+        registered prices; one that reported no usage stays unpriced.
         """
-        groups, main = self._message_groups(None)
-        for group in sorted(groups, key=lambda g: g is main):
+        for model, _main, usage, agent_name in self.turn_calls.values():
+            cache_read, cache_write = usage["cacheReadInputTokens"], usage["cacheCreationInputTokens"]
             interaction.record_call(
                 provider=_provider(None),
-                model=group.model,
-                input_tokens=group.input + group.cache_read + group.cache_write,
-                output_tokens=group.output,
-                cached_input_tokens=group.cache_read,
-                cache_write_tokens=group.cache_write,
-                call_count=group.calls,
-                agent_name=group.agent_name,
+                model=model,
+                input_tokens=usage["inputTokens"] + cache_read + cache_write,
+                output_tokens=usage["outputTokens"],
+                cached_input_tokens=cache_read,
+                cache_write_tokens=cache_write,
+                agent_name=agent_name,
+                usage_known=any(usage.values()),
             )
         if self.main_model:
             interaction.set_primary_model(self.main_model, _provider(None))
@@ -1100,6 +1102,8 @@ async def _track(
         status, error_type = "error", "api_error"
         with guard("claude_agent_sdk.stream_error"):  # the user's exception is re-raised whatever happens
             status, error_type = status_for_exception(exc), error_type_for_exception(exc)
+            # The SDK's own failure, not app code: an enclosing ai_interaction keeps this error_type.
+            mark_recorded(exc)
         _record_unfinished(recorder, turns, outer, owned)
         _finish(turns, outer, owned, saw_result, status, error_type)
         raise

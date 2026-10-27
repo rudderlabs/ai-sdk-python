@@ -1438,3 +1438,49 @@ async def test_a_run_failing_inside_a_caller_interaction_keeps_its_usage(analyti
             pass
     p = analytics.one("ai_response_received")["properties"]
     assert (p["llm_call_count"], p["total_input_tokens"], p["total_output_tokens"]) == (1, 1100, 40)
+
+
+async def test_an_unfinished_runs_calls_are_priced_one_by_one(analytics):
+    # Two calls under the long-context threshold must not be priced at its rates once added up.
+    rudderstack.ai.register_price(
+        MAIN,
+        input_per_mtok=1,
+        output_per_mtok=1,
+        long_context={"threshold_tokens": 200, "input_per_mtok": 100, "output_per_mtok": 100},
+    )
+    script = [
+        _with_usage(SCRIPT[0], input_tokens=150, output_tokens=10),
+        _with_usage(SCRIPT[3], input_tokens=150, output_tokens=10),
+    ]
+    async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
+        pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["total_input_tokens"]) == (2, 300)
+    assert p["total_cost_usd"] == pytest.approx(320 / 1e6)
+
+
+async def test_an_unfinished_runs_call_without_usage_leaves_the_answer_unpriced(analytics):
+    rudderstack.ai.register_price(MAIN, input_per_mtok=1, output_per_mtok=1)
+    script = [_with_usage(SCRIPT[0], input_tokens=150, output_tokens=10), SCRIPT[3]]
+    async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
+        pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["total_input_tokens"]) == (2, 150)
+    assert "total_cost_usd" not in p
+
+
+@pytest.mark.parametrize("enclosed", [False, True])
+async def test_a_transport_failure_is_api_error_owned_or_enclosed(analytics, enclosed):
+    transport = ScriptedCLITransport(SCRIPT[:1], fail_with=RuntimeError("CLI crashed"))
+
+    async def run():
+        async for _ in tracked_query(prompt="q", transport=transport, user_id="u"):
+            pass
+
+    async def enclosed_run():
+        async with ai_interaction(user_id="u"):
+            await run()
+
+    with pytest.raises(Exception, match="CLI crashed"):
+        await (enclosed_run() if enclosed else run())
+    assert analytics.one("ai_response_received")["properties"]["error_type"] == "api_error"

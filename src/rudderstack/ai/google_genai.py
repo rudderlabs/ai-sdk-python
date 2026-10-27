@@ -9,6 +9,7 @@ as reasoning tokens, so input + output equals Google's total and nothing is pric
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, cast
@@ -262,6 +263,20 @@ def _apply_partial_arg(args: dict[str, Any], partial: Any) -> None:
     target[keys[-1]] = current + value if isinstance(value, str) and isinstance(current, str) else value
 
 
+# Errors of a request that was sent: the SDK's API error, or its HTTP client's (httpx, aiohttp).
+_REQUEST_ERRORS = (("google.genai.errors", "APIError"), ("httpx", "HTTPError"), ("aiohttp", "ClientError"))
+
+
+def _from_request(exc: BaseException | None) -> bool:
+    """Whether ``exc`` came from a request, not from the SDK's own work between requests."""
+    classes = tuple(
+        cls
+        for module, name in _REQUEST_ERRORS
+        if isinstance(cls := getattr(sys.modules.get(module), name, None), type)
+    )
+    return exc is not None and isinstance(exc, classes)
+
+
 class _GoogleStreamObserver(BaseStreamObserver):
     """Gemini stream usage is a running total for the request: the last value wins, never a sum.
 
@@ -333,7 +348,7 @@ class _GoogleStreamObserver(BaseStreamObserver):
                         self.tool_args.append(get(call, "args"))
             self.call_count += unseen
             self.usage_complete = False
-        if status == "error" and self._request_finished and self._request_called_tool:
+        if status == "error" and self._request_finished and self._request_called_tool and _from_request(exc):
             self.call_count += 1  # automatic function calling's next request is the one that failed
         super().finish(status, exc)
 
