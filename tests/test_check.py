@@ -291,3 +291,14 @@ def test_recorder_starts_a_new_line_after_an_existing_capture(tmp_path, existing
     assert [json.loads(line)["event"] for line in lines if line] == (["first"] if existing else []) + [
         "second"
     ]
+
+
+def test_recorder_stringifies_identities_like_the_client(tmp_path):
+    path = tmp_path / "events.jsonl"
+    Recorder(str(path)).track(user_id=42, anonymous_id=7, event="chatTurnCompleted")
+    assert json.loads(path.read_text()) == {
+        "type": "track",
+        "user_id": "42",
+        "anonymous_id": "7",
+        "event": "chatTurnCompleted",
+    }

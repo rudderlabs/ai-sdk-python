@@ -54,9 +54,11 @@ class Recorder:
         if len(args) > len(names):
             raise TypeError(f"Recorder.{kind} takes at most {len(names)} arguments")
         given = {**dict(zip(names, args, strict=False)), **message}
-        fields = {
-            k: v for k, v in given.items() if v is not None and k != "type"
-        }  # the method names the type
+        # the method names the type; identities are stringified, as rudder-sdk-python does before sending
+        fields = {k: v for k, v in given.items() if v is not None and k != "type"}
+        for key in ("user_id", "anonymous_id"):
+            if key in fields:
+                fields[key] = str(fields[key])
         recorded = {"type": kind, **fields}
         line = json.dumps(recorded, default=str)
         with self._lock, open(self.path, "a", encoding="utf-8") as f:
