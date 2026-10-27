@@ -409,7 +409,11 @@ async def aflush(timeout: float | None = None) -> bool:  # noqa: ASYNC109 - same
         _mark_flushed()
         done = await _classify.await_pending(min(seconds, _default_wait()))
         failures = _Failures("flush")
-        drained = await asyncio.to_thread(_drain_clients, remembered_clients(), deadline, failures)
+        try:
+            drained = await asyncio.to_thread(_drain_clients, remembered_clients(), deadline, failures)
+        except BaseException:  # cancelled: still pass on errors collected so far, and later ones as they come
+            _no_failure(failures.close(), "flush")
+            raise
         in_time = _flushed(drained and done, seconds)
         return _no_failure(failures.close(), "flush") and in_time  # both reported, whichever happened
     except Exception as exc:
@@ -3300,7 +3304,8 @@ class AITask:
             _task_flush_timeout(seconds)
         except Exception as exc:
             report("internal", "ai_task", exc)
-        _no_failure(failures.close(), "ai_task")
+        finally:  # also when cancelled: errors so far, and later ones as they come, still reach on_error
+            _no_failure(failures.close(), "ai_task")
 
     def _enter(self) -> Interaction:
         run = self._open()

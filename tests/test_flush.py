@@ -329,6 +329,35 @@ def test_a_client_flush_error_raised_after_the_deadline_still_reaches_on_error(a
     assert received[1] == (client.error, {"kind": "flush_failed", "where": "flush"})
 
 
+async def test_a_cancelled_aflush_still_passes_a_later_client_flush_error_on(analytics, received):
+    _core._clients.clear()
+    release = threading.Event()
+
+    class Late:
+        error = ConnectionError("rejected after cancellation")
+
+        def track(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def flush(self) -> None:
+            release.wait()
+            raise self.error
+
+    client = Late()
+    _core.note_client(client)
+    task = asyncio.ensure_future(rudderstack.ai.aflush(timeout=5))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    release.set()
+    for _ in range(100):
+        if received:
+            break
+        await asyncio.sleep(0.01)
+    assert received == [(client.error, {"kind": "flush_failed", "where": "flush"})]
+
+
 def test_ai_task_passes_a_client_flush_error_on(analytics, received):
     client = Failing()
     with ai_task("t", analytics=client):
