@@ -1072,17 +1072,19 @@ async def _track(
         assert outer is not None
         outer.note_integration(INTEGRATION)
         outer.adopt_analytics(analytics)
-    saw_result = False
+    turn_open = True  # the current turn has no result yet (one turn per result, in a multi-turn stream)
     try:
         async for message in messages:
             interaction = (turns[0] if turns else None) if owned else outer
             # A turn no user message started (a background task's notification) is a system answer.
             if owned and interaction is None and isinstance(message, AssistantMessage | StreamEvent):
                 interaction = safe_call(start, None, reply_trigger)
+            if isinstance(message, AssistantMessage | StreamEvent):
+                turn_open = True
             if interaction is not None:
                 safe_call(recorder.observe, interaction, message)
                 if isinstance(message, ResultMessage):
-                    saw_result = True
+                    turn_open = False
                     safe_call(recorder.record, interaction, message)
                     if owned:
                         safe_call(_conclude, interaction, message, True)
@@ -1093,7 +1095,7 @@ async def _track(
             yield message
     except GeneratorExit:
         _record_unfinished(recorder, turns, outer, owned)
-        _finish(turns, outer, owned, saw_result, "cancelled", "cancelled")
+        _finish(turns, outer, owned, turn_open, "cancelled", "cancelled")
         closer = getattr(messages, "aclose", None)
         if closer is not None:
             await closer()
@@ -1105,11 +1107,11 @@ async def _track(
             # The SDK's own failure, not app code: an enclosing ai_interaction keeps this error_type.
             mark_recorded(exc)
         _record_unfinished(recorder, turns, outer, owned)
-        _finish(turns, outer, owned, saw_result, status, error_type)
+        _finish(turns, outer, owned, turn_open, status, error_type)
         raise
     # The stream ended without a result.
     _record_unfinished(recorder, turns, outer, owned)
-    _finish(turns, outer, owned, saw_result, "error", "no_result")
+    _finish(turns, outer, owned, turn_open, "error", "no_result")
 
 
 def _record_unfinished(
@@ -1125,16 +1127,19 @@ def _finish(
     turns: list[Interaction],
     outer: Interaction | None,
     owned: bool,
-    saw_result: bool,
+    turn_open: bool,
     status: ResponseStatus,
     error_type: str,
 ) -> None:
-    """End every turn we opened that got no result, or leave the outcome for the caller who owns it."""
+    """End every turn we opened that got no result, or leave the outcome for the caller who owns it.
+
+    The caller's interaction gets it when its last turn is open, even after an earlier turn's result.
+    """
     if owned:
         for turn in turns:
             safe_call(turn.end, status=status, error_type=error_type)
         turns.clear()
-    elif outer is not None and not saw_result:
+    elif outer is not None and turn_open:
         safe_call(outer.note_outcome, status, error_type)
 
 

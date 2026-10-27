@@ -1484,3 +1484,18 @@ async def test_a_transport_failure_is_api_error_owned_or_enclosed(analytics, enc
     with pytest.raises(Exception, match="CLI crashed"):
         await (enclosed_run() if enclosed else run())
     assert analytics.one("ai_response_received")["properties"]["error_type"] == "api_error"
+
+
+async def test_a_turn_after_a_result_that_ends_without_one_fails_the_callers_interaction(analytics):
+    script = [
+        SCRIPT[0],
+        result_frame(is_error=True, subtype="error_during_execution"),
+        _with_usage(
+            assistant("m9", MAIN, [{"type": "text", "text": "More."}]), input_tokens=10, output_tokens=2
+        ),
+    ]
+    async with ai_interaction(user_id="u"):
+        async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script)):
+            pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["response_status"], p["error_type"]) == ("error", "no_result")

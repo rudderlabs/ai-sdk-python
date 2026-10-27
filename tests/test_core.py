@@ -1422,3 +1422,30 @@ def test_a_task_and_a_bound_stream_failing_in_app_code_are_app_error(analytics):
         "app_error",
         "app_error",
     ]
+
+
+@pytest.mark.parametrize("attribute", ["status_code", "status"])
+def test_a_status_on_the_errors_response_is_a_provider_signal(analytics, attribute):
+    class Response:
+        pass
+
+    class HTTPStatusError(Exception):
+        pass
+
+    response = Response()
+    setattr(response, attribute, 503)
+    error = HTTPStatusError("Server error '503 Service Unavailable'")
+    error.response = response  # type: ignore[attr-defined]
+    with pytest.raises(HTTPStatusError), ai_interaction(user_id="u"):
+        raise error
+    assert analytics.one("ai_response_received")["properties"]["error_type"] == "api_error"
+
+
+def test_an_httpx_raise_for_status_error_is_api_error(analytics):
+    import httpx
+
+    request = httpx.Request("GET", "https://api.example.com/v1/x")
+    response = httpx.Response(502, request=request)
+    with pytest.raises(httpx.HTTPStatusError), ai_interaction(user_id="u"):
+        response.raise_for_status()
+    assert analytics.one("ai_response_received")["properties"]["error_type"] == "api_error"

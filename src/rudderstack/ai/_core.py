@@ -3898,12 +3898,13 @@ _PROVIDER_ERRORS = (
 
 
 def _provider_signal(exc: BaseException) -> bool:
-    """An integer HTTP status, a provider error code, or a provider SDK error class."""
-    for name in ("status_code", "status", "code"):
-        value = getattr(exc, name, None)
-        if isinstance(value, int) and not isinstance(value, bool):
-            return True
+    """An integer HTTP status (the error's or its ``response``'s), a provider error code or SDK error."""
     response = getattr(exc, "response", None)
+    for holder, names in ((exc, ("status_code", "status", "code")), (response, ("status_code", "status"))):
+        for name in names:
+            value = getattr(holder, name, None)
+            if isinstance(value, int) and not isinstance(value, bool):
+                return True
     if isinstance(response, dict) and (
         isinstance((response.get("Error") or {}).get("Code"), str)
         or isinstance((response.get("ResponseMetadata") or {}).get("HTTPStatusCode"), int)
