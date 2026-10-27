@@ -1209,3 +1209,14 @@ def test_model_stream_failing_after_its_usage_keeps_that_usage(analytics):
     assert (call["cached_input_tokens"], call["reasoning_tokens"]) == (20, 2)
     p = analytics.one("ai_response_received")["properties"]
     assert (p["llm_call_count"], p["total_input_tokens"], p["error_type"]) == (1, 50, "rate_limit")
+
+
+def test_a_chain_failing_in_app_code_is_app_error(analytics):
+    def boom(_):
+        raise ValueError("bad state")
+
+    with pytest.raises(ValueError, match="bad state"):
+        RunnableLambda(boom).invoke(
+            "q", config={"callbacks": [RudderStackCallbackHandler()], "metadata": {"user_id": "u"}}
+        )
+    assert analytics.one("ai_response_received")["properties"]["error_type"] == "app_error"

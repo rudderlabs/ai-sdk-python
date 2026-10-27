@@ -37,8 +37,10 @@ from agents.tracing import TracingProcessor, get_current_span
 from ._bounded import BoundedDict, BoundedSet
 from ._core import (
     Interaction,
+    answer_error_type_for_exception,
     current_interaction,
     error_type_for_exception,
+    mark_recorded,
     safe_call,
     start_interaction,
     status_for_exception,
@@ -176,7 +178,7 @@ def _tool_calls(output: Any) -> list[Any]:
 def _outcome(error: BaseException) -> tuple[str, str]:
     if isinstance(error, _GUARDRAIL_ERRORS):
         return "error", "guardrail_trip"
-    return status_for_exception(error), error_type_for_exception(error)
+    return status_for_exception(error), answer_error_type_for_exception(error)
 
 
 @dataclass
@@ -341,6 +343,8 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
                 agent_name=_text(get(agent, "name")),
                 integration=INTEGRATION,
             )
+        if agents:
+            mark_recorded(error)  # a model call failed with it: the answer keeps that call's error_type
         return False
 
 

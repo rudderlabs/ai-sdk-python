@@ -57,6 +57,7 @@ from ._core import (
     AnalyticsClient,
     Interaction,
     Trigger,
+    answer_error_type_for_exception,
     current_interaction,
     error_type_for_exception,
     mark_recorded,
@@ -454,7 +455,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             safe_call(
                 info.interaction.end,
                 status=status_for_exception(error),
-                error_type=error_type_for_exception(error),
+                error_type=answer_error_type_for_exception(error),
             )
 
     # ------------------------------------------------------------ chains (incl. agents and graphs)

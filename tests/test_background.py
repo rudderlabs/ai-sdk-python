@@ -144,7 +144,7 @@ def test_task_error_propagates(analytics):
         raise error
     assert raised.value is error
     p = analytics.one("ai_response_received")["properties"]
-    assert p["response_status"] == "error" and p["error_type"] == "api_error"
+    assert p["response_status"] == "error" and p["error_type"] == "app_error"
 
 
 class FlushRecorder:

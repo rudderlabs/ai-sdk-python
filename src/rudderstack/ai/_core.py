@@ -18,6 +18,7 @@ import inspect
 import json
 import logging
 import math
+import sys
 import threading
 import time
 import uuid
@@ -2381,7 +2382,7 @@ class Interaction:
 
     def _end_failed(self, exc: BaseException) -> None:
         """End on an exception from the bound stream; a cancellation is the consumer going away."""
-        kind = error_type_for_exception(exc)
+        kind = answer_error_type_for_exception(exc)
         if kind == "cancelled":
             self.note_client_disconnected()
         self.end(status=status_for_exception(exc), error_type=kind)
@@ -3145,7 +3146,7 @@ def ai_interaction(
         try:
             yield interaction
         except BaseException as exc:
-            interaction.end(status=status_for_exception(exc), error_type=error_type_for_exception(exc))
+            interaction.end(status=status_for_exception(exc), error_type=answer_error_type_for_exception(exc))
             raise
     if not interaction._deferred:
         interaction.end()
@@ -3234,7 +3235,7 @@ class AITask:
         """End the run; ``True`` when its client should be flushed next."""
         interaction = run.interaction
         if exc is not None:
-            interaction.end(status=status_for_exception(exc), error_type=error_type_for_exception(exc))
+            interaction.end(status=status_for_exception(exc), error_type=answer_error_type_for_exception(exc))
         elif not interaction._deferred:
             interaction.end()
         # A task chained inside a run leaves flushing to that run's owner, unless asked.
@@ -3831,11 +3832,22 @@ def error_type_for_exception(exc: BaseException) -> str:
         return "api_error"
 
 
-def _error_type_for_exception(exc: BaseException) -> str:
+def _error_chain(exc: BaseException) -> Iterator[BaseException]:
+    """``exc``, then the errors behind it: a retry's last attempt, ``__cause__`` or ``__context__``."""
     seen: set[int] = set()
     current: BaseException | None = exc
     while current is not None and id(current) not in seen:
         seen.add(id(current))
+        yield current
+        current = (
+            _last_attempt_error(current)
+            or current.__cause__
+            or (None if current.__suppress_context__ else current.__context__)
+        )
+
+
+def _error_type_for_exception(exc: BaseException) -> str:
+    for current in _error_chain(exc):
         if _error_code(current) in _RATE_LIMIT_CODES:  # e.g. a streamed Responses API error event
             return "rate_limit"
         name = type(current).__name__
@@ -3853,12 +3865,57 @@ def _error_type_for_exception(exc: BaseException) -> str:
         kind = error_type_for(name, status, current)
         if kind != "api_error":
             return kind
-        current = (
-            _last_attempt_error(current)
-            or current.__cause__
-            or (None if current.__suppress_context__ else current.__context__)
-        )
     return "api_error"
+
+
+def answer_error_type_for_exception(exc: BaseException) -> str:
+    """The answer's ``error_type`` for an exception that ended it (app code raised it, or let it through).
+
+    As :func:`error_type_for_exception`, except that ``api_error`` becomes ``app_error`` unless a
+    wrapped model call already failed with an error of the chain (it keeps that call's type) or the
+    chain carries a provider signal: an integer HTTP status, a provider error code, or a provider SDK
+    error (openai or anthropic ``APIError``, botocore ``ClientError``, google-genai ``APIError``).
+    """
+    kind = error_type_for_exception(exc)
+    if kind != "api_error":
+        return kind
+    try:
+        if any(was_recorded(e) or _provider_signal(e) for e in _error_chain(exc)):
+            return kind
+    except Exception as err:
+        report("internal", "answer_error_type_for_exception", err)
+        return kind
+    return "app_error"
+
+
+# Provider SDK error base classes, by module; looked up only when the module is already imported.
+_PROVIDER_ERRORS = (
+    ("openai", "APIError"),
+    ("anthropic", "APIError"),
+    ("botocore.exceptions", "ClientError"),
+    ("google.genai.errors", "APIError"),
+)
+
+
+def _provider_signal(exc: BaseException) -> bool:
+    """An integer HTTP status, a provider error code, or a provider SDK error class."""
+    for name in ("status_code", "status", "code"):
+        value = getattr(exc, name, None)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return True
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict) and (
+        isinstance((response.get("Error") or {}).get("Code"), str)
+        or isinstance((response.get("ResponseMetadata") or {}).get("HTTPStatusCode"), int)
+    ):
+        return True
+    if _error_code(exc) is not None:
+        return True
+    for module_name, class_name in _PROVIDER_ERRORS:
+        cls = getattr(sys.modules.get(module_name), class_name, None)
+        if isinstance(cls, type) and isinstance(exc, cls):
+            return True
+    return False
 
 
 def _last_attempt_error(exc: BaseException) -> BaseException | None:

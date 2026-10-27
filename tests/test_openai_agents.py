@@ -968,3 +968,24 @@ async def test_a_failed_response_keeps_its_usage_on_the_failed_call(
     p = analytics.one("ai_response_received")["properties"]
     assert (p["response_status"], p["error_type"]) == ("error", "api_error")
     assert (p["llm_call_count"], p["total_input_tokens"], p["total_output_tokens"]) == (1, 40, 6)
+
+
+async def test_a_run_failing_in_app_code_is_app_error_and_in_a_model_call_api_error(
+    analytics: Recorder,
+) -> None:
+    from agents import RunHooks
+
+    class FailingHooks(RunHooks[Any]):
+        async def on_agent_end(self, context: Any, agent: Any, output: Any) -> None:
+            raise ValueError("post-processing failed")
+
+    agent = Agent(name="writer", model=ScriptedModel(message("resp-app")))
+    with pytest.raises(ValueError, match="post-processing"):
+        await tracked_run(agent, "hi", tracking=TRACKING, hooks=FailingHooks())
+    broken = Agent(name="broken", model=ScriptedModel(RuntimeError("model down")))
+    with pytest.raises(RuntimeError):
+        async with ai_interaction(**TRACKING):
+            await tracked_run(broken, "hello")
+
+    kinds = [e["properties"]["error_type"] for e in analytics.named("ai_response_received")]
+    assert kinds == ["app_error", "api_error"]
