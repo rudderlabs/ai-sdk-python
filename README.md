@@ -580,6 +580,14 @@ Kinds: `internal` (an SDK bug or a value it could not handle), `user_callback` (
 | `rudder-sdk-python` | 2.x, or any object with its `track()` signature | 2.1.9 |
 | Web frameworks (middleware) | Starlette/FastAPI, Django, Flask | Starlette 1.7, Django 6.1, Flask 3.1 |
 
+## Upgrading to 0.7.0
+
+No API was removed.
+
+- **`app_error`**: an answer that fails in your own code after a successful model call has `error_type: app_error`, not `api_error`. An error from a model call, or one that carries a provider signal (HTTP status, provider error code or provider error class), keeps its type. Update queries that count `api_error` as all failures.
+- **Usage on failed streams**: a streamed call that fails partway keeps the tokens it already reported and still counts in `llm_call_count` (unpriced). A Claude Agent SDK run that ends without a result counts the calls its assistant messages reported.
+- **MCP**: a request that sends `"_meta": null` is now tracked like one without `_meta`.
+
 ## Upgrading from 0.4.0 to 0.5.0
 
 No API was removed. Events follow spec v0.3 (`context.wrapperLibrary.specVersion` `0.3.0`): no field was renamed or removed, and every new field is optional. Behaviour changes:
@@ -623,6 +631,7 @@ New since 0.2.0: identity from cookies and `rudderstack.ai.middleware`, intent c
 - Not tracked: OpenAI `with_streaming_response`, a streamed `with_raw_response` call and a non-streamed `responses.create(background=True)` (only queued; polling is not intercepted). Use `record_call` for those.
 - A structured `responses.parse()` call cut off at the token limit raises while parsing, before the SDK returns the response: it is recorded as a failed call without its tokens.
 - A streamed LangChain `ChatOpenAI` call has no `response_id` (langchain-openai replaces it with a run ID).
+- openai-agents before 0.22.0 returns a failed or incomplete Responses response in a non-streamed run without raising and without its status: the call is reported as a success, unpriced, though it keeps its usage.
 - claude-agent-sdk before 0.2.126 drops `ResultMessage.terminal_reason`: an aborted run is reported as a success, and a deferred tool is detected from `deferred_tool_use` only.
 - The `.stream()` helpers are observed through a private attribute of the SDK; if a future SDK renames it, calls still work but go untracked (CI's latest-versions job catches it).
 - MCP: only servers are tracked (not MCP clients), on `mcp` 2.x and 1.x (2026-07-28 on 2.x only); windows and counters are in memory per server name, per process ([details](docs/mcp.md#limits)).

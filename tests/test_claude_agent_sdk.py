@@ -4,6 +4,7 @@ The examples' end-to-end tests run the bundled Claude Code CLI against the mock 
 """
 
 import asyncio
+import contextlib
 import dataclasses
 import json
 
@@ -1395,3 +1396,163 @@ def test_prompts_sent_before_the_stream_is_read_are_bounded(errors):
     assert [info for _, info in errors] == [
         {"kind": "limit_reached", "where": "claude-agent-sdk.pendingPrompts"}
     ]
+
+
+def _with_usage(frame, **usage):
+    return {**frame, "message": {**frame["message"], "usage": usage}}
+
+
+FAILED_RUN = [
+    _with_usage(SCRIPT[0], input_tokens=100, output_tokens=5, cache_read_input_tokens=1000),
+    # The same API response's next content block repeats its usage: counted once, highest output kept.
+    _with_usage(SCRIPT[1], input_tokens=100, output_tokens=40, cache_read_input_tokens=1000),
+    _with_usage(SCRIPT[2], input_tokens=30, output_tokens=7, cache_creation_input_tokens=200),
+]
+
+
+@pytest.mark.parametrize(
+    ("fail_with", "status", "error_type"),
+    # A RuntimeError: older claude-agent-sdk versions re-raise a transport error as a plain Exception.
+    [(RuntimeError("CLI died"), "error", "api_error"), (None, "error", "no_result")],
+)
+async def test_a_run_ending_without_a_result_keeps_the_usage_its_messages_reported(
+    analytics, fail_with, status, error_type
+):
+    rudderstack.ai.configure(emit_llm_calls=True)
+    transport = ScriptedCLITransport(FAILED_RUN, fail_with=fail_with)
+    with contextlib.suppress(Exception):
+        async for _ in tracked_query(prompt="q", transport=transport, user_id="u"):
+            pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["response_status"], p["error_type"]) == (status, error_type)
+    assert p["llm_call_count"] == 2
+    assert (p["total_input_tokens"], p["total_output_tokens"]) == (100 + 1000 + 30 + 200, 47)
+    assert (p["total_cached_input_tokens"], p["total_cache_write_tokens"]) == (1000, 200)
+    calls = {c["properties"]["model"]: c["properties"] for c in analytics.named("ai_llm_response_received")}
+    assert calls[MAIN]["output_tokens"] == 40 and calls[SUB]["input_tokens"] == 230
+
+
+async def test_a_run_failing_inside_a_caller_interaction_keeps_its_usage(analytics):
+    transport = ScriptedCLITransport(FAILED_RUN[:2], fail_with=RuntimeError("CLI died"))
+    with pytest.raises(Exception, match="CLI died"), ai_interaction(user_id="u"):
+        async for _ in tracked_query(prompt="q", transport=transport):
+            pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["total_input_tokens"], p["total_output_tokens"]) == (1, 1100, 40)
+
+
+async def test_an_unfinished_runs_calls_are_priced_one_by_one(analytics):
+    # Two calls under the long-context threshold must not be priced at its rates once added up.
+    rudderstack.ai.register_price(
+        MAIN,
+        input_per_mtok=1,
+        output_per_mtok=1,
+        long_context={"threshold_tokens": 200, "input_per_mtok": 100, "output_per_mtok": 100},
+    )
+    script = [
+        _with_usage(SCRIPT[0], input_tokens=150, output_tokens=10),
+        _with_usage(SCRIPT[3], input_tokens=150, output_tokens=10),
+    ]
+    async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
+        pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["total_input_tokens"]) == (2, 300)
+    assert p["total_cost_usd"] == pytest.approx(320 / 1e6)
+
+
+async def test_an_unfinished_runs_call_without_usage_leaves_the_answer_unpriced(analytics):
+    rudderstack.ai.register_price(MAIN, input_per_mtok=1, output_per_mtok=1)
+    script = [_with_usage(SCRIPT[0], input_tokens=150, output_tokens=10), SCRIPT[3]]
+    async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
+        pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["total_input_tokens"]) == (2, 150)
+    assert "total_cost_usd" not in p
+
+
+@pytest.mark.parametrize("enclosed", [False, True])
+async def test_a_transport_failure_is_api_error_owned_or_enclosed(analytics, enclosed):
+    transport = ScriptedCLITransport(SCRIPT[:1], fail_with=RuntimeError("CLI crashed"))
+
+    async def run():
+        async for _ in tracked_query(prompt="q", transport=transport, user_id="u"):
+            pass
+
+    async def enclosed_run():
+        async with ai_interaction(user_id="u"):
+            await run()
+
+    with pytest.raises(Exception, match="CLI crashed"):
+        await (enclosed_run() if enclosed else run())
+    assert analytics.one("ai_response_received")["properties"]["error_type"] == "api_error"
+
+
+async def test_a_turn_after_a_result_that_ends_without_one_fails_the_callers_interaction(analytics):
+    script = [
+        SCRIPT[0],
+        result_frame(is_error=True, subtype="error_during_execution"),
+        _with_usage(
+            assistant("m9", MAIN, [{"type": "text", "text": "More."}]), input_tokens=10, output_tokens=2
+        ),
+    ]
+    async with ai_interaction(user_id="u"):
+        async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script)):
+            pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["response_status"], p["error_type"]) == ("error", "no_result")
+
+
+def _turn_frames(message_id, inputs, outputs, cumulative=None, session="sess_r"):
+    frame = _with_usage(
+        {**assistant(message_id, MAIN, [{"type": "text", "text": "ok"}]), "session_id": session},
+        input_tokens=inputs,
+        output_tokens=outputs,
+    )
+    if cumulative is None:
+        return [frame]
+    total_in, total_out, cost = cumulative
+    result = {
+        **result_frame(),
+        "session_id": session,
+        "num_turns": 1,
+        "usage": {"input_tokens": inputs, "output_tokens": outputs},
+        "modelUsage": {MAIN: {"inputTokens": total_in, "outputTokens": total_out, "costUSD": cost}},
+        "total_cost_usd": cost,
+    }
+    return [frame, result]
+
+
+async def test_a_resumed_turn_after_an_unfinished_one_reports_only_its_own_usage(analytics):
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    # Turn A completes, turn B ends without a result (its calls are recorded from its messages),
+    # then turn C resumes the session: its cumulative usage includes B, which was already reported.
+    first = [*_turn_frames("a1", 100, 10, (100, 10, 0.01)), *_turn_frames("b1", 200, 20)]
+    async for _ in tracked_query(prompt="a", transport=ScriptedCLITransport(first), user_id="u"):
+        pass
+    resumed = _turn_frames("c1", 300, 30, (600, 60, 0.06))
+    async for _ in tracked_query(
+        prompt="c",
+        transport=ScriptedCLITransport(resumed),
+        user_id="u",
+        options=ClaudeAgentOptions(resume="sess_r"),
+    ):
+        pass
+    a, b, c = (e["properties"] for e in analytics.named("ai_response_received"))
+    assert (a["total_input_tokens"], b["total_input_tokens"]) == (100, 200)
+    assert (c["total_input_tokens"], c["total_output_tokens"]) == (300, 30)
+    assert "total_cost_usd" not in c  # the session's cost covers B too: never reported as C's
+
+
+def test_completed_then_unfinished_sessions_keep_both_caches_bounded(monkeypatch):
+    import rudderstack.ai.claude_agent_sdk as claude
+
+    monkeypatch.setattr(claude, "_MAX_SESSIONS", 3)
+    monkeypatch.setattr(claude, "_conversations", type(claude._conversations)())
+    for n in range(10):
+        session = f"sess_{n}"
+        claude._remember({"session_id": session, "modelUsage": {}}, f"conv_{n}")  # a completed turn
+        claude._forget(session)  # then an unfinished one drops its snapshot
+    assert len(claude._sessions) <= 3 and len(claude._conversations) <= 3
+    assert claude._conversation_of("sess_9") == "conv_9"  # retained sessions keep their conversation
+    assert claude._conversation_of("sess_0") is None

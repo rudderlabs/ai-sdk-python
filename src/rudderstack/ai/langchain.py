@@ -57,6 +57,7 @@ from ._core import (
     AnalyticsClient,
     Interaction,
     Trigger,
+    answer_error_type_for_exception,
     current_interaction,
     error_type_for_exception,
     mark_recorded,
@@ -454,7 +455,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             safe_call(
                 info.interaction.end,
                 status=status_for_exception(error),
-                error_type=error_type_for_exception(error),
+                error_type=answer_error_type_for_exception(error),
             )
 
     # ------------------------------------------------------------ chains (incl. agents and graphs)
@@ -619,7 +620,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
     def on_llm_error(
         self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
-        """Record a failed model call (a cancelled one with the usage streamed so far)."""
+        """Record a failed model call with the usage streamed so far."""
         info = self._detach_model(run_id)
         if info is None:
             return
@@ -627,17 +628,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         # Guarded: LangChain logs a callback's exception with repr(), which can hold the provider's body.
         if not safe_call(_already_recorded, error):
             mark_recorded(error)
-            fields = _call_fields(info)
-            if kind != "cancelled":
-                fields.update(
-                    input_tokens=0,
-                    output_tokens=0,
-                    reasoning_tokens=None,
-                    cached_input_tokens=0,
-                    cache_write_tokens=0,
-                    cache_write_1h_tokens=0,
-                )
-            safe_call(info.interaction.record_call, **fields, error_type=kind)
+            safe_call(info.interaction.record_call, **_call_fields(info), error_type=kind)
         if info.owned:
             safe_call(info.interaction.end, status=status_for_exception(error), error_type=kind)
 

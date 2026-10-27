@@ -463,11 +463,15 @@ class Driver:
 
         def fixture_tool(name: str) -> Any:
             def run() -> str:
-                if name.startswith("fail_"):
+                if name.startswith(("fail_", "raise_")):
                     raise RuntimeError("tool failed")
                 return json.dumps({"tool": name, "ok": True}, separators=(",", ":"))
 
-            return function_tool(run, name_override=name, description_override="Conformance fixture tool")
+            # raise_: the SDK's tool error handling off, so the error ends the run.
+            handling = {"failure_error_function": None} if name.startswith("raise_") else {}
+            return function_tool(
+                run, name_override=name, description_override="Conformance fixture tool", **handling
+            )
 
         async def trip(context: Any, agent: Any, input: Any) -> GuardrailFunctionOutput:
             return GuardrailFunctionOutput(output_info=None, tripwire_triggered=True)

@@ -69,6 +69,7 @@ from ._core import (
     current_context,
     current_interaction,
     error_type_for_exception,
+    mark_recorded,
     safe_call,
     start_interaction,
     status_for_exception,
@@ -316,7 +317,8 @@ _MAX_SESSIONS = 1000
 _sessions: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _sessions_lock = threading.Lock()
 # The conversation each session's turns were reported under, so resuming it keeps that conversation.
-_conversations: dict[str, str] = {}
+# Every remembered session has one, so bounding it (oldest first) bounds _sessions too.
+_conversations: OrderedDict[str, str] = OrderedDict()
 
 
 def _remember(result: Any, conversation_id: str) -> None:
@@ -328,9 +330,17 @@ def _remember(result: Any, conversation_id: str) -> None:
         _sessions[session_id] = snapshot
         _sessions.move_to_end(session_id)
         _conversations[session_id] = conversation_id
-        while len(_sessions) > _MAX_SESSIONS:
-            oldest, _ = _sessions.popitem(last=False)
-            _conversations.pop(oldest, None)
+        _conversations.move_to_end(session_id)
+        while len(_conversations) > _MAX_SESSIONS:
+            oldest, _ = _conversations.popitem(last=False)
+            _sessions.pop(oldest, None)
+
+
+def _forget(session_id: str | None) -> None:
+    """Drop a session's last result: usage recorded since makes it no baseline for the next one."""
+    if session_id:
+        with _sessions_lock:
+            _sessions.pop(session_id, None)
 
 
 def _conversation_of(session_id: str) -> str | None:
@@ -459,6 +469,7 @@ class _Recorder:
         self.calls = _Counts(calls_by_model or {})
         self.seen: BoundedSet[str] = BoundedSet("claude-agent-sdk.seenMessages")
         self.main_model: str | None = None
+        self.session_id: str | None = None  # the stream's session, from its messages and results
         # Message ID -> (model, main loop, usage, agent name).
         self.turn_calls: BoundedDict[str, tuple[str, bool, dict[str, Any], str | None]] = BoundedDict(
             "claude-agent-sdk.turnMessages"
@@ -514,6 +525,7 @@ class _Recorder:
             return
         if not isinstance(message, AssistantMessage):
             return
+        self.session_id = _string(getattr(message, "session_id", None)) or self.session_id
         parent_tool_use_id = message.parent_tool_use_id
         if parent_tool_use_id is None:
             self.main_model = message.model or self.main_model
@@ -633,6 +645,7 @@ class _Recorder:
 
     def record(self, interaction: Interaction, result: Any, primary_model: str | None = None) -> None:
         """Record one result's calls (this turn's part of it) into ``interaction``."""
+        self.session_id = _string(get(result, "session_id")) or self.session_id
         model_usage: dict[str, Any] = dict(get(result, "model_usage") or {})
         if self.remembered:
             self.remembered = False
@@ -663,6 +676,36 @@ class _Recorder:
         self.last_subagent_message.clear()
         self.main_model = None
         _remember(result, interaction.conversation_id)
+
+    def record_unfinished(self, interaction: Interaction) -> None:
+        """A turn that ended without a result: the calls its messages showed, with the usage they reported.
+
+        Each API response is its own call, its usage counted once (by message ID) and priced with
+        registered prices; one that reported no usage stays unpriced.
+        """
+        for model, _main, usage, agent_name in self.turn_calls.values():
+            cache_read, cache_write = usage["cacheReadInputTokens"], usage["cacheCreationInputTokens"]
+            interaction.record_call(
+                provider=_provider(None),
+                model=model,
+                input_tokens=usage["inputTokens"] + cache_read + cache_write,
+                output_tokens=usage["outputTokens"],
+                cached_input_tokens=cache_read,
+                cache_write_tokens=cache_write,
+                agent_name=agent_name,
+                usage_known=any(usage.values()),
+            )
+        if self.main_model:
+            interaction.set_primary_model(self.main_model, _provider(None))
+        if self.turn_calls:
+            # The session's next result counts these calls too: no earlier result is its baseline any
+            # more, so it is recorded from its own messages (as a resumed turn without a baseline).
+            self.previous, self.previous_cost = _previous({}), _FRESH
+            self.unknown_baseline, self.remembered = True, False
+            _forget(self.session_id)
+        self.calls.clear()
+        self.turn_calls.clear()
+        self.main_model = None
 
     def _looks_cumulative(self, result: Any, model_usage: Mapping[str, Any]) -> bool:
         """The main model's row holds more input than this turn's main loop and subagents sent.
@@ -1047,17 +1090,19 @@ async def _track(
         assert outer is not None
         outer.note_integration(INTEGRATION)
         outer.adopt_analytics(analytics)
-    saw_result = False
+    turn_open = True  # the current turn has no result yet (one turn per result, in a multi-turn stream)
     try:
         async for message in messages:
             interaction = (turns[0] if turns else None) if owned else outer
             # A turn no user message started (a background task's notification) is a system answer.
             if owned and interaction is None and isinstance(message, AssistantMessage | StreamEvent):
                 interaction = safe_call(start, None, reply_trigger)
+            if isinstance(message, AssistantMessage | StreamEvent):
+                turn_open = True
             if interaction is not None:
                 safe_call(recorder.observe, interaction, message)
                 if isinstance(message, ResultMessage):
-                    saw_result = True
+                    turn_open = False
                     safe_call(recorder.record, interaction, message)
                     if owned:
                         safe_call(_conclude, interaction, message, True)
@@ -1067,7 +1112,8 @@ async def _track(
                         safe_call(_conclude, interaction, message, False)
             yield message
     except GeneratorExit:
-        _finish(turns, outer, owned, saw_result, "cancelled", "cancelled")
+        _record_unfinished(recorder, turns, outer, owned)
+        _finish(turns, outer, owned, turn_open, "cancelled", "cancelled")
         closer = getattr(messages, "aclose", None)
         if closer is not None:
             await closer()
@@ -1076,26 +1122,42 @@ async def _track(
         status, error_type = "error", "api_error"
         with guard("claude_agent_sdk.stream_error"):  # the user's exception is re-raised whatever happens
             status, error_type = status_for_exception(exc), error_type_for_exception(exc)
-        _finish(turns, outer, owned, saw_result, status, error_type)
+            # The SDK's own failure, not app code: an enclosing ai_interaction keeps this error_type.
+            mark_recorded(exc)
+        _record_unfinished(recorder, turns, outer, owned)
+        _finish(turns, outer, owned, turn_open, status, error_type)
         raise
     # The stream ended without a result.
-    _finish(turns, outer, owned, saw_result, "error", "no_result")
+    _record_unfinished(recorder, turns, outer, owned)
+    _finish(turns, outer, owned, turn_open, "error", "no_result")
+
+
+def _record_unfinished(
+    recorder: _Recorder, turns: list[Interaction], outer: Interaction | None, owned: bool
+) -> None:
+    """Record the calls of a turn the stream left without a result (it failed, closed or ended)."""
+    interaction = (turns[0] if turns else None) if owned else outer
+    if interaction is not None:
+        safe_call(recorder.record_unfinished, interaction)
 
 
 def _finish(
     turns: list[Interaction],
     outer: Interaction | None,
     owned: bool,
-    saw_result: bool,
+    turn_open: bool,
     status: ResponseStatus,
     error_type: str,
 ) -> None:
-    """End every turn we opened that got no result, or leave the outcome for the caller who owns it."""
+    """End every turn we opened that got no result, or leave the outcome for the caller who owns it.
+
+    The caller's interaction gets it when its last turn is open, even after an earlier turn's result.
+    """
     if owned:
         for turn in turns:
             safe_call(turn.end, status=status, error_type=error_type)
         turns.clear()
-    elif outer is not None and not saw_result:
+    elif outer is not None and turn_open:
         safe_call(outer.note_outcome, status, error_type)
 
 

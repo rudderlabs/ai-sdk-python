@@ -1174,3 +1174,49 @@ def test_a_failed_call_logs_the_error_type_only(analytics, caplog, error):
     assert SECRET not in caplog.text  # neither our debug log nor LangChain's repr() of a callback error
     p = analytics.one("ai_response_received")["properties"]
     assert p["response_status"] == "error" and p["llm_call_count"] == 1
+
+
+class _RateLimited(Exception):
+    status_code = 429
+
+
+def test_model_stream_failing_after_its_usage_keeps_that_usage(analytics):
+    from langchain_core.messages import AIMessageChunk
+    from langchain_core.outputs import ChatGenerationChunk
+
+    class UsageThenRateLimited(GenericFakeChatModel):
+        def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+            usage = {
+                "input_tokens": 50,
+                "output_tokens": 3,
+                "total_tokens": 53,
+                "input_token_details": {"cache_read": 20},
+                "output_token_details": {"reasoning": 2},
+            }
+            chunk = ChatGenerationChunk(message=AIMessageChunk(content="Hel", usage_metadata=usage))
+            if run_manager:
+                run_manager.on_llm_new_token("Hel", chunk=chunk)
+            yield chunk
+            raise _RateLimited("slow down")
+
+    rudderstack.ai.configure(emit_llm_calls=True)
+    model = UsageThenRateLimited(messages=iter([]))
+    with pytest.raises(_RateLimited), ai_interaction(user_id="u"):
+        for _ in model.stream("q", config={"callbacks": [RudderStackCallbackHandler()]}):
+            pass
+    call = analytics.one("ai_llm_response_received")["properties"]
+    assert (call["input_tokens"], call["output_tokens"], call["error_type"]) == (50, 3, "rate_limit")
+    assert (call["cached_input_tokens"], call["reasoning_tokens"]) == (20, 2)
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["total_input_tokens"], p["error_type"]) == (1, 50, "rate_limit")
+
+
+def test_a_chain_failing_in_app_code_is_app_error(analytics):
+    def boom(_):
+        raise ValueError("bad state")
+
+    with pytest.raises(ValueError, match="bad state"):
+        RunnableLambda(boom).invoke(
+            "q", config={"callbacks": [RudderStackCallbackHandler()], "metadata": {"user_id": "u"}}
+        )
+    assert analytics.one("ai_response_received")["properties"]["error_type"] == "app_error"

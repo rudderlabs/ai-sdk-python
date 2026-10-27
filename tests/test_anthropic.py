@@ -620,3 +620,17 @@ def test_streamed_service_tier_and_web_searches(analytics, client, messages):
         list(client.messages.create(model="m", max_tokens=10, messages=[], stream=True))
     call = analytics.one("ai_llm_response_received")["properties"]
     assert call["server_tool_call_count"] == 1
+
+
+def test_a_stream_failing_after_message_start_keeps_its_usage(analytics, client, messages):
+    rudderstack.ai.configure(emit_llm_calls=True)
+    broken = sse_events().split("event: content_block_stop")[0] + (
+        'event: error\ndata: {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}}\n\n'
+    )
+    messages({"sse": broken})
+    with pytest.raises(anthropic.APIStatusError), ai_interaction(user_id="u"):
+        list(client.messages.create(model="claude-test", max_tokens=10, messages=[], stream=True))
+    call = analytics.one("ai_llm_response_received")["properties"]
+    assert (call["input_tokens"], call["output_tokens"], call["cache_write_tokens"]) == (620, 1, 500)
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["total_input_tokens"], p["error_type"]) == (1, 620, "api_error")

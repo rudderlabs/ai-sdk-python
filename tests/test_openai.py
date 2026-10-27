@@ -1373,3 +1373,32 @@ def test_requested_model_only_when_another_model_served_the_call(
             list(client.responses.create(model=requested, input="hi", stream=True))
     (entry,) = analytics.one("ai_response_received")["properties"]["usage_breakdown"]
     assert (entry["model"], entry.get("requested_model")) == (served, sent)
+
+
+def _then_error(text):
+    return (
+        text.removesuffix("data: [DONE]\n\n")
+        + 'data: {"error": {"message": "boom", "type": "server_error"}}\n\n'
+    )
+
+
+def test_a_chat_stream_failing_after_its_usage_keeps_that_usage(analytics, client, chat):
+    rudderstack.ai.configure(emit_llm_calls=True)
+    chat({"sse": _then_error(sse(stream_chunks()))})
+    with pytest.raises(openai.APIError), ai_interaction(user_id="u"):
+        list(client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True))
+    call = analytics.one("ai_llm_response_received")["properties"]
+    assert (call["input_tokens"], call["output_tokens"], call["error_type"]) == (25, 2, "api_error")
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["total_input_tokens"], p["total_output_tokens"]) == (1, 25, 2)
+
+
+def test_a_responses_stream_failing_after_its_terminal_event_keeps_its_usage(analytics, client, server):
+    rudderstack.ai.configure(emit_llm_calls=True)
+    server.script("responses", {"sse": _then_error(responses_sse(RESPONSES_RESPONSE))})
+    with pytest.raises(openai.APIError), ai_interaction(user_id="u"):
+        list(client.responses.create(model="gpt-4.1", input="hi", stream=True))
+    call = analytics.one("ai_llm_response_received")["properties"]
+    assert (call["input_tokens"], call["output_tokens"], call["error_type"]) == (300, 20, "api_error")
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["total_input_tokens"], p["total_output_tokens"]) == (1, 300, 20)

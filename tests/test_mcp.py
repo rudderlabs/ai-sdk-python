@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import anyio
+import httpx
 import pytest
 
 pytest.importorskip("mcp.server.mcpserver", reason="needs the mcp extra")
@@ -333,6 +334,39 @@ async def test_meta_ids_are_read_and_nothing_else(local_analytics, mode):
     assert second["trace_id"] == "lf-trace-9" and len(second["interaction_id"]) == 36
     assert third["interaction_id"] == "i" * rmcp.ID_MAX_CHARS
     assert "trace_id" not in third
+
+
+async def test_a_null_meta_is_tracked_like_no_meta(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    headers = {"accept": "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25"}
+    # The mcp client always sends an object, so post the JSON-RPC by hand.
+    with serve_http(server.streamable_http_app()) as url:
+        async with httpx.AsyncClient(base_url=url, headers=headers) as http:
+            init = await http.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "clientInfo": {"name": "raw"},
+                    },
+                },
+            )
+            http.headers["mcp-session-id"] = init.headers["mcp-session-id"]
+            await http.post("/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"})
+            params = {"name": "add", "arguments": {"a": 1, "b": 2}, "_meta": None}
+            called = await http.post(
+                "/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": params}
+            )
+    assert '"structuredContent":{"result":3}' in called.text
+
+    call = props(local_analytics, "mcp_tool_called")[0]
+    assert (call["tool_name"], call["tool_status"]) == ("add", "success")
+    assert len(call["interaction_id"]) == 36 and "trace_id" not in call
 
 
 async def test_call_index_retry_count_and_gap_per_interaction(local_analytics, clock):

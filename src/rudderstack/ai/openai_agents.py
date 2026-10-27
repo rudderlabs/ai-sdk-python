@@ -37,8 +37,10 @@ from agents.tracing import TracingProcessor, get_current_span
 from ._bounded import BoundedDict, BoundedSet
 from ._core import (
     Interaction,
+    answer_error_type_for_exception,
     current_interaction,
     error_type_for_exception,
+    mark_recorded,
     safe_call,
     start_interaction,
     status_for_exception,
@@ -122,8 +124,8 @@ def _call_error(finish_reason: str) -> str | None:
     return "api_error" if finish_reason == "failed" else None
 
 
-def _truncated_response(error: BaseException) -> Any:
-    """The Responses response cut off at the output-token limit that ``error`` was raised for, else ``None``.
+def _terminal_response(error: BaseException) -> Any:
+    """The failed or incomplete Responses response, with usage, that ``error`` was raised for, else ``None``.
 
     The Agents SDK raises ``ModelBehaviorError`` for it without keeping the response, so it is read
     from the raising frame (best effort): the call is billed, and its usage is what the answer cost.
@@ -132,13 +134,22 @@ def _truncated_response(error: BaseException) -> Any:
         return None
     tb = error.__traceback__
     while tb is not None:
-        for name in ("response", "terminal_response"):
-            response = tb.tb_frame.f_locals.get(name)
-            if get(response, "status") == "incomplete" and get(response, "usage") is not None:
-                reason = get(get(response, "incomplete_details"), "reason")
-                return response if _finish_reason("incomplete", reason) == "length" else None
+        local = tb.tb_frame.f_locals
+        # Older SDKs ignore the terminal event and raise for a missing final response: it is the last event.
+        for response in (
+            *(local.get(n) for n in ("response", "terminal_response", "maybe_response")),
+            get(local.get("event"), "response"),
+        ):
+            if get(response, "status") in ("failed", "incomplete") and get(response, "usage") is not None:
+                return response
         tb = tb.tb_next
     return None
+
+
+def _is_truncated(response: Any) -> bool:
+    """Cut off at the output-token limit."""
+    reason = get(get(response, "incomplete_details"), "reason")
+    return get(response, "status") == "incomplete" and _finish_reason("incomplete", reason) == "length"
 
 
 def _response_id(response: Any) -> str | None:
@@ -171,7 +182,7 @@ def _tool_calls(output: Any) -> list[Any]:
 def _outcome(error: BaseException) -> tuple[str, str]:
     if isinstance(error, _GUARDRAIL_ERRORS):
         return "error", "guardrail_trip"
-    return status_for_exception(error), error_type_for_exception(error)
+    return status_for_exception(error), answer_error_type_for_exception(error)
 
 
 @dataclass
@@ -223,7 +234,11 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         with guard("openai_agents.on_llm_start"):  # the caller's hook stays outside: its errors are its own
             _put_bounded(self._in_flight, (id(context), id(agent)), agent)
             self.interaction.flush_prompt()
-        await self._forward("on_llm_start", context, agent, system_prompt, input_items)
+        try:
+            await self._forward("on_llm_start", context, agent, system_prompt, input_items)
+        except BaseException:
+            self._in_flight.pop((id(context), id(agent)), None)  # the caller's hook failed: no call started
+            raise
 
     async def on_llm_end(self, context: Any, agent: Any, response: Any) -> None:
         """Record the model call and the tools it asked for, then forward."""
@@ -243,7 +258,8 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
             response_id=_response_id(response),
             finish_reason=None if error_type else finish_reason,
             error_type=error_type,
-            usage_known=get(response, "usage") is not None,
+            # No output: a failed or incomplete response the SDK (before 0.22) returned without its status.
+            usage_known=get(response, "usage") is not None and bool(get(response, "output")),
             agent_name=agent_name,
             integration=INTEGRATION,
             server_tool_calls=server_tool_calls(get(response, "output")),
@@ -310,30 +326,34 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         self._in_flight.clear()
         if isinstance(error, _GUARDRAIL_ERRORS) or was_recorded(error):
             return False
-        truncated = _truncated_response(error) if len(agents) == 1 else None
-        if truncated is not None:
-            usage = get(truncated, "usage")
+        terminal = _terminal_response(error) if len(agents) == 1 else None
+        if terminal is not None and _is_truncated(terminal):
             self.interaction.record_call(
                 provider=self.provider,
                 model=_model_name(agents[0]),
-                **_usage_fields(usage),
-                response_id=_text(get(truncated, "id")),
+                **_usage_fields(get(terminal, "usage")),
+                response_id=_text(get(terminal, "id")),
                 finish_reason="length",
                 agent_name=_text(get(agents[0], "name")),
                 integration=INTEGRATION,
-                service_tier=_text(get(truncated, "service_tier")),
-                server_tool_calls=server_tool_calls(get(truncated, "output")),
+                service_tier=_text(get(terminal, "service_tier")),
+                server_tool_calls=server_tool_calls(get(terminal, "output")),
             )
             return True
         for agent in agents:
+            # A failed or incomplete response keeps the usage it reported; its ID matches a wrapper's report.
             self.interaction.record_call(
                 provider=self.provider,
                 model=_model_name(agent),
+                **_usage_fields(get(terminal, "usage")),
+                response_id=_text(get(terminal, "id")),
                 error_type=error_type_for_exception(error),
                 usage_known=False,
                 agent_name=_text(get(agent, "name")),
                 integration=INTEGRATION,
             )
+        if agents:
+            mark_recorded(error)  # a model call failed with it: the answer keeps that call's error_type
         return False
 
 

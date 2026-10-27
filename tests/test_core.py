@@ -15,6 +15,7 @@ from rudderstack.ai import (
     __version__,
     ai_context,
     ai_interaction,
+    ai_task,
     current_context,
     current_interaction,
     register_price,
@@ -23,6 +24,7 @@ from rudderstack.ai import (
 )
 from rudderstack.ai._core import (
     error_type_for_exception,
+    mark_recorded,
     resolve_interaction_for_call,
     status_for_exception,
     wrapper_context,
@@ -1311,3 +1313,184 @@ def test_rudderstack_ai_debug_is_read_on_every_log_call_and_logs_errors_by_type(
     messages = [r.getMessage() for r in caplog.records]
     assert messages == ["rudderstack.ai: tracking error (ignored) (RuntimeError)"]
     assert "secret payload" not in caplog.text
+
+
+# ---------------------------------------------------------------- app_error
+
+
+def _app_errors() -> list[Any]:
+    import anthropic
+    import httpx
+    import openai
+    from botocore.exceptions import ClientError
+    from google.genai import errors as genai_errors
+
+    request = httpx.Request("POST", "https://api.example.com/v1/x")
+    recorded = RuntimeError("stream decode failed")
+    mark_recorded(recorded)  # a wrapped call failed with it: its error_type stands
+    coded = Exception("quota")
+    coded.code = "insufficient_quota"  # type: ignore[attr-defined]
+    named = Exception("server")
+    named.code = "server_error"  # type: ignore[attr-defined]
+    wrapped_cause = ValueError("handled")
+    wrapped_cause.__cause__ = openai.APIError("stream error", request=request, body=None)
+    return [
+        pytest.param(ValueError("app bug"), "app_error", id="ValueError"),
+        pytest.param(RuntimeError("app bug"), "app_error", id="RuntimeError"),
+        pytest.param(TimeoutError(), "timeout", id="TimeoutError"),
+        pytest.param(asyncio.CancelledError(), "cancelled", id="CancelledError"),
+        pytest.param(
+            openai.InternalServerError("x", response=httpx.Response(500, request=request), body=None),
+            "api_error",
+            id="openai-500",
+        ),
+        pytest.param(openai.APIError("x", request=request, body=None), "api_error", id="openai-APIError"),
+        pytest.param(
+            anthropic.APIError("x", request=request, body=None), "api_error", id="anthropic-APIError"
+        ),
+        pytest.param(
+            ClientError({"Error": {"Code": "ServiceFailure"}}, "Converse"), "api_error", id="botocore"
+        ),
+        pytest.param(genai_errors.APIError(500, {}), "api_error", id="google-genai"),
+        pytest.param(wrapped_cause, "api_error", id="provider-error-as-cause"),
+        pytest.param(named, "api_error", id="provider-error-code"),
+        pytest.param(coded, "rate_limit", id="rate-limit-code"),
+        pytest.param(recorded, "api_error", id="recorded-call-error"),
+    ]
+
+
+@pytest.mark.parametrize(("exc", "kind"), _app_errors())
+def test_an_exception_ending_an_interaction_is_app_error_unless_a_provider_or_call_is_behind_it(
+    analytics, exc, kind
+):
+    with pytest.raises(type(exc)), ai_interaction(user_id="u"):
+        raise exc
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["error_type"] == kind
+    assert error_type_for_exception(exc) == ("api_error" if kind == "app_error" else kind)  # unchanged
+
+
+def test_an_app_error_after_a_successful_model_call_is_app_error(analytics):
+    def review(interaction):
+        interaction.record_call(provider="openai", model="m", input_tokens=1, output_tokens=1)
+        raise ValueError("context review failed")
+
+    with pytest.raises(ValueError, match="context review"), ai_interaction(user_id="u") as interaction:
+        review(interaction)
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["response_status"], p["error_type"], p["llm_call_count"]) == ("error", "app_error", 1)
+
+
+def test_a_wrapped_calls_rate_limit_propagating_stays_rate_limit(analytics, server):
+    import openai
+
+    from rudderstack.ai.openai import wrap_openai
+
+    client = wrap_openai(openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0))
+    with pytest.raises(openai.RateLimitError), ai_interaction(user_id="u"):
+        client.chat.completions.create(model="mock-rate-limited", messages=[])
+    assert analytics.one("ai_response_received")["properties"]["error_type"] == "rate_limit"
+
+
+def test_an_unwrapped_provider_500_stays_api_error(analytics, server):
+    import openai
+
+    client = openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0)
+    with pytest.raises(openai.InternalServerError), ai_interaction(user_id="u"):
+        client.chat.completions.create(model="mock-overloaded", messages=[])
+    assert analytics.one("ai_response_received")["properties"]["error_type"] == "api_error"
+
+
+def test_an_explicit_error_type_is_used_as_given(analytics):
+    interaction = start_interaction(user_id="u")
+    interaction.end(status="error", error_type="api_error")
+    assert analytics.one("ai_response_received")["properties"]["error_type"] == "api_error"
+
+
+def test_a_task_and_a_bound_stream_failing_in_app_code_are_app_error(analytics):
+    with pytest.raises(ValueError, match="job failed"), ai_task("job"):
+        raise ValueError("job failed")
+
+    def answer():
+        yield "partial"
+        raise ValueError("render failed")
+
+    interaction = start_interaction(user_id="u")
+    with pytest.raises(ValueError, match="render failed"):
+        list(interaction.bind(answer()))
+    assert [e["properties"]["error_type"] for e in analytics.named("ai_response_received")] == [
+        "app_error",
+        "app_error",
+    ]
+
+
+@pytest.mark.parametrize("attribute", ["status_code", "status"])
+def test_a_status_on_the_errors_response_is_a_provider_signal(analytics, attribute):
+    class Response:
+        pass
+
+    class HTTPStatusError(Exception):
+        pass
+
+    response = Response()
+    setattr(response, attribute, 503)
+    error = HTTPStatusError("Server error '503 Service Unavailable'")
+    error.response = response  # type: ignore[attr-defined]
+    with pytest.raises(HTTPStatusError), ai_interaction(user_id="u"):
+        raise error
+    assert analytics.one("ai_response_received")["properties"]["error_type"] == "api_error"
+
+
+def test_an_httpx_raise_for_status_error_is_api_error(analytics):
+    import httpx
+
+    request = httpx.Request("GET", "https://api.example.com/v1/x")
+    response = httpx.Response(502, request=request)
+    with pytest.raises(httpx.HTTPStatusError), ai_interaction(user_id="u"):
+        response.raise_for_status()
+    assert analytics.one("ai_response_received")["properties"]["error_type"] == "api_error"
+
+
+def _group_member_errors() -> list[Any]:
+    import httpx
+    import openai
+
+    recorded = RuntimeError("model call failed")
+    mark_recorded(recorded)
+    provider = openai.APIError("x", request=httpx.Request("POST", "https://api.example.com"), body=None)
+    rate_limited = openai.RateLimitError(
+        "slow down",
+        response=httpx.Response(429, request=httpx.Request("POST", "https://api.example.com")),
+        body=None,
+    )
+    mark_recorded(rate_limited)
+    return [
+        pytest.param(recorded, "api_error", id="recorded"),
+        pytest.param(rate_limited, "rate_limit", id="recorded-429"),
+        pytest.param(provider, "api_error", id="provider"),
+        pytest.param(ValueError("app bug"), "app_error", id="app"),
+    ]
+
+
+@pytest.mark.parametrize(("error", "kind"), _group_member_errors())
+async def test_an_error_out_of_a_task_group_keeps_its_members_provenance(analytics, error, kind):
+    async def fail() -> None:
+        raise error
+
+    async def run() -> None:
+        async with asyncio.TaskGroup() as group:
+            group.create_task(fail())
+
+    with pytest.raises(ExceptionGroup):
+        async with ai_interaction(user_id="u"):
+            await run()
+    assert analytics.one("ai_response_received")["properties"]["error_type"] == kind
+
+
+def test_a_self_nested_exception_group_is_walked_once():
+    from rudderstack.ai._core import answer_error_type_for_exception
+
+    inner = ValueError("app bug")
+    group = ExceptionGroup("outer", [inner])
+    inner.__context__ = group  # a cycle through the group
+    assert answer_error_type_for_exception(group) == "app_error"

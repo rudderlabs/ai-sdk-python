@@ -916,3 +916,110 @@ def test_a_trace_end_with_a_bad_trace_never_raises(errors: Any) -> None:
     processor._traces["t"] = {"s"}  # an empty dict pops an unhashable key without hashing it
     processor.on_trace_end(types.SimpleNamespace(trace_id=["unhashable"]))
     assert errors[0][1] == {"kind": "internal", "where": "openai_agents.on_trace_end"}
+
+
+FAILED_RESPONSE = {
+    "id": "resp_failed",
+    "object": "response",
+    "created_at": 1,
+    "status": "failed",
+    "model": "gpt-test",
+    "output": [],
+    "error": {"code": "server_error", "message": "boom"},
+    "usage": {
+        "input_tokens": 40,
+        "output_tokens": 6,
+        "total_tokens": 46,
+        "input_tokens_details": {"cached_tokens": 0},
+        "output_tokens_details": {"reasoning_tokens": 0},
+    },
+    "parallel_tool_calls": True,
+    "tool_choice": "auto",
+    "tools": [],
+}
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("wrapped", [False, True])
+async def test_a_failed_response_keeps_its_usage_on_the_failed_call(
+    analytics: Recorder, server: Any, streamed: bool, wrapped: bool
+) -> None:
+    from agents.exceptions import ModelBehaviorError
+
+    from mock_server import responses_sse
+
+    server.script(
+        "responses", {"sse": responses_sse(FAILED_RESPONSE)} if streamed else {"json": FAILED_RESPONSE}
+    )
+    import rudderstack.ai
+
+    rudderstack.ai.register_price("gpt-test", input_per_mtok=1, output_per_mtok=1)
+    agent = Agent(name="support", model="gpt-test")
+    config = provider_config(server, wrapped=wrapped)
+
+    async def run() -> None:
+        if streamed:
+            result = tracked_run_streamed(agent, "hi", tracking=TRACKING, run_config=config)
+            async for _ in result.stream_events():
+                pass
+        else:
+            await tracked_run(agent, "hi", tracking=TRACKING, run_config=config)
+
+    raised = False
+    try:
+        await run()
+    except ModelBehaviorError:
+        raised = True
+
+    # Older Agents SDK releases (0.20 in the lock) return a failed non-streamed response, not raise.
+    assert raised or not streamed
+    p = analytics.one("ai_response_received")["properties"]
+    if raised:
+        assert (p["response_status"], p["error_type"]) == ("error", "api_error")
+    assert (p["llm_call_count"], p["total_input_tokens"], p["total_output_tokens"]) == (1, 40, 6)
+    assert "total_cost_usd" not in p  # a failed response is never priced, even when the SDK hides it
+
+
+async def test_a_run_failing_in_app_code_is_app_error_and_in_a_model_call_api_error(
+    analytics: Recorder,
+) -> None:
+    from agents import RunHooks
+
+    class FailingHooks(RunHooks[Any]):
+        async def on_agent_end(self, context: Any, agent: Any, output: Any) -> None:
+            raise ValueError("post-processing failed")
+
+    agent = Agent(name="writer", model=ScriptedModel(message("resp-app")))
+    with pytest.raises(ValueError, match="post-processing"):
+        await tracked_run(agent, "hi", tracking=TRACKING, hooks=FailingHooks())
+    broken = Agent(name="broken", model=ScriptedModel(RuntimeError("model down")))
+    with pytest.raises(RuntimeError):
+        async with ai_interaction(**TRACKING):
+            await tracked_run(broken, "hello")
+
+    kinds = [e["properties"]["error_type"] for e in analytics.named("ai_response_received")]
+    assert kinds == ["app_error", "api_error"]
+
+
+@pytest.mark.parametrize("failing_call", [1, 2])
+async def test_a_failing_on_llm_start_hook_is_an_app_error_not_a_failed_call(
+    analytics: Recorder, failing_call: int
+) -> None:
+    class FailingStart(RunHooks[Any]):
+        calls = 0
+
+        async def on_llm_start(self, context: Any, agent: Any, system_prompt: Any, input_items: Any) -> None:
+            self.calls += 1
+            if self.calls == failing_call:
+                raise ValueError("hook failed")
+
+    agent = Agent(
+        name="support",
+        model=ScriptedModel(call("resp-1", "lookup_order", "call-1"), message("resp-2")),
+        tools=[tool("lookup_order")],
+    )
+    with pytest.raises(ValueError, match="hook failed"):
+        await tracked_run(agent, "hi", tracking=TRACKING, hooks=FailingStart())
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["response_status"], p["error_type"]) == ("error", "app_error")
+    assert p["llm_call_count"] == failing_call - 1
