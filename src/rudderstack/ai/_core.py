@@ -394,7 +394,8 @@ def flush(timeout: float | None = None) -> bool:
         done = _classify.wait(min(seconds, _default_wait()))  # later results are dropped anyway
         failures: list[BaseException] = []
         drained = _drain_clients(remembered_clients(), deadline, failures)
-        return _flushed(drained and done, seconds) and _no_failure(failures, "flush")
+        in_time = _flushed(drained and done, seconds)
+        return _no_failure(failures, "flush") and in_time  # both reported, whichever happened
     except Exception as exc:
         report("internal", "flush", exc)
         return False
@@ -409,7 +410,8 @@ async def aflush(timeout: float | None = None) -> bool:  # noqa: ASYNC109 - same
         done = await _classify.await_pending(min(seconds, _default_wait()))
         failures: list[BaseException] = []
         drained = await asyncio.to_thread(_drain_clients, remembered_clients(), deadline, failures)
-        return _flushed(drained and done, seconds) and _no_failure(failures, "flush")
+        in_time = _flushed(drained and done, seconds)
+        return _no_failure(failures, "flush") and in_time  # both reported, whichever happened
     except Exception as exc:
         report("internal", "flush", exc)
         return False
@@ -3228,9 +3230,13 @@ class AITask:
                     "wait for its classification; use `async with ai_task(...)`"
                 )
             deadline = time.monotonic() + seconds
-            threading.Thread(
-                target=_drain_sync, args=(client, deadline), name="rudderstack-ai-drain", daemon=True
-            ).start()
+
+            def drain_in_background() -> None:
+                failures: list[BaseException] = []
+                _drain_sync(client, deadline, failures)
+                _no_failure(failures, "ai_task")
+
+            threading.Thread(target=drain_in_background, name="rudderstack-ai-drain", daemon=True).start()
             return
         deadline = time.monotonic() + seconds
         for work in (run.interaction._classification, run.interaction._evaluation):

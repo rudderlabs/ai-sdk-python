@@ -277,6 +277,32 @@ def test_a_client_flush_error_warns_without_on_error(analytics, caplog):
     assert any("flush_failed" in r.getMessage() for r in caplog.records)
 
 
+def test_a_client_flush_error_is_reported_alongside_a_timeout(analytics, received):
+    _core._clients.clear()
+    failing, hung = Failing(), Hung()
+    _core.note_client(failing)
+    _core.note_client(hung)
+    try:
+        assert rudderstack.ai.flush(timeout=0.2) is False
+    finally:
+        hung.release.set()
+    assert [info for _, info in received] == [
+        {"kind": "flush_timeout", "where": "flush"},
+        {"kind": "flush_failed", "where": "flush"},
+    ]
+
+
+async def test_a_sync_ai_task_inside_an_event_loop_passes_a_client_flush_error_on(analytics, received):
+    client = Failing()
+    with ai_task("t", analytics=client):
+        pass
+    for _ in range(100):  # the drain runs on a background thread, so the task exit never blocks the loop
+        if received:
+            break
+        await asyncio.sleep(0.01)
+    assert received == [(client.error, {"kind": "flush_failed", "where": "ai_task"})]
+
+
 def test_ai_task_passes_a_client_flush_error_on(analytics, received):
     client = Failing()
     with ai_task("t", analytics=client):
