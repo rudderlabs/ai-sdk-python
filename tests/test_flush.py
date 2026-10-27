@@ -303,6 +303,32 @@ async def test_a_sync_ai_task_inside_an_event_loop_passes_a_client_flush_error_o
     assert received == [(client.error, {"kind": "flush_failed", "where": "ai_task"})]
 
 
+def test_a_client_flush_error_raised_after_the_deadline_still_reaches_on_error(analytics, received):
+    _core._clients.clear()
+    release = threading.Event()
+
+    class Late:
+        error = ConnectionError("rejected after the deadline")
+
+        def track(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def flush(self) -> None:
+            release.wait()
+            raise self.error
+
+    client = Late()
+    _core.note_client(client)
+    assert rudderstack.ai.flush(timeout=0.1) is False
+    assert [info for _, info in received] == [{"kind": "flush_timeout", "where": "flush"}]
+    release.set()
+    for _ in range(100):
+        if len(received) == 2:
+            break
+        time.sleep(0.01)
+    assert received[1] == (client.error, {"kind": "flush_failed", "where": "flush"})
+
+
 def test_ai_task_passes_a_client_flush_error_on(analytics, received):
     client = Failing()
     with ai_task("t", analytics=client):

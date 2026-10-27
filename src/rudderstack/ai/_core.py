@@ -392,10 +392,10 @@ def flush(timeout: float | None = None) -> bool:
         deadline = time.monotonic() + seconds
         _mark_flushed()
         done = _classify.wait(min(seconds, _default_wait()))  # later results are dropped anyway
-        failures: list[BaseException] = []
+        failures = _Failures("flush")
         drained = _drain_clients(remembered_clients(), deadline, failures)
         in_time = _flushed(drained and done, seconds)
-        return _no_failure(failures, "flush") and in_time  # both reported, whichever happened
+        return _no_failure(failures.close(), "flush") and in_time  # both reported, whichever happened
     except Exception as exc:
         report("internal", "flush", exc)
         return False
@@ -408,10 +408,10 @@ async def aflush(timeout: float | None = None) -> bool:  # noqa: ASYNC109 - same
         deadline = time.monotonic() + seconds
         _mark_flushed()
         done = await _classify.await_pending(min(seconds, _default_wait()))
-        failures: list[BaseException] = []
+        failures = _Failures("flush")
         drained = await asyncio.to_thread(_drain_clients, remembered_clients(), deadline, failures)
         in_time = _flushed(drained and done, seconds)
-        return _no_failure(failures, "flush") and in_time  # both reported, whichever happened
+        return _no_failure(failures.close(), "flush") and in_time  # both reported, whichever happened
     except Exception as exc:
         report("internal", "flush", exc)
         return False
@@ -461,6 +461,33 @@ def _task_flush_timeout(seconds: float) -> None:
     report_sdk(
         "flush_timeout", "ai_task", f"ai_task's flush did not finish within {seconds:g} s; not waiting"
     )
+
+
+class _Failures:
+    """Errors raised by clients' ``flush()`` while the caller waits.
+
+    One raised after the caller stopped waiting (a flush that outlived the deadline) is reported as
+    ``flush_failed`` from the flush's own thread.
+    """
+
+    def __init__(self, where: str) -> None:
+        self.where = where
+        self._items: list[BaseException] = []
+        self._closed = False
+        self._lock = threading.Lock()
+
+    def add(self, error: BaseException) -> None:
+        with self._lock:
+            if not self._closed:
+                self._items.append(error)
+                return
+        report("flush_failed", self.where, error)
+
+    def close(self) -> list[BaseException]:
+        """Stop collecting; the errors collected so far."""
+        with self._lock:
+            self._closed = True
+            return list(self._items)
 
 
 def _no_failure(failures: list[BaseException], where: str) -> bool:
@@ -585,15 +612,13 @@ def _upload_stopped(client: Any) -> bool:
     return bool(_queued(client))
 
 
-def _drain_client(
-    client: Any, deadline: float, failures: list[BaseException] | None = None
-) -> bool | Awaitable[Any]:
+def _drain_client(client: Any, deadline: float, failures: _Failures | None = None) -> bool | Awaitable[Any]:
     """Flush ``client`` until its queue is empty, by ``deadline`` (``time.monotonic()``).
 
     Each ``flush()`` runs on a daemon thread, so a hung data plane can't hold the caller past the deadline
     (the flush itself goes on). ``False`` when the deadline came first; an async ``flush()``'s awaitable
-    is returned for the caller to await or drop. A ``flush()`` that raises ends the drain and is added to
-    ``failures``, which the caller reports as ``flush_failed``.
+    is returned for the caller to await or drop. A ``flush()`` that raises ends the drain; its error goes to
+    ``failures`` (see :class:`_Failures`), reported as ``flush_failed`` even when raised after the deadline.
     """
     client_flush = getattr(client, "flush", None)
     if not callable(client_flush):
@@ -605,6 +630,8 @@ def _drain_client(
             return client_flush()
         except Exception as exc:
             raised.append(exc)
+            if failures is not None:
+                failures.add(exc)
             raise
 
     while True:
@@ -614,11 +641,9 @@ def _drain_client(
         result: list[Any] = []
         worker = _flush_in_thread(attempt, result.append)
         worker.join(max(0.0, deadline - time.monotonic()))
-        if worker.is_alive():
+        if worker.is_alive() and not raised:
             return False
         if raised:
-            if failures is not None:
-                failures.extend(raised)
             return True
         if result and inspect.isawaitable(result[0]):
             return result[0]
@@ -638,7 +663,7 @@ def _drop_awaitable(pending: Awaitable[Any]) -> None:
     _warn_emit("async_flush", "the client's flush() is async; use `async with ai_task(...)` or aflush()")
 
 
-def _drain_sync(client: Any, deadline: float, failures: list[BaseException] | None = None) -> bool:
+def _drain_sync(client: Any, deadline: float, failures: _Failures | None = None) -> bool:
     """:func:`_drain_client` where nothing can be awaited."""
     drained = _drain_client(client, deadline, failures)
     if isinstance(drained, bool):
@@ -647,7 +672,7 @@ def _drain_sync(client: Any, deadline: float, failures: list[BaseException] | No
     return True
 
 
-def _drain_clients(clients: list[Any], deadline: float, failures: list[BaseException] | None = None) -> bool:
+def _drain_clients(clients: list[Any], deadline: float, failures: _Failures | None = None) -> bool:
     """Drain every client at once, by one deadline; ``False`` when one did not finish."""
     results: list[bool] = []
     workers = [
@@ -3232,19 +3257,19 @@ class AITask:
             deadline = time.monotonic() + seconds
 
             def drain_in_background() -> None:
-                failures: list[BaseException] = []
+                failures = _Failures("ai_task")
                 _drain_sync(client, deadline, failures)
-                _no_failure(failures, "ai_task")
+                _no_failure(failures.close(), "ai_task")
 
             threading.Thread(target=drain_in_background, name="rudderstack-ai-drain", daemon=True).start()
             return
         deadline = time.monotonic() + seconds
         for work in (run.interaction._classification, run.interaction._evaluation):
             _classify.wait_one(work, max(0.0, deadline - time.monotonic()))
-        failures: list[BaseException] = []
+        failures = _Failures("ai_task")
         if not _drain_sync(client, deadline, failures):
             _task_flush_timeout(seconds)
-        _no_failure(failures, "ai_task")
+        _no_failure(failures.close(), "ai_task")
 
     async def _flush_async(self, run: _TaskRun) -> None:
         """Flush on exit without blocking the loop, within the task's flush timeout."""
@@ -3255,7 +3280,7 @@ class AITask:
         def remaining() -> float:
             return max(0.0, deadline - time.monotonic())
 
-        failures: list[BaseException] = []
+        failures = _Failures("ai_task")
         try:
             await _classify.await_one(run.interaction._classification, remaining())
             await _classify.await_one(run.interaction._evaluation, remaining())
@@ -3268,14 +3293,14 @@ class AITask:
                     try:
                         await drained
                     except Exception as exc:  # the client's own async flush() failed
-                        failures.append(exc)
+                        failures.add(exc)
                 elif drained is False:
                     _task_flush_timeout(seconds)
         except TimeoutError:
             _task_flush_timeout(seconds)
         except Exception as exc:
             report("internal", "ai_task", exc)
-        _no_failure(failures, "ai_task")
+        _no_failure(failures.close(), "ai_task")
 
     def _enter(self) -> Interaction:
         run = self._open()

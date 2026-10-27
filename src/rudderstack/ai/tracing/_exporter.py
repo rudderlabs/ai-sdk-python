@@ -15,6 +15,7 @@ from .._core import (
     AnalyticsClient,
     _config,
     _drain_sync,
+    _Failures,
     mask_text,
     note_client,
 )
@@ -226,13 +227,14 @@ class RudderStackSpanExporter(SpanExporter):
 
     def force_flush(self, timeout_millis: int = 30000) -> bool:
         """Drain the RudderStack client's queue, waiting at most ``timeout_millis``."""
-        failures: list[BaseException] = []
+        failures = _Failures("tracing.flush")
         try:
             drained = _drain_sync(self._analytics, time.monotonic() + max(timeout_millis, 0) / 1000, failures)
         except Exception as exc:
-            failures.append(exc)
-        if failures:
-            report("flush_failed", "tracing.flush", failures[0])
+            failures.add(exc)
+        errors = failures.close()
+        if errors:
+            report("flush_failed", "tracing.flush", errors[0])
             return False
         return drained
 
