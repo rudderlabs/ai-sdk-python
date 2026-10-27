@@ -39,7 +39,7 @@ CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs these on every 
 | Format | `uv run ruff format --check .` (fix with `uv run ruff format .`) |
 | Types | `uv run mypy` |
 | Unit tests + coverage | `uv run pytest --cov` (fails under 90%) |
-| Cross-SDK conformance fixtures | `uv run pytest tests/test_conformance.py tests/tracing/test_tracing_conformance.py tests/tracing/test_tracing_product_events_conformance.py` |
+| Cross-SDK conformance fixtures | `uv run pytest tests/test_conformance.py tests/tracing/test_tracing_conformance.py tests/tracing/test_tracing_product_events_conformance.py tests/test_check.py` |
 | Examples end to end (incl. their 429 paths), OTLP payloads posted to a real Collector | `uv run pytest -m "e2e or otlp_receiver"` (see [below](#how-the-tests-work) for `OTLP_RECEIVER_URL`) |
 | Build and check distributions | `uv build --no-sources --package rudderstack-ai`, then `./scripts/check-dist.sh` |
 | LiteLLM SDK, `mcp` 1.x | see [Setup](#setup) |
@@ -78,6 +78,7 @@ Nothing above the network is mocked. [`tests/mock_server.py`](tests/mock_server.
 | [`conformance-v0.3.json`](spec/fixtures/conformance-v0.3.json) (format: [`FIXTURE-FORMAT.md`](spec/fixtures/FIXTURE-FORMAT.md)) | [`tests/test_conformance.py`](tests/test_conformance.py): every scenario, normalised events compared with `expected` |
 | [`tracing-conformance-v0.1.json`](spec/fixtures/tracing-conformance-v0.1.json), [`tracing-product-events-v0.1.json`](spec/fixtures/tracing-product-events-v0.1.json) | [`tests/tracing/test_tracing_conformance.py`](tests/tracing/test_tracing_conformance.py), [`tests/tracing/test_tracing_product_events_conformance.py`](tests/tracing/test_tracing_product_events_conformance.py) |
 | [`cassette-conformance-v0.1.json`](spec/fixtures/cassette-conformance-v0.1.json), [`cassettes/`](spec/fixtures/cassettes) (format: [`CASSETTE-FORMAT.md`](spec/fixtures/CASSETTE-FORMAT.md)) | [`tests/test_cassette_conformance.py`](tests/test_cassette_conformance.py) and the examples' e2e tests |
+| [`migration-check-v0.1.json`](spec/fixtures/migration-check-v0.1.json), [`migration-check/`](spec/fixtures/migration-check) (format: [`MIGRATION-CHECK-FORMAT.md`](spec/fixtures/MIGRATION-CHECK-FORMAT.md)), shared with the Go SDK too | [`tests/test_check.py`](tests/test_check.py): every case through `python -m rudderstack.ai.check`, exit code and stdout compared |
 | [`cookies-v3.json`](spec/fixtures/cookies-v3.json), [`providers-v0.1.json`](spec/fixtures/providers-v0.1.json), [`redaction-v0.1.json`](spec/fixtures/redaction-v0.1.json) | [`tests/test_cookies.py`](tests/test_cookies.py), [`tests/test_providers.py`](tests/test_providers.py), [`tests/test_redaction.py`](tests/test_redaction.py) |
 
 ## Conventions
@@ -85,7 +86,7 @@ Nothing above the network is mocked. [`tests/mock_server.py`](tests/mock_server.
 - **Commits and PR titles** follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `ci:`, `chore:`, `test:`...). release-please builds the changelog and the version from them, and the PR title check enforces them.
 - **Parity with Node.js.** Event names, property names and values, `wrapperLibrary` tags, error categories and option semantics must match [`@rudderstack/ai`](https://github.com/rudderlabs/ai-sdk-node) (snake_case here, camelCase there). Change both together; `spec/` comes from the Node.js repository ([above](#the-shared-spec)).
 - **Never break the caller.** Tracking code runs inside `safe_call` or a catch-all; provider exceptions are re-raised unchanged; wrapped clients are proxies, never monkeypatched.
-- **No runtime dependencies.** Provider libraries, `mcp` and OpenTelemetry are optional extras with tested ranges; import them only in their integration module (OpenTelemetry only under `rudderstack.ai.tracing`).
+- **No runtime dependencies.** Provider libraries, `mcp`, OpenTelemetry and `jsonschema` are optional extras with tested ranges; import them only in their integration module (OpenTelemetry only under `rudderstack.ai.tracing`, `jsonschema` only when `python -m rudderstack.ai.check` runs). `src/rudderstack/ai/check/*.schema.json` are copies of `spec/` shipped in the wheel; `tests/test_check.py` keeps them identical.
 - **Docstrings** on every public API, Google style; full type hints (mypy strict). Comments explain why, not what.
 - **Pinning.** Everything we install ourselves is pinned exactly: dev tools and example dependencies with `==` in `pyproject.toml`, everything else through `uv.lock`, GitHub Actions by commit SHA with a version comment. Only the extras use ranges, because they constrain our users. Dependabot updates all of them.
 
@@ -124,6 +125,7 @@ src/rudderstack/ai/      the package (no rudderstack/__init__.py: implicit names
   middleware.py          web framework middleware (identity from the browser SDK's cookies)
   mcp.py, _mcp_v1.py     MCP server integration (mcp 2.x, and the 1.x adapter)
   tracing/               OpenTelemetry span exporter and processor (the `tracing` extra)
+  check/, testing.py     migration check (`python -m rudderstack.ai.check`, the `check` extra) and its recording client
 spec/                    event schemas, RudderStack catalog and conformance fixtures, copied from ai-sdk-node
 tests/                   unit tests, mock server, tracing tests (tests/tracing), e2e tests for the examples (tests/e2e)
 examples/                runnable apps (uv workspace members, but litellm-quickstart and mcp-server-fastmcp-v1)

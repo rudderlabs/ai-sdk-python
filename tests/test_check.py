@@ -1,0 +1,304 @@
+"""The migration check (python -m rudderstack.ai.check) and the recording client.
+
+spec/fixtures/migration-check-v0.1.json is shared byte for byte with the Node.js and Go checkers;
+its format and output rules: spec/fixtures/MIGRATION-CHECK-FORMAT.md.
+"""
+
+import io
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+import rudderstack.ai as ai
+from rudderstack.ai.check import run
+from rudderstack.ai.check._schema import CLIENT_FILE, SPEC_FILE, bundled
+from rudderstack.ai.testing import Recorder
+
+ROOT = Path(__file__).parents[1]
+FIXTURES = ROOT / "spec" / "fixtures"
+CASES = json.loads((FIXTURES / "migration-check-v0.1.json").read_text(encoding="utf-8"))["cases"]
+
+
+def run_cli(*argv: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    code = run(list(argv), out, err)
+    return code, out.getvalue(), err.getvalue()
+
+
+def fixture_argv(case: dict) -> list[str]:
+    paths = [str(FIXTURES / "migration-check" / f"{c}.jsonl") for c in case["captures"]]
+    return (["what-changes"] if case["command"] == "what-changes" else []) + paths + case["args"]
+
+
+@pytest.mark.parametrize("case", CASES, ids=lambda c: c["name"])
+def test_shared_fixture(case):
+    code, out, err = run_cli(*fixture_argv(case))
+    assert code == case["exit_code"], err
+    if case["stdout"] is not None:
+        assert out == case["stdout"]
+
+
+def test_the_fixtures_cover_every_flag():
+    used = {a.split("=")[0] for c in CASES for a in c["args"] if a.startswith("--")}
+    flags = {
+        "--capture-content",
+        "--expect-legacy",
+        "--absent",
+        "--no-ai-events",
+        "--feature",
+        "--surface",
+        "--user-id",
+        "--expect-session",
+        "--expect-joins",
+        "--client-opt-out",
+        "--client-surface",
+        "--feedback-endpoint",
+        "--failed-interaction",
+        "--mcp-server",
+        "--mcp-intent",
+    }
+    assert flags <= used
+
+
+def test_bundled_schemas_are_the_spec():
+    assert Path(bundled(SPEC_FILE)).read_bytes() == (ROOT / "spec" / SPEC_FILE).read_bytes()
+    assert Path(bundled(CLIENT_FILE)).read_bytes() == (ROOT / "spec" / CLIENT_FILE).read_bytes()
+    assert json.loads(Path(bundled(SPEC_FILE)).read_text())["$id"].endswith(ai.SPEC_VERSION)
+
+
+def test_schema_overrides(tmp_path):
+    capture = str(FIXTURES / "migration-check" / "pass.jsonl")
+    spec, client = str(ROOT / "spec" / SPEC_FILE), str(ROOT / "spec" / CLIENT_FILE)
+    code, out, _ = run_cli(
+        capture, "--spec", spec, "--client-schema", client, "--expect-legacy", "chatTurnCompleted"
+    )
+    assert code == 0, out
+    broken = tmp_path / "broken.json"
+    broken.write_text("[]")
+    code, out, err = run_cli(capture, "--spec", str(broken))
+    assert (code, out) == (2, "")
+    assert err == f"error: {broken}: cannot read schema\n"
+    no_dialect = tmp_path / "no-dialect.json"
+    no_dialect.write_text('{"$id": "https://example.com/client", "$defs": {}}')
+    empty_capture = str(FIXTURES / "migration-check" / "empty.jsonl")
+    assert run_cli(empty_capture, "--no-ai-events", "--client-schema", str(no_dialect))[0] == 0
+    no_defs = tmp_path / "no-defs.json"
+    no_defs.write_text('{"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": "x"}')
+    empty = str(FIXTURES / "migration-check" / "empty.jsonl")
+    assert run_cli(empty, "--no-ai-events", "--client-schema", str(no_defs)) == (
+        2,
+        "",
+        f"error: {no_defs}: cannot read schema\n",
+    )
+    code, _, err = run_cli(capture, "--client-schema", str(tmp_path / "missing.json"))
+    assert code == 2
+    assert "cannot read schema" in err
+
+
+def test_help_and_usage_errors():
+    code, out, _ = run_cli("--help")
+    assert code == 0
+    assert out.startswith("usage: python -m rudderstack.ai.check <events.jsonl> [flags]")
+    code, out, err = run_cli("x.jsonl", "--expect-everything")
+    assert (code, out) == (2, "")
+    assert err.startswith("error: ") and "usage:" in err
+
+
+def test_module_entry_point():
+    capture = str(FIXTURES / "migration-check" / "empty.jsonl")
+    done = subprocess.run(
+        [sys.executable, "-m", "rudderstack.ai.check", capture, "--no-ai-events"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (done.returncode, done.stdout.splitlines()[-1]) == (0, "RESULT: PASS")
+
+
+def test_check_imports_nothing_into_the_package():
+    done = subprocess.run(
+        [sys.executable, "-c", "import sys, rudderstack.ai; print('jsonschema' in sys.modules)"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert done.stdout.strip() == "False"
+
+
+def test_recorder_capture_of_the_sdk_passes_the_check(tmp_path):
+    path = tmp_path / "events.jsonl"
+    ai.configure(analytics=Recorder(str(path)))
+    try:
+        with ai.ai_interaction(
+            user_id="u1", feature="support_bot", surface="web", conversation_id="c1"
+        ) as turn:
+            turn.record_call(provider="openai", model="gpt-4o", input_tokens=10, output_tokens=5)
+        ai.track_action(
+            "copied_response", interaction_id=turn.interaction_id, user_id="u1", conversation_id="c1"
+        )
+        ai.flush()
+    finally:
+        ai.configure(analytics=None)
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [m["type"] for m in lines] == ["track"] * len(lines)
+    assert {m["event"] for m in lines} >= {"ai_user_prompt_created", "ai_response_received", "ai_user_action"}
+    code, out, _ = run_cli(str(path), "--feature", "support_bot", "--surface", "web", "--user-id", "u1")
+    assert code == 0, out
+
+
+def test_recorder_creates_the_capture_and_never_truncates_it(tmp_path):
+    path = tmp_path / "events.jsonl"
+    Recorder(str(path))
+    assert path.read_text() == ""  # a run that sends nothing still leaves a capture
+    path.write_text('{"type": "track"}\n')
+    Recorder(str(path))
+    assert path.read_text() == '{"type": "track"}\n'
+
+
+def test_recorder_stands_in_for_the_apps_client(tmp_path):
+    path = tmp_path / "events.jsonl"
+    rec = Recorder(str(path))
+    assert rec.track("u1", "chatTurnCompleted", {"cost": 0.01}, None) == (
+        True,
+        {"type": "track", "user_id": "u1", "event": "chatTurnCompleted", "properties": {"cost": 0.01}},
+    )
+    rec.identify(user_id="u1", traits={"plan": "pro"})
+    rec.page("u1", "docs", "Home")
+    rec.screen(user_id="u1", name="Chat")
+    rec.group("u1", "g1")
+    rec.alias("a1", "u1")
+    rec.flush()
+    rec.join()
+    rec.shutdown()
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    assert lines[0] == {
+        "type": "track",
+        "user_id": "u1",
+        "event": "chatTurnCompleted",
+        "properties": {"cost": 0.01},
+    }
+    assert [m["type"] for m in lines] == ["track", "identify", "page", "screen", "group", "alias"]
+    assert lines[5] == {"type": "alias", "previous_id": "a1", "user_id": "u1"}
+    with pytest.raises(TypeError):
+        rec.alias(*range(7))
+
+
+BLOCK_JSONSCHEMA = """
+import importlib.abc, runpy, sys
+
+class _NoCheckExtra(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in ("jsonschema", "referencing"):
+            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+        return None
+
+sys.meta_path.insert(0, _NoCheckExtra())
+sys.argv = ["rudderstack.ai.check", sys.argv[1]]
+runpy.run_module("rudderstack.ai.check", run_name="__main__")
+"""
+
+
+def test_without_the_check_extra_the_command_names_it():
+    capture = str(FIXTURES / "migration-check" / "pass.jsonl")
+    done = subprocess.run(
+        [sys.executable, "-c", BLOCK_JSONSCHEMA, capture], capture_output=True, text=True, check=False
+    )
+    assert (done.returncode, done.stdout) == (2, "")
+    assert (
+        done.stderr
+        == "error: rudderstack.ai.check needs the `check` extra: pip install 'rudderstack-ai[check]'\n"
+    )
+
+
+def test_invalid_schema_override_exits_2(tmp_path):
+    bad = tmp_path / "bad-pattern.json"
+    bad.write_text('{"$id": "https://example.com/c", "$defs": {"ai_user_action": {"pattern": "["}}}')
+    empty = str(FIXTURES / "migration-check" / "empty.jsonl")
+    assert run_cli(empty, "--no-ai-events", "--client-schema", str(bad)) == (
+        2,
+        "",
+        f"error: {bad}: cannot read schema\n",
+    )
+
+
+def test_additional_properties_skip_pattern_properties(tmp_path):
+    schema = tmp_path / "pattern.json"
+    schema.write_text(
+        json.dumps(
+            {
+                "$id": "https://example.com/p",
+                "$defs": {
+                    "ai_user_action": {
+                        "properties": {"source": {}, "a": {}},
+                        "patternProperties": {"^x": {"type": "integer"}},
+                        "additionalProperties": False,
+                    }
+                },
+            }
+        )
+    )
+    capture = tmp_path / "c.jsonl"
+    capture.write_text(
+        json.dumps({"event": "ai_user_action", "properties": {"source": "client", "xa": "s", "yb": 1}}) + "\n"
+    )
+    _, out, _ = run_cli(str(capture), "--client-schema", str(schema))
+    fails = [line for line in out.splitlines() if "(client schema)" in line]
+    assert fails == [
+        "FAIL: #0 ai_user_action (client schema): properties.xa: not of type integer",
+        "FAIL: #0 ai_user_action (client schema): properties: unexpected 'yb'",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("flag", "defs"),
+    [("--spec", {}), ("--client-schema", {"ai_user_action": {"$ref": "#/$defs/missing"}})],
+    ids=["missing definition", "dangling ref"],
+)
+def test_unresolvable_schema_override_exits_2(tmp_path, flag, defs):
+    schema = tmp_path / "schema.json"
+    schema.write_text(json.dumps({"$id": "https://example.com/s", "$defs": defs}))
+    capture = str(FIXTURES / "migration-check" / "pass.jsonl")
+    assert run_cli(capture, flag, str(schema)) == (2, "", f"error: {schema}: cannot read schema\n")
+
+
+@pytest.mark.parametrize("dialect", ["http://json-schema.org/draft-07/schema#", "foo"])
+def test_schema_override_in_another_dialect_exits_2(tmp_path, dialect):
+    schema = tmp_path / "schema.json"
+    schema.write_text(json.dumps({"$schema": dialect, "$id": "https://example.com/s", "$defs": {}}))
+    empty = str(FIXTURES / "migration-check" / "empty.jsonl")
+    assert run_cli(empty, "--no-ai-events", "--client-schema", str(schema)) == (
+        2,
+        "",
+        f"error: {schema}: cannot read schema\n",
+    )
+
+
+def test_recorder_type_follows_the_method(tmp_path):
+    path = tmp_path / "events.jsonl"
+    Recorder(str(path)).track(type="page", event="chatTurnCompleted", user_id="u1")
+    assert json.loads(path.read_text()) == {"type": "track", "event": "chatTurnCompleted", "user_id": "u1"}
+
+
+@pytest.mark.parametrize("existing", ['{"event":"first"}', '{"event":"first"}\n', ""])
+def test_recorder_starts_a_new_line_after_an_existing_capture(tmp_path, existing):
+    path = tmp_path / "events.jsonl"
+    path.write_text(existing)
+    Recorder(str(path)).track(event="second", user_id="u1")
+    lines = path.read_text().splitlines()
+    assert [json.loads(line)["event"] for line in lines if line] == (["first"] if existing else []) + [
+        "second"
+    ]
+
+
+def test_recorder_stringifies_identities_like_the_client(tmp_path):
+    path = tmp_path / "events.jsonl"
+    Recorder(str(path)).track(user_id=42, anonymous_id=7, event="chatTurnCompleted")
+    assert json.loads(path.read_text()) == {
+        "type": "track",
+        "user_id": "42",
+        "anonymous_id": "7",
+        "event": "chatTurnCompleted",
+    }
