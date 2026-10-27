@@ -281,8 +281,12 @@ def test_exceptions_in_track_are_reported_not_raised(caplog: pytest.LogCaptureFi
             assert exporter.force_flush() is False
     finally:
         rudderstack.ai.configure(on_error=None)
-    assert seen == [{"kind": "internal", "where": "track"}]  # one call per kind per minute
-    assert "internal in tracing.flush (RuntimeError)" in caplog.text
+    # one call per kind per minute; the client's own flush() error is passed on as flush_failed
+    assert seen == [
+        {"kind": "internal", "where": "track"},
+        {"kind": "flush_failed", "where": "tracing.flush"},
+    ]
+    assert "flush_failed in tracing.flush (RuntimeError)" in caplog.text
     assert secret not in caplog.text and "Authorization" not in caplog.text
 
 

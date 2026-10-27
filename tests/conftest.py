@@ -128,6 +128,8 @@ def reset() -> None:
     from rudderstack.ai import _classify, _core
 
     _core._open_interactions.clear()
+    # A client an earlier test remembered (one whose flush raises, say) must not answer a later flush().
+    _core._clients.clear()
     _classify.stopped = False  # an earlier test's shutdown() would stop classification for good
     claude = sys.modules.get("rudderstack.ai.claude_agent_sdk")  # sessions remembered across results
     if claude is not None:

@@ -788,7 +788,7 @@ def test_tracking_errors_never_reach_the_caller_and_warn_once(local_analytics, c
     assert secret not in caplog.text and "Authorization" not in caplog.text
 
 
-def test_flush_errors_never_reach_the_caller_or_logs(caplog):
+def test_flush_errors_are_reported_never_raised_or_logged_verbatim(caplog):
     secret = "rk_live_SECRET_SHOULD_NOT_APPEAR"
 
     class Broken:
@@ -800,8 +800,8 @@ def test_flush_errors_never_reach_the_caller_or_logs(caplog):
 
     rudderstack.ai.configure(analytics=Broken())
     with caplog.at_level("DEBUG", logger="rudderstack.ai"):
-        assert rudderstack.ai.flush()
-    assert "flush failed (RuntimeError)" in caplog.text
+        assert rudderstack.ai.flush() is False  # reported as flush_failed, never raised
+    assert "flush failed (RuntimeError) [flush_failed]" in caplog.text
     assert secret not in caplog.text and "Authorization" not in caplog.text
 
 

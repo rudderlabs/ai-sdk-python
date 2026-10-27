@@ -17,11 +17,18 @@ from typing import Any, Literal, TypedDict, TypeVar, cast
 logger = logging.getLogger("rudderstack.ai")
 
 ErrorKind = Literal[
-    "internal", "user_callback", "limit_reached", "redaction_timeout", "flush_timeout", "client_outdated"
+    "internal",
+    "user_callback",
+    "limit_reached",
+    "redaction_timeout",
+    "flush_timeout",
+    "flush_failed",
+    "client_outdated",
 ]
 """What failed: ``internal`` (an SDK bug or a value it could not handle), ``user_callback`` (your redact,
 classifier, evaluator or event-rule function raised), ``limit_reached`` (a memory cap refused or dropped
-data), ``redaction_timeout``, ``flush_timeout`` (a flush or shutdown gave up waiting) and
+data), ``redaction_timeout``, ``flush_timeout`` (a flush or shutdown gave up waiting), ``flush_failed``
+(your RudderStack client's own ``flush()`` raised: the error is your client's, passed on unchanged) and
 ``client_outdated`` (the RudderStack client is too old)."""
 
 

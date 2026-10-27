@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import queue
 import subprocess
 import sys
@@ -225,6 +226,164 @@ def test_a_failing_exit_flush_is_contained(analytics, errors, monkeypatch):
     _core._unflushed = True
     _core._exit_flush()
     assert errors == [{"kind": "internal", "where": "flush_on_exit"}]
+
+
+class Failing:
+    """A client whose flush() raises its own delivery error, as a wrapped app client may."""
+
+    def __init__(self) -> None:
+        self.error = ConnectionError("data plane rejected the batch")
+
+    def track(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    def flush(self) -> None:
+        raise self.error
+
+
+@pytest.fixture
+def received() -> Any:
+    seen: list[tuple[BaseException, ErrorInfo]] = []
+    configure(on_error=lambda error, info: seen.append((error, info)))
+    yield seen
+    configure(on_error=None)
+
+
+@pytest.mark.parametrize("call", ["flush", "shutdown"])
+def test_a_client_flush_error_reaches_on_error_unchanged(analytics, received, call):
+    _core._clients.clear()
+    client = Failing()
+    _core.note_client(client)
+    assert getattr(rudderstack.ai, call)(timeout=1) is False
+    assert received == [(client.error, {"kind": "flush_failed", "where": "flush"})]
+
+
+@pytest.mark.parametrize("call", ["aflush", "ashutdown"])
+async def test_a_client_flush_error_reaches_on_error_unchanged_async(analytics, received, call):
+    _core._clients.clear()
+    client = Failing()
+    _core.note_client(client)
+    assert await getattr(rudderstack.ai, call)(timeout=1) is False
+    assert received == [(client.error, {"kind": "flush_failed", "where": "flush"})]
+
+
+def test_a_client_flush_error_warns_without_on_error(analytics, caplog):
+    caplog.set_level(logging.WARNING, logger="rudderstack.ai")
+    configure(on_error=None)
+    _core._clients.clear()
+    client = Failing()  # held: the SDK remembers clients by weak reference
+    _core.note_client(client)
+    assert rudderstack.ai.flush(timeout=1) is False
+    assert any("flush_failed" in r.getMessage() for r in caplog.records)
+
+
+def test_a_client_flush_error_is_reported_alongside_a_timeout(analytics, received):
+    _core._clients.clear()
+    failing, hung = Failing(), Hung()
+    _core.note_client(failing)
+    _core.note_client(hung)
+    try:
+        assert rudderstack.ai.flush(timeout=0.2) is False
+    finally:
+        hung.release.set()
+    assert [info for _, info in received] == [
+        {"kind": "flush_timeout", "where": "flush"},
+        {"kind": "flush_failed", "where": "flush"},
+    ]
+
+
+async def test_a_sync_ai_task_inside_an_event_loop_passes_a_client_flush_error_on(analytics, received):
+    client = Failing()
+    with ai_task("t", analytics=client):
+        pass
+    for _ in range(100):  # the drain runs on a background thread, so the task exit never blocks the loop
+        if received:
+            break
+        await asyncio.sleep(0.01)
+    assert received == [(client.error, {"kind": "flush_failed", "where": "ai_task"})]
+
+
+def test_a_client_flush_error_raised_after_the_deadline_still_reaches_on_error(analytics, received):
+    _core._clients.clear()
+    release = threading.Event()
+
+    class Late:
+        error = ConnectionError("rejected after the deadline")
+
+        def track(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def flush(self) -> None:
+            release.wait()
+            raise self.error
+
+    client = Late()
+    _core.note_client(client)
+    assert rudderstack.ai.flush(timeout=0.1) is False
+    assert [info for _, info in received] == [{"kind": "flush_timeout", "where": "flush"}]
+    release.set()
+    for _ in range(100):
+        if len(received) == 2:
+            break
+        time.sleep(0.01)
+    assert received[1] == (client.error, {"kind": "flush_failed", "where": "flush"})
+
+
+async def test_a_cancelled_aflush_still_passes_a_later_client_flush_error_on(analytics, received):
+    _core._clients.clear()
+    release = threading.Event()
+
+    class Late:
+        error = ConnectionError("rejected after cancellation")
+
+        def track(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def flush(self) -> None:
+            release.wait()
+            raise self.error
+
+    client = Late()
+    _core.note_client(client)
+    task = asyncio.ensure_future(rudderstack.ai.aflush(timeout=5))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    release.set()
+    for _ in range(100):
+        if received:
+            break
+        await asyncio.sleep(0.01)
+    assert received == [(client.error, {"kind": "flush_failed", "where": "flush"})]
+
+
+@pytest.mark.parametrize("error", [ConnectionError("rejected"), TimeoutError("the client's own timeout")])
+async def test_async_ai_task_passes_an_async_client_flush_error_on(analytics, received, error):
+    class AsyncFailing:
+        def track(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def flush(self) -> None:
+            raise error
+
+    async with ai_task("t", analytics=AsyncFailing()):
+        pass
+    assert received == [(error, {"kind": "flush_failed", "where": "ai_task"})]
+
+
+def test_ai_task_passes_a_client_flush_error_on(analytics, received):
+    client = Failing()
+    with ai_task("t", analytics=client):
+        pass
+    assert received == [(client.error, {"kind": "flush_failed", "where": "ai_task"})]
+
+
+async def test_async_ai_task_passes_a_client_flush_error_on(analytics, received):
+    client = Failing()
+    async with ai_task("t", analytics=client):
+        pass
+    assert received == [(client.error, {"kind": "flush_failed", "where": "ai_task"})]
 
 
 # --------------------------------------------------------------------------- ai_task
