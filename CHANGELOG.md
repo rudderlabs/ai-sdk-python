@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.7.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.6.0...v0.7.0) (2026-10-27)
+
+
+### Features
+
+* add the migration check command and a recording client ([#51](https://github.com/rudderlabs/ai-sdk-python/issues/51)) ([a527122](https://github.com/rudderlabs/ai-sdk-python/commit/a527122eb5f5b4b7fd2c957f19e84ebcb78d078a))
+
+
+### Bug Fixes
+
+* argument_keys set diff, stream usage, app_error, null MCP _meta ([#53](https://github.com/rudderlabs/ai-sdk-python/issues/53)) ([963b49d](https://github.com/rudderlabs/ai-sdk-python/commit/963b49d7cf984eb51594459482a75d2bead7dde2))
+* **deps:** bump certifi to 2026.10.23 to drop emSign roots [SEC-771] ([#48](https://github.com/rudderlabs/ai-sdk-python/issues/48)) ([882f31f](https://github.com/rudderlabs/ai-sdk-python/commit/882f31f4db131ade94cc85ffa76b07a92eafbc78))
+* **deps:** bump langgraph-checkpoint-sqlite and filelock for alerts ([#49](https://github.com/rudderlabs/ai-sdk-python/issues/49)) ([bd55471](https://github.com/rudderlabs/ai-sdk-python/commit/bd55471a1522bd54c47db0090f07fd8007f97471))
+* pass the RudderStack client's flush errors to on_error ([#52](https://github.com/rudderlabs/ai-sdk-python/issues/52)) ([39a0fa3](https://github.com/rudderlabs/ai-sdk-python/commit/39a0fa39ec76879057754dd23268240db0692491))
+
+
+### Miscellaneous
+
+* **deps-dev:** bump uv-build from 0.12.24 to 0.13.1 in the uv-version-non-major group ([#46](https://github.com/rudderlabs/ai-sdk-python/issues/46)) ([b057eea](https://github.com/rudderlabs/ai-sdk-python/commit/b057eea540d2e28dfb5e84090c474f4b0e42ddf9))
+* **deps:** bump the github-actions-version group with 2 updates ([#45](https://github.com/rudderlabs/ai-sdk-python/issues/45)) ([ec970db](https://github.com/rudderlabs/ai-sdk-python/commit/ec970db1127e663fdd257fea35e5d1bacb09a00e))
+
 ## [0.6.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.5.0...v0.6.0) (2026-10-23)
 
 
