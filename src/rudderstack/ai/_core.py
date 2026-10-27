@@ -633,7 +633,7 @@ def _drain_client(client: Any, deadline: float, failures: _Failures | None = Non
         try:
             return client_flush()
         except Exception as exc:
-            if failures is not None:  # before the marker: a drain seen as done always has its failure collected
+            if failures is not None:  # before the marker, so a finished drain has its failure collected
                 failures.add(exc)
             raised.append(exc)
             raise
