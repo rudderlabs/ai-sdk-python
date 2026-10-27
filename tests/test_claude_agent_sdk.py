@@ -1412,14 +1412,15 @@ FAILED_RUN = [
 
 @pytest.mark.parametrize(
     ("fail_with", "status", "error_type"),
-    [(ConnectionError("CLI died"), "error", "connection_error"), (None, "error", "no_result")],
+    # A RuntimeError: older claude-agent-sdk versions re-raise a transport error as a plain Exception.
+    [(RuntimeError("CLI died"), "error", "api_error"), (None, "error", "no_result")],
 )
 async def test_a_run_ending_without_a_result_keeps_the_usage_its_messages_reported(
     analytics, fail_with, status, error_type
 ):
     rudderstack.ai.configure(emit_llm_calls=True)
     transport = ScriptedCLITransport(FAILED_RUN, fail_with=fail_with)
-    with contextlib.suppress(ConnectionError):
+    with contextlib.suppress(Exception):
         async for _ in tracked_query(prompt="q", transport=transport, user_id="u"):
             pass
     p = analytics.one("ai_response_received")["properties"]
@@ -1432,8 +1433,8 @@ async def test_a_run_ending_without_a_result_keeps_the_usage_its_messages_report
 
 
 async def test_a_run_failing_inside_a_caller_interaction_keeps_its_usage(analytics):
-    transport = ScriptedCLITransport(FAILED_RUN[:2], fail_with=ConnectionError("CLI died"))
-    with pytest.raises(ConnectionError), ai_interaction(user_id="u"):
+    transport = ScriptedCLITransport(FAILED_RUN[:2], fail_with=RuntimeError("CLI died"))
+    with pytest.raises(Exception, match="CLI died"), ai_interaction(user_id="u"):
         async for _ in tracked_query(prompt="q", transport=transport):
             pass
     p = analytics.one("ai_response_received")["properties"]

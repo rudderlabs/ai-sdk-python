@@ -134,8 +134,12 @@ def _terminal_response(error: BaseException) -> Any:
         return None
     tb = error.__traceback__
     while tb is not None:
-        for name in ("response", "terminal_response", "maybe_response"):
-            response = tb.tb_frame.f_locals.get(name)
+        local = tb.tb_frame.f_locals
+        # Older SDKs ignore the terminal event and raise for a missing final response: it is the last event.
+        for response in (
+            *(local.get(n) for n in ("response", "terminal_response", "maybe_response")),
+            get(local.get("event"), "response"),
+        ):
             if get(response, "status") in ("failed", "incomplete") and get(response, "usage") is not None:
                 return response
         tb = tb.tb_next
