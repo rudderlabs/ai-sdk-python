@@ -623,6 +623,7 @@ New since 0.2.0: identity from cookies and `rudderstack.ai.middleware`, intent c
 - Not tracked: OpenAI `with_streaming_response`, a streamed `with_raw_response` call and a non-streamed `responses.create(background=True)` (only queued; polling is not intercepted). Use `record_call` for those.
 - A structured `responses.parse()` call cut off at the token limit raises while parsing, before the SDK returns the response: it is recorded as a failed call without its tokens.
 - A streamed LangChain `ChatOpenAI` call has no `response_id` (langchain-openai replaces it with a run ID).
+- openai-agents before 0.22.0 returns a failed or incomplete Responses response in a non-streamed run without raising and without its status: the call is reported as a success, though it keeps its usage.
 - claude-agent-sdk before 0.2.126 drops `ResultMessage.terminal_reason`: an aborted run is reported as a success, and a deferred tool is detected from `deferred_tool_use` only.
 - The `.stream()` helpers are observed through a private attribute of the SDK; if a future SDK renames it, calls still work but go untracked (CI's latest-versions job catches it).
 - MCP: only servers are tracked (not MCP clients), on `mcp` 2.x and 1.x (2026-07-28 on 2.x only); windows and counters are in memory per server name, per process ([details](docs/mcp.md#limits)).
