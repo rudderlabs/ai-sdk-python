@@ -98,6 +98,10 @@ class RudderStackSpanProcessor(SpanProcessor):
         self._identities: weakref.WeakKeyDictionary[Any, dict[str, Any]] = weakref.WeakKeyDictionary()
         # Tags of spans that were not AI spans when they started, applied at the end if they became one.
         self._pending: BoundedDict[tuple[int, int], dict[str, Any]] = BoundedDict("tracing.pending")
+        # The interaction of spans that had no AI role at start, so a late role can still resume it.
+        self._unclassified: BoundedDict[tuple[int, int], weakref.ref[Interaction]] = BoundedDict(
+            "tracing.unclassified"
+        )
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
         # The OTel SDK calls processors unguarded: nothing here may raise into the app's span start.
@@ -114,8 +118,11 @@ class RudderStackSpanProcessor(SpanProcessor):
         """Identity, conversation and interaction on AI spans; other spans keep theirs for children only."""
         own = span.attributes or {}
         interaction = current_interaction()
-        if self._product_events and interaction is not None and span_role(span) is not None:
-            interaction.resume()
+        if self._product_events and interaction is not None:
+            if span_role(span) is not None:
+                interaction.resume()
+            else:
+                self._unclassified[_key(span)] = weakref.ref(interaction)
         tags = _ai_context_attributes(interaction)
         if self._identity_keys and not (interaction is not None and interaction.trigger == "system"):
             # Instrumentations usually set identity on the root span only. A background run (ai_task)
@@ -151,6 +158,9 @@ class RudderStackSpanProcessor(SpanProcessor):
             pending = self._pending.pop(key, None)
             if pending and is_ai_span(span):
                 span = _with_attributes(span, pending)
+            origin = self._unclassified.pop(key, None)
+            if origin is not None and (owner := origin()) is not None and span_role(span) is not None:
+                owner.resume()
         except Exception as exc:
             report("internal", "tracing.on_end", exc)
         if self._product_events:

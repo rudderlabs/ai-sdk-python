@@ -669,6 +669,19 @@ def test_review_product_span_resumes_paused_interaction(analytics, tracer):
     assert analytics.named("ai_response_received")[-1]["properties"]["llm_call_count"] == 1
 
 
+def test_review_late_classified_span_resumes_paused_interaction(analytics, tracer):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.pause()
+        http = tracer.start_span("http")  # never classified: must not resume the run
+        http.end()
+        assert interaction.paused
+        late = tracer.start_span("chat")  # starts bare, gets its role afterwards
+        late.set_attributes(CHAT)
+        late.end()
+        assert not interaction.paused
+    assert analytics.named("ai_response_received")[-1]["properties"]["llm_call_count"] == 1
+
+
 def test_review_pause_preserves_span_captured_output(analytics, tracer):
     rudderstack.ai.configure(capture_content=True)
     with ai_interaction(user_id="u") as interaction:
