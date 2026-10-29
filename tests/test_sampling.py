@@ -69,6 +69,39 @@ def test_ai_response_received_is_unsampled_by_default(analytics):
     assert len(analytics.named("ai_user_prompt_created")) == 1
 
 
+def test_sampling_preserves_one_shot_server_fields_and_credit_totals(analytics):
+    rudderstack.ai.configure(
+        emit_llm_calls=True,
+        credits=lambda call: 2,
+        sample_rates={"ai_llm_response_received": 0.5},
+    )
+    for interaction_id in (KEPT, DROPPED):
+        with ai_interaction(
+            user_id="u", interaction_id=interaction_id, one_shot=True, agent_version="v2", variant="control"
+        ) as interaction:
+            for _ in range(3):
+                interaction.record_call(
+                    provider="openai", model="gpt-4o-mini", input_tokens=5, output_tokens=5
+                )
+    calls = analytics.named("ai_llm_response_received")
+    assert len(calls) == 3
+    for event in calls:
+        properties = event["properties"]
+        assert properties["interaction_id"] == properties["conversation_id"] == KEPT
+        assert properties["credits"] == 2
+        assert properties["agent_version"] == "v2"
+        assert properties["variant"] == "control"
+        assert properties["sample_rate"] == 0.5
+    responses = analytics.named("ai_response_received")
+    assert len(responses) == 2
+    for event in responses:
+        properties = event["properties"]
+        assert properties["conversation_id"] == properties["interaction_id"]
+        assert properties["total_credits"] == properties["usage_breakdown"][0]["credits"] == 6
+        assert properties["llm_call_count"] == 3
+        assert "sample_rate" not in properties
+
+
 def test_one_interactions_sampled_events_stay_together(analytics):
     rudderstack.ai.configure(emit_llm_calls=True, sample_rates={"ai_llm_response_received": 0.5})
     answer(KEPT, 3)

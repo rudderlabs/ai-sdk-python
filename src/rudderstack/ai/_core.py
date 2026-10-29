@@ -1175,15 +1175,15 @@ class _Call:
         self.error_count = max(self.error_count, later.error_count)
         if self.credits is None and self.error_type is None and not self.usage_known:
             self.credits = later.credits
-        for field in (
+        for name in (
             "call_purpose",
             "fallback_used",
             "byok",
             "latency_ms",
             "time_to_first_token_ms",
         ):
-            if getattr(self, field) is None:
-                setattr(self, field, getattr(later, field))
+            if getattr(self, name) is None:
+                setattr(self, name, getattr(later, name))
 
     def _take_usage(self, other: _Call, cost_usd: float | None) -> None:
         self.input_tokens, self.output_tokens = other.input_tokens, other.output_tokens
