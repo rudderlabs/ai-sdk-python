@@ -159,6 +159,28 @@ class _OpenStream(Protocol):
     def finish_cancelled(self) -> None: ...
 
 
+@dataclass
+class _PauseInFlight:
+    """Completion shared by concurrent callers, independent of a later resume."""
+
+    owner: int
+    done: threading.Event
+    snapshot: dict[str, Any] | None = None
+
+
+def _utf16_units(value: str) -> tuple[int, ...]:
+    """Compare JavaScript code units, including unpaired surrogates, without encoding."""
+    units: list[int] = []
+    for char in value:
+        point = ord(char)
+        if point >= 0x10000:
+            point -= 0x10000
+            units.extend((0xD800 + (point >> 10), 0xDC00 + (point & 0x3FF)))
+        else:
+            units.append(point)
+    return tuple(units)
+
+
 def wrapper_context(integration: str | None, context: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Build the ``context`` of a track call, tagged for adoption measurement.
 
@@ -1716,6 +1738,7 @@ class Interaction:
         self._evaluation: _classify.Handle | None = None
         self._paused_at: float | None = None  # wall clock (s) when the current pause started
         self._pausing = False
+        self._pause_inflight: _PauseInFlight | None = None
         self._paused_properties: dict[str, Any] | None = None
         self._pause_count = 0
         self._paused_ms = 0.0
@@ -2303,11 +2326,7 @@ class Interaction:
 
     def _end_by_sdk(self, reason: str) -> None:
         """End an interaction the app left open (TTL, shutdown): ``incomplete`` with ``end_reason``."""
-        with self._lock:
-            if self._ending or self.paused:
-                return
-            self._end_reason = reason
-            self.end(status="incomplete")
+        self._end_safely("incomplete", sdk_reason=reason)
 
     def _emit_llm_call(self, call: _Call, response_id: str | None) -> None:
         props = self._base_properties()
@@ -2799,7 +2818,8 @@ class Interaction:
         Returns:
             The snapshot (a JSON-ready dict) to :meth:`resume` from, or to pass as ``resume=`` to
             :func:`ai_interaction`, :func:`ai_task` or :func:`start_interaction` in another process;
-            ``None`` once ended. Never raises.
+            ``None`` once ended or on recursive calls during pause finalization. Concurrent callers
+            wait for the in-flight pause and receive its completed snapshot. Never raises.
         """
         if self._untracked:
             return None
@@ -2815,32 +2835,43 @@ class Interaction:
         response_text: str | None,
         extra_properties: Mapping[str, Any] | None,
     ) -> dict[str, Any] | None:
-        # Keep emission and the reset atomic with respect to other pauses and recorded calls.
         with self._lock:
             if self._ending:
                 return None
-            if self._paused_at is not None:
+            flight = self._pause_inflight
+            if flight is not None:
+                # Reentry cannot wait on its own finalization; never expose a partial snapshot.
+                if flight.owner == threading.get_ident():
+                    return None
+            elif self._paused_at is not None:
                 return self._snapshot()
-            try:
-                return self._pause_locked(reason, response_text, extra_properties)
-            finally:
+            else:
+                flight = _PauseInFlight(threading.get_ident(), threading.Event())
+                self._pause_inflight = flight
+                open_streams, self._open_streams = self._open_streams, []
+                self._pausing = True
+                self._paused_at = time.time()
+                self._pause_count += 1
+        if flight.owner != threading.get_ident():
+            flight.done.wait()
+            return flight.snapshot
+        try:
+            flight.snapshot = self._finish_pause(open_streams, reason, response_text, extra_properties)
+            return flight.snapshot
+        finally:
+            with self._lock:
                 self._pausing = False
+                self._pause_inflight = None
+                flight.done.set()
 
-    def _pause_locked(
+    def _finish_pause(
         self,
+        open_streams: list[_OpenStream],
         reason: PauseReason | None,
         response_text: str | None,
         extra_properties: Mapping[str, Any] | None,
-    ) -> dict[str, Any] | None:
-        with self._lock:
-            if self._ending:
-                return None
-            if self._paused_at is not None:
-                return self._snapshot()
-            self._pausing = True
-            self._paused_at = time.time()
-            self._pause_count += 1
-            open_streams, self._open_streams = self._open_streams, []
+    ) -> dict[str, Any]:
+        # Finalizers, tool callbacks, redaction and emission must run without the interaction lock.
         if _open_interactions.get(self.id) is self:
             _open_interactions.pop(self.id, None)
         for stream in open_streams:
@@ -2851,13 +2882,18 @@ class Interaction:
         self.flush_prompt()
         with self._lock:
             unfired = [c for c in self._tool_calls if not c.fired]
-        for call in unfired:  # results never reported: sent as unknown, as the next segment starts empty
+        for call in unfired:
             self._fire_tool_event(call)
-        computed = self._build_response_properties("paused", None, response_text, reason, final=False)
+        if reason is not None and reason not in _PAUSE_REASONS:
+            _warn_emit("invalid_pause_reason", "invalid pause reason %r; sent as other", reason)
+            reason = None
+        masked = mask_text(response_text) if response_text is not None and self.capture_content else None
         extras = {k: v for k, v in (extra_properties or {}).items() if k not in _RESERVED_PROPERTIES}
-        self._paused_properties = {**extras, **computed}
-        self._send("ai_response_received", self._paused_properties)
         with self._lock:
+            computed = self._build_response_properties("paused", None, None, reason, final=False)
+            self._paused_properties = {**extras, **computed}
+            if masked is not None:
+                self._paused_properties["response_text"] = masked
             self._calls, self._overflow, self._call_count = [], {}, 0
             self._last_call = self._last_ok = self._outcome_hint = self._primary = None
             self._tool_overflow = {}
@@ -2865,6 +2901,7 @@ class Interaction:
             self._client_disconnected = False
             self._first_token = self._span_response_text = None
             snapshot = self._snapshot()
+        self._send("ai_response_received", self._paused_properties)
         if _open_interactions.get(self.id) is self:
             _open_interactions.pop(self.id, None)
         return snapshot
@@ -2902,7 +2939,7 @@ class Interaction:
             snapshot["seen_response_ids"] = [
                 list(pair)
                 for pair in sorted(
-                    self._seen_response_ids, key=lambda pair: tuple(v.encode("utf-16-be") for v in pair)
+                    self._seen_response_ids, key=lambda pair: tuple(_utf16_units(v) for v in pair)
                 )
             ]
         return snapshot
@@ -2949,6 +2986,22 @@ class Interaction:
         if self._untracked:
             self._ending = self._ended = True
             return None
+        return self._end_safely(
+            status, error_type, response_text, trace_id, extra_properties, pause_reason, client_disconnected
+        )
+
+    def _end_safely(
+        self,
+        status: ResponseStatus | None = None,
+        error_type: str | None = None,
+        response_text: str | None = None,
+        trace_id: str | None = None,
+        extra_properties: Mapping[str, Any] | None = None,
+        pause_reason: PauseReason | None = None,
+        client_disconnected: bool | None = None,
+        *,
+        sdk_reason: str | None = None,
+    ) -> dict[str, Any] | None:
         try:
             props = self._end(
                 status,
@@ -2959,6 +3012,7 @@ class Interaction:
                 pause_reason,
                 client_disconnected,
                 block_reason,
+                sdk_reason=sdk_reason,
             )
         except Exception as exc:
             report("internal", "interaction.end", exc)
@@ -2979,13 +3033,17 @@ class Interaction:
         pause_reason: PauseReason | None,
         client_disconnected: bool | None,
         block_reason: BlockReason | None,
+        *,
+        sdk_reason: str | None = None,
     ) -> dict[str, Any] | None:
         if status is not None and status not in _RESPONSE_STATUSES:
             _warn_emit("invalid_status", "invalid status %r; derived from the calls instead", status)
             status = None
         with self._lock:
-            if self._ending or self._pausing:
+            if self._ending or self._pausing or (sdk_reason is not None and self.paused):
                 return None
+            if sdk_reason is not None:
+                self._end_reason = sdk_reason
             hint = self._outcome_hint
             hinted_pause = (
                 status is None and hint is not None and hint[2] == self._call_count and hint[0] == "paused"
@@ -2998,10 +3056,14 @@ class Interaction:
                 if trace_id:
                     self.trace_id = trace_id
                 reason = pause_reason or (hint[3] if hinted_pause and hint is not None else None)
-                self._pause(cast("PauseReason | None", reason), response_text, extra_properties)
-                return self._paused_properties
-            self._ending = True
-            open_streams, self._open_streams = self._open_streams, []
+                should_pause = True
+            else:
+                should_pause = False
+                self._ending = True
+                open_streams, self._open_streams = self._open_streams, []
+        if should_pause:
+            self._pause(cast("PauseReason | None", reason), response_text, extra_properties)
+            return self._paused_properties
         # Close out streams still open (e.g. an async stream abandoned with `break`) before
         # `_ended` is set, so their calls are still recorded.
         for stream in open_streams:

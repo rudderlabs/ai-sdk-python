@@ -2,9 +2,11 @@
 
 import json
 import logging
+import threading
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
 
@@ -18,6 +20,136 @@ def record(interaction: rudderstack.ai.Interaction) -> None:
 
 def last(analytics: Any) -> dict[str, Any]:
     return analytics.named("ai_response_received")[-1]["properties"]
+
+
+@pytest.mark.parametrize("mode", ["pause", "paused_end", "hinted_pause", "sdk_end"])
+def test_finalization_releases_interaction_lock_before_langchain_handler(analytics, monkeypatch, mode):
+    from rudderstack.ai.langchain import RudderStackCallbackHandler
+
+    interaction = start_interaction(user_id="u")
+    handler = RudderStackCallbackHandler()
+    with interaction.activate():
+        handler.on_chat_model_start({}, [[]], run_id=uuid4(), metadata={"ls_provider": "openai"})
+    callback_locked = threading.Event()
+    finalizing = threading.Event()
+    acquired = []
+    detach = handler._detach
+
+    def bounded_detach(run_id):
+        finalizing.set()
+        available = handler._lock.acquire(timeout=1)
+        acquired.append(available)
+        if not available:
+            raise TimeoutError("interaction/handler lock inversion")
+        handler._lock.release()
+        return detach(run_id)
+
+    monkeypatch.setattr(handler, "_detach", bounded_detach)
+
+    def callback():
+        with handler._lock:
+            callback_locked.set()
+            assert finalizing.wait(timeout=3)
+            interaction.adopt_analytics(analytics)
+
+    worker = threading.Thread(target=callback)
+    worker.start()
+    assert callback_locked.wait(timeout=3)
+    if mode == "pause":
+        interaction.pause()
+    elif mode == "paused_end":
+        interaction.end(status="paused")
+    elif mode == "hinted_pause":
+        interaction.note_outcome("paused", pause_reason="approval")
+        interaction.end()
+    else:
+        interaction._end_by_sdk("shutdown")
+    worker.join(timeout=3)
+    assert not worker.is_alive()
+    assert acquired == [True]
+    assert last(analytics)["llm_call_count"] == 1
+
+
+def test_concurrent_pause_waits_for_buffered_response_ids(analytics):
+    interaction = start_interaction(user_id="u")
+    finalizing = threading.Event()
+    release = threading.Event()
+    second_started = threading.Event()
+    second_done = threading.Event()
+    snapshots = []
+
+    class BufferedStream:
+        def finish_cancelled(self):
+            finalizing.set()
+            assert release.wait(timeout=3)
+            interaction.record_call(provider="openai", model="m", response_id="buffered")
+
+    interaction.track_stream(BufferedStream())
+    first = threading.Thread(target=lambda: snapshots.append(interaction.pause()))
+
+    def pause_again():
+        second_started.set()
+        snapshots.append(interaction.pause())
+        second_done.set()
+
+    second = threading.Thread(target=pause_again)
+    first.start()
+    assert finalizing.wait(timeout=3)
+    second.start()
+    assert second_started.wait(timeout=3)
+    try:
+        assert not second_done.wait(timeout=0.05)
+    finally:
+        release.set()
+        first.join(timeout=3)
+        second.join(timeout=3)
+    assert not first.is_alive() and not second.is_alive()
+    assert snapshots[0] == snapshots[1]
+    assert snapshots[0]["seen_response_ids"] == [["openai", "buffered"]]
+    assert len(analytics.named("ai_response_received")) == 1
+    resumed = start_interaction(resume=json.loads(json.dumps(snapshots[1])))
+    assert not resumed.record_call(provider="openai", model="m", response_id="buffered")
+
+
+def test_langchain_handler_rearms_buffered_calls_across_pauses(analytics):
+    from langchain_core.messages import AIMessageChunk
+    from langchain_core.outputs import ChatGenerationChunk
+
+    from rudderstack.ai.langchain import RudderStackCallbackHandler
+
+    interaction = start_interaction(user_id="u")
+    handler = RudderStackCallbackHandler()
+    for _ in range(2):
+        run_id = uuid4()
+        with interaction.activate():
+            handler.on_chat_model_start({}, [[]], run_id=run_id)
+            handler.on_llm_new_token(
+                "",
+                run_id=run_id,
+                chunk=ChatGenerationChunk(
+                    message=AIMessageChunk(
+                        content="",
+                        usage_metadata={"input_tokens": 10, "output_tokens": 2, "total_tokens": 12},
+                    )
+                ),
+            )
+        interaction.pause()
+        interaction.resume()
+    interaction.end()
+    segments = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert [p["llm_call_count"] for p in segments] == [1, 1, 0]
+    assert [p["total_tokens"] for p in segments] == [12, 12, 0]
+
+
+def test_snapshot_orders_lone_surrogates_through_json_restoration(analytics):
+    interaction = start_interaction(user_id="u")
+    for response_id in ["\ue000", "\U00010000", "\ud800", "a", "\udfff"]:
+        interaction.record_call(provider="openai", model="m", response_id=response_id)
+    snapshot = json.loads(json.dumps(interaction.pause()))
+    assert snapshot["seen_response_ids"] == [
+        ["openai", value] for value in ["a", "\ud800", "\U00010000", "\udfff", "\ue000"]
+    ]
+    assert start_interaction(resume=snapshot).pause()["seen_response_ids"] == snapshot["seen_response_ids"]
 
 
 def test_shared_snapshot_response_id_order(analytics):
