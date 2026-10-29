@@ -59,13 +59,16 @@ ACTION_TYPES = frozenset(
     {
         "feedback_given",
         "feedback_retracted",
+        "feedback_dismissed",
         "copied_response",
         "shared",
+        "exported",
         "reported",
         "regenerated",
         "accepted",
         "rejected",
         "edited",
+        "reverted",
         "clicked_through",
     }
 )
@@ -81,13 +84,16 @@ Trigger = Literal["user", "system"]
 ActionType = Literal[
     "feedback_given",
     "feedback_retracted",
+    "feedback_dismissed",
     "copied_response",
     "shared",
+    "exported",
     "reported",
     "regenerated",
     "accepted",
     "rejected",
     "edited",
+    "reverted",
     "clicked_through",
 ]
 Integration = Literal[
@@ -2900,7 +2906,8 @@ def start_interaction(
         user_id: RudderStack ``userId``. Falls back to :func:`ai_context`.
         anonymous_id: RudderStack ``anonymousId``. Falls back to :func:`ai_context`.
         conversation_id: Conversation ID. Falls back to :func:`ai_context`, else minted.
-        one_shot: Since v0.4. Use the interaction ID when no conversation ID is explicit or in context. Default: off.
+        one_shot: Since v0.4. Use the interaction ID when no explicit/context conversation ID exists.
+            Default: off.
         interaction_id: Use your own interaction ID instead of a generated one.
         feature: AI feature name. Falls back to :func:`ai_context`.
         intent: App-set intent, sent on the prompt and response events.
@@ -3067,7 +3074,8 @@ def ai_interaction(
         user_id: RudderStack ``userId``.
         anonymous_id: RudderStack ``anonymousId``.
         conversation_id: Conversation ID; minted when unknown.
-        one_shot: Since v0.4. Use the interaction ID when no conversation ID is explicit or in context. Default: off.
+        one_shot: Since v0.4. Use the interaction ID when no explicit/context conversation ID exists.
+            Default: off.
         feature: AI feature name.
         intent: App-set intent, sent on the prompt and response events.
         trace_id: Tracing tool ID, sent on the response event.
@@ -3482,7 +3490,8 @@ def ai_task(
         user_id: RudderStack ``userId``. Never taken from :func:`ai_context`; usually left unset.
         anonymous_id: RudderStack ``anonymousId``. Never taken from :func:`ai_context`.
         conversation_id: Conversation ID. Defaults to the parent's when chained, else minted.
-        one_shot: Since v0.4. Use the interaction ID when no conversation ID is explicit or in context. Default: off.
+        one_shot: Since v0.4. Use the interaction ID when no explicit/context conversation ID exists.
+            Default: off.
         interaction_id: Use your own interaction ID.
         feature: AI feature name.
         intent: App-set intent.

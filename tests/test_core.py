@@ -1507,3 +1507,10 @@ def test_one_shot_uses_interaction_id(analytics, own_id):
 def test_one_shot_task_uses_interaction_id(analytics):
     with ai_task("digest", one_shot=True) as task:
         assert task.conversation_id == task.id
+
+
+@pytest.mark.parametrize("action", ["feedback_dismissed", "exported", "reverted"])
+def test_v04_actions_are_standard(analytics, caplog, action):
+    track_action(action, interaction_id="i", conversation_id="c", user_id="u")
+    assert "non-standard" not in caplog.text
+    assert analytics.one("ai_user_action")["properties"]["action_type"] == action

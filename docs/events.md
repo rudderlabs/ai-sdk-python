@@ -22,7 +22,7 @@ Every event's `properties` stay within 30,000 serialized bytes, since RudderStac
 
 ## Common properties
 
-Every event has `conversation_id` and `interaction_id`, plus `feature` and `surface` when set. IDs the SDK mints (`interaction_id`, and `conversation_id` when you give none) are UUID v4 strings; IDs you pass are used as given. Optional properties are sent only when set, never as `null` or an empty value. The schema's `source`, `prompt_source`, `suggestion_id`, `prompt_length`, `client_error_kind` and `time_to_first_render_ms` belong to browser copies of the events; the SDK never sends them.
+Every event has `conversation_id` and `interaction_id`, plus `feature` and `surface` when set. IDs the SDK mints are UUID v4 strings; IDs you pass are used as given. With `one_shot=True` and no explicit or context `conversation_id`, a one-shot feature uses its `interaction_id` as `conversation_id`. The default still mints a separate conversation ID. Optional properties are sent only when set, never as `null` or an empty value. The schema's `source`, `prompt_source`, `suggestion_id`, `prompt_length`, `agent_name` and `mode` (on the prompt), `context_item_count`, `context_item_types`, `client_error_kind` and `time_to_first_render_ms` belong to client copies of the events, sent by a web or mobile app; the SDK never sends them. Client-only events (assistant, conversation, suggestion, feedback-request, agent-selection and limit events, and tool events for tools the client runs) are in [`spec/ai-client-events-v0.2.schema.json`](../spec/ai-client-events-v0.2.schema.json).
 
 `userId` / `anonymousId` come from the interaction, `ai_context` or the request's cookies ([Identity](../README.md#identity)). An event without either is sent with `anonymousId: "ai_system"`.
 
@@ -207,7 +207,7 @@ Drop the `GROUP BY` for the whole run's total. `parent_tool` in `tool_breakdown`
 }
 ```
 
-`action_type` is one of `feedback_given`, `feedback_retracted`, `copied_response`, `shared`, `reported`, `regenerated`, `accepted`, `rejected`, `edited` (the user kept an AI suggestion unchanged, discarded it, or kept it after changing it) or `clicked_through` (another value is sent with a warning). `feedback_retracted` clears the feedback: the latest `feedback_given` or `feedback_retracted` per `interaction_id` is the final state. `track_action` needs `interaction_id` and a `conversation_id` (its own or `ai_context`'s); without them the event is dropped with a warning. `action_details.feedback_type`, `feedback_text`, `card_kind` and `target_type` (for `clicked_through`; never a URL) must be non-empty strings; any other value is dropped with a warning. `feedback_text` is sent only with content capture on (the active interaction's setting wins over the global one), masked. An empty `action_details` is omitted. `surface` falls back to `ai_context`. The server copy never carries `source`; when the browser sends its own (`source: client`), `configure(server_feedback=False)` stops `track_action`.
+`action_type` is one of `feedback_given`, `feedback_retracted`, `feedback_dismissed`, `copied_response`, `shared`, `exported`, `reported`, `regenerated`, `accepted`, `rejected`, `edited` (the user kept an AI suggestion unchanged, discarded it, or kept it after changing it) or `clicked_through` (another value is sent with a warning). `feedback_retracted` clears the feedback: the latest `feedback_given` or `feedback_retracted` per `interaction_id` is the final state. `track_action` needs `interaction_id` and a `conversation_id` (its own or `ai_context`'s); without them the event is dropped with a warning. `action_details.feedback_type`, `feedback_text`, `card_kind` and `target_type` (for `clicked_through`; never a URL) must be non-empty strings; any other value is dropped with a warning. `feedback_text` is sent only with content capture on (the active interaction's setting wins over the global one), masked. An empty `action_details` is omitted. `surface` falls back to `ai_context`. The server copy never carries `source`; when the browser sends its own (`source: client`), `configure(server_feedback=False)` stops `track_action`.
 
 ## `ai_interaction_classified`
 
@@ -393,3 +393,5 @@ RudderStack warehouse destinations create a column with the type of the first va
 | BigQuery | `ALTER TABLE ai_response_received ALTER COLUMN total_cost_usd SET DATA TYPE NUMERIC;` |
 | ClickHouse | `ALTER TABLE ai_response_received MODIFY COLUMN total_cost_usd Nullable(Float64);` |
 | Snowflake, Redshift, Databricks | Types cannot change in place: add a `double precision` / `DOUBLE` column, copy the values, drop the old column and rename the new one. |
+
+Client events for web and mobile SDKs, including additions since v0.4: [client-events.md](client-events.md).

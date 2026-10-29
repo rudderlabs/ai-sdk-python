@@ -37,7 +37,15 @@ CLIENT_ONLY = {
     "ai_conversation_switched",
     "ai_conversation_renamed",
     "ai_conversation_deleted",
+    "ai_conversation_pinned",
+    "ai_conversation_shared",
+    "ai_agent_selected",
+    "ai_suggestion_shown",
+    "ai_feedback_requested",
+    "ai_limit_reached",
 }
+# feedback about a whole conversation or feature: its interaction_id is minted for it, no answer has it
+SCOPED_FEEDBACK = ("conversation", "feature")
 MCP_EVENTS = {
     "mcp_client_seen",
     "mcp_tool_called",
@@ -182,9 +190,15 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         anon = m.get("anonymousId") or m.get("anonymous_id")
         context = obj(m.get("context"))
         w = obj(context.get("wrapperLibrary"))
-        is_client = (
-            props.get("source") == "client" and name in client_names
-        )  # a legacy event may use source too
+        # A legacy event may use source too. Recognize client tools by tool_name or tool_status.
+        is_client = props.get("source") == "client" and (
+            name in client_names
+            or (
+                not name.startswith(("ai_", "mcp_"))
+                and not w
+                and ("tool_name" in props or "tool_status" in props)
+            )
+        )
         where = f"#{i} {name}"
         # Provenance: only an AI SDK's wrapperLibrary marks an AI send; another adapter's tag is legacy,
         # unless the event uses an AI name not listed in --expect-legacy (then it fails the SDK-name check).
@@ -218,10 +232,13 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         if name in CLIENT_ONLY and not is_client:
             problems.append(f"{where}: client-only event without source: client")
         if is_client:  # client_names come from the client schema's $defs
-            problems += [f"{where} (client schema): {e}" for e in schemas.errors(client, name, props)]
+            client_definition = name if name.startswith(("ai_", "mcp_")) else "declared_tool_event"
+            problems += [
+                f"{where} (client schema): {e}" for e in schemas.errors(client, client_definition, props)
+            ]
         definition = ("mcp_declared_tool_event" if is_mcp else "declared_tool_event") if is_declared else name
         if name in SPEC_EVENTS | MCP_EVENTS or is_declared:  # client copies: spec and client schema
-            if props.get("source") == "client" and name not in CLIENT_COPIES:
+            if props.get("source") == "client" and name not in CLIENT_COPIES and not is_client:
                 problems.append(f"{where}: source: client on an event the browser never sends")
             problems += [f"{where} (spec): {e}" for e in schemas.errors(spec, definition, props)]
         # wrapper metadata on every SDK event; tracing spans (ai_otel_span) carry no specVersion
@@ -322,9 +339,12 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         if iid:
             # a paused run resumes under the same interaction_id: count only final answers
             paused = name == "ai_response_received" and props.get("response_status") == "paused"
-            by_interaction[iid][
-                (name + (" (paused)" if paused else ""), "client" if is_client else "server")
-            ] += 1
+            scoped = (
+                name == "ai_user_action"
+                and obj(props.get("action_details")).get("feedback_scope") in SCOPED_FEEDBACK
+            )
+            label = " (paused)" if paused else " (scoped)" if scoped else ""
+            by_interaction[iid][(name + label, "client" if is_client else "server")] += 1
             conversation = _key(props.get("conversation_id"))
             if conversation:
                 conversations[iid].add(conversation)
@@ -478,10 +498,8 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
             if (c[(event, "server")] or c[(event, "client")]) and not responses:
                 gap(f"interaction {iid}: {event} for an answer not in this capture")
         if declared[iid] and not responses:
-            gap(
-                f"interaction {iid}: declared tool event {sorted(n for (n, _) in c if n not in SPEC_EVENTS)} "
-                "for an answer not in this capture"
-            )
+            tools = sorted(n for (n, _) in c if not n.startswith(("ai_", "mcp_")))
+            gap(f"interaction {iid}: declared tool event {tools} for an answer not in this capture")
         for key in ("feature", "surface"):
             if len(scopes[iid][key]) > 1:
                 problems.append(f"interaction {iid}: several {key} values {sorted(scopes[iid][key])}")
