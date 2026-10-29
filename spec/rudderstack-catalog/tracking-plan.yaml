@@ -148,8 +148,6 @@ spec:
         - property: '#property:interaction_id'
           required: true
         - property: '#property:sample_rate'
-        - property: '#property:agent_version'
-        - property: '#property:variant'
         - property: '#property:task_name'
           required: true
         - property: '#property:feature'
@@ -159,6 +157,8 @@ spec:
         - property: '#property:trigger_source'
         - property: '#property:trigger_event_id'
         - property: '#property:parent_interaction_id'
+        - property: '#property:agent_version'
+        - property: '#property:variant'
 
     - type: event_rule
       id: ai_llm_response_received_rule
