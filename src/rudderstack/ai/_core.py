@@ -1346,6 +1346,11 @@ _PENDING_CALL_FIELDS = (
     ("service_tier", "service_tier", "s"),
     ("server_tool_call_count", "server_tool_call_count", "i"),
     ("server_tool_cost_usd", "server_tool_cost_usd", "pf"),
+    ("from_span", "from_span", "b"),
+    ("started_ns", "started_ns", "i"),
+    ("ended_ns", "ended_ns", "i"),
+    ("matched", "matched", "b"),
+    ("usage_known", "usage_known", "pb"),
 )
 
 _PENDING_TOOL_FIELDS = (
@@ -1361,6 +1366,7 @@ _PENDING_TOOL_FIELDS = (
     ("duration_ms", "duration_ms", "pf"),
     ("settled", "resolved", "b"),
     ("fired", "fired", "b"),
+    ("span_matched", "span_matched", "b"),
 )
 
 
@@ -1459,6 +1465,8 @@ _RESUMED_FIELDS = (
     "parent_interaction_id",
     "intent",
     "trace_id",
+    "outcome",
+    "integration",
 )
 
 
@@ -1827,7 +1835,7 @@ class Interaction:
     @property
     def paused(self) -> bool:
         """Whether the run is paused (:meth:`pause`) and not resumed or ended yet."""
-        return self._paused_at is not None
+        return self._pausing or self._paused_at is not None
 
     @guarded("interaction.adopt_analytics")
     def adopt_analytics(self, analytics: AnalyticsClient | None) -> None:
@@ -2915,8 +2923,16 @@ class Interaction:
                 return self._snapshot()
             open_streams, self._open_streams = self._open_streams, []
             self._pausing = True
-            self._paused_at = time.time()
             self._pause_count += 1
+        return self._complete_pause(open_streams, reason, response_text, extra_properties)
+
+    def _complete_pause(
+        self,
+        open_streams: list[_OpenStream],
+        reason: PauseReason | None,
+        response_text: str | None,
+        extra_properties: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
         try:
             self._finish_pause(open_streams, reason, response_text, extra_properties)
         finally:
@@ -2942,26 +2958,32 @@ class Interaction:
             except Exception as exc:
                 report("internal", "interaction.pause.stream", exc)
         self.flush_prompt()
-        with self._lock:
-            unfired = [c for c in self._tool_calls if not c.fired]
-        for call in unfired:
-            self._fire_tool_event(call)
         if reason is not None and reason not in _PAUSE_REASONS:
             _warn_emit("invalid_pause_reason", "invalid pause reason %r; sent as other", reason)
             reason = None
         masked = mask_text(response_text) if response_text is not None and self.capture_content else None
         extras = {k: v for k, v in (extra_properties or {}).items() if k not in _RESERVED_PROPERTIES}
-        with self._lock:
-            computed = self._build_response_properties("paused", None, None, reason, final=False)
-            self._paused_properties = {**extras, **computed}
-            if masked is not None:
-                self._paused_properties["response_text"] = masked
-            self._calls, self._overflow, self._call_count = [], {}, 0
-            self._last_call = self._last_ok = self._outcome_hint = self._primary = None
-            self._tool_overflow = {}
-            self._tool_calls, self._tool_calls_by_id = [], {}
-            self._client_disconnected = False
-            self._first_token = self._span_response_text = None
+        # Redactors may add tools. Drain their events outside the lock, including any added by rules.
+        visited: set[int] = set()
+        while True:
+            with self._lock:
+                unfired = [c for c in self._tool_calls if not c.fired and id(c) not in visited]
+                if not unfired:
+                    computed = self._build_response_properties("paused", None, None, reason, final=False)
+                    self._paused_properties = {**extras, **computed}
+                    if masked is not None:
+                        self._paused_properties["response_text"] = masked
+                    self._paused_at = time.time()
+                    self._calls, self._overflow, self._call_count = [], {}, 0
+                    self._last_call = self._last_ok = self._outcome_hint = self._primary = None
+                    self._tool_overflow = {}
+                    self._tool_calls, self._tool_calls_by_id = [], {}
+                    self._client_disconnected = False
+                    self._first_token = self._span_response_text = None
+                    break
+            for call in unfired:
+                visited.add(id(call))  # Calls without a declared rule do not become fired.
+                self._fire_tool_event(call)
         self._send("ai_response_received", self._paused_properties)
         if _open_interactions.get(self.id) is self:
             _open_interactions.pop(self.id, None)
@@ -2990,7 +3012,13 @@ class Interaction:
         for p in calls if isinstance(calls, list) else []:
             if not isinstance(p, Mapping):
                 continue
-            call = _Call(**_restore_pending_record(p, _PENDING_CALL_FIELDS), matched=True)
+            restored = _restore_pending_record(p, _PENDING_CALL_FIELDS)
+            # Older snapshots have no matching window and must not match an unrelated span.
+            if "matched" not in p:
+                restored["matched"] = True
+            if restored["usage_known"] is None:
+                restored["usage_known"] = True
+            call = _Call(**restored)
             if p.get("unpriced") is True:
                 call.cost_usd = call.error_type = None
             if p.get("fees_unknown") is True:
@@ -3181,9 +3209,29 @@ class Interaction:
             except Exception as exc:
                 report("internal", "interaction.end.stream", exc)
         with self._lock:
-            self._ended = True
-            if self._paused_at is not None:  # ended while paused: the final segment starts now
-                self._restart()
+            # A stream finalizer can supply the first pause hint. Reserve a pause before ending.
+            hint = self._outcome_hint
+            finalizer_pause = (
+                self._end_reason is None
+                and status is None
+                and hint is not None
+                and hint[2] == self._call_count
+                and hint[0] == "paused"
+            )
+            if finalizer_pause:
+                self._ending = False
+                self._pausing = True
+                self._pause_count += 1
+            else:
+                self._ended = True
+                if self._paused_at is not None:  # ended while paused: the final segment starts now
+                    self._restart()
+        if finalizer_pause:
+            if trace_id:
+                self.trace_id = trace_id
+            reason = pause_reason or (hint[3] if hint is not None else None)
+            self._complete_pause([], cast("PauseReason | None", reason), response_text, extra_properties)
+            return self._paused_properties
         if _open_interactions.get(self.id) is self:
             _open_interactions.pop(self.id, None)
         if trace_id:

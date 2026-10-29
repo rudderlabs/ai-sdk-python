@@ -22,6 +22,149 @@ def last(analytics: Any) -> dict[str, Any]:
     return analytics.named("ai_response_received")[-1]["properties"]
 
 
+@pytest.mark.parametrize("from_span", [False, True])
+@pytest.mark.parametrize("matched", [False, True])
+@pytest.mark.parametrize("usage_known", [False, True])
+def test_json_pending_calls_preserve_span_deduplication(
+    analytics, monkeypatch, from_span, matched, usage_known
+):
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    send = interaction._send
+    window = {"started_ns": 1_000_000_000, "ended_ns": 1_100_000_000}
+    call = {"provider": "openai", "model": "m", "input_tokens": 5, "output_tokens": 2}
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if event == "ai_response_received":
+            interaction._record(**call, **window, from_span=from_span, usage_known=usage_known)
+            if matched:
+                assert not interaction._record(**call, **window, from_span=not from_span)
+
+    monkeypatch.setattr(interaction, "_send", deliver)
+    snapshot = json.loads(json.dumps(interaction.pause()))
+    monkeypatch.setattr(interaction, "_send", send)
+    restored = start_interaction(resume=snapshot)
+    results = []
+    for segment in (interaction, restored):
+        segment.resume()
+        results.append(segment._record(**call, **window, from_span=not from_span))
+        segment.end()
+    assert results == [matched, matched]
+    segments = [e["properties"] for e in analytics.named("ai_response_received")][1:]
+    assert [p["llm_call_count"] for p in segments] == [1 + matched, 1 + matched]
+    assert [p["total_tokens"] for p in segments] == [7 * (1 + matched), 7 * (1 + matched)]
+    assert restored._calls[0].usage_known == interaction._calls[0].usage_known
+
+
+@pytest.mark.parametrize("span_matched", [False, True])
+def test_json_pending_tools_preserve_span_deduplication(analytics, monkeypatch, span_matched):
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    send = interaction._send
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if event == "ai_response_received":
+            interaction.record_tool_call(tool_names=["lookup"], span=span_matched)
+
+    monkeypatch.setattr(interaction, "_send", deliver)
+    snapshot = json.loads(json.dumps(interaction.pause()))
+    monkeypatch.setattr(interaction, "_send", send)
+    restored = start_interaction(resume=snapshot)
+    for segment in (interaction, restored):
+        segment.resume()
+        segment.record_tool_call(tool_names=["lookup"], span=True)
+        segment.end()
+    segments = [e["properties"] for e in analytics.named("ai_response_received")][1:]
+    assert [p["tool_call_count"] for p in segments] == [1 + span_matched, 1 + span_matched]
+
+
+def test_finalizer_supplied_pause_remains_resumable(analytics):
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+
+    class BufferedStream:
+        def finish_cancelled(self):
+            record(interaction)
+            interaction.note_outcome("paused", pause_reason="approval")
+
+    interaction.track_stream(BufferedStream())
+    props = interaction.end()
+    assert props["response_status"] == "paused"
+    assert props["pause_reason"] == "approval"
+    assert interaction.paused and not interaction.ended
+    interaction.resume()
+    record(interaction)
+    interaction.end()
+    segments = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert [p["response_status"] for p in segments] == ["paused", "success"]
+    assert [p["llm_call_count"] for p in segments] == [1, 1]
+    assert segments[1]["pause_count"] == 1
+
+
+def test_pause_redactor_added_tools_emit_before_segment_is_cleared(analytics):
+    def redact(text):
+        interaction.record_tool_call(tool_names=["lookup"], tool_call_ids=["redactor-tool"])
+        return text
+
+    configure(
+        capture_content=True,
+        redact=redact,
+        event_rules={"tools": {"lookup": {"event": "lookup_done"}}},
+    )
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.pause(response_text="approval")
+    assert analytics.names() == ["lookup_done", "ai_response_received"]
+    assert analytics.one("lookup_done")["properties"]["tool_status"] == "unknown"
+    assert last(analytics)["tool_call_count"] == 1
+    interaction.resume()
+    interaction.end()
+    assert last(analytics)["tool_call_count"] == 0
+    assert len(analytics.named("lookup_done")) == 1
+
+
+def test_snapshot_preserves_outcome_and_integration(analytics):
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.set_outcome("escalated")
+    interaction.record_call(provider="openai", model="m", integration="openai")
+    snapshot = json.loads(json.dumps(interaction.pause()))
+    restored = start_interaction(resume=snapshot, integration="anthropic")
+    restored.end()
+    assert [e["properties"]["outcome"] for e in analytics.named("ai_response_received")] == [
+        "escalated",
+        "escalated",
+    ]
+    assert analytics.integrations() == ["openai", "openai"]
+
+
+@pytest.mark.parametrize("mode", ["pause", "paused_end", "finalizer_hint"])
+def test_pause_clock_starts_after_finalization(analytics, monkeypatch, mode):
+    clock = [1000.0]
+    monkeypatch.setattr(_core.time, "time", lambda: clock[0])
+    monkeypatch.setattr(_core.time, "monotonic", lambda: clock[0])
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+
+    class BufferedStream:
+        def finish_cancelled(self):
+            clock[0] += 1
+            if mode == "finalizer_hint":
+                interaction.note_outcome("paused", pause_reason="approval")
+
+    interaction.track_stream(BufferedStream())
+    if mode == "pause":
+        snapshot = interaction.pause()
+    else:
+        interaction.end(status="paused" if mode == "paused_end" else None)
+        snapshot = interaction.pause()
+    assert snapshot["paused_at"] == 1_001_000
+    assert last(analytics)["latency_ms"] == 1000
+    restored = start_interaction(resume=json.loads(json.dumps(snapshot)))
+    interaction.resume()
+    interaction.end()
+    restored.end()
+    segments = [e["properties"] for e in analytics.named("ai_response_received")][1:]
+    assert [p["total_paused_ms"] for p in segments] == [0, 0]
+    assert [p["latency_ms"] for p in segments] == [0, 0]
+
+
 @pytest.mark.parametrize("unpriced", [False, True])
 def test_restores_shared_pending_usage_without_replaying_call_events(analytics, unpriced):
     configure(emit_llm_calls=True, tool_breakdown=True)
