@@ -2,7 +2,7 @@
 
 1.x serves the ``initialize`` handshake only. In-process sessions run over the in-memory transport (as
 stdio: no HTTP request); Streamable HTTP runs through uvicorn. The ``FastMCP`` example drives a real stdio
-subprocess (tests/e2e/test_examples_mcp.py). Every event is validated against the v0.3 schema by the
+subprocess (tests/e2e/test_examples_mcp.py). Every event is validated against the v0.4 schema by the
 ``local_analytics`` fixture. Runs in the ``mcp1`` dependency group; skipped on ``mcp`` 2.x.
 """
 

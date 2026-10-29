@@ -2,7 +2,7 @@
 
 Both protocol eras run for real: ``Client(mode="legacy")`` performs the ``initialize`` handshake
 (2025-11-25, or 2025-06-18 with the client's offer pinned), ``Client(mode="2026-07-28")`` sends the
-stateless per-request ``_meta`` envelope. Every event is validated against the v0.3 schema by the
+stateless per-request ``_meta`` envelope. Every event is validated against the v0.4 schema by the
 ``local_analytics`` fixture.
 """
 

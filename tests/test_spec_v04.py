@@ -1,6 +1,6 @@
-"""Spec v0.3 core behaviour: statuses, pause reasons, surface, attachments, cost detail, scores.
+"""Spec v0.4 core behaviour: statuses, pause reasons, surface, attachments, cost detail, scores.
 
-Mirrors the Node.js SDK's test/spec-v03.test.ts, so both SDKs are held to the same rules.
+Mirrors the Node.js SDK's test/spec-v04.test.ts, so both SDKs are held to the same rules.
 """
 
 from __future__ import annotations
@@ -45,11 +45,11 @@ def call(finish_reason: str) -> dict[str, Any]:
     }
 
 
-def test_sends_spec_version_0_3_0(analytics):
+def test_sends_spec_version_0_4_0(analytics):
     with ai_interaction(user_id="u"):
         pass
-    assert SPEC_VERSION == "0.3.0"
-    assert analytics.one("ai_response_received")["context"]["wrapperLibrary"]["specVersion"] == "0.3.0"
+    assert SPEC_VERSION == "0.4.0"
+    assert analytics.one("ai_response_received")["context"]["wrapperLibrary"]["specVersion"] == "0.4.0"
 
 
 # --------------------------------------------------------------------------- response status

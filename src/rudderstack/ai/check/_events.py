@@ -257,7 +257,11 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
                 problems.append(f"{where}: source: client on an event the browser never sends")
             problems += [f"{where} (spec): {e}" for e in schemas.errors(spec, definition, props)]
         # wrapper metadata on every SDK event; tracing spans (ai_otel_span) carry no specVersion
-        if not is_client and w.get("integration") not in TRACING and w.get("specVersion") != SPEC_VERSION:
+        if (
+            not is_client
+            and w.get("integration") not in TRACING
+            and w.get("specVersion") not in ("0.3.0", SPEC_VERSION)
+        ):
             problems.append(f"{where}: context.wrapperLibrary.specVersion is {w.get('specVersion')!r}")
         if not is_client and w.get("name") not in SDK_NAMES:
             problems.append(

@@ -21,7 +21,7 @@ contents=$(python3 -m zipfile -l "$wheel")
 for required in rudderstack/ai/__init__.py rudderstack/ai/py.typed rudderstack/ai/openai.py \
   rudderstack/ai/litellm.py rudderstack/ai/middleware.py rudderstack/ai/_cookies.py \
   rudderstack/ai/tracing/__init__.py rudderstack/ai/tracing/_exporter.py rudderstack/ai/testing.py \
-  rudderstack/ai/check/__main__.py rudderstack/ai/check/ai-events-v0.3.schema.json \
+  rudderstack/ai/check/__main__.py rudderstack/ai/check/ai-events-v0.4.schema.json \
   rudderstack/ai/check/ai-client-events-v0.2.schema.json; do
   grep -qE "^${required}[[:space:]]" <<<"$contents" || { echo "wheel is missing $required" >&2; exit 1; }
 done

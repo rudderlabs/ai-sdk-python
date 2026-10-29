@@ -41,6 +41,14 @@ def test_shared_fixture(case):
         assert out == case["stdout"]
 
 
+@pytest.mark.parametrize("version", ["0_3_0", "0_4_0"])
+def test_accepts_spec_version_captures(version):
+    code, out, err = run_cli(str(FIXTURES / "migration-check" / f"spec_version_{version}.jsonl"))
+    assert code == 0, err or out
+    assert "context.wrapperLibrary.specVersion is" not in out
+    assert "RESULT: PASS" in out
+
+
 def test_the_fixtures_cover_every_flag():
     used = {a.split("=")[0] for c in CASES for a in c["args"] if a.startswith("--")}
     flags = {

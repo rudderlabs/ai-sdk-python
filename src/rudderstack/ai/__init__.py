@@ -2,7 +2,7 @@
 
 Every answer your app gives produces one ``ai_response_received`` with totals, however many
 model calls, agents or tool steps it took, joined to the prompt and to later feedback by
-``interaction_id``. Events follow the AI events spec v0.3.
+``interaction_id``. Events follow the AI events spec v0.4.
 
 Core API (this module): :func:`configure`, :func:`register_price`, :func:`ai_context`,
 :func:`ai_interaction`, :func:`ai_task`, :func:`start_interaction`, :func:`track_action`, :func:`track_score`,

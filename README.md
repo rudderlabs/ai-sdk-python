@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/rudderlabs/ai-sdk-python/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rudderlabs/ai-sdk-python/actions/workflows/ci.yml)
 
-Product analytics for the AI features of a Python backend. `rudderstack-ai` observes your OpenAI, OpenAI Agents SDK, Anthropic, Amazon Bedrock, Google Gen AI, LiteLLM, LangChain / LangGraph or Claude Agent SDK calls, and your MCP servers, and sends the standard [AI events (spec v0.3)](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/ai-events-v0.3.schema.json) through the RudderStack client your app already uses. The Node.js package is [`@rudderstack/ai`](https://github.com/rudderlabs/ai-sdk-node); both send the same events, pinned by the shared fixtures in [`spec/fixtures`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/fixtures).
+Product analytics for the AI features of a Python backend. `rudderstack-ai` observes your OpenAI, OpenAI Agents SDK, Anthropic, Amazon Bedrock, Google Gen AI, LiteLLM, LangChain / LangGraph or Claude Agent SDK calls, and your MCP servers, and sends the standard [AI events (spec v0.4)](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/ai-events-v0.4.schema.json) through the RudderStack client your app already uses. The Node.js package is [`@rudderstack/ai`](https://github.com/rudderlabs/ai-sdk-node); both send the same events, pinned by the shared fixtures in [`spec/fixtures`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/fixtures).
 
 ## How it fits
 
@@ -597,6 +597,15 @@ Kinds: `internal` (an SDK bug or a value it could not handle), `user_callback` (
 | `rudder-sdk-python` | 2.x, or any object with its `track()` signature | 2.1.9 |
 | Web frameworks (middleware) | Starlette/FastAPI, Django, Flask | Starlette 1.7, Django 6.1, Flask 3.1 |
 
+## Upgrading to AI events spec v0.4
+
+Events carry `specVersion` `0.4.0`. The server schema and conformance fixture are now `ai-events-v0.4.schema.json` and `conformance-v0.4.json`. The client schema remains `ai-client-events-v0.2.schema.json`, following the v0.3 release precedent. The migration checker accepts both 0.3.0 and 0.4.0 captures.
+
+- **One-shot and client events (SDK-5989)**: opt into `one_shot=True` for interactions without a thread. Client events cover prompts, suggestions, feedback, exports, conversation and agent controls, limits and declared tools on web and mobile.
+- **Server fields (SDK-5990)**: blocked answers, denied tools, confidence, credits, per-call timing and purpose, fallback and BYOK flags, agent versions, variants, MCP result sizes, compaction and `context_limit` errors.
+- **Sampling (SDK-5992)**: `sample_rates` controls each event; kept events carry `sample_rate`. Events of one interaction share a stable draw. Answers are unsampled by default.
+- **Pause/resume (SDK-5991)**: paused and final answer segments share an interaction ID, including after JSON restore. Final answers carry pause counts and total paused time. Optional `ai_task_started` fires once per new background run.
+
 ## Upgrading to 0.7.0
 
 No API was removed.
@@ -607,7 +616,7 @@ No API was removed.
 
 ## Upgrading from 0.4.0 to 0.5.0
 
-No API was removed. Events follow spec v0.3 (`context.wrapperLibrary.specVersion` `0.3.0`): no field was renamed or removed, and every new field is optional. Behaviour changes:
+No API was removed. Events follow spec v0.3 (`context.wrapperLibrary.specVersion` `0.3.0`): that release used `ai-events-v0.3.schema.json` and `conformance-v0.3.json`; the current [schema](spec/ai-events-v0.4.schema.json) and [conformance fixture](spec/fixtures/conformance-v0.4.json) are v0.4. No field was renamed or removed, and every new field is optional. Behaviour changes:
 
 - **Statuses.** An answer whose last call was cut off at the output-token limit (`finish_reason: length`, Anthropic's, Bedrock's and the Claude Agent SDK's `max_tokens`, Gemini's `MAX_TOKENS`) is `response_status: incomplete` with `error_type: length`, and a filtered one (`content_filter`) is `error`; in 0.4.0 a completed call was `success` whatever its `finish_reason`. The call keeps its tokens and cost. A run stopped at a turn or budget cap (`max_turns`, `max_budget_usd`) is `incomplete`, no longer `error`; `status_for_exception()` follows the same rules.
 - `paused` answers carry `pause_reason` (`approval`, `human_input`, `deferred_tool`, `auth_required`, else `other`).

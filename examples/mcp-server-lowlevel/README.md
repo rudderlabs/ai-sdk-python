@@ -22,7 +22,7 @@ Tool arguments and results are never sent, only their names, sizes and content t
 
 ## Test
 
-From the repository root. Against the mock data plane, asserting every event field by field and against the v0.3 schema (CI):
+From the repository root. Against the mock data plane, asserting every event field by field and against the v0.4 schema (CI):
 
 ```bash
 uv run pytest -m e2e tests/e2e/test_examples_mcp.py::test_mcp_server_lowlevel_example

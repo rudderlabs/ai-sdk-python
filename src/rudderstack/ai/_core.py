@@ -54,7 +54,7 @@ from ._version import __version__
 
 logger = logging.getLogger("rudderstack.ai")
 
-SPEC_VERSION = "0.3.0"
+SPEC_VERSION = "0.4.0"
 """Version of the AI events spec the emitted events follow."""
 
 WRAPPER_NAME = "rudderstack-ai"

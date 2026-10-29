@@ -20,7 +20,7 @@ The agent and the server it starts send to the same source.
 
 ## Test
 
-From the repository root. Against the scripted mock model and the mock data plane, asserting the join field by field and every event against the v0.3 schema (CI):
+From the repository root. Against the scripted mock model and the mock data plane, asserting the join field by field and every event against the v0.4 schema (CI):
 
 ```bash
 uv run pytest -m e2e tests/e2e/test_examples_mcp.py::test_openai_agents_mcp_example_joins_the_server_events
