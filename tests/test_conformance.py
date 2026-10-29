@@ -393,6 +393,15 @@ class Driver:
                 fields["first_token_ns"] = fields["started_ns"] + int(timing["first_token_ms"] * 1e6)
         self.interactions[-1].record_call(**fields)
 
+    async def op_buffer_call(self, step: dict[str, Any]) -> None:
+        interaction = self.interactions[-1]
+
+        class BufferedStream:
+            def finish_cancelled(self) -> None:
+                interaction.record_call(**{k: v for k, v in step.items() if k != "op"})
+
+        interaction.track_stream(BufferedStream())
+
     async def op_record_tool_call(self, step: dict[str, Any]) -> None:
         calls = step.get("calls")
         if calls is None:

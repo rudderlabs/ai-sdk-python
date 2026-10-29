@@ -2,6 +2,7 @@
 
 import json
 import logging
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 import pytest
@@ -16,6 +17,120 @@ def record(interaction: rudderstack.ai.Interaction) -> None:
 
 def last(analytics: Any) -> dict[str, Any]:
     return analytics.named("ai_response_received")[-1]["properties"]
+
+
+@pytest.mark.parametrize("restore", [False, True])
+def test_deduplicates_across_pauses(analytics, restore):
+    interaction = start_interaction(user_id="u")
+    call = {
+        "provider": "openai",
+        "model": "gpt-4o-mini",
+        "response_id": "same",
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "cost_usd": 0.01,
+    }
+    interaction.record_call(**call)
+    for _ in range(2):
+        snapshot = json.loads(json.dumps(interaction.pause()))
+        if restore:
+            interaction = start_interaction(resume=snapshot)
+        else:
+            interaction.resume()
+        assert not interaction.record_call(**call)
+    interaction.record_call(**{**call, "response_id": "fresh"})
+    interaction.end()
+    segments = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert [p["llm_call_count"] for p in segments] == [1, 0, 1]
+    assert [p["total_tokens"] for p in segments] == [12, 0, 12]
+    assert [p.get("total_cost_usd") for p in segments] == [0.01, None, 0.01]
+
+
+@pytest.mark.parametrize("via_end", [False, True])
+def test_pause_flushes_adapter_finalization_before_json_handoff(analytics, via_end):
+    interaction = start_interaction(user_id="u")
+    finished = []
+
+    class BufferedStream:
+        def finish_cancelled(self):
+            finished.append(True)
+            record(interaction)
+            interaction.end(status="error")
+
+    interaction.track_stream(BufferedStream())
+    if via_end:
+        interaction.end(status="paused")
+    snapshot = json.loads(json.dumps(interaction.pause()))
+    assert finished == [True]
+    assert last(analytics)["llm_call_count"] == 1
+    assert interaction.paused and not interaction.ended
+    start_interaction(resume=snapshot).end()
+    assert last(analytics)["llm_call_count"] == 0
+    assert finished == [True]
+
+
+def test_bound_sync_completion_leaves_pause_resumable(analytics):
+    interaction = start_interaction(user_id="u")
+
+    def source() -> Iterator[str]:
+        interaction.pause()
+        yield "approval"
+
+    assert list(interaction.bind(source())) == ["approval"]
+    assert interaction.paused and not interaction.ended
+    assert len(analytics.named("ai_response_received")) == 1
+    interaction.resume()
+    interaction.end()
+
+
+async def test_bound_async_completion_leaves_pause_resumable(analytics):
+    interaction = start_interaction(user_id="u")
+
+    async def source() -> AsyncIterator[str]:
+        interaction.pause()
+        yield "approval"
+
+    assert [v async for v in interaction.bind(source())] == ["approval"]
+    assert interaction.paused and not interaction.ended
+    assert len(analytics.named("ai_response_received")) == 1
+    interaction.resume()
+    interaction.end()
+
+
+def test_pause_marks_state_before_redactor_reentry(analytics):
+    observed = []
+
+    def redact(text):
+        observed.append(interaction.paused)
+        interaction.end(status="error")
+        interaction.pause()
+        return text
+
+    configure(capture_content=True, redact=redact)
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    record(interaction)
+    interaction.pause(response_text="approval")
+    assert observed == [True]
+    assert interaction.paused and not interaction.ended
+    assert len(analytics.named("ai_response_received")) == 1
+    assert last(analytics)["llm_call_count"] == 1
+
+
+@pytest.mark.parametrize("reason", ["ttl_expired", "shutdown"])
+def test_sdk_end_rechecks_pause_after_selection(analytics, reason):
+    interaction = start_interaction(user_id="u")
+    selected = list(_core._open_interactions.values())
+    interaction.pause()
+    for item in selected:
+        item._end_by_sdk(reason)
+    assert interaction.paused and not interaction.ended
+    assert len(analytics.named("ai_response_received")) == 1
+
+
+def test_paused_end_applies_client_disconnection(analytics):
+    interaction = start_interaction(user_id="u")
+    interaction.end(status="paused", client_disconnected=True)
+    assert last(analytics)["client_disconnected"] is True
 
 
 def test_pause_returns_a_json_snapshot(analytics):

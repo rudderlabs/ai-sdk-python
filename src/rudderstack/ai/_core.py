@@ -1623,6 +1623,15 @@ class Interaction:
                 self.id = snapshot["interaction_id"]
                 self._resumed = True
                 self._pause_count = int(_non_negative(snapshot.get("pause_count")))
+                for pair in snapshot.get("seen_response_ids", []) or []:
+                    if len(self._seen_response_ids) >= _limits().max_calls_per_interaction:
+                        break
+                    if (
+                        isinstance(pair, list | tuple)
+                        and len(pair) == 2
+                        and all(isinstance(v, str) for v in pair)
+                    ):
+                        self._seen_response_ids.add((pair[0], pair[1]))
                 waited = max(0.0, time.time() - _non_negative(snapshot.get("paused_at")) / 1000)
                 self._paused_ms = _non_negative(snapshot.get("total_paused_ms")) + waited * 1000
             ctx = _ctx_var.get() or AIContext()
@@ -1706,6 +1715,7 @@ class Interaction:
         self._classification: _classify.Handle | None = None
         self._evaluation: _classify.Handle | None = None
         self._paused_at: float | None = None  # wall clock (s) when the current pause started
+        self._pausing = False
         self._paused_properties: dict[str, Any] | None = None
         self._pause_count = 0
         self._paused_ms = 0.0
@@ -2293,8 +2303,11 @@ class Interaction:
 
     def _end_by_sdk(self, reason: str) -> None:
         """End an interaction the app left open (TTL, shutdown): ``incomplete`` with ``end_reason``."""
-        self._end_reason = reason
-        self.end(status="incomplete")
+        with self._lock:
+            if self._ending or self.paused:
+                return
+            self._end_reason = reason
+            self.end(status="incomplete")
 
     def _emit_llm_call(self, call: _Call, response_id: str | None) -> None:
         props = self._base_properties()
@@ -2721,7 +2734,8 @@ class Interaction:
             self._end_failed(exc)
             raise
         else:
-            self.end()
+            if not self.paused:
+                self.end()
 
     def _end_failed(self, exc: BaseException) -> None:
         """End on an exception from the bound stream; a cancellation is the consumer going away."""
@@ -2757,7 +2771,8 @@ class Interaction:
             self._end_failed(exc)
             raise
         else:
-            self.end()
+            if not self.paused:
+                self.end()
 
     def pause(
         self,
@@ -2802,7 +2817,14 @@ class Interaction:
     ) -> dict[str, Any] | None:
         # Keep emission and the reset atomic with respect to other pauses and recorded calls.
         with self._lock:
-            return self._pause_locked(reason, response_text, extra_properties)
+            if self._ending:
+                return None
+            if self._paused_at is not None:
+                return self._snapshot()
+            try:
+                return self._pause_locked(reason, response_text, extra_properties)
+            finally:
+                self._pausing = False
 
     def _pause_locked(
         self,
@@ -2815,6 +2837,17 @@ class Interaction:
                 return None
             if self._paused_at is not None:
                 return self._snapshot()
+            self._pausing = True
+            self._paused_at = time.time()
+            self._pause_count += 1
+            open_streams, self._open_streams = self._open_streams, []
+        if _open_interactions.get(self.id) is self:
+            _open_interactions.pop(self.id, None)
+        for stream in open_streams:
+            try:
+                stream.finish_cancelled()
+            except Exception as exc:
+                report("internal", "interaction.pause.stream", exc)
         self.flush_prompt()
         with self._lock:
             unfired = [c for c in self._tool_calls if not c.fired]
@@ -2825,11 +2858,9 @@ class Interaction:
         self._paused_properties = {**extras, **computed}
         self._send("ai_response_received", self._paused_properties)
         with self._lock:
-            self._paused_at = time.time()
-            self._pause_count += 1
             self._calls, self._overflow, self._call_count = [], {}, 0
             self._last_call = self._last_ok = self._outcome_hint = self._primary = None
-            self._seen_response_ids, self._tool_overflow = set(), {}
+            self._tool_overflow = {}
             self._tool_calls, self._tool_calls_by_id = [], {}
             self._client_disconnected = False
             self._first_token = self._span_response_text = None
@@ -2844,7 +2875,7 @@ class Interaction:
         A model or tool call recorded while paused resumes it too. No-op unless paused.
         """
         with self._lock:
-            if self._paused_at is None or self._ending:
+            if self._paused_at is None or self._ending or self._pausing:
                 return
             self._restart()
             _open_interactions[self.id] = self
@@ -2867,6 +2898,8 @@ class Interaction:
             "paused_at": round_half_up((self._paused_at or time.time()) * 1000),
         }
         snapshot.update({k: v for k in _RESUMED_FIELDS if (v := getattr(self, k))})
+        if self._seen_response_ids:
+            snapshot["seen_response_ids"] = [list(pair) for pair in sorted(self._seen_response_ids)]
         return snapshot
 
     def _task_started(self) -> None:
@@ -2946,22 +2979,22 @@ class Interaction:
             _warn_emit("invalid_status", "invalid status %r; derived from the calls instead", status)
             status = None
         with self._lock:
-            if self._ending:
+            if self._ending or self._pausing:
                 return None
             hint = self._outcome_hint
             hinted_pause = (
                 status is None and hint is not None and hint[2] == self._call_count and hint[0] == "paused"
             )
+            if client_disconnected is True:
+                self._client_disconnected = True
+            if self._request_state is not None and self._request_state.disconnected:
+                self._client_disconnected = True
             if self._end_reason is None and (status == "paused" or hinted_pause):
                 if trace_id:
                     self.trace_id = trace_id
                 reason = pause_reason or (hint[3] if hinted_pause and hint is not None else None)
                 self._pause(cast("PauseReason | None", reason), response_text, extra_properties)
                 return self._paused_properties
-            if client_disconnected is True:
-                self._client_disconnected = True
-            if self._request_state is not None and self._request_state.disconnected:
-                self._client_disconnected = True
             self._ending = True
             open_streams, self._open_streams = self._open_streams, []
         # Close out streams still open (e.g. an async stream abandoned with `break`) before
