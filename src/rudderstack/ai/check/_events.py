@@ -148,6 +148,18 @@ def _key(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def is_client_event(message: dict[str, Any], expect_legacy: list[str] | None = None) -> bool:
+    """Recognize browser names and joined customer tools without merging legacy traffic."""
+    name, props = message["event"], obj(message.get("properties"))
+    wrapper = obj(obj(message.get("context")).get("wrapperLibrary"))
+    tool = not name.startswith(("ai_", "mcp_")) and bool({"tool_name", "tool_status"} & props.keys())
+    joined = {"conversation_id", "interaction_id"} <= props.keys()
+    return props.get("source") == "client" and (
+        name in CLIENT_COPIES | CLIENT_ONLY
+        or (tool and (joined or (not wrapper and name not in (expect_legacy or []))))
+    )
+
+
 def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out: TextIO) -> int:
     """Print the report for ``messages``; returns 1 when a check fails, else 0."""
     spec, client = schemas.spec, schemas.client
@@ -183,7 +195,6 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
     tool_calls: list[dict[str, Any]] = []
 
     # Client schema names and declared tools count as browser AI traffic.
-    client_names = {n for n in client["$defs"] if n.startswith("ai_")}
     browser_events = 0
     for i, m in enumerate(events):
         name, props = m["event"], obj(m.get("properties"))
@@ -191,21 +202,7 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         anon = m.get("anonymousId") or m.get("anonymous_id")
         context = obj(m.get("context"))
         w = obj(context.get("wrapperLibrary"))
-        # AI join IDs identify client tools even when their customer name is also legacy.
-        joined_client_tool = (
-            not name.startswith(("ai_", "mcp_"))
-            and {"conversation_id", "interaction_id", "tool_name"} <= props.keys()
-        )
-        is_client = props.get("source") == "client" and (
-            name in client_names
-            or joined_client_tool
-            or (
-                not name.startswith(("ai_", "mcp_"))
-                and not w
-                and name not in opts.expect_legacy
-                and ("tool_name" in props or "tool_status" in props)
-            )
-        )
+        is_client = is_client_event(m, opts.expect_legacy)
         if is_client:
             browser_events += 1
         where = f"#{i} {name}"
@@ -270,7 +267,7 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
             and props.get("feature") not in opts.feature
         ):
             problems.append(f"{where}: feature {props.get('feature')!r} not in {opts.feature}")
-        system = props.get("trigger") == "system"
+        system = name != "ai_feedback_requested" and props.get("trigger") == "system"
         optional_surface = (
             name == "ai_user_action" and not is_client and "surface" not in props
         )  # trackAction
@@ -352,6 +349,7 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
             paused = name == "ai_response_received" and props.get("response_status") == "paused"
             scoped = (
                 name == "ai_user_action"
+                and props.get("action_type") in {"feedback_given", "feedback_retracted", "feedback_dismissed"}
                 and obj(props.get("action_details")).get("feedback_scope") in SCOPED_FEEDBACK
             )
             label = " (paused)" if paused else " (scoped)" if scoped else ""

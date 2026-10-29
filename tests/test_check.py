@@ -309,3 +309,90 @@ def test_documents_every_standard_user_action():
     docs = (ROOT / "docs/events.md").read_text()
     for action in schema["$defs"]["ai_user_action"]["properties"]["action_type"]["enum"]:
         assert f"`{action}`" in docs
+
+
+def test_review_client_tool_missing_name_is_ai(tmp_path):
+    path = tmp_path / "events.jsonl"
+    path.write_text(
+        json.dumps(
+            {
+                "type": "track",
+                "event": "run_query",
+                "userId": "u1",
+                "properties": {
+                    "source": "client",
+                    "conversation_id": "c1",
+                    "interaction_id": "i1",
+                    "tool_status": "success",
+                },
+            }
+        )
+    )
+    code, out, _ = run_cli(str(path), "--expect-legacy", "run_query", "--no-ai-events")
+    assert code == 1
+    assert "tool_name" in out
+    assert "AI events" in out
+
+
+def test_review_client_tools_keep_legacy_diff_row():
+    from rudderstack.ai.check._what_changes import what_changes
+
+    events = [
+        json.loads(line)
+        for line in (FIXTURES / "migration-check" / "client_tool_legacy_valid_migration.jsonl")
+        .read_text()
+        .splitlines()
+    ]
+    out = io.StringIO()
+    what_changes([events[-2]], events[-2:], out)
+    assert "| `run_query` | unchanged | 1 | 1 |" in out.getvalue()
+    assert "| `run_query (browser)` | new | 0 | 1 |" in out.getvalue()
+
+
+def test_review_feedback_scope_does_not_exempt_acceptance(tmp_path):
+    path = tmp_path / "events.jsonl"
+    path.write_text(
+        json.dumps(
+            {
+                "type": "track",
+                "event": "ai_user_action",
+                "userId": "u1",
+                "properties": {
+                    "source": "client",
+                    "conversation_id": "c1",
+                    "interaction_id": "i1",
+                    "action_type": "accepted",
+                    "action_details": {"feedback_scope": "feature"},
+                },
+            }
+        )
+    )
+    code, out, _ = run_cli(str(path), "--expect-joins")
+    assert code == 1
+    assert "ai_user_action for an answer not in this capture" in out
+
+
+def test_review_feedback_request_system_trigger_is_not_actor(tmp_path):
+    path = tmp_path / "events.jsonl"
+    path.write_text(
+        json.dumps(
+            {
+                "type": "track",
+                "event": "ai_feedback_requested",
+                "userId": "u1",
+                "properties": {
+                    "source": "client",
+                    "trigger": "system",
+                    "conversation_id": "c1",
+                    "interaction_id": "i1",
+                },
+            }
+        )
+    )
+    code, out, _ = run_cli(str(path))
+    assert code == 0, out
+
+
+def test_review_catalog_destination_limit():
+    catalog = (ROOT / "spec/rudderstack-catalog/properties.yaml").read_text()
+    assert "maxLength" not in catalog
