@@ -229,7 +229,8 @@ class Driver:
             params["timeout"] = step["timeout_ms"] / 1000
         during = step.get("during")
         openai_client, anthropic_client = self.openai, self.anthropic
-        if options := step.get("call_options"):
+        options = step.get("call_options") or {}
+        if options:
             openai_client = wrap_openai(self.openai.unwrapped, **options)
             anthropic_client = wrap_anthropic(self.anthropic.unwrapped, **options)
         if step.get("wrap_twice"):  # a library wrapping the app's wrapped client again
@@ -246,6 +247,10 @@ class Driver:
             return
         if api in {"google.generate", "google.vertex.generate", "google.stream", "google.vertex.stream"}:
             client = self.google_vertex if api.startswith("google.vertex") else self.google
+            if options:
+                client = wrap_google_genai(client.unwrapped, **options)
+            if step.get("wrap_twice"):
+                client = wrap_google_genai(client)
             if api.endswith(".stream"):
                 result = client.models.generate_content_stream(**params)
                 for _ in result:
@@ -257,13 +262,19 @@ class Driver:
             else:
                 client.models.generate_content(**params)
             return
+        bedrock_client = self.bedrock
+        if api.startswith("bedrock."):
+            if options:
+                bedrock_client = wrap_bedrock(self.bedrock_raw, **options)
+            if step.get("wrap_twice"):
+                bedrock_client = wrap_bedrock(bedrock_client)
         if api == "bedrock.converse":
             self.bedrock_raw.step = step
-            self.bedrock.converse(**params)
+            bedrock_client.converse(**params)
             return
         if api == "bedrock.converse_stream":
             self.bedrock_raw.step = step
-            for _ in self.bedrock.converse_stream(**params)["stream"]:
+            for _ in bedrock_client.converse_stream(**params)["stream"]:
                 if during:
                     await self.run(during)
                     during = None
@@ -278,6 +289,10 @@ class Driver:
                     provider=provider,
                 )
             anthropic_client = self.anthropic_providers[provider]
+            if options:
+                anthropic_client = wrap_anthropic(anthropic_client.unwrapped, provider=provider, **options)
+            if step.get("wrap_twice"):
+                anthropic_client = wrap_anthropic(anthropic_client)
         if api.startswith("openai.") and "provider" in step:  # an OpenAI-compatible gateway's label
             provider = step["provider"]
             if provider not in self.openai_providers:
@@ -286,6 +301,10 @@ class Driver:
                     provider=provider,
                 )
             openai_client = self.openai_providers[provider]
+            if options:
+                openai_client = wrap_openai(openai_client.unwrapped, provider=provider, **options)
+            if step.get("wrap_twice"):
+                openai_client = wrap_openai(openai_client)
         create = {
             "openai.chat": openai_client.chat.completions.create,
             "openai.responses": openai_client.responses.create,
@@ -957,3 +976,55 @@ async def test_conformance(server, scenario):
         exact=scenario.get("exact_numbers", False),
     )
     assert not diffs, "\n".join(diffs)
+
+
+@pytest.mark.parametrize(
+    ("api", "provider"),
+    [
+        ("google.generate", None),
+        ("google.vertex.generate", None),
+        ("google.stream", None),
+        ("bedrock.converse", None),
+        ("bedrock.converse_stream", None),
+        ("openai.chat", "azure"),
+        ("anthropic.messages", "bedrock"),
+    ],
+)
+async def test_driver_passes_options_to_selected_client(monkeypatch, api, provider):
+    from types import SimpleNamespace
+
+    selected = []
+
+    def wrapper(raw, **options):
+        async def create(**kwargs):
+            selected.append(options)
+
+        def generate(**kwargs):
+            selected.append(options)
+            return iter(())
+
+        def converse(**kwargs):
+            selected.append(options)
+            return {"stream": iter(())}
+
+        return SimpleNamespace(
+            unwrapped=raw,
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create)),
+            messages=SimpleNamespace(create=create),
+            responses=SimpleNamespace(create=create),
+            models=SimpleNamespace(generate_content=generate, generate_content_stream=generate),
+            converse=converse,
+            converse_stream=converse,
+        )
+
+    for name in ("wrap_openai", "wrap_anthropic", "wrap_google_genai", "wrap_bedrock"):
+        monkeypatch.setattr(__import__(__name__), name, wrapper)
+    driver = Driver(SimpleNamespace(url="http://localhost"), "test")
+    step = {"api": api, "params": {}, "call_options": {"call_purpose": "answer", "byok": False}}
+    if provider:
+        step["provider"] = provider
+    await driver.call(step)
+    assert selected[0]["call_purpose"] == "answer"
+    assert selected[0]["byok"] is False
+    if provider:
+        assert selected[0]["provider"] == provider

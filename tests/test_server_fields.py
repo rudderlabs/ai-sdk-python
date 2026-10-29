@@ -259,3 +259,103 @@ def test_review_client_limit_has_browser_diff_row():
         _row_key({"event": "ai_limit_reached", "properties": {"source": "client"}})
         == "ai_limit_reached (browser)"
     )
+
+
+@pytest.mark.parametrize("content", ["missing", None])
+@pytest.mark.parametrize("object_block", [False, True])
+def test_anthropic_tool_result_preserves_content_presence(analytics, content, object_block):
+    from types import SimpleNamespace
+
+    from rudderstack.ai.anthropic import _record_tool_results
+
+    configure(analytics=analytics, event_rules={"tools": {"lookup": "lookup_done"}})
+    block = {"type": "tool_result", "tool_use_id": "tool"}
+    if content != "missing":
+        block["content"] = content
+    if object_block:
+        block = SimpleNamespace(**block)
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_tool_call(tool_call_ids=["tool"], tool_names=["lookup"])
+        _record_tool_results(interaction, {"messages": [{"content": [block]}]})
+    props = analytics.one("lookup_done")["properties"]
+    if content == "missing":
+        assert "result_size_bytes" not in props
+    else:
+        assert props["result_size_bytes"] == 4
+
+
+@pytest.mark.parametrize("async_call", [False, True])
+async def test_nested_interceptors_inherit_unset_metadata(analytics, async_call):
+    from rudderstack.ai._intercept import scoped_interceptor
+
+    def record():
+        interaction.record_call(provider="openai", model="m", response_id="r")
+
+    async def async_record():
+        record()
+
+    configure(analytics=analytics, emit_llm_calls=True)
+    inner = scoped_interceptor(lambda f: f, {"call_purpose": None, "byok": None})
+    outer = scoped_interceptor(lambda f: f, {"call_purpose": "answer", "byok": False})
+    with ai_interaction(user_id="u") as interaction:
+        call = outer(inner(async_record if async_call else record))
+        if async_call:
+            await call()
+        else:
+            call()
+    group = analytics.one("ai_response_received")["properties"]["usage_breakdown"][0]
+    assert group["call_purpose"] == "answer"
+    assert analytics.one("ai_llm_response_received")["properties"]["byok"] is False
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_nested_async_wrapper_is_detected_by_classifier(provider):
+    import anthropic
+    import openai
+
+    from rudderstack.ai import Classifier
+    from rudderstack.ai._classify import is_async
+    from rudderstack.ai.anthropic import wrap_anthropic
+    from rudderstack.ai.openai import wrap_openai
+
+    raw = (
+        openai.AsyncOpenAI(api_key="test")
+        if provider == "openai"
+        else anthropic.AsyncAnthropic(api_key="test")
+    )
+    wrap = wrap_openai if provider == "openai" else wrap_anthropic
+    assert is_async(Classifier(client=wrap(wrap(raw)), model="m"))
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+async def test_agents_failure_retains_started_timestamp(analytics, monkeypatch, truncated):
+    from types import SimpleNamespace
+
+    from rudderstack.ai import openai_agents
+
+    configure(analytics=analytics, emit_llm_calls=True)
+    terminal = (
+        SimpleNamespace(status="incomplete", incomplete_details=SimpleNamespace(reason="max_output_tokens"))
+        if truncated
+        else None
+    )
+    monkeypatch.setattr(openai_agents, "_terminal_response", lambda error: terminal)
+    with ai_interaction(user_id="u") as interaction:
+        hooks = openai_agents.RudderStackRunHooks(interaction)
+        context, agent = object(), SimpleNamespace(name="planner", model="m")
+        await hooks.on_llm_start(context, agent, None, [])
+        hooks.fail_in_flight(Exception("failed"))
+        assert not hooks._llm_starts
+    props = analytics.one("ai_llm_response_received")["properties"]
+    assert props["latency_ms"] >= 0
+
+
+@pytest.mark.parametrize(
+    ("started", "ended"), [(math.nan, 100), (math.inf, 100), (100, math.nan), (100, math.inf)]
+)
+def test_nonfinite_call_timing_is_omitted(analytics, started, ended):
+    configure(analytics=analytics, emit_llm_calls=True)
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="m", started_ns=started, ended_ns=ended)
+    props = analytics.one("ai_llm_response_received")["properties"]
+    assert "latency_ms" not in props

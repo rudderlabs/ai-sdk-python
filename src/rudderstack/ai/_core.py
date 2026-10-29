@@ -1956,8 +1956,13 @@ class Interaction:
             if self._ended:
                 logger.debug("rudderstack.ai: call reported after interaction %s ended", self.id)
                 return False
-            ended = ended_ns if ended_ns is not None else time.time_ns()
-            started = min(started_ns if started_ns is not None else ended, ended)
+            timing_known = (
+                started_ns is not None
+                and math.isfinite(started_ns)
+                and (ended_ns is None or math.isfinite(ended_ns))
+            )
+            ended = ended_ns if ended_ns is not None and math.isfinite(ended_ns) else time.time_ns()
+            started = min(started_ns, ended) if timing_known and started_ns is not None else ended
             key = None
             if response_id:
                 key = (provider or "", response_id)  # response IDs are unique per provider only
@@ -2080,12 +2085,10 @@ class Interaction:
                 call_purpose=call_purpose,
                 fallback_used=fallback_used if isinstance(fallback_used, bool) else None,
                 byok=byok if isinstance(byok, bool) else None,
-                latency_ms=round_half_up((ended - started) / 1e6) if started_ns is not None else None,
+                latency_ms=round_half_up((ended - started) / 1e6) if timing_known else None,
                 time_to_first_token_ms=(
                     round_half_up((first_token_ns - started) / 1e6)
-                    if started_ns is not None
-                    and first_token_ns is not None
-                    and started <= first_token_ns <= ended
+                    if timing_known and first_token_ns is not None and started <= first_token_ns <= ended
                     else None
                 ),
             )

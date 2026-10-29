@@ -7,6 +7,7 @@ async client; ``stream=True`` means a stream to wrap).
 
 from __future__ import annotations
 
+import functools
 import inspect
 import json
 import time
@@ -615,13 +616,16 @@ def scoped_interceptor(interceptor: Interceptor, details: dict[str, Any]) -> Int
     def apply(original: Callable[..., Any]) -> Callable[..., Any]:
         tracked = interceptor(original)
 
+        @functools.wraps(tracked)
         def run(*args: Any, **kwargs: Any) -> Any:
-            with call_details(details):
+            inherited = _call_details.get() or {}
+            effective = {**inherited, **{k: v for k, v in details.items() if v is not None}}
+            with call_details(effective):
                 result = tracked(*args, **kwargs)
             if inspect.isawaitable(result):
 
                 async def finish() -> Any:
-                    with call_details(details):
+                    with call_details(effective):
                         return await result
 
                 return finish()

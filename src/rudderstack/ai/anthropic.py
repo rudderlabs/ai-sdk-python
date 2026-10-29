@@ -133,10 +133,15 @@ def _record_tool_results(interaction: Interaction, kwargs: dict[str, Any]) -> No
         for block in content:
             if get(block, "type") == "tool_result" and get(block, "tool_use_id"):
                 # Results of an earlier turn's calls are ignored: no call of this interaction has their ID.
+                result: dict[str, Any] = {}
+                missing = object()
+                content = get(block, "content", missing)
+                if content is not missing:
+                    result["result"] = tool_result_value(content)
                 interaction.record_tool_result(
                     get(block, "tool_use_id"),
                     error=get(block, "is_error") is True,
-                    result=tool_result_value(get(block, "content")),
+                    **result,
                 )
 
 

@@ -240,6 +240,7 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
             await self._forward("on_llm_start", context, agent, system_prompt, input_items)
         except BaseException:
             self._in_flight.pop((id(context), id(agent)), None)  # the caller's hook failed: no call started
+            self._llm_starts.pop((id(context), id(agent)), None)
             raise
 
     async def on_llm_end(self, context: Any, agent: Any, response: Any) -> None:
@@ -325,8 +326,9 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         ``True`` when the run raised because its response was cut off at the output-token limit: that
         call is recorded as a billed one with ``finish_reason: length``.
         """
-        agents = list(self._in_flight.values())
+        calls = [(agent, self._llm_starts.pop(key, None)) for key, agent in self._in_flight.items()]
         self._in_flight.clear()
+        agents = [agent for agent, _ in calls]
         if isinstance(error, _GUARDRAIL_ERRORS) or was_recorded(error):
             return False
         terminal = _terminal_response(error) if len(agents) == 1 else None
@@ -334,6 +336,7 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
             self.interaction.record_call(
                 provider=self.provider,
                 model=_model_name(agents[0]),
+                started_ns=calls[0][1],
                 **_usage_fields(get(terminal, "usage")),
                 response_id=_text(get(terminal, "id")),
                 finish_reason="length",
@@ -343,11 +346,12 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
                 server_tool_calls=server_tool_calls(get(terminal, "output")),
             )
             return True
-        for agent in agents:
+        for agent, started_ns in calls:
             # A failed or incomplete response keeps the usage it reported; its ID matches a wrapper's report.
             self.interaction.record_call(
                 provider=self.provider,
                 model=_model_name(agent),
+                started_ns=started_ns,
                 **_usage_fields(get(terminal, "usage")),
                 response_id=_text(get(terminal, "id")),
                 error_type=error_type_for_exception(error),
