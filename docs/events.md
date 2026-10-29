@@ -397,3 +397,11 @@ RudderStack warehouse destinations create a column with the type of the first va
 | Snowflake, Redshift, Databricks | Types cannot change in place: add a `double precision` / `DOUBLE` column, copy the values, drop the old column and rename the new one. |
 
 Client events for web and mobile SDKs, including additions since v0.4: [client-events.md](client-events.md).
+
+## Paused segments and ai_task_started
+
+Since v0.4. Every pause emits `ai_response_received` with `response_status: paused`, `pause_reason` and that segment's totals. Resumes share the same `interaction_id`. Only the final answer includes `pause_count` (positive integer) and `total_paused_ms` (nonnegative integer, excluded from segment latency). Summing segment tokens and costs counts each call once. Client copies may report a rendered `paused` status; usage and pause counters remain server-owned.
+
+`configure(emit_task_started=True)` optionally emits `ai_task_started` before a new task's work. Properties: `conversation_id`, `interaction_id`, `task_name`, supplied `trigger_source` and `parent_interaction_id`, plus background fields. It is off by default and never emitted on a resume. The initial integration is `manual`. A started run without a final answer is in flight or abandoned; a paused answer identifies a wait.
+
+See [Pauses and resumes](api.md#pauses-and-resumes) and the [shared contract](../spec/PAUSE-RESUME.md).

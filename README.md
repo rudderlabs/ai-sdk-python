@@ -12,7 +12,7 @@ your request handler ── ai_interaction ── wrapped client / LangChain han
                               └─ your rudder-sdk-python client ─▶ RudderStack ─▶ warehouse, destinations, audiences
 ```
 
-- **One event per answer.** However many model calls, agents and tool steps an answer takes, you get one `ai_response_received` with its totals: tokens, cost, latency, models, tool calls, status. The prompt, the answer and later feedback share an `interaction_id`; every event carries `conversation_id`.
+- **One event per answer segment.** However many model calls, agents and tool steps an answer takes, you get one `ai_response_received` with its totals: tokens, cost, latency, models, tool calls, status. The prompt, the answer and later feedback share an `interaction_id`; every event carries `conversation_id`.
 - **Product analytics, not debugging.** The events land next to your other product events, keyed to the same `userId`, so you can build funnels, retention and audiences ("users whose refund questions went unresolved"). It complements tracing tools (Langfuse, LangSmith, Braintrust, APM): set `trace_id` to join the two, or export your OpenTelemetry spans through the same pipe ([Advanced: OpenTelemetry export](#advanced-opentelemetry-export)).
 - **Private by default.** Events carry IDs and metrics. Prompt, answer and feedback text are sent only when you turn on content capture, and are then masked.
 - **Never in the way.** Clients are wrapped, not patched (except LiteLLM, whose module functions are patched in place: `instrument_litellm()`); the SDK never throws into your LLM call or `flush()` (its own errors are logged), and provider errors reach your code unchanged. Delivery errors from the RudderStack client are handled by that client: pass its `on_error` callback to observe them (an exception raised from the client's own consumer thread is not the SDK's to catch). Server-side only.
@@ -662,3 +662,5 @@ See [CONTRIBUTING.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/CONT
 ## License
 
 [MIT](https://github.com/rudderlabs/ai-sdk-python/blob/main/LICENSE.md)
+
+For approvals and human input, `task.pause(reason="approval")` emits a paused segment and returns a JSON snapshot. Restore it with `ai_task("job", resume=snapshot)` in another worker, or call `task.resume()` in process. The final segment includes `pause_count` and `total_paused_ms`. `configure(emit_task_started=True)` exposes newly started tasks. See [Pauses and resumes](docs/api.md#pauses-and-resumes) and the [approval loop](examples/approval-loop).

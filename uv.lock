@@ -109,6 +109,7 @@ members = [
     "example-anthropic-cloud",
     "example-anthropic-quickstart",
     "example-anthropic-thinking-cache",
+    "example-approval-loop",
     "example-azure-openai",
     "example-background-agent",
     "example-bedrock-converse-tools-streaming",
@@ -1063,6 +1064,23 @@ requires-dist = [
 name = "example-anthropic-thinking-cache"
 version = "0.0.0"
 source = { virtual = "examples/anthropic-thinking-cache" }
+dependencies = [
+    { name = "python-dotenv" },
+    { name = "rudder-sdk-python" },
+    { name = "rudderstack-ai", extra = ["anthropic"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "python-dotenv", specifier = "==1.2.4" },
+    { name = "rudder-sdk-python", specifier = "==2.1.9" },
+    { name = "rudderstack-ai", extras = ["anthropic"], editable = "." },
+]
+
+[[package]]
+name = "example-approval-loop"
+version = "0.0.0"
+source = { virtual = "examples/approval-loop" }
 dependencies = [
     { name = "python-dotenv" },
     { name = "rudder-sdk-python" },

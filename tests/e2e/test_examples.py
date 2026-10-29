@@ -869,3 +869,23 @@ def test_chat_app_with_product_events_from_spans(data_plane, wrap, integration):
 def test_chat_app_with_tracing_live(data_plane):
     events = exercise_chat_app(data_plane, live=True, env=TRACING, spans=2)
     check_chat_app_join(events)
+
+
+@pytest.mark.e2e
+def test_approval_loop(data_plane):
+    write_key = f"wk_approval_{uuid.uuid4().hex[:6]}"
+    result = run_script("approval-loop", example_env(data_plane, write_key, False, "ANTHROPIC"))
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    events = events_for(data_plane, write_key, 4)
+    assert [e["event"] for e in events] == ["ai_task_started"] + ["ai_response_received"] * 3
+    for event in events:
+        assert not conformance_errors(event), conformance_errors(event)
+        assert event.get("userId") is None and event["anonymousId"] == "ai_system"
+        assert event["context"]["wrapperLibrary"]["specVersion"] == "0.3.0"
+    segments = [e["properties"] for e in events[1:]]
+    assert [s["response_status"] for s in segments] == ["paused", "paused", "success"]
+    assert [s["llm_call_count"] for s in segments] == [1, 1, 1]
+    assert len({e["properties"]["interaction_id"] for e in events}) == 1
+    assert all(s["task_name"] == "refund-approval" and s["trigger_source"] == "queue" for s in segments)
+    assert all("pause_count" not in s for s in segments[:2])
+    assert segments[-1]["pause_count"] == 2 and segments[-1]["total_paused_ms"] >= 0
