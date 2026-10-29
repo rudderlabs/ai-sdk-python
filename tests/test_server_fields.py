@@ -183,3 +183,43 @@ def test_credit_hook_can_end_the_interaction(analytics):
     with ai_interaction(user_id="u") as interaction:
         assert not interaction.record_call(provider="openai", model="m")
     assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 0
+
+
+@pytest.mark.parametrize("from_span", [False, True], ids=["outer-wrapper", "outer-span"])
+def test_credit_hook_reentrant_twin_counts_once_with_authoritative_usage(analytics, from_span):
+    hook_calls = []
+
+    def price(call):
+        hook_calls.append(call)
+        inner = interaction.record_call if from_span else interaction.record_span_call
+        input_tokens = 10 if from_span else 1
+        assert inner(
+            provider="openai",
+            model="m",
+            started_ns=100,
+            ended_ns=100,
+            input_tokens=input_tokens,
+            credits=input_tokens / 5,
+        )
+        return call.input_tokens / 5
+
+    configure(analytics=analytics, emit_llm_calls=True, credits=price)
+    with ai_interaction(user_id="u") as interaction:
+        outer = interaction.record_span_call if from_span else interaction.record_call
+        assert not outer(
+            provider="openai",
+            model="m",
+            started_ns=100,
+            ended_ns=100,
+            input_tokens=1 if from_span else 10,
+        )
+    assert len(hook_calls) == 1
+    assert len(analytics.named("ai_llm_response_received")) == 1
+    response = analytics.one("ai_response_received")["properties"]
+    assert response["llm_call_count"] == 1
+    assert response["total_input_tokens"] == response["total_tokens"] == 10
+    assert response["total_credits"] == 2
+    group = response["usage_breakdown"][0]
+    assert group["call_count"] == 1
+    assert group["input_tokens"] == 10
+    assert group["credits"] == 2
