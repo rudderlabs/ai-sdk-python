@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: ['main', 'develop']
+    branches: ['main']
+  # No base-branch filter: stacked PRs target other feature branches and still need CI.
   pull_request:
-    branches: ['main', 'develop']
     types: ['opened', 'reopened', 'synchronize']
   workflow_dispatch:
 

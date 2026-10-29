@@ -1,6 +1,6 @@
 # Releasing rudderstack-ai
 
-Releases are cut from `main` by release-please. Development happens on `develop`; changes reach `main` through squash-merged pull requests, so each PR title (a Conventional Commit) is what release-please reads.
+Releases are cut from `main` by release-please. Changes reach `main` through squash-merged pull requests, so each PR title (a Conventional Commit) is what release-please reads.
 
 The version lives in `pyproject.toml` (`project.version`), `src/rudderstack/ai/_version.py`, the package's own entry in `uv.lock` and `.release-please-manifest.json`. release-please updates all four.
 
