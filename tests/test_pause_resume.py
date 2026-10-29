@@ -3,6 +3,7 @@
 import json
 import logging
 from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -17,6 +18,17 @@ def record(interaction: rudderstack.ai.Interaction) -> None:
 
 def last(analytics: Any) -> dict[str, Any]:
     return analytics.named("ai_response_received")[-1]["properties"]
+
+
+def test_shared_snapshot_response_id_order(analytics):
+    fixture = json.loads((Path(__file__).parents[1] / "spec/fixtures/pause-snapshot-v0.1.json").read_text())
+    interaction = start_interaction(user_id="u")
+    for provider, response_id in fixture["calls"]:
+        interaction.record_call(provider=provider, model="m", response_id=response_id)
+    snapshot = json.loads(json.dumps(interaction.pause()))
+    assert snapshot["seen_response_ids"] == fixture["seen_response_ids"]
+    resumed = start_interaction(resume=snapshot)
+    assert resumed.pause()["seen_response_ids"] == fixture["seen_response_ids"]
 
 
 @pytest.mark.parametrize("restore", [False, True])

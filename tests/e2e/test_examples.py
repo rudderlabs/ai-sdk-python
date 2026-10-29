@@ -873,6 +873,7 @@ def test_chat_app_with_tracing_live(data_plane):
 
 @pytest.mark.e2e
 def test_approval_loop(data_plane):
+    replay_cassette(data_plane, read_cassette("examples/approval-loop.json"))
     write_key = f"wk_approval_{uuid.uuid4().hex[:6]}"
     result = run_script("approval-loop", example_env(data_plane, write_key, False, "ANTHROPIC"))
     assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"

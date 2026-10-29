@@ -2899,7 +2899,12 @@ class Interaction:
         }
         snapshot.update({k: v for k in _RESUMED_FIELDS if (v := getattr(self, k))})
         if self._seen_response_ids:
-            snapshot["seen_response_ids"] = [list(pair) for pair in sorted(self._seen_response_ids)]
+            snapshot["seen_response_ids"] = [
+                list(pair)
+                for pair in sorted(
+                    self._seen_response_ids, key=lambda pair: tuple(v.encode("utf-16-be") for v in pair)
+                )
+            ]
         return snapshot
 
     def _task_started(self) -> None:

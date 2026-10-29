@@ -398,9 +398,31 @@ class Driver:
 
         class BufferedStream:
             def finish_cancelled(self) -> None:
-                interaction.record_call(**{k: v for k, v in step.items() if k != "op"})
+                interaction.record_call(**{k: v for k, v in step.items() if k not in ("op", "reenter_end")})
+                if step.get("reenter_end"):
+                    interaction.end(status="error")
 
         interaction.track_stream(BufferedStream())
+
+    async def op_bind_paused(self, step: dict[str, Any]) -> None:
+        interaction = self.interactions[-1]
+
+        async def source():
+            interaction.pause()
+            yield "approval"
+
+        async for _ in interaction.bind(source()):
+            pass
+
+    async def op_pause_on_shutdown_selection(self, step: dict[str, Any]) -> None:
+        interaction = self.interactions[-1]
+        original = interaction._end_by_sdk
+
+        def selected(reason: str) -> None:
+            interaction.pause()
+            original(reason)
+
+        interaction._end_by_sdk = selected
 
     async def op_record_tool_call(self, step: dict[str, Any]) -> None:
         calls = step.get("calls")
