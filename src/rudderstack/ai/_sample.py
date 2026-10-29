@@ -36,8 +36,9 @@ def bucket(interaction_id: str) -> float:
     Every event of the interaction gets the same draw, so they are kept or dropped together.
     Identical in Node.js and Go.
     """
-    canonical = interaction_id.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
-    digest = hashlib.sha256(canonical.encode("utf-8", "surrogatepass")).digest()
+    # Pair up surrogates, then turn lone ones into U+FFFD, as Node's and Go's UTF-8 encoding does.
+    canonical = interaction_id.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+    digest = hashlib.sha256(canonical.encode("utf-8")).digest()
     return int.from_bytes(digest[:4], "big") / 2**32
 
 

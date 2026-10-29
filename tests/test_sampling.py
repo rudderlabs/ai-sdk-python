@@ -239,3 +239,9 @@ def test_review_declared_tool_sampling_stamp_fits_budget(analytics):
     assert _core._properties_bytes(sent) <= 30000
     assert sent["sample_rate"] == 0.5
     assert "blob" not in sent
+
+
+@pytest.mark.parametrize("lone", [chr(0xD800), chr(0xDFFF)])
+def test_unpaired_surrogate_hashes_as_replacement_character(lone):
+    # Node's UTF-8 encoder and Go's string conversion both turn a lone surrogate into U+FFFD.
+    assert _sample.bucket(f"a{lone}b") == _sample.bucket(f"a{chr(0xFFFD)}b")
