@@ -327,7 +327,7 @@ def wrap_anthropic[ClientT](
     from ._intercept import scoped_interceptor
 
     details = {"call_purpose": call_purpose, "fallback_used": fallback_used, "byok": byok}
-    interceptors = {
-        path: scoped_interceptor(interceptor, details) for path, interceptor in interceptors.items()
-    }
+    interceptors.update(
+        {path: scoped_interceptor(interceptor, details) for path, interceptor in interceptors.items()}
+    )
     return cast(ClientT, ClientProxy(client, interceptors))

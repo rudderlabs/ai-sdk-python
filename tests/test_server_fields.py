@@ -223,3 +223,20 @@ def test_credit_hook_reentrant_twin_counts_once_with_authoritative_usage(analyti
     assert group["call_count"] == 1
     assert group["input_tokens"] == 10
     assert group["credits"] == 2
+
+
+@pytest.mark.parametrize("amounts", [[1e308], [1e308, 1e308]])
+def test_review_unrepresentable_credits_keep_response(analytics, amounts):
+    with ai_interaction(user_id="u") as interaction:
+        for amount in amounts:
+            interaction.record_call(provider="openai", model="m", credits=amount)
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["llm_call_count"] == len(amounts)
+    assert "total_credits" not in props
+    assert all("credits" not in group for group in props["usage_breakdown"])
+
+
+def test_review_context_code_without_http_status():
+    error = Exception("")
+    error.code = "context_window_exceeded"
+    assert error_type_for_exception(error) == "context_limit"

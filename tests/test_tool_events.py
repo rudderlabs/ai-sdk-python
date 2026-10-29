@@ -518,3 +518,27 @@ def test_anthropic_tool_results_are_decoded_like_openai_outputs(analytics, serve
         )
     expected = content if seen is None else seen
     assert results == [expected]
+
+
+@pytest.mark.parametrize("padding", [0, 31000])
+def test_review_custom_server_fields_are_fallbacks(analytics, padding):
+    rules(
+        {
+            "save": {
+                "event": "saved",
+                "properties": lambda a, r: {
+                    "mcp_server": "custom",
+                    "result_size_bytes": 123,
+                    "padding": "x" * padding,
+                },
+            }
+        }
+    )
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_tool_call(tool_call_ids=["t"], tool_names=["save"])
+        interaction.record_tool_result("t", error=False)
+    props = analytics.one("saved")["properties"]
+    if padding:
+        assert "mcp_server" not in props and "result_size_bytes" not in props
+    else:
+        assert props["mcp_server"] == "custom" and props["result_size_bytes"] == 123

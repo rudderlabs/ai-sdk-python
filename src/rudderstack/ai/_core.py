@@ -2420,7 +2420,11 @@ class Interaction:
                     )
             except Exception as exc:
                 report("user_callback", "event_rules.properties", exc)
-        props = {str(k): v for k, v in custom.items() if k not in _TOOL_EVENT_RESERVED}
+        props = {
+            str(k): v
+            for k, v in custom.items()
+            if k not in _TOOL_EVENT_RESERVED or k in {"mcp_server", "result_size_bytes"}
+        }
         base = self._base_properties()
         # SDK overrides are no longer custom properties and must survive size trimming.
         custom_keys = [key for key in props if key not in base]
@@ -2442,6 +2446,8 @@ class Interaction:
         )
         if call.mcp_server:
             props["mcp_server"] = call.mcp_server
+            if "mcp_server" in custom_keys:
+                custom_keys.remove("mcp_server")
         if call.has_result:
             try:
                 text = (
@@ -2450,6 +2456,8 @@ class Interaction:
                     else json.dumps(call.result, ensure_ascii=False, separators=(",", ":"))
                 )
                 props["result_size_bytes"] = len(text.encode("utf-8"))
+                if "result_size_bytes" in custom_keys:
+                    custom_keys.remove("result_size_bytes")
             except Exception as exc:
                 report("internal", "toolEvent", exc)
         # An unknown outcome never reports a 0 duration.
@@ -2912,7 +2920,10 @@ def _credited_total(calls: list[_Call]) -> float | None:
     amounts = [c.credits for c in calls if c.credits is not None]
     if not amounts or any(c.error_type is None and c.credits is None for c in calls):
         return None
-    return round_cost(sum(amounts))
+    total = sum(amounts)
+    if not math.isfinite(total * 1e8):
+        return None
+    return round_cost(total)
 
 
 def _breakdown_key(c: _Call) -> tuple[str | None, ...]:
@@ -4262,6 +4273,10 @@ def error_type_for(name: str, status: Any = None, exc: BaseException | None = No
         return "auth_error"
     if (
         status in (400, 422)
+        or (
+            status is None
+            and code in {"context_length_exceeded", "context_window_exceeded", "prompt_too_long"}
+        )
         or "badrequest" in name
         or "unprocessable" in name
         or "validationexception" in name

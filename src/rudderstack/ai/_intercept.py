@@ -431,13 +431,16 @@ class _StreamManagerProxy:
         return stream
 
     def __enter__(self) -> Any:
-        self._started = time.time_ns()
-        try:
-            stream = self._enter()
-        except BaseException as exc:
-            record_error(self._interaction, self._ephemeral, self._provider, self._model, exc, self._started)
-            raise
-        return safe_call(self._observe, stream) or stream
+        with call_details(self._details):
+            self._started = time.time_ns()
+            try:
+                stream = self._enter()
+            except BaseException as exc:
+                record_error(
+                    self._interaction, self._ephemeral, self._provider, self._model, exc, self._started
+                )
+                raise
+            return safe_call(self._observe, stream) or stream
 
     def _enter(self) -> Any:
         try:
@@ -467,13 +470,16 @@ class _StreamManagerProxy:
         return self._manager.__exit__(*exc_info)
 
     async def __aenter__(self) -> Any:
-        self._started = time.time_ns()
-        try:
-            stream = await self._aenter()
-        except BaseException as exc:
-            record_error(self._interaction, self._ephemeral, self._provider, self._model, exc, self._started)
-            raise
-        return safe_call(self._observe, stream) or stream
+        with call_details(self._details):
+            self._started = time.time_ns()
+            try:
+                stream = await self._aenter()
+            except BaseException as exc:
+                record_error(
+                    self._interaction, self._ephemeral, self._provider, self._model, exc, self._started
+                )
+                raise
+            return safe_call(self._observe, stream) or stream
 
     async def __aexit__(self, *exc_info: Any) -> Any:
         return await self._manager.__aexit__(*exc_info)
