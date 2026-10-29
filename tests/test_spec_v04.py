@@ -678,3 +678,21 @@ def test_feedback_text_is_dropped_from_action_details(analytics):
         "action_type": "feedback_given",
         "action_details": {"feedback_type": "text"},
     }
+
+
+@pytest.mark.parametrize("bundled", [False, True])
+def test_review_sample_rate_zero_fails_v04_schema(bundled):
+    import json
+    from pathlib import Path
+
+    from jsonschema import Draft202012Validator
+
+    path = (
+        Path(__file__).parents[1]
+        / ("src/rudderstack/ai/check" if bundled else "spec")
+        / "ai-events-v0.4.schema.json"
+    )
+    schema = json.loads(path.read_text())
+    validator = Draft202012Validator(schema["$defs"]["sample_rate"])
+    assert not validator.is_valid(0)
+    assert validator.is_valid(0.5)
