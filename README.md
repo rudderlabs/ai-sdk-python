@@ -506,9 +506,26 @@ Every event's `properties` stay within 30,000 serialized bytes, since RudderStac
 | `azure_deployment_models` | none | `{deployment: model}`: price Azure OpenAI deployments as that model ([Cloud model IDs](#cloud-model-ids-and-pricing)). |
 | `on_error` | one warning per kind | `(error, {"kind", "where"})`: told about every failure the SDK contained ([Troubleshooting](#troubleshooting)). |
 | `flush_on_exit` | `True` | Flush for at most 2 s at interpreter exit when events were sent since the last flush. |
+| `sample_rates` | none | `{event_name: rate}`: send that share of each event, keyed on `interaction_id`; kept events carry `sample_rate` ([Sampling](#sampling)). |
 | `limits` | see [Limits](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/api.md) | `Limits(...)` or `{"max_open_interactions": ...}`: memory caps (10,000 open interactions, a 1 h interaction TTL, 1,000 stored calls per interaction, 10,000 entries per integration map). |
 
 `configure()` changes only the options you pass; `None` clears `analytics`, `event_rules`, `classifier`, `evaluator` and `azure_deployment_models`, and restores the default `redact`. **Prices** match a model exactly or followed by a version suffix (`-2025-04-14`, `-20251001`, `-0613`, `-v2`, `:0`, `@20241022`, `-latest`): `gpt-4o` prices `gpt-4o-2024-08-06`, never `gpt-4o-mini`. A price can also carry `tier_multipliers` (by `service_tier`), `long_context` rates and `server_tool_per_call` fees ([Cost](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/events.md#cost)). The full API is in [docs/api.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/api.md); every public function has a docstring and type hints.
+
+### Sampling
+
+`sample_rates` cuts the volume of high-frequency events, such as `ai_llm_response_received` and `mcp_tool_called`, at the source:
+
+```python
+rudderstack.ai.configure(sample_rates={"ai_llm_response_received": 0.1, "mcp_tool_called": 0.05})
+```
+
+- **What is kept.** An event with a rate below 1 is sent for that share of interactions. The draw is a hash of `interaction_id` (the same in the Python, Node.js and Go SDKs), so every sampled event of one interaction is kept or dropped together, and an interaction kept at a lower rate is also kept at every higher one. An event without an `interaction_id` (`mcp_client_seen`) is drawn at random.
+- **The stamp.** A kept event carries `sample_rate` (`0.1`); weight each row by `1 / sample_rate` to estimate totals. Events without a rate below 1 carry none.
+- **The default.** Events you do not list are all sent. Leave `ai_response_received` out: cost totals, answer counts and the client/server gap need every answer, and its `llm_call_count`, `tool_call_count` and token totals still count the calls whose own events were sampled out. You can list it; then every metric built on it is an estimate.
+- **Scope.** It applies to the events the SDK sends through `track` (product, declared tool and MCP events). `ai_otel_span` events from tracing follow your OpenTelemetry sampler and the processor's `filter`.
+- **Validation.** Rates replace the previous ones; `None` clears them. A non-numeric rate raises `TypeError`; a rate outside 0 to 1 or an empty event name raises `ValueError`; either way nothing changes.
+
+Sampling runs before the event reaches your RudderStack client, so it works with any client version. A `before_enqueue` hook on the client (where your rudder-sdk-python version has one) still sees every event the SDK sends, `sample_rate` included, and stays the place for app-wide drop and edit rules. A hook that drops some of the sampled events itself makes `sample_rate` overstate what arrived: sample in `sample_rates`, not in the hook.
 
 ## Advanced: OpenTelemetry export
 

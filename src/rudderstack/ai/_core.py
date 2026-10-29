@@ -25,7 +25,7 @@ import uuid
 import weakref
 from collections import Counter
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_checkable
 
@@ -49,6 +49,7 @@ from ._pricing import (
 )
 from ._providers import normalize_service_tier, routed_model, router_vendor
 from ._redact import mask_builtin
+from ._sample import sample, sample_rates_of
 from ._version import __version__
 
 logger = logging.getLogger("rudderstack.ai")
@@ -194,6 +195,7 @@ class _Config:
     server_feedback: bool = True
     flush_on_exit: bool = True
     credits: CreditsFn | None = None
+    sample_rates: dict[str, float] = field(default_factory=dict)
 
     @property
     def limits(self) -> Limits:
@@ -273,6 +275,7 @@ def configure(
     on_error: OnError | None = _UNSET,
     limits: Limits | Mapping[str, Any] | None = _UNSET,
     flush_on_exit: bool = _UNSET,
+    sample_rates: Mapping[str, float] | None = _UNSET,
 ) -> None:
     """Set process-wide defaults. Only the arguments you pass change.
 
@@ -330,11 +333,18 @@ def configure(
         flush_on_exit: On by default: at interpreter exit (``atexit``), when events were sent since the last
             flush, flush for at most 2 s, so a script that just ends still delivers. No signal handlers:
             call :func:`shutdown` from your own SIGTERM handler.
+        sample_rates: Share of each event to send, by event name, from 0 to 1:
+            ``{"ai_llm_response_received": 0.1, "mcp_tool_called": 0.05}``. The draw is keyed on
+            ``interaction_id``, so the sampled events of one interaction are kept or dropped together (at
+            random for events without one); kept events carry ``sample_rate``. Events not listed are all
+            sent: leave ``ai_response_received`` out, as cost totals need every answer. Replaces the previous
+            rates; ``None`` clears them.
 
     Raises:
-        TypeError: ``redact``, ``azure_deployment_models``, ``evaluator``, ``on_error``, ``limits`` or a tool
-            rule has the wrong type, or a limit is not a positive integer.
-        ValueError: A tool rule is invalid, e.g. its event name starts with ``ai_`` or ``mcp_``.
+        TypeError: ``redact``, ``azure_deployment_models``, ``evaluator``, ``on_error``, ``limits``,
+            ``sample_rates`` or a tool rule has the wrong type, or a limit is not a positive integer.
+        ValueError: A tool rule is invalid, e.g. its event name starts with ``ai_`` or ``mcp_``, or a sample
+            rate is outside 0 to 1 or has an empty event name.
     """
     if credits is not _UNSET and credits is not None and not callable(credits):
         raise TypeError("credits must be a function (call) -> amount or None")
@@ -345,6 +355,7 @@ def configure(
     )
     rules = _tool_rules(event_rules) if event_rules is not _UNSET else None
     new_limits = limits_of(limits) if limits is not _UNSET else None
+    new_sample_rates = sample_rates_of(sample_rates) if sample_rates is not _UNSET else None
     if evaluator is not _UNSET and evaluator is not None and not callable(evaluator):
         raise TypeError("evaluator must be a function (turn) -> score(s)")
     if redact is not _UNSET and not (redact is None or isinstance(redact, bool) or callable(redact)):
@@ -390,6 +401,8 @@ def configure(
         _config.server_feedback = bool(server_feedback)
     if flush_on_exit is not _UNSET:
         _config.flush_on_exit = True if flush_on_exit is None else bool(flush_on_exit)
+    if new_sample_rates is not None:
+        _config.sample_rates = new_sample_rates
 
 
 def flush(timeout: float | None = None) -> bool:
@@ -882,11 +895,14 @@ def _emit(
     context: Mapping[str, Any] | None,
     timestamp: datetime | None = None,
 ) -> None:
-    """Send one track call. Never raises."""
+    """Send one track call, unless ``sample_rates`` samples it out. Never raises."""
     if analytics is None:
         _warn_emit("no_client", "no RudderStack client (configure(analytics=...)); dropping %s", event)
         return
     note_client(analytics)
+    sampled = sample(event, properties, _config.sample_rates)
+    if sampled is None:
+        return
     if not user_id and not anonymous_id:
         anonymous_id = SYSTEM_ANONYMOUS_ID
     kwargs: dict[str, Any] = {}
@@ -897,7 +913,7 @@ def _emit(
             user_id=user_id,
             anonymous_id=anonymous_id,
             event=event,
-            properties=fit_properties(event, properties),
+            properties=fit_properties(event, sampled),
             context=wrapper_context(integration, context),
             **kwargs,
         )
