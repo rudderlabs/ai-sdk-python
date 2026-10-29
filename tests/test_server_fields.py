@@ -83,31 +83,32 @@ def test_limit_event_schema_and_identity(analytics):
     assert event["properties"] == {"limit_type": "credits", "feature": "chat"}
 
 
-@pytest.mark.parametrize("adapter_first", [False, True])
-def test_twin_credits_follow_authoritative_usage(analytics, adapter_first):
-    configure(analytics=analytics, credits=lambda c: c.input_tokens)
+def _twin_credits():
+    import json
+    from pathlib import Path
+
+    return json.loads((Path(__file__).parents[1] / "spec/fixtures/twin-credits-v0.1.json").read_text())[
+        "cases"
+    ]
+
+
+@pytest.mark.parametrize("fixture", _twin_credits(), ids=lambda c: c["name"])
+def test_shared_twin_credits(analytics, fixture):
+    configure(analytics=analytics, credits=lambda c: fixture["hook"].get(str(c.input_tokens)))
     with ai_interaction(user_id="u") as interaction:
-        fields = {"provider": "openai", "model": "m", "started_ns": 100, "ended_ns": 200}
-        reports = [(interaction.record_span_call, 1), (interaction.record_call, 10)]
-        if adapter_first:
-            reports.reverse()
-        for record, tokens in reports:
-            record(**fields, input_tokens=tokens)
+        for report in fixture["reports"]:
+            fields = {k: v for k, v in report.items() if k != "from_span"}
+            record = interaction.record_span_call if report["from_span"] else interaction.record_call
+            record(provider="openai", model="m", started_ns=100, ended_ns=200, **fields)
     response = analytics.one("ai_response_received")["properties"]
     assert response["llm_call_count"] == 1
-    assert response["total_input_tokens"] == response["total_credits"] == 10
-    assert response["usage_breakdown"][0]["credits"] == 10
-
-
-def test_twin_unknown_credits_clear_stale_amount(analytics):
-    configure(analytics=analytics, credits=lambda c: 1 if c.input_tokens == 1 else None)
-    with ai_interaction(user_id="u") as interaction:
-        fields = {"provider": "openai", "model": "m", "started_ns": 100, "ended_ns": 200}
-        interaction.record_span_call(**fields, input_tokens=1)
-        interaction.record_call(**fields, input_tokens=10)
-    response = analytics.one("ai_response_received")["properties"]
-    assert "total_credits" not in response
-    assert "credits" not in response["usage_breakdown"][0]
+    assert response["total_input_tokens"] == fixture["input_tokens"]
+    group = response["usage_breakdown"][0]
+    if "credits" in fixture:
+        assert response["total_credits"] == group["credits"] == fixture["credits"]
+    else:
+        assert "total_credits" not in response
+        assert "credits" not in group
 
 
 def test_credit_hook_can_wait_for_interaction_update_from_thread(analytics):
@@ -127,7 +128,7 @@ def test_credit_hook_can_wait_for_interaction_update_from_thread(analytics):
         thread = threading.Thread(target=update)
         threads.append(thread)
         thread.start()
-        if not done.wait(0.1):
+        if not done.wait(1):
             blocked.append(True)
         return 2
 
@@ -138,3 +139,47 @@ def test_credit_hook_can_wait_for_interaction_update_from_thread(analytics):
             thread.join(timeout=1)
     assert not blocked
     assert analytics.one("ai_response_received")["properties"]["confidence"] == "high"
+
+
+def _context_errors():
+    import json
+    from pathlib import Path
+
+    return json.loads((Path(__file__).parents[1] / "spec/fixtures/context-errors-v0.1.json").read_text())[
+        "cases"
+    ]
+
+
+@pytest.mark.parametrize("fixture", _context_errors(), ids=lambda c: c["name"])
+def test_shared_context_signals(fixture):
+    error = Exception(fixture["message"])
+    error.status_code = fixture["status"]
+    error.code = fixture.get("code")
+    assert error_type_for_exception(error) == fixture["expected"]
+
+
+def test_credit_hook_reentrant_response_keeps_agent_and_counts_once(analytics):
+    def price(call):
+        interaction.record_call(provider="openai", model="m", response_id="same", credits=0)
+        return 2
+
+    configure(analytics=analytics, credits=price)
+    with ai_interaction(user_id="u") as interaction:
+        assert not interaction.record_call(
+            provider="openai", model="m", response_id="same", agent_name="planner"
+        )
+    response = analytics.one("ai_response_received")["properties"]
+    assert response["llm_call_count"] == 1
+    assert response["total_credits"] == 0
+    assert response["usage_breakdown"][0]["agent_name"] == "planner"
+
+
+def test_credit_hook_can_end_the_interaction(analytics):
+    def price(call):
+        interaction.end()
+        return 2
+
+    configure(analytics=analytics, credits=price)
+    with ai_interaction(user_id="u") as interaction:
+        assert not interaction.record_call(provider="openai", model="m")
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 0

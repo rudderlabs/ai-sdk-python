@@ -1260,6 +1260,7 @@ class _ToolCall:
     call_id: str | None = None
     args: Any = None  # only read by a declared tool event's callbacks, never sent
     result: Any = None
+    has_result: bool = False  # explicit None is a JSON null result
     agent_name: str | None = None
     mcp_server: str | None = None
     parent_tool: str | None = None
@@ -1270,17 +1271,12 @@ class _ToolCall:
     calls: int = 1  # more than one: calls folded past max_calls_per_interaction (count only)
 
 
+# New optional server fields are merged over app extras only when the SDK sets them.
 # SDK-owned property names: custom properties never override them, so they can't bypass the
 # computed values or the content-capture and cost rules (same list as the Node.js SDK).
 _RESERVED_PROPERTIES = frozenset(
     {
         "spec_version",
-        "block_reason",
-        "confidence",
-        "total_credits",
-        "compaction_count",
-        "agent_version",
-        "variant",
         "conversation_id",
         "interaction_id",
         "feature",
@@ -2047,7 +2043,13 @@ class Interaction:
                     report("user_callback", "credits", exc)
                 finally:
                     self._lock.acquire()
-                if self._ended or (key is not None and key in self._seen_response_ids):
+                if self.ended:
+                    return False
+                if key is not None and key in self._seen_response_ids:
+                    if agent_name:
+                        for seen in self._calls:
+                            if (seen.provider or "", seen.response_id) == key and seen.agent_name is None:
+                                seen.agent_name = agent_name
                     return False
             call = _Call(
                 provider=provider,
@@ -2366,8 +2368,9 @@ class Interaction:
                 and duration_ms >= 0
             ):
                 call.duration_ms = duration_ms
-            if result is not _UNSET and result is not None and call.result is None:
+            if result is not _UNSET and not call.has_result:
                 call.result = result
+                call.has_result = True
                 call.resolved = True
             if error is not None:
                 call.resolved = True
@@ -2437,7 +2440,7 @@ class Interaction:
         )
         if call.mcp_server:
             props["mcp_server"] = call.mcp_server
-        if call.result is not None:
+        if call.has_result:
             try:
                 text = (
                     call.result
@@ -4263,7 +4266,13 @@ def error_type_for(name: str, status: Any = None, exc: BaseException | None = No
     ):
         if code in {"context_length_exceeded", "context_window_exceeded", "prompt_too_long"} or any(
             x in message
-            for x in ("maximum context length", "context window", "prompt is too long", "input is too long")
+            for x in (
+                "maximum context length",
+                "context window",
+                "prompt is too long",
+                "input is too long",
+                "exceeds the maximum number of tokens",
+            )
         ):
             return "context_limit"
         return "invalid_request"

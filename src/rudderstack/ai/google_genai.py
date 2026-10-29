@@ -138,7 +138,7 @@ def _record_function_responses(interaction: Interaction, parts: Iterable[Any]) -
         interaction.record_tool_result(
             get(response, "id"),
             error=error is not None,
-            result=error if error is not None else (body if output is None else output),
+            result=error if error is not None else (output if "output" in body else body),
         )
 
 

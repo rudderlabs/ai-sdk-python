@@ -390,8 +390,8 @@ def test_agent_name_and_zero_duration_of_an_unknown_outcome(analytics):
         interaction.record_tool_call(tool_call_ids=["1"], tool_names=["a"], agent_name="researcher")
         interaction.record_tool_result("1", duration_ms=0)  # neither an outcome nor a result: not settled
         assert analytics.named("a_done") == []
-        interaction.record_tool_result("1", result=None)  # None is no result either
-        assert analytics.named("a_done") == []
+        interaction.record_tool_result("1", result=None)  # explicit JSON null settles the result
+        assert analytics.one("a_done")["properties"]["result_size_bytes"] == 4
     props = analytics.one("a_done")["properties"]
     assert props["agent_name"] == "researcher" and props["tool_status"] == "unknown"
     assert "tool_duration_ms" not in props

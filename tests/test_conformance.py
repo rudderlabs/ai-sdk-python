@@ -742,7 +742,9 @@ class FrameTransport(Transport):
         pass
 
 
-def normalise(events: list[dict[str, Any]], *, exact_durations: bool = False) -> list[dict[str, Any]]:
+def normalise(
+    events: list[dict[str, Any]], *, exact_durations: bool = False, exact_call_timing: bool = False
+) -> list[dict[str, Any]]:
     aliases: dict[tuple[str, str], str] = {}
     counters = {"interaction_id": 0, "conversation_id": 0}
 
@@ -764,6 +766,12 @@ def normalise(events: list[dict[str, Any]], *, exact_durations: bool = False) ->
             if key in props:
                 props[key] = alias(kind, props[key])
         for key in ("latency_ms", "time_to_first_token_ms", "tool_duration_ms", "classifier_duration_ms"):
+            if (
+                exact_call_timing
+                and event["event"] == "ai_llm_response_received"
+                and key in {"latency_ms", "time_to_first_token_ms"}
+            ):
+                continue
             if isinstance(props.get(key), int | float) and props[key] >= 0:
                 props[key] = "<number>"
         # Measured tool durations vary run to run; span-derived ones are exact.
@@ -943,5 +951,9 @@ async def test_conformance(server, scenario):
     emitted = [e for e in server.events if e.get("_write_key") == write_key]
     invalid = [(e["event"], errs) for e in emitted if (errs := conformance_errors(e))]
     assert not invalid, invalid
-    diffs = differences(normalise(emitted), scenario["expected"], exact=scenario.get("exact_numbers", False))
+    diffs = differences(
+        normalise(emitted, exact_call_timing=scenario.get("exact_call_timing", False)),
+        scenario["expected"],
+        exact=scenario.get("exact_numbers", False),
+    )
     assert not diffs, "\n".join(diffs)
