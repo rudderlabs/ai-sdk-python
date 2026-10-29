@@ -793,3 +793,117 @@ def test_callback_delegating_pause_to_another_thread_gets_in_progress(analytics,
     segments = [e["properties"] for e in analytics.named("ai_response_received")]
     assert [p["llm_call_count"] for p in segments] == ([2, 0] if source == "finalizer" else [1, 1])
     assert sum(p["total_tokens"] for p in segments) == 24
+
+
+@pytest.mark.parametrize("cap", [1, 1000])
+@pytest.mark.parametrize("aggregate", [1, 3])
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("suffix", ["none", "failure", "success"])
+def test_mixed_emitted_events_match_after_json_restoration(
+    analytics, monkeypatch, cap, aggregate, failed, suffix
+):
+    def run(restore):
+        start = len(analytics.events)
+        configure(emit_llm_calls=True, tool_breakdown=True, limits={"max_calls_per_interaction": cap})
+        interaction = start_interaction(
+            user_id="u", interaction_id="round-trip", conversation_id="conversation", emit_prompt=False
+        )
+        interaction.record_call(
+            provider="openai",
+            model="gpt-4o-mini",
+            response_id="first",
+            input_tokens=10,
+            output_tokens=2,
+            cost_usd=0.01,
+        )
+        interaction.set_primary_model("initial-choice", "chosen")
+        interaction.record_tool_call(tool_call_ids=["first-tool"], tool_names=["first-tool"])
+        send = interaction._send
+
+        def delivery(event, props, timestamp=None):
+            send(event, props, timestamp)
+            if event != "ai_response_received" or props.get("response_status") != "paused":
+                return
+            interaction.record_call(
+                provider="openai",
+                model="actual",
+                response_id="pending-a",
+                input_tokens=10,
+                output_tokens=2,
+                call_count=aggregate,
+                cost_usd=0.02,
+            )
+            interaction.record_call(
+                provider="openai",
+                model="actual",
+                response_id="pending-b",
+                input_tokens=10,
+                output_tokens=2,
+                call_count=aggregate,
+                cost_usd=0.03,
+            )
+            if failed:
+                interaction.record_call(
+                    provider="openai",
+                    model="failed",
+                    response_id="pending-fail",
+                    input_tokens=10,
+                    output_tokens=2,
+                    error_type="api_error",
+                    cost_usd=0.04,
+                )
+            interaction.record_tool_call(
+                tool_call_ids=["pending-a", "pending-b"], tool_names=["tool-a", "tool-b"]
+            )
+
+        monkeypatch.setattr(interaction, "_send", delivery)
+        snapshot = interaction.pause(reason="approval")
+        monkeypatch.setattr(interaction, "_send", send)
+        if restore:
+            interaction = start_interaction(resume=json.loads(json.dumps(snapshot)))
+        interaction.resume()
+        interaction.set_primary_model("override", "chosen")
+        assert not interaction.record_call(provider="openai", model="actual", response_id="first")
+        if suffix != "none":
+            interaction.record_call(
+                provider="openai",
+                model="later",
+                response_id="suffix",
+                input_tokens=10,
+                output_tokens=2,
+                error_type="api_error" if suffix == "failure" else None,
+                cost_usd=0.05,
+            )
+        second = interaction.pause(reason="human_input")
+        if restore:
+            interaction = start_interaction(resume=json.loads(json.dumps(second)))
+        interaction.resume()
+        interaction.record_call(
+            provider="openai",
+            model="final",
+            response_id="final",
+            input_tokens=10,
+            output_tokens=2,
+            cost_usd=0.06,
+        )
+        interaction.record_tool_call(tool_call_ids=["final-tool"], tool_names=["final-tool"])
+        interaction.end()
+        return [
+            {
+                "event": e["event"],
+                "properties": {
+                    key: value
+                    for key, value in e["properties"].items()
+                    if key not in ("latency_ms", "total_paused_ms")
+                },
+            }
+            for e in analytics.events[start:]
+        ]
+
+    expected = run(False)
+    restored = run(True)
+    assert restored == expected
+    responses = [e["properties"] for e in restored if e["event"] == "ai_response_received"]
+    assert len(responses) == 3
+    assert responses[1]["primary_model"] == ("later" if suffix == "success" else "override")
+    assert responses[1]["primary_provider"] == ("openai" if suffix == "success" else "chosen")

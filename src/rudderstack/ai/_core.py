@@ -2905,7 +2905,7 @@ class Interaction:
         response_text: str | None,
         extra_properties: Mapping[str, Any] | None,
     ) -> dict[str, Any] | None:
-        if self._ending or self._pausing:
+        if self._pausing:
             return None
         with self._lock:
             if self._ending or self._pausing:
@@ -3001,7 +3001,8 @@ class Interaction:
             if p.get("last") is True:
                 self._last_call = call
             if p.get("last_ok") is True:
-                self._last_ok = (call, self._call_count)
+                # A restored success precedes any override applied after restoration.
+                self._last_ok = (call, self._call_count - 1)
         tools = snapshot.get("pending_tools")
         for p in tools if isinstance(tools, list) else []:
             if not isinstance(p, Mapping):
