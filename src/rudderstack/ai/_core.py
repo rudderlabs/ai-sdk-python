@@ -2019,26 +2019,27 @@ class Interaction:
             if credits is None and _config.credits and error_type is None and usage_known:
                 self._lock.release()
                 try:
-                    credits = credits_of(
-                        _config.credits(
-                            CreditCall(
-                                provider=provider,
-                                model=model,
-                                input_tokens=input_tokens,
-                                output_tokens=output_tokens,
-                                reasoning_tokens=reasoning_tokens,
-                                cached_input_tokens=cached_input_tokens,
-                                cache_write_tokens=cache_write_tokens,
-                                service_tier=tier,
-                                cost_usd=cost_usd,
-                                call_count=call_count,
-                                agent_name=agent_name,
-                                call_purpose=call_purpose,
-                                fallback_used=fallback_used,
-                                byok=byok,
-                            )
+                    raw_credits = _config.credits(
+                        CreditCall(
+                            provider=provider,
+                            model=model,
+                            input_tokens=input_tokens,
+                            output_tokens=output_tokens,
+                            reasoning_tokens=reasoning_tokens,
+                            cached_input_tokens=cached_input_tokens,
+                            cache_write_tokens=cache_write_tokens,
+                            service_tier=tier,
+                            cost_usd=cost_usd,
+                            call_count=call_count,
+                            agent_name=agent_name,
+                            call_purpose=call_purpose,
+                            fallback_used=fallback_used,
+                            byok=byok,
                         )
                     )
+                    credits = credits_of(raw_credits)
+                    if raw_credits is not None and credits is None:
+                        raise ValueError("credits hook must return a finite nonnegative amount or None")
                 except Exception as exc:
                     report("user_callback", "credits", exc)
                 finally:

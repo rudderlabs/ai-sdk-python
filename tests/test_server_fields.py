@@ -240,3 +240,22 @@ def test_review_context_code_without_http_status():
     error = Exception("")
     error.code = "context_window_exceeded"
     assert error_type_for_exception(error) == "context_limit"
+
+
+@pytest.mark.parametrize("amount", [-1, math.nan, math.inf, True, "bad"])
+def test_review_invalid_credit_hook_reports_callback_error(analytics, amount):
+    errors = []
+    configure(credits=lambda call: amount, on_error=lambda error, info: errors.append(info))
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="m")
+    assert errors == [{"kind": "user_callback", "where": "credits"}]
+    assert "total_credits" not in analytics.one("ai_response_received")["properties"]
+
+
+def test_review_client_limit_has_browser_diff_row():
+    from rudderstack.ai.check._what_changes import _row_key
+
+    assert (
+        _row_key({"event": "ai_limit_reached", "properties": {"source": "client"}})
+        == "ai_limit_reached (browser)"
+    )
