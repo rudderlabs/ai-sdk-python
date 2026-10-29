@@ -75,7 +75,7 @@ def test_pause_delivery_carries_late_usage_into_next_segment(analytics, monkeypa
     interaction.record_call(
         provider="openai", model="m", response_id="first", input_tokens=10, output_tokens=2
     )
-    delivering, release, waiting = threading.Event(), threading.Event(), threading.Event()
+    delivering, release, second_done = threading.Event(), threading.Event(), threading.Event()
     snapshots = []
     send = interaction._send
 
@@ -89,17 +89,14 @@ def test_pause_delivery_carries_late_usage_into_next_segment(analytics, monkeypa
     first = threading.Thread(target=lambda: snapshots.append(interaction.pause()))
     first.start()
     assert delivering.wait(timeout=3)
-    flight = interaction._pause_inflight
-    wait = flight.done.wait
 
-    def observed_wait(timeout=None):
-        waiting.set()
-        return wait(timeout)
+    def pause_again():
+        assert interaction.pause() is None
+        second_done.set()
 
-    monkeypatch.setattr(flight.done, "wait", observed_wait)
-    second = threading.Thread(target=lambda: snapshots.append(interaction.pause()))
+    second = threading.Thread(target=pause_again)
     second.start()
-    assert waiting.wait(timeout=3)
+    assert second_done.wait(timeout=1)
     try:
         assert interaction.record_call(
             provider="openai", model="m", response_id="late", input_tokens=5, output_tokens=2, cost_usd=0.01
@@ -110,7 +107,7 @@ def test_pause_delivery_carries_late_usage_into_next_segment(analytics, monkeypa
         first.join(timeout=3)
         second.join(timeout=3)
     assert not first.is_alive() and not second.is_alive()
-    assert snapshots[0] == snapshots[1] == interaction.pause()
+    assert snapshots[0] == interaction.pause()
     assert snapshots[0]["seen_response_ids"] == [["openai", "first"], ["openai", "late"]]
     if restore:
         interaction = start_interaction(resume=json.loads(json.dumps(snapshots[0])))
@@ -173,7 +170,7 @@ def test_finalization_releases_interaction_lock_before_langchain_handler(analyti
     assert last(analytics)["llm_call_count"] == 1
 
 
-def test_concurrent_pause_waits_for_buffered_response_ids(analytics):
+def test_concurrent_pause_reports_in_progress_until_buffered_response_ids_are_ready(analytics):
     interaction = start_interaction(user_id="u")
     finalizing = threading.Event()
     release = threading.Event()
@@ -192,7 +189,7 @@ def test_concurrent_pause_waits_for_buffered_response_ids(analytics):
 
     def pause_again():
         second_started.set()
-        snapshots.append(interaction.pause())
+        assert interaction.pause() is None
         second_done.set()
 
     second = threading.Thread(target=pause_again)
@@ -201,16 +198,16 @@ def test_concurrent_pause_waits_for_buffered_response_ids(analytics):
     second.start()
     assert second_started.wait(timeout=3)
     try:
-        assert not second_done.wait(timeout=0.05)
+        assert second_done.wait(timeout=1)
     finally:
         release.set()
         first.join(timeout=3)
         second.join(timeout=3)
     assert not first.is_alive() and not second.is_alive()
-    assert snapshots[0] == snapshots[1]
+    assert snapshots[0] == interaction.pause()
     assert snapshots[0]["seen_response_ids"] == [["openai", "buffered"]]
     assert len(analytics.named("ai_response_received")) == 1
-    resumed = start_interaction(resume=json.loads(json.dumps(snapshots[1])))
+    resumed = start_interaction(resume=json.loads(json.dumps(snapshots[0])))
     assert not resumed.record_call(provider="openai", model="m", response_id="buffered")
 
 
@@ -586,7 +583,9 @@ def test_concurrent_pauses_emit_one_segment(analytics, monkeypatch):
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         snapshots = list(pool.map(lambda _: pause(), range(2)))
     assert len(analytics.named("ai_response_received")) == 1
-    assert snapshots[0] == snapshots[1]
+    completed = [snapshot for snapshot in snapshots if snapshot is not None]
+    assert len(completed) == 1
+    assert completed[0] == interaction.pause()
 
 
 @pytest.mark.parametrize(
@@ -752,3 +751,45 @@ def test_capped_usage_is_published_before_on_error_can_pause(analytics, kind):
     interaction.resume()
     interaction.end()
     assert last(analytics)[key] == 0
+
+
+@pytest.mark.parametrize("source", ["finalizer", "delivery"])
+def test_callback_delegating_pause_to_another_thread_gets_in_progress(analytics, monkeypatch, source):
+    nested = []
+
+    def reenter():
+        worker = threading.Thread(target=lambda: nested.append(interaction.pause()))
+        worker.start()
+        worker.join(timeout=1)
+        assert not worker.is_alive(), "callback waited on its own pause flight"
+        interaction.end()
+        assert interaction.record_call(
+            provider="openai", model="m", response_id="callback", input_tokens=10, output_tokens=2
+        )
+        assert interaction.pause() is None
+
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    record(interaction)
+
+    class BufferedStream:
+        def finish_cancelled(self):
+            if source == "finalizer":
+                reenter()
+
+    interaction.track_stream(BufferedStream())
+    send = interaction._send
+
+    def delivery(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if source == "delivery" and event == "ai_response_received" and props["response_status"] == "paused":
+            reenter()
+
+    monkeypatch.setattr(interaction, "_send", delivery)
+    snapshot = interaction.pause()
+    assert nested == [None]
+    assert snapshot == interaction.pause()
+    interaction.resume()
+    interaction.end()
+    segments = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert [p["llm_call_count"] for p in segments] == ([2, 0] if source == "finalizer" else [1, 1])
+    assert sum(p["total_tokens"] for p in segments) == 24

@@ -25,7 +25,6 @@ import uuid
 import weakref
 from collections import Counter
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
-from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_checkable
@@ -158,15 +157,6 @@ class AnalyticsClient(Protocol):
 
 class _OpenStream(Protocol):
     def finish_cancelled(self) -> None: ...
-
-
-@dataclass
-class _PauseInFlight:
-    """Completion shared by concurrent callers, independent of a later resume."""
-
-    owner: int
-    done: threading.Event
-    snapshot: dict[str, Any] | None = None
 
 
 def _utf16_units(value: str) -> tuple[int, ...]:
@@ -1809,7 +1799,6 @@ class Interaction:
         self._evaluation: _classify.Handle | None = None
         self._paused_at: float | None = None  # wall clock (s) when the current pause started
         self._pausing = False
-        self._pause_inflight: _PauseInFlight | None = None
         self._paused_properties: dict[str, Any] | None = None
         self._pause_count = 0
         self._paused_ms = 0.0
@@ -2899,8 +2888,8 @@ class Interaction:
         Returns:
             The snapshot (a JSON-ready dict) to :meth:`resume` from, or to pass as ``resume=`` to
             :func:`ai_interaction`, :func:`ai_task` or :func:`start_interaction` in another process;
-            ``None`` once ended or on recursive calls during pause finalization. Concurrent callers
-            wait for the in-flight pause and receive its completed snapshot. Never raises.
+            ``None`` once ended or while another pause is in progress, including delivery.
+            Retry after that pause returns to obtain its completed snapshot. Never raises.
         """
         if self._untracked:
             return None
@@ -2916,36 +2905,26 @@ class Interaction:
         response_text: str | None,
         extra_properties: Mapping[str, Any] | None,
     ) -> dict[str, Any] | None:
+        if self._ending or self._pausing:
+            return None
         with self._lock:
-            if self._ending:
+            if self._ending or self._pausing:
+                # Callbacks may delegate to another thread: no caller can wait on this flight.
                 return None
-            flight = self._pause_inflight
-            if flight is not None:
-                # Reentry cannot wait on its own finalization; never expose a partial snapshot.
-                if flight.owner == threading.get_ident():
-                    return None
-            elif self._paused_at is not None:
+            if self._paused_at is not None:
                 return self._snapshot()
-            else:
-                flight = _PauseInFlight(threading.get_ident(), threading.Event())
-                self._pause_inflight = flight
-                open_streams, self._open_streams = self._open_streams, []
-                self._pausing = True
-                self._paused_at = time.time()
-                self._pause_count += 1
-        if flight.owner != threading.get_ident():
-            flight.done.wait()
-            return deepcopy(flight.snapshot)
+            open_streams, self._open_streams = self._open_streams, []
+            self._pausing = True
+            self._paused_at = time.time()
+            self._pause_count += 1
         try:
             self._finish_pause(open_streams, reason, response_text, extra_properties)
         finally:
             with self._lock:
                 # Delivery callbacks and concurrent writers may have added next-segment usage.
-                flight.snapshot = self._snapshot()
+                snapshot = self._snapshot()
                 self._pausing = False
-                self._pause_inflight = None
-                flight.done.set()
-        return deepcopy(flight.snapshot)
+        return snapshot
 
     def _finish_pause(
         self,
