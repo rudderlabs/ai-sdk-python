@@ -1157,8 +1157,9 @@ class _Call:
         self.response_id = self.response_id or later.response_id
         self.finish_reason = self.finish_reason or later.finish_reason
         self.error_count = max(self.error_count, later.error_count)
+        if self.credits is None and self.error_type is None and not self.usage_known:
+            self.credits = later.credits
         for field in (
-            "credits",
             "call_purpose",
             "fallback_used",
             "byok",
@@ -1177,6 +1178,7 @@ class _Call:
         self.service_tier = other.service_tier or self.service_tier
         self.server_tool_call_count = other.server_tool_call_count
         self.server_tool_cost_usd = other.server_tool_cost_usd
+        self.credits = other.credits
 
     def twin_distance(self, later: _Call) -> int | None:
         """How far apart two reports of possibly one call are; ``None`` when they can't be one call."""
@@ -2019,6 +2021,7 @@ class Interaction:
             first_token_ns = first_token_ns if first_token_ns is not None else details.get("first_token_ns")
             credits = None if error_type == "cancelled" else credits_of(credits)
             if credits is None and _config.credits and error_type is None and usage_known:
+                self._lock.release()
                 try:
                     credits = credits_of(
                         _config.credits(
@@ -2042,6 +2045,10 @@ class Interaction:
                     )
                 except Exception as exc:
                     report("user_callback", "credits", exc)
+                finally:
+                    self._lock.acquire()
+                if self._ended or (key is not None and key in self._seen_response_ids):
+                    return False
             call = _Call(
                 provider=provider,
                 model=model,
