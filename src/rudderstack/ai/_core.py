@@ -1404,6 +1404,7 @@ class Interaction:
         user_id: str | None = None,
         anonymous_id: str | None = None,
         conversation_id: str | None = None,
+        one_shot: bool = False,
         interaction_id: str | None = None,
         feature: str | None = None,
         intent: str | None = None,
@@ -1431,8 +1432,8 @@ class Interaction:
         self.user_id: str | None = None
         self.anonymous_id: str | None = None
         self.session_id: int | None = None
-        self.conversation_id: str = _new_id()
         self.id: str = interaction_id if isinstance(interaction_id, str) and interaction_id else _new_id()
+        self.conversation_id: str = self.id if one_shot else _new_id()
         self.feature: str | None = None
         self.intent: str | None = None
         self.outcome: str | None = None
@@ -2861,6 +2862,7 @@ def start_interaction(
     user_id: str | None = None,
     anonymous_id: str | None = None,
     conversation_id: str | None = None,
+    one_shot: bool = False,
     interaction_id: str | None = None,
     feature: str | None = None,
     intent: str | None = None,
@@ -2898,6 +2900,7 @@ def start_interaction(
         user_id: RudderStack ``userId``. Falls back to :func:`ai_context`.
         anonymous_id: RudderStack ``anonymousId``. Falls back to :func:`ai_context`.
         conversation_id: Conversation ID. Falls back to :func:`ai_context`, else minted.
+        one_shot: Since v0.4. Use the interaction ID when no conversation ID is explicit or in context. Default: off.
         interaction_id: Use your own interaction ID instead of a generated one.
         feature: AI feature name. Falls back to :func:`ai_context`.
         intent: App-set intent, sent on the prompt and response events.
@@ -2935,6 +2938,7 @@ def start_interaction(
         user_id=user_id,
         anonymous_id=anonymous_id,
         conversation_id=conversation_id,
+        one_shot=one_shot,
         interaction_id=interaction_id,
         feature=feature,
         intent=intent,
@@ -3024,6 +3028,7 @@ def ai_interaction(
     user_id: str | None = None,
     anonymous_id: str | None = None,
     conversation_id: str | None = None,
+    one_shot: bool = False,
     feature: str | None = None,
     intent: str | None = None,
     trace_id: str | None = None,
@@ -3062,6 +3067,7 @@ def ai_interaction(
         user_id: RudderStack ``userId``.
         anonymous_id: RudderStack ``anonymousId``.
         conversation_id: Conversation ID; minted when unknown.
+        one_shot: Since v0.4. Use the interaction ID when no conversation ID is explicit or in context. Default: off.
         feature: AI feature name.
         intent: App-set intent, sent on the prompt and response events.
         trace_id: Tracing tool ID, sent on the response event.
@@ -3103,6 +3109,7 @@ def ai_interaction(
         user_id=user_id,
         anonymous_id=anonymous_id,
         conversation_id=conversation_id,
+        one_shot=one_shot,
         feature=feature,
         intent=intent,
         trace_id=trace_id,
@@ -3432,6 +3439,7 @@ def ai_task(
     user_id: str | None = None,
     anonymous_id: str | None = None,
     conversation_id: str | None = None,
+    one_shot: bool = False,
     interaction_id: str | None = None,
     feature: str | None = None,
     intent: str | None = None,
@@ -3474,6 +3482,7 @@ def ai_task(
         user_id: RudderStack ``userId``. Never taken from :func:`ai_context`; usually left unset.
         anonymous_id: RudderStack ``anonymousId``. Never taken from :func:`ai_context`.
         conversation_id: Conversation ID. Defaults to the parent's when chained, else minted.
+        one_shot: Since v0.4. Use the interaction ID when no conversation ID is explicit or in context. Default: off.
         interaction_id: Use your own interaction ID.
         feature: AI feature name.
         intent: App-set intent.
@@ -3502,6 +3511,7 @@ def ai_task(
         "user_id": user_id,
         "anonymous_id": anonymous_id,
         "conversation_id": conversation_id,
+        "one_shot": one_shot,
         "interaction_id": interaction_id,
         "feature": feature,
         "intent": intent,
