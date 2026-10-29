@@ -2421,8 +2421,10 @@ class Interaction:
             except Exception as exc:
                 report("user_callback", "event_rules.properties", exc)
         props = {str(k): v for k, v in custom.items() if k not in _TOOL_EVENT_RESERVED}
-        custom_keys = list(props)
-        props.update(self._base_properties())
+        base = self._base_properties()
+        # SDK overrides are no longer custom properties and must survive size trimming.
+        custom_keys = [key for key in props if key not in base]
+        props.update(base)
         props["trigger"] = self.trigger
         if call.agent_name:
             props["agent_name"] = call.agent_name

@@ -60,6 +60,69 @@ def test_an_oversized_event_is_sent_without_its_properties_output(analytics):
     assert "blob" not in p and (p["tool_name"], p["tool_status"]) == ("save_memory", "success")
 
 
+@pytest.mark.parametrize("sdk_versions", [True, False])
+@pytest.mark.parametrize("padding", [0, 40_000])
+def test_trimming_custom_properties_preserves_sdk_fields(analytics, sdk_versions, padding):
+    expected = {
+        "conversation_id": "c1",
+        "interaction_id": "i1",
+        "feature": "support",
+        "surface": "web",
+        "account_id": "acme",
+        "on_behalf_of": "owner",
+        "trigger_source": "api",
+        "task_name": "lookup",
+        "trigger_event_id": "e1",
+        "parent_interaction_id": "parent",
+        "trigger": "user",
+        "agent_name": "planner",
+        "tool_name": "search",
+        "tool_call_id": "t1",
+        "tool_status": "success",
+        "tool_duration_ms": 12,
+        "mcp_server": "crm",
+        "result_size_bytes": 6,
+    }
+    rules(
+        {
+            "search": {
+                "event": "searched",
+                "properties": lambda a, r: {
+                    **dict.fromkeys(expected, "custom"),
+                    "agent_version": "custom-version",
+                    "variant": "custom-variant",
+                    "padding": "x" * padding,
+                },
+            }
+        }
+    )
+    versions = {"agent_version": "v1", "variant": "treatment"} if sdk_versions else {}
+    with ai_interaction(
+        user_id="u1",
+        conversation_id="c1",
+        interaction_id="i1",
+        feature="support",
+        surface="web",
+        account_id="acme",
+        on_behalf_of="owner",
+        trigger_source="api",
+        task_name="lookup",
+        trigger_event_id="e1",
+        parent_interaction_id="parent",
+        **versions,
+    ) as interaction:
+        interaction.record_tool_call(
+            tool_call_ids=["t1"], tool_names=["search"], agent_name="planner", mcp_servers=["crm"]
+        )
+        interaction.record_tool_result("t1", error=False, duration_ms=12, result="héllo")
+    expected.update(versions)
+    if padding == 0:
+        expected["padding"] = ""
+        if not sdk_versions:
+            expected.update(agent_version="custom-version", variant="custom-variant")
+    assert analytics.one("searched")["properties"] == expected
+
+
 def test_unresolved_calls_fire_at_the_end_as_unknown(analytics):
     rules({"open_pr": "pr_opened"})
     with ai_task("nightly", account_id="acme", trigger_source="schedule") as interaction:
