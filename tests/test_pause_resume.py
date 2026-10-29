@@ -1,0 +1,202 @@
+"""Runs that pause more than once (pause / resume, in process and from a snapshot) and ai_task_started."""
+
+import json
+import logging
+from typing import Any
+
+import pytest
+
+import rudderstack.ai
+from rudderstack.ai import _core, ai_context, ai_interaction, ai_task, configure, shutdown, start_interaction
+
+
+def record(interaction: rudderstack.ai.Interaction) -> None:
+    interaction.record_call(provider="openai", model="gpt-4o-mini", input_tokens=10, output_tokens=2)
+
+
+def last(analytics: Any) -> dict[str, Any]:
+    return analytics.named("ai_response_received")[-1]["properties"]
+
+
+def test_pause_returns_a_json_snapshot(analytics):
+    interaction = start_interaction(
+        user_id="u", conversation_id="c", feature="f", account_id="acme", intent="refund", trace_id="t"
+    )
+    record(interaction)
+    paused = interaction.pause(reason="approval")
+    assert paused is not None
+    assert isinstance(paused.pop("paused_at"), int)
+    assert paused == {
+        "interaction_id": interaction.id,
+        "conversation_id": "c",
+        "user_id": "u",
+        "feature": "f",
+        "trigger": "user",
+        "account_id": "acme",
+        "intent": "refund",
+        "trace_id": "t",
+        "pause_count": 1,
+        "total_paused_ms": 0,
+    }
+    assert json.loads(json.dumps(paused)) == paused
+    assert interaction.paused and not interaction.ended
+    interaction.end()
+
+
+def test_pause_sends_the_response_text_and_extra_properties(analytics):
+    configure(capture_content=True)
+    interaction = start_interaction(user_id="u")
+    interaction.pause(
+        reason="human_input",
+        response_text="Which account?",
+        extra_properties={"step": "ask", "response_status": "success"},
+    )
+    props = last(analytics)
+    assert props["response_status"] == "paused"
+    assert props["pause_reason"] == "human_input"
+    assert props["response_text"] == "Which account?"
+    assert props["step"] == "ask"
+    interaction.end()
+
+
+def test_a_paused_run_outlives_the_ttl_and_shutdown(analytics):
+    configure(limits={"interaction_ttl_ms": 1000})
+    interaction = start_interaction(user_id="u")
+    interaction.pause()
+    assert interaction.id not in _core._open_interactions
+    interaction._started -= 1.001
+    _core._next_sweep = 0.0
+    start_interaction(user_id="u").end()
+    shutdown()
+    assert not interaction.ended
+    assert [e["properties"]["response_status"] for e in analytics.named("ai_response_received")] == [
+        "paused",
+        "success",
+    ]
+    interaction.resume()
+    assert _core._open_interactions.get(interaction.id) is interaction
+    interaction.end()
+
+
+async def test_ai_interaction_and_ai_task_leave_a_paused_run_open(analytics):
+    with ai_interaction(user_id="u") as a:
+        a.pause()
+    async with ai_task("job") as t:
+        t.pause()
+    assert not a.ended and not t.ended
+    assert len(analytics.named("ai_response_received")) == 2
+
+
+def test_a_paused_run_ends_when_its_body_raises(analytics):
+    def run() -> None:
+        with ai_interaction(user_id="u") as interaction:
+            interaction.pause()
+            raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError):
+        run()
+    props = last(analytics)
+    assert props["response_status"] == "error"
+    assert props["error_type"] == "app_error"
+    assert props["pause_count"] == 1
+
+
+def test_paused_time_is_not_latency(analytics):
+    interaction = start_interaction(user_id="u")
+    interaction.pause()
+    interaction._paused_at -= 5.0  # paused five seconds ago
+    interaction.resume()
+    record(interaction)
+    interaction.end()
+    props = last(analytics)
+    assert props["total_paused_ms"] >= 5000
+    assert props["latency_ms"] < 5000
+
+
+def test_resume_from_a_snapshot(analytics):
+    first = start_interaction(user_id="u", conversation_id="c", task_name="loop")
+    record(first)
+    paused = json.loads(json.dumps(first.pause()))
+    paused["paused_at"] -= 3000  # paused three seconds ago, in another process
+    resumed = start_interaction(resume=paused, user_id="other", prompt_text="ignored")
+    assert resumed.id == first.id
+    record(resumed)
+    resumed.end()
+    assert len(analytics.named("ai_user_prompt_created")) == 1
+    final = analytics.named("ai_response_received")[-1]
+    props = final["properties"]
+    assert final["userId"] == "u"
+    assert props["interaction_id"] == first.id
+    assert props["conversation_id"] == "c"
+    assert props["task_name"] == "loop"
+    assert props["pause_count"] == 1
+    assert props["llm_call_count"] == 1
+    assert props["total_paused_ms"] >= 3000
+
+
+def test_resume_from_an_unusable_snapshot_starts_a_new_interaction(analytics, caplog):
+    with caplog.at_level(logging.WARNING, logger="rudderstack.ai"):
+        interaction = start_interaction(user_id="u", resume={"pause_count": 1})
+    assert interaction.id
+    assert "resume" in caplog.text
+    interaction.end()
+
+
+def test_ai_task_started_is_off_by_default(analytics):
+    with ai_task("job"):
+        pass
+    assert not analytics.named("ai_task_started")
+
+
+def test_ai_task_started_is_sent_when_a_task_starts(analytics):
+    configure(emit_task_started=True)
+    with ai_task("job", trigger_source="schedule", account_id="acme"):
+        assert len(analytics.named("ai_task_started")) == 1
+    props = analytics.one("ai_task_started")["properties"]
+    assert set(props) == {"conversation_id", "interaction_id", "account_id", "trigger_source", "task_name"}
+    assert props["account_id"] == "acme"
+    assert props["trigger_source"] == "schedule"
+    assert props["task_name"] == "job"
+
+
+def test_end_paused_is_resumable_and_counts_segments_once(analytics):
+    interaction = start_interaction(user_id="u")
+    for _ in range(2):
+        interaction.record_call(
+            provider="openai", model="gpt-4o-mini", input_tokens=10, output_tokens=2, cost_usd=0.01
+        )
+        assert interaction.end(status="paused", pause_reason="approval")["response_status"] == "paused"
+        assert interaction.paused and not interaction.ended
+        interaction.resume()
+    interaction.record_call(
+        provider="openai", model="gpt-4o-mini", input_tokens=10, output_tokens=2, cost_usd=0.01
+    )
+    interaction.end()
+    segments = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert [s["response_status"] for s in segments] == ["paused", "paused", "success"]
+    assert [s["llm_call_count"] for s in segments] == [1, 1, 1]
+    assert [s["total_cost_usd"] for s in segments] == [0.01, 0.01, 0.01]
+    assert all(s["interaction_id"] == interaction.id for s in segments)
+    assert segments[-1]["pause_count"] == 2
+
+
+def test_resume_does_not_inherit_another_actor_or_account(analytics):
+    first = start_interaction(anonymous_id="visitor")
+    snapshot = first.pause()
+    with ai_context(user_id="other", account_id="other-account", feature="other-feature"):
+        resumed = start_interaction(resume=snapshot)
+        resumed.end()
+    final = analytics.named("ai_response_received")[-1]
+    assert not final.get("userId") and final["anonymousId"] == "visitor"
+    assert "account_id" not in final["properties"] and "feature" not in final["properties"]
+
+
+def test_rejects_a_snapshot_without_pause_timestamps_and_counters(analytics, caplog):
+    first = start_interaction(user_id="u")
+    with caplog.at_level(logging.WARNING, logger="rudderstack.ai"):
+        resumed = start_interaction(
+            user_id="u", resume={"interaction_id": first.id, "conversation_id": first.conversation_id}
+        )
+    assert resumed.id != first.id and "resume" in caplog.text
+    first.end()
+    resumed.end()

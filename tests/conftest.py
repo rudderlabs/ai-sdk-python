@@ -31,6 +31,8 @@ SPEC_EVENTS = {
     "ai_user_action",
     "ai_llm_response_received",
     "ai_limit_reached",
+
+    "ai_task_started",
     "ai_interaction_classified",
     "ai_interaction_scored",
 }
@@ -113,6 +115,7 @@ def reset() -> None:
         analytics=None,
         capture_content=False,
         emit_llm_calls=False,
+        emit_task_started=False,
         tool_breakdown=False,
         identity_from_cookies=True,
         redact=None,
