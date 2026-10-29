@@ -372,6 +372,30 @@ def test_review_feedback_scope_does_not_exempt_acceptance(tmp_path):
     assert "ai_user_action for an answer not in this capture" in out
 
 
+@pytest.mark.parametrize("action_type", [[], {}])
+def test_malformed_action_type_reports_validation_failure(tmp_path, action_type):
+    path = tmp_path / "events.jsonl"
+    path.write_text(
+        json.dumps(
+            {
+                "type": "track",
+                "event": "ai_user_action",
+                "userId": "u1",
+                "properties": {
+                    "source": "client",
+                    "conversation_id": "c1",
+                    "interaction_id": "i1",
+                    "action_type": action_type,
+                },
+            }
+        )
+    )
+    code, out, err = run_cli(str(path))
+    assert code == 1, err
+    assert "action_type" in out
+    assert "RESULT" in out
+
+
 def test_review_feedback_request_system_trigger_is_not_actor(tmp_path):
     path = tmp_path / "events.jsonl"
     path.write_text(

@@ -349,7 +349,7 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
             paused = name == "ai_response_received" and props.get("response_status") == "paused"
             scoped = (
                 name == "ai_user_action"
-                and props.get("action_type") in {"feedback_given", "feedback_retracted", "feedback_dismissed"}
+                and props.get("action_type") in ("feedback_given", "feedback_retracted", "feedback_dismissed")
                 and obj(props.get("action_details")).get("feedback_scope") in SCOPED_FEEDBACK
             )
             label = " (paused)" if paused else " (scoped)" if scoped else ""
