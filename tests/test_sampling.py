@@ -9,7 +9,8 @@ from typing import Any
 import pytest
 
 import rudderstack.ai
-from rudderstack.ai import _core, _sample, ai_interaction
+from rudderstack.ai import _core, _sample, ai_interaction, track_limit_reached
+from rudderstack.ai.check._schema import CLIENT_FILE, SPEC_FILE, Schemas, bundled, load_schema
 
 FIXTURE = json.loads(
     (pathlib.Path(__file__).resolve().parents[1] / "spec" / "fixtures" / "sampling-v0.1.json").read_text()
@@ -44,6 +45,31 @@ def test_shared_fixture(analytics, case):
     rudderstack.ai.configure(emit_llm_calls=True, sample_rates={"ai_llm_response_received": case["rate"]})
     answer(case["interaction_id"])
     assert len(analytics.named("ai_llm_response_received")) == (1 if case["keep"] else 0)
+
+
+def test_limit_events_are_sampled_by_interaction_and_validate_sample_rate(analytics):
+    rudderstack.ai.configure(sample_rates={"ai_limit_reached": 0.1})
+    for interaction_id in ("interaction-ü-✓", "i1"):
+        track_limit_reached(user_id="u", limit_type="credits", interaction_id=interaction_id)
+    properties = analytics.one("ai_limit_reached")["properties"]
+    assert properties["interaction_id"] == "interaction-ü-✓"
+    assert properties["sample_rate"] == 0.1
+    server, client = load_schema(bundled(SPEC_FILE)), load_schema(bundled(CLIENT_FILE))
+    schemas = Schemas(
+        server, client, {server["$id"]: bundled(SPEC_FILE), client["$id"]: bundled(CLIENT_FILE)}
+    )
+    assert schemas.errors(server, "ai_limit_reached", properties) == []
+    for sample_rate in (-0.1, 1.1, "0.1"):
+        assert schemas.errors(server, "ai_limit_reached", {**properties, "sample_rate": sample_rate})
+
+
+def test_account_wide_limit_events_are_sampled_at_random(analytics, monkeypatch):
+    draws = iter([0.4, 0.6])
+    monkeypatch.setattr(_sample.random, "random", lambda: next(draws))
+    rudderstack.ai.configure(sample_rates={"ai_limit_reached": 0.5})
+    for _ in range(2):
+        track_limit_reached(user_id="u", limit_type="credits")
+    assert analytics.one("ai_limit_reached")["properties"] == {"limit_type": "credits", "sample_rate": 0.5}
 
 
 def test_kept_events_carry_sample_rate(analytics):
