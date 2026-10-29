@@ -191,9 +191,14 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         anon = m.get("anonymousId") or m.get("anonymous_id")
         context = obj(m.get("context"))
         w = obj(context.get("wrapperLibrary"))
-        # Legacy events can carry tool fields too; --expect-legacy disambiguates customer names.
+        # AI join IDs identify client tools even when their customer name is also legacy.
+        joined_client_tool = (
+            not name.startswith(("ai_", "mcp_"))
+            and {"conversation_id", "interaction_id", "tool_name"} <= props.keys()
+        )
         is_client = props.get("source") == "client" and (
             name in client_names
+            or joined_client_tool
             or (
                 not name.startswith(("ai_", "mcp_"))
                 and not w
@@ -224,10 +229,12 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
                 )
             continue
         names[name] += 1
-        is_mcp = name in MCP_EVENTS or w.get("integration") == "mcp"
+        is_mcp = name in MCP_EVENTS or (not is_client and w.get("integration") == "mcp")
         # a raw tracing span may carry a custom eventName; past the legacy branch, any other event with a
         # customer name was sent by an AI SDK as a declared tool event
-        is_span = name == "ai_otel_span" or (w.get("integration") in TRACING and name not in KNOWN_EVENTS)
+        is_span = name == "ai_otel_span" or (
+            not is_client and w.get("integration") in TRACING and name not in KNOWN_EVENTS
+        )
         is_declared = not name.startswith(("ai_", "mcp_")) and not is_span
         if not user and not anon:  # the browser SDK sends anonymousId on every event
             problems.append(f"{where}: no userId or anonymousId")
