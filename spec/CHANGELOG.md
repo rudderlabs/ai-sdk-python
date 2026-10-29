@@ -2,9 +2,11 @@
 
 Changes to [`ai-events-v0.3.schema.json`](ai-events-v0.3.schema.json), shared byte for byte by the Node.js, Python and Go SDKs.
 
-## Unreleased — pauses and resumes (SDK-5991)
+## Unreleased — pause/resume (SDK-5991)
 
-- Add resumable response segments, pause reasons, final pause counters and optional `ai_task_started`. Preserve client, server and sampling additions in the existing schemas; specVersion remains 0.3.0.
+- Runs emit one `ai_response_received` per paused or final segment under the same interaction ID. Paused segments carry `pause_reason`; final segments carry `pause_count` and `total_paused_ms`.
+- JSON snapshots preserve run scope, response-ID deduplication and pending usage across worker restarts. Sampling uses the same interaction draw for every segment.
+- Optional `ai_task_started` reports new background runs once, including runs without a final answer; resumed runs do not send it again.
 
 ## Unreleased — sampling (SDK-5992)
 
