@@ -59,7 +59,7 @@ def test_limit_events_are_sampled_by_interaction_and_validate_sample_rate(analyt
         server, client, {server["$id"]: bundled(SPEC_FILE), client["$id"]: bundled(CLIENT_FILE)}
     )
     assert schemas.errors(server, "ai_limit_reached", properties) == []
-    for sample_rate in (-0.1, 1.1, "0.1"):
+    for sample_rate in (0, -0.1, 1.1, "0.1"):
         assert schemas.errors(server, "ai_limit_reached", {**properties, "sample_rate": sample_rate})
 
 
@@ -210,3 +210,32 @@ def test_invalid_rates_raise_and_change_nothing(analytics, rates, error):
     assert not _core._config.capture_content
     answer("i1")
     assert analytics.named("ai_llm_response_received") == []
+
+
+@pytest.mark.parametrize("rates", [{}, {"ai_response_received": 1}])
+def test_review_app_sample_rate_is_discarded(analytics, rates):
+    rudderstack.ai.configure(sample_rates=rates)
+    properties = {"sample_rate": 0.1, "custom": "kept"}
+    with ai_interaction(user_id="u") as interaction:
+        interaction.end(extra_properties=properties)
+    assert "sample_rate" not in analytics.one("ai_response_received")["properties"]
+    assert properties == {"sample_rate": 0.1, "custom": "kept"}
+
+
+def test_review_json_roundtrip_preserves_sampling_bucket():
+    interaction_id = "\ud800\udc00"
+    restored = json.loads(json.dumps(interaction_id))
+    assert _sample.bucket(interaction_id) == _sample.bucket(restored)
+
+
+def test_review_declared_tool_sampling_stamp_fits_budget(analytics):
+    rudderstack.ai.configure(sample_rates={"saved": 0.5})
+    props = {"interaction_id": KEPT, "tool_name": "save", "blob": ""}
+    props["blob"] = "x" * (30000 - _core._properties_bytes(props))
+    assert _core._properties_bytes(props) == 30000
+    fitted = _core.fit_tool_event_properties("saved", props, ["blob", "sample_rate"])
+    emit(analytics, "saved", fitted)
+    sent = analytics.one("saved")["properties"]
+    assert _core._properties_bytes(sent) <= 30000
+    assert sent["sample_rate"] == 0.5
+    assert "blob" not in sent

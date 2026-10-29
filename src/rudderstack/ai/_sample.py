@@ -36,19 +36,20 @@ def bucket(interaction_id: str) -> float:
     Every event of the interaction gets the same draw, so they are kept or dropped together.
     Identical in Node.js and Go.
     """
-    digest = hashlib.sha256(interaction_id.encode("utf-8", "surrogatepass")).digest()
+    canonical = interaction_id.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+    digest = hashlib.sha256(canonical.encode("utf-8", "surrogatepass")).digest()
     return int.from_bytes(digest[:4], "big") / 2**32
 
 
 def sample(event: str, properties: dict[str, Any], rates: Mapping[str, float]) -> dict[str, Any] | None:
     """The properties to send under ``sample_rates``.
 
-    Unchanged when ``event`` has no rate below 1, with ``sample_rate`` when kept, ``None`` when sampled out.
+    App stamps are discarded; SDK ``sample_rate`` is added when kept below rate 1; ``None`` when sampled out.
     Events without an ``interaction_id`` draw at random.
     """
     rate = rates.get(event)
     if rate is None or rate >= 1:
-        return properties
+        return {k: v for k, v in properties.items() if k != "sample_rate"}
     interaction_id = properties.get("interaction_id")
     draw = (
         bucket(interaction_id) if isinstance(interaction_id, str) and interaction_id else random.random()  # noqa: S311 (sampling, not security)

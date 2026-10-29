@@ -115,6 +115,8 @@ def _messages(e: ValidationError) -> Iterator[str]:
         yield f"{at}: longer than {value!r}"
     elif keyword == "minimum":
         yield f"{at}: less than {value!r}"
+    elif keyword == "exclusiveMinimum":
+        yield f"{at}: not greater than {value!r}"
     elif keyword == "maximum":
         yield f"{at}: greater than {value!r}"
     elif keyword == "pattern":

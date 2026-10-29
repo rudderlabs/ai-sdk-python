@@ -872,9 +872,13 @@ def fit_tool_event_properties(
     When over, the rule's ``properties()`` output (the ``custom`` keys) is dropped and the SDK-owned
     fields are kept, as when ``properties()`` raises: :func:`fit_properties` has nothing to trim on them.
     """
+    properties = {k: v for k, v in properties.items() if k != "sample_rate"}
+    rate = _config.sample_rates.get(event)
+    if rate is not None and 0 < rate < 1:
+        properties["sample_rate"] = rate
     if _properties_bytes(properties) <= MAX_PROPERTIES_BYTES:
         return properties
-    p = {k: v for k, v in properties.items() if k not in set(custom)}
+    p = {k: v for k, v in properties.items() if k not in set(custom) or k == "sample_rate"}
     _warn_emit(
         "tool_event_too_large",
         "%s was over %d bytes; sent without its properties() output",
