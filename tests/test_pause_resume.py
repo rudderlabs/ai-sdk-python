@@ -1050,3 +1050,61 @@ def test_mixed_emitted_events_match_after_json_restoration(
     assert len(responses) == 3
     assert responses[1]["primary_model"] == ("later" if suffix == "success" else "override")
     assert responses[1]["primary_provider"] == ("openai" if suffix == "success" else "chosen")
+
+
+@pytest.mark.parametrize("restore", [False, True])
+@pytest.mark.parametrize("cap", [1, 1000])
+def test_pause_preserves_server_fields_and_pending_credits(analytics, monkeypatch, restore, cap):
+    configure(emit_llm_calls=True, credits=lambda call: 2, limits={"max_calls_per_interaction": cap})
+    interaction = start_interaction(
+        user_id="u", one_shot=True, agent_version="v2", variant="control", emit_prompt=False
+    )
+    interaction.set_confidence("high")
+    interaction.record_compaction()
+    interaction.record_call(provider="openai", model="m", input_tokens=5, output_tokens=2)
+    send = interaction._send
+
+    def delivery(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if event != "ai_response_received" or props.get("response_status") != "paused":
+            return
+        interaction.record_compaction(2)
+        for purpose in ("answer", "reasoning", "reasoning"):
+            interaction.record_call(
+                provider="openai",
+                model="m",
+                input_tokens=5,
+                output_tokens=2,
+                call_purpose=purpose,
+                fallback_used=True,
+                byok=False,
+                started_ns=1_000_000_000,
+                ended_ns=1_010_000_000,
+                first_token_ns=1_003_000_000,
+            )
+
+    monkeypatch.setattr(interaction, "_send", delivery)
+    snapshot = interaction.pause(reason="approval")
+    assert snapshot is not None
+    monkeypatch.setattr(interaction, "_send", send)
+    if restore:
+        interaction = start_interaction(resume=json.loads(json.dumps(snapshot)), agent_version="wrong")
+    interaction.resume()
+    interaction.end(status="blocked", block_reason="policy")
+    responses = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert [p["llm_call_count"] for p in responses] == [1, 3]
+    assert [p["total_credits"] for p in responses] == [2, 6]
+    assert [p["compaction_count"] for p in responses] == [1, 2]
+    assert responses[-1]["block_reason"] == "policy"
+    for properties in responses:
+        assert properties["agent_version"] == "v2"
+        assert properties["variant"] == "control"
+        assert properties["confidence"] == "high"
+        assert properties["conversation_id"] == properties["interaction_id"]
+    entries = responses[-1]["usage_breakdown"]
+    assert {p["call_purpose"]: p["credits"] for p in entries} == {"answer": 2, "reasoning": 4}
+    for pending in snapshot["pending_calls"]:
+        assert pending["fallback_used"] is True
+        assert pending["byok"] is False
+        assert pending["latency_ms"] == 10
+        assert pending["time_to_first_token_ms"] == 3

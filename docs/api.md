@@ -125,4 +125,6 @@ with ai_task("refund-approval", trigger_source="queue", resume=db.load(job_id)) 
 
 The same IDs and identity continue, without another prompt or task-started event. Each response counts only its segment's calls, tokens and cost; the final response adds `pause_count` and `total_paused_ms`. Returning normally leaves a paused run paused; errors still finalize it. Paused runs outlive TTL and shutdown. `configure(emit_task_started=True)` sends `ai_task_started` before a new task's work, off by default.
 
+Paused answers are unsampled by default. With `sample_rates`, kept events carry `sample_rate`; every segment and JSON restore uses the same draw on `interaction_id`. Configure resumed workers with the same rates.
+
 Snapshots contain metadata, never content or clients. Configure resumed workers separately and serialize approval deliveries per job. See the shared [snapshot contract](../spec/PAUSE-RESUME.md) and [approval-loop example](../examples/approval-loop).

@@ -264,3 +264,43 @@ def test_response_extras_share_the_budget_with_sample_rate(analytics):
     assert sampled["sample_rate"] == 0.5
     assert sampled["response_status"] == "success"
     assert _core._properties_bytes(sampled) <= _core.MAX_PROPERTIES_BYTES
+
+
+@pytest.mark.parametrize("interaction_id", [KEPT, DROPPED])
+@pytest.mark.parametrize("sample_answers", [False, True])
+def test_sampling_stays_consistent_across_pauses_and_json_restore(
+    analytics, monkeypatch, interaction_id, sample_answers
+):
+    def unexpected_random_draw():
+        pytest.fail("segments with an interaction_id must use its deterministic sampling draw")
+
+    monkeypatch.setattr(_sample.random, "random", unexpected_random_draw)
+    rates = {"ai_llm_response_received": 0.5}
+    if sample_answers:
+        rates["ai_response_received"] = 0.5
+    rudderstack.ai.configure(emit_llm_calls=True, sample_rates=rates)
+    with ai_interaction(user_id="u", interaction_id=interaction_id, one_shot=True) as interaction:
+        interaction.record_call(provider="openai", model="gpt-4o-mini", input_tokens=5, output_tokens=5)
+        interaction.pause(reason="approval")
+        interaction.resume()
+        interaction.record_call(provider="openai", model="gpt-4o-mini", input_tokens=5, output_tokens=5)
+        snapshot = interaction.pause(reason="human_input")
+    assert snapshot is not None
+    with ai_interaction(resume=json.loads(json.dumps(snapshot))) as restored:
+        assert restored.id == restored.conversation_id == interaction_id
+        restored.record_call(provider="openai", model="gpt-4o-mini", input_tokens=5, output_tokens=5)
+    calls = analytics.named("ai_llm_response_received")
+    responses = analytics.named("ai_response_received")
+    assert len(calls) == (3 if interaction_id == KEPT else 0)
+    assert len(responses) == (3 if not sample_answers or interaction_id == KEPT else 0)
+    for event in calls + responses:
+        properties = event["properties"]
+        assert properties["interaction_id"] == interaction_id
+        if event["event"] == "ai_llm_response_received" or sample_answers:
+            assert properties["sample_rate"] == 0.5
+        else:
+            assert "sample_rate" not in properties
+    if responses:
+        assert [e["properties"]["response_status"] for e in responses] == ["paused", "paused", "success"]
+        assert [e["properties"]["llm_call_count"] for e in responses] == [1, 1, 1]
+        assert responses[-1]["properties"]["pause_count"] == 2

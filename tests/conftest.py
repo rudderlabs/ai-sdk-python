@@ -31,7 +31,6 @@ SPEC_EVENTS = {
     "ai_user_action",
     "ai_llm_response_received",
     "ai_limit_reached",
-
     "ai_task_started",
     "ai_interaction_classified",
     "ai_interaction_scored",

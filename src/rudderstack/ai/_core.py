@@ -1351,6 +1351,12 @@ _PENDING_CALL_FIELDS = (
     ("ended_ns", "ended_ns", "i"),
     ("matched", "matched", "b"),
     ("usage_known", "usage_known", "pb"),
+    ("credits", "credits", "pf"),
+    ("call_purpose", "call_purpose", "s"),
+    ("fallback_used", "fallback_used", "pb"),
+    ("byok", "byok", "pb"),
+    ("latency_ms", "latency_ms", "pi"),
+    ("time_to_first_token_ms", "time_to_first_token_ms", "pi"),
 )
 
 _PENDING_TOOL_FIELDS = (
@@ -1384,7 +1390,7 @@ def _restore_pending_record(
     value: Mapping[str, Any], fields: tuple[tuple[str, str, str], ...]
 ) -> dict[str, Any]:
     result: dict[str, Any] = {}
-    for key, field, kind in fields:
+    for key, attr, kind in fields:
         v = value.get(key)
         if kind == "s":
             v = _text_or_none(v)
@@ -1395,7 +1401,7 @@ def _restore_pending_record(
             v = v if valid else (1 if key == "call_count" else 0) if kind == "i" else None
             if v is not None and kind in ("i", "pi"):
                 v = int(v)
-        result[field] = v
+        result[attr] = v
     return result
 
 
@@ -1467,6 +1473,9 @@ _RESUMED_FIELDS = (
     "trace_id",
     "outcome",
     "integration",
+    "agent_version",
+    "variant",
+    "confidence",
 )
 
 
@@ -1758,6 +1767,9 @@ class Interaction:
                 # Absent snapshot fields must not inherit a different request's actor or tenant.
                 for key in _RESUMED_FIELDS:
                     setattr(self, key, _text_or_none(snapshot.get(key)))
+                self.confidence = cast(
+                    "Confidence | None", self.confidence if self.confidence in _CONFIDENCES else None
+                )
                 self.session_id = None
             self._request_state = ctx.request_state
         except Exception as exc:
@@ -2979,6 +2991,7 @@ class Interaction:
                     self._tool_overflow = {}
                     self._tool_calls, self._tool_calls_by_id = [], {}
                     self._client_disconnected = False
+                    self._compactions = 0
                     self._first_token = self._span_response_text = None
                     break
             for call in unfired:
@@ -3008,6 +3021,7 @@ class Interaction:
         self._started_ns = time.time_ns()
 
     def _restore_pending(self, snapshot: Mapping[str, Any]) -> None:
+        self._compactions = _count(snapshot.get("pending_compaction_count"))
         calls = snapshot.get("pending_calls")
         for p in calls if isinstance(calls, list) else []:
             if not isinstance(p, Mapping):
@@ -3050,6 +3064,8 @@ class Interaction:
             "paused_at": round_half_up((self._paused_at or time.time()) * 1000),
         }
         snapshot.update({k: v for k in _RESUMED_FIELDS if (v := getattr(self, k))})
+        if self._compactions:
+            snapshot["pending_compaction_count"] = self._compactions
         if self._seen_response_ids:
             snapshot["seen_response_ids"] = [
                 list(pair)
@@ -3124,7 +3140,14 @@ class Interaction:
             self._ending = self._ended = True
             return None
         return self._end_safely(
-            status, error_type, response_text, trace_id, extra_properties, pause_reason, client_disconnected
+            status,
+            error_type,
+            response_text,
+            trace_id,
+            extra_properties,
+            pause_reason,
+            client_disconnected,
+            block_reason=block_reason,
         )
 
     def _end_safely(
@@ -3138,6 +3161,7 @@ class Interaction:
         client_disconnected: bool | None = None,
         *,
         sdk_reason: str | None = None,
+        block_reason: BlockReason | None = None,
     ) -> dict[str, Any] | None:
         try:
             props = self._end(
@@ -3327,7 +3351,6 @@ class Interaction:
         response_text: str | None,
         pause_reason: str | None = None,
         block_reason: str | None = None,
-
         *,
         final: bool = True,
     ) -> dict[str, Any]:

@@ -147,6 +147,9 @@ spec:
           required: true
         - property: '#property:interaction_id'
           required: true
+        - property: '#property:sample_rate'
+        - property: '#property:agent_version'
+        - property: '#property:variant'
         - property: '#property:task_name'
           required: true
         - property: '#property:feature'

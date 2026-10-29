@@ -835,7 +835,13 @@ def normalise(
         for key, kind in ALIASED.items():
             if key in props:
                 props[key] = alias(kind, props[key])
-        for key in ("latency_ms", "time_to_first_token_ms", "tool_duration_ms", "classifier_duration_ms", "total_paused_ms"):
+        for key in (
+            "latency_ms",
+            "time_to_first_token_ms",
+            "tool_duration_ms",
+            "classifier_duration_ms",
+            "total_paused_ms",
+        ):
             if (
                 exact_call_timing
                 and event["event"] == "ai_llm_response_received"
