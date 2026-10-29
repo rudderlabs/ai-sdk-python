@@ -587,3 +587,168 @@ def test_concurrent_pauses_emit_one_segment(analytics, monkeypatch):
         snapshots = list(pool.map(lambda _: pause(), range(2)))
     assert len(analytics.named("ai_response_received")) == 1
     assert snapshots[0] == snapshots[1]
+
+
+@pytest.mark.parametrize(
+    "source", ["onError-call", "onError-tool", "redactor", "finalizer", "when", "properties", "delivery"]
+)
+def test_all_callback_types_release_lock_and_allow_lifecycle_reentry(analytics, monkeypatch, source):
+    entered = []
+    lock_available = []
+    results = []
+
+    def reenter():
+        if entered:
+            return
+        entered.append(True)
+
+        # A different thread must acquire it: RLock reentry alone hides callbacks under the lock.
+        def probe():
+            available = interaction._lock.acquire(timeout=1)
+            lock_available.append(available)
+            if available:
+                interaction._lock.release()
+
+        worker = threading.Thread(target=probe)
+        worker.start()
+        worker.join(timeout=2)
+        results.extend(
+            [
+                interaction.pause(),
+                interaction.end(),
+                interaction.record_call(
+                    provider="openai", model="m", response_id="callback", input_tokens=10, output_tokens=2
+                ),
+            ]
+        )
+
+    def redact(text):
+        if source == "redactor":
+            reenter()
+        return text
+
+    def when(args, result):
+        if source == "when":
+            reenter()
+        return True
+
+    def properties(args, result):
+        if source == "properties":
+            reenter()
+        return {}
+
+    configure(
+        emit_llm_calls=True,
+        capture_content=True,
+        tool_breakdown=True,
+        limits={"max_calls_per_interaction": 1},
+        redact=redact,
+        on_error=lambda error, info: reenter() if source.startswith("onError") else None,
+        event_rules={"tools": {"lookup": {"event": "lookup_done", "when": when, "properties": properties}}},
+    )
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_call(
+        provider="openai", model="m", response_id="initial", input_tokens=10, output_tokens=2
+    )
+    interaction.record_tool_call(tool_call_ids=["tool"], tool_names=["lookup"])
+
+    class BufferedStream:
+        def finish_cancelled(self):
+            if source == "finalizer":
+                reenter()
+            if source == "onError-call":
+                interaction.record_call(
+                    provider="openai", model="m", response_id="overflow", input_tokens=10, output_tokens=2
+                )
+            if source == "onError-tool":
+                interaction.record_tool_call(tool_call_ids=["overflow"], tool_names=["other"])
+
+    interaction.track_stream(BufferedStream())
+    send = interaction._send
+
+    def delivery(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if source == "delivery" and event == "ai_response_received":
+            reenter()
+
+    monkeypatch.setattr(interaction, "_send", delivery)
+    assert interaction.pause(response_text="approval") is not None
+    assert entered == [True]
+    assert lock_available == [True]
+    assert results == [None, None, True]
+    interaction.resume()
+    interaction.end()
+    segments = [e["properties"] for e in analytics.named("ai_response_received")]
+    calls = 3 if source == "onError-call" else 2
+    assert len(segments) == 2
+    assert sum(p["llm_call_count"] for p in segments) == calls
+    assert sum(p["total_tokens"] for p in segments) == calls * 12
+    assert len(analytics.named("ai_llm_response_received")) == calls
+    assert len(analytics.named("lookup_done")) == 1
+
+
+@pytest.mark.parametrize("source", ["classifier", "evaluator"])
+def test_background_callback_types_allow_lifecycle_reentry(analytics, source):
+    results = []
+    available = []
+
+    def reenter():
+        unlocked = interaction._lock.acquire(timeout=1)
+        available.append(unlocked)
+        if unlocked:
+            interaction._lock.release()
+        results.extend(
+            [interaction.pause(), interaction.end(), interaction.record_call(provider="openai", model="m")]
+        )
+
+    def classify(turn):
+        reenter()
+        return {"intent": "other", "outcome": "resolved"}
+
+    def evaluate(turn):
+        reenter()
+        return {"evaluation_name": "quality", "evaluator": "code", "score_value": 1}
+
+    configure(
+        classifier={"classify": classify} if source == "classifier" else None,
+        evaluator=evaluate if source == "evaluator" else None,
+    )
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    record(interaction)
+    interaction.end(response_text="done")
+    assert rudderstack.ai.flush(5)
+    assert available == [True]
+    assert results == [None, None, False]
+    assert len(analytics.named("ai_response_received")) == 1
+    assert last(analytics)["total_tokens"] == 12
+    assert (
+        len(
+            analytics.named(
+                "ai_interaction_classified" if source == "classifier" else "ai_interaction_scored"
+            )
+        )
+        == 1
+    )
+
+
+@pytest.mark.parametrize("kind", ["call", "tool"])
+def test_capped_usage_is_published_before_on_error_can_pause(analytics, kind):
+    snapshots = []
+    configure(
+        limits={"max_calls_per_interaction": 1},
+        tool_breakdown=True,
+        on_error=lambda error, info: snapshots.append(interaction.pause()),
+    )
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    if kind == "call":
+        record(interaction)
+        record(interaction)
+    else:
+        interaction.record_tool_call(tool_call_ids=["a"], tool_names=["a"])
+        interaction.record_tool_call(tool_call_ids=["b"], tool_names=["b"])
+    assert len(snapshots) == 1 and snapshots[0] is not None
+    key = "llm_call_count" if kind == "call" else "tool_call_count"
+    assert last(analytics)[key] == 2
+    interaction.resume()
+    interaction.end()
+    assert last(analytics)[key] == 0

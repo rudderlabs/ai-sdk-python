@@ -1800,6 +1800,7 @@ class Interaction:
         self._ending = False
         self._ended = False
         self._lock = threading.RLock()
+        self._pending_cap: int | None = None
         # Turn content for intent classification only: kept in memory, never sent.
         self._prompt_text: str | None = None
         self._request_messages: Any = None
@@ -2355,6 +2356,7 @@ class Interaction:
                 self._fold(call, cap)
         if _config.emit_llm_calls:
             self._emit_llm_call(call, response_id)
+        self._report_cap()
         return True
 
     def _fold(self, call: _Call, cap: int) -> None:
@@ -2376,6 +2378,14 @@ class Interaction:
             self._overflow[key] = replace(call, matched=True, fold=fold)
 
     def _cap_reached(self, cap: int) -> None:
+        self._pending_cap = cap
+
+    def _report_cap(self) -> None:
+        # Detach the notice with the state settled; on_error may pause, end or record usage.
+        with self._lock:
+            cap, self._pending_cap = self._pending_cap, None
+        if cap is None:
+            return
         report_sdk(
             "limit_reached",
             "maxCallsPerInteraction",
@@ -2560,6 +2570,7 @@ class Interaction:
                     self._tool_calls_by_id[tool_call_id] = call
         for call in resolved:
             self._fire_tool_event(call)
+        self._report_cap()
 
     def _fold_tool(self, call: _ToolCall, cap: int) -> None:
         if not self._overflow and not self._tool_overflow:
