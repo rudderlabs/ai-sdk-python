@@ -35,7 +35,7 @@ from ._event import (
     is_ai_span,
 )
 from ._exporter import RudderStackSpanExporter
-from ._product_events import record_span
+from ._product_events import record_span, span_role
 
 if TYPE_CHECKING:
     from opentelemetry.context import Context
@@ -114,6 +114,8 @@ class RudderStackSpanProcessor(SpanProcessor):
         """Identity, conversation and interaction on AI spans; other spans keep theirs for children only."""
         own = span.attributes or {}
         interaction = current_interaction()
+        if self._product_events and interaction is not None and span_role(span) is not None:
+            interaction.resume()
         tags = _ai_context_attributes(interaction)
         if self._identity_keys and not (interaction is not None and interaction.trigger == "system"):
             # Instrumentations usually set identity on the root span only. A background run (ai_task)

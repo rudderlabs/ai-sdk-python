@@ -1108,3 +1108,112 @@ def test_pause_preserves_server_fields_and_pending_credits(analytics, monkeypatc
         assert pending["byok"] is False
         assert pending["latency_ms"] == 10
         assert pending["time_to_first_token_ms"] == 3
+
+
+@pytest.mark.parametrize("threaded", [False, True])
+def test_review_credit_hook_pause_resumes_accepted_call(analytics, threaded):
+    def credits(call):
+        if threaded:
+            thread = threading.Thread(target=interaction.pause)
+            thread.start()
+            thread.join(timeout=1)
+            assert not thread.is_alive()
+        else:
+            interaction.pause()
+        return 2
+
+    configure(credits=credits)
+    with ai_interaction(user_id="u") as interaction:
+        assert interaction.record_call(provider="openai", model="m", input_tokens=5)
+        assert not interaction.paused
+    assert [p["properties"]["llm_call_count"] for p in analytics.named("ai_response_received")] == [0, 1]
+    assert last(analytics)["total_credits"] == 2
+
+
+def test_review_duplicate_does_not_resume_pause(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="m", response_id="same")
+        interaction.pause()
+        assert not interaction.record_call(provider="openai", model="m", response_id="same")
+        assert interaction.paused
+    assert len(analytics.named("ai_response_received")) == 1
+
+
+@pytest.mark.parametrize("task", [False, True])
+@pytest.mark.parametrize("ambient", [False, True])
+def test_review_resumed_body_uses_snapshot_scope(analytics, task, ambient):
+    first = start_interaction(
+        user_id="saved", conversation_id="saved-conversation", feature="chat", surface="web"
+    )
+    snapshot = json.loads(json.dumps(first.pause()))
+    scope = (
+        {"user_id": "other", "conversation_id": "other-conversation", "feature": "other", "surface": "ide"}
+        if ambient
+        else {}
+    )
+    with ai_context(**scope):
+        run = (
+            ai_task("worker", resume=snapshot, user_id="wrong", flush=False)
+            if task
+            else ai_interaction(resume=snapshot)
+        )
+        with run as interaction:
+            assert rudderstack.ai.current_context().feature == "chat"
+            rudderstack.ai.track_action("accepted", interaction_id=interaction.id)
+    event = analytics.one("ai_user_action")
+    assert event["userId"] == "saved"
+    assert event["properties"]["conversation_id"] == "saved-conversation"
+    assert event["properties"]["surface"] == "web"
+
+
+@pytest.mark.parametrize("later_call", [False, True])
+def test_review_json_pending_selections_match_in_process(analytics, monkeypatch, later_call):
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    send = interaction._send
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if event == "ai_response_received":
+            record(interaction)
+            interaction.set_primary_model("chosen", "custom")
+            interaction.note_outcome("blocked")
+
+    monkeypatch.setattr(interaction, "_send", deliver)
+    snapshot = json.loads(json.dumps(interaction.pause()))
+    monkeypatch.setattr(interaction, "_send", send)
+    restored = start_interaction(resume=snapshot)
+    for segment in (interaction, restored):
+        segment.resume()
+        if later_call:
+            record(segment)
+        segment.end()
+    responses = [e["properties"] for e in analytics.named("ai_response_received")][1:]
+    for field in ("response_status", "primary_model", "primary_provider"):
+        assert responses[0].get(field) == responses[1].get(field)
+
+
+def test_review_langchain_resumes_before_first_token(analytics, monkeypatch):
+    from rudderstack.ai.langchain import RudderStackCallbackHandler
+
+    clock = [100.0]
+    monkeypatch.setattr(_core.time, "monotonic", lambda: clock[0])
+    with ai_interaction(user_id="u") as interaction:
+        interaction.pause()
+        clock[0] = 110.0
+        handler = RudderStackCallbackHandler()
+        run_id = uuid4()
+        handler.on_llm_start({}, ["hello"], run_id=run_id)
+        assert not interaction.paused
+        clock[0] = 110.05
+        handler.on_llm_new_token("hello", run_id=run_id)
+        clock[0] = 111.0
+        interaction.record_call(provider="openai", model="m")
+    assert last(analytics)["time_to_first_token_ms"] == 50
+    assert last(analytics)["total_paused_ms"] >= 0
+
+
+def test_review_task_started_catalog_fields():
+    catalog = (Path(__file__).parents[1] / "spec/rudderstack-catalog/tracking-plan.yaml").read_text()
+    rule = catalog.split("id: ai_task_started_rule", 1)[1].split("- type: event_rule", 1)[0]
+    for field in ("sample_rate", "agent_version", "variant"):
+        assert f"#property:{field}" in rule

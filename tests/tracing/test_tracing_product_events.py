@@ -659,3 +659,19 @@ def test_review_tool_span_result_presence(analytics, tracer, captured):
         span(tracer, "save", attributes)
     props = analytics.one("saved")["properties"]
     assert props.get("result_size_bytes") == (4 if captured else None)
+
+
+def test_review_product_span_resumes_paused_interaction(analytics, tracer):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.pause()
+        span(tracer, "chat", CHAT)
+        assert not interaction.paused
+    assert analytics.named("ai_response_received")[-1]["properties"]["llm_call_count"] == 1
+
+
+def test_review_pause_preserves_span_captured_output(analytics, tracer):
+    rudderstack.ai.configure(capture_content=True)
+    with ai_interaction(user_id="u") as interaction:
+        span(tracer, "chat", {**CHAT, "output.value": "captured answer", "output.mime_type": "text/plain"})
+        interaction.pause()
+    assert analytics.one("ai_response_received")["properties"]["response_text"] == "captured answer"

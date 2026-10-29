@@ -2188,7 +2188,6 @@ class Interaction:
             if self._ended:
                 logger.debug("rudderstack.ai: call reported after interaction %s ended", self.id)
                 return False
-            self.resume()
             timing_known = (
                 started_ns is not None
                 and math.isfinite(started_ns)
@@ -2306,6 +2305,7 @@ class Interaction:
                                 if (seen.provider or "", seen.response_id) == key and seen.agent_name is None:
                                     seen.agent_name = agent_name
                         return False
+            self.resume()  # Resume only accepted calls, including after a credits hook paused.
             call = _Call(
                 provider=provider,
                 model=model,
@@ -2973,6 +2973,8 @@ class Interaction:
         if reason is not None and reason not in _PAUSE_REASONS:
             _warn_emit("invalid_pause_reason", "invalid pause reason %r; sent as other", reason)
             reason = None
+        if response_text is None:
+            response_text = self._span_response_text
         masked = mask_text(response_text) if response_text is not None and self.capture_content else None
         extras = {k: v for k, v in (extra_properties or {}).items() if k not in _RESERVED_PROPERTIES}
         # Redactors may add tools. Drain their events outside the lock, including any added by rules.
@@ -3045,6 +3047,31 @@ class Interaction:
             if p.get("last_ok") is True:
                 # A restored success precedes any override applied after restoration.
                 self._last_ok = (call, self._call_count - 1)
+        primary = snapshot.get("primary")
+        if (
+            isinstance(primary, list)
+            and len(primary) == 3
+            and isinstance(primary[2], int)
+            and not isinstance(primary[2], bool)
+            and 0 <= primary[2] <= self._call_count
+        ):
+            self._primary = (_text_or_none(primary[0]), _text_or_none(primary[1]), primary[2])
+        hint = snapshot.get("outcome_hint")
+        if (
+            isinstance(hint, list)
+            and len(hint) == 4
+            and isinstance(hint[0], str)
+            and hint[0] in _RESPONSE_STATUSES
+            and isinstance(hint[2], int)
+            and not isinstance(hint[2], bool)
+            and 0 <= hint[2] <= self._call_count
+        ):
+            self._outcome_hint = (
+                cast("ResponseStatus", hint[0]),
+                _text_or_none(hint[1]),
+                hint[2],
+                _text_or_none(hint[3]),
+            )
         tools = snapshot.get("pending_tools")
         for p in tools if isinstance(tools, list) else []:
             if not isinstance(p, Mapping):
@@ -3064,6 +3091,10 @@ class Interaction:
             "paused_at": round_half_up((self._paused_at or time.time()) * 1000),
         }
         snapshot.update({k: v for k in _RESUMED_FIELDS if (v := getattr(self, k))})
+        if self._primary is not None:
+            snapshot["primary"] = list(self._primary)
+        if self._outcome_hint is not None:
+            snapshot["outcome_hint"] = list(self._outcome_hint)
         if self._compactions:
             snapshot["pending_compaction_count"] = self._compactions
         if self._seen_response_ids:
@@ -3970,6 +4001,26 @@ def ai_interaction(
         "surface": surface,
     }
     body = replace(_ctx_var.get() or AIContext(), **{k: v for k, v in own.items() if v is not None})
+    if interaction._resumed:
+        body = replace(
+            body,
+            **{
+                key: getattr(interaction, key)
+                for key in (
+                    "user_id",
+                    "anonymous_id",
+                    "conversation_id",
+                    "feature",
+                    "surface",
+                    "account_id",
+                    "on_behalf_of",
+                    "agent_version",
+                    "variant",
+                )
+            },
+            cookies=None,
+            identity_from_cookies=False,
+        )
     with _run_context(interaction, body), interaction.activate():
         try:
             yield interaction
@@ -4051,8 +4102,9 @@ class AITask:
         # The body sees the run's own values (as with ai_interaction), never the scrubbed person's.
         body = replace(
             base,
-            user_id=options.get("user_id") or None,
-            anonymous_id=options.get("anonymous_id") or None,
+            user_id=interaction.user_id,
+            anonymous_id=interaction.anonymous_id,
+            feature=interaction.feature,
             conversation_id=interaction.conversation_id,
             account_id=interaction.account_id,
             on_behalf_of=interaction.on_behalf_of,
