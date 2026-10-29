@@ -2014,6 +2014,7 @@ class Interaction:
         with self._lock:
             if self._ended:
                 return False
+            self.resume()
             if call.get("error_type") is None:
                 self._span_response_text = output_text  # the last successful call's text
             if first_token_ns is not None:
@@ -2058,7 +2059,6 @@ class Interaction:
     ) -> bool:
         if self._untracked:
             return False
-        self.resume()
         # Bad input is dropped, never raised: a non-string field is left out, the call still counts.
         provider, model, requested_model = map(_text_or_none, (provider, model, requested_model))
         agent_name, response_id, service_tier = map(_text_or_none, (agent_name, response_id, service_tier))
@@ -2075,6 +2075,7 @@ class Interaction:
             if self._ended:
                 logger.debug("rudderstack.ai: call reported after interaction %s ended", self.id)
                 return False
+            self.resume()
             timing_known = (
                 started_ns is not None
                 and math.isfinite(started_ns)
@@ -2389,9 +2390,9 @@ class Interaction:
         """
         if self._untracked:
             return
-        self.resume()
         resolved: list[_ToolCall] = []
         with self._lock:
+            self.resume()
             # Bad input is dropped, never raised: a non-string name or server is unknown, an ID a string.
             names = [_text_or_none(n) for n in tool_names] if tool_names is not None else []
             args = list(tool_args) if tool_args is not None else []
@@ -2799,6 +2800,16 @@ class Interaction:
         response_text: str | None,
         extra_properties: Mapping[str, Any] | None,
     ) -> dict[str, Any] | None:
+        # Keep emission and the reset atomic with respect to other pauses and recorded calls.
+        with self._lock:
+            return self._pause_locked(reason, response_text, extra_properties)
+
+    def _pause_locked(
+        self,
+        reason: PauseReason | None,
+        response_text: str | None,
+        extra_properties: Mapping[str, Any] | None,
+    ) -> dict[str, Any] | None:
         with self._lock:
             if self._ending:
                 return None
@@ -2836,7 +2847,7 @@ class Interaction:
             if self._paused_at is None or self._ending:
                 return
             self._restart()
-        _open_interactions[self.id] = self
+            _open_interactions[self.id] = self
 
     def _restart(self) -> None:
         """Count the pause so far as paused time; the next segment's clocks start now."""
@@ -2937,13 +2948,15 @@ class Interaction:
         with self._lock:
             if self._ending:
                 return None
-            derived = self._build_response_properties(
-                status, error_type, response_text, pause_reason, final=False
+            hint = self._outcome_hint
+            hinted_pause = (
+                status is None and hint is not None and hint[2] == self._call_count and hint[0] == "paused"
             )
-            if derived["response_status"] == "paused":
+            if self._end_reason is None and (status == "paused" or hinted_pause):
                 if trace_id:
                     self.trace_id = trace_id
-                self._pause(cast("PauseReason", derived["pause_reason"]), response_text, extra_properties)
+                reason = pause_reason or (hint[3] if hinted_pause and hint is not None else None)
+                self._pause(cast("PauseReason | None", reason), response_text, extra_properties)
                 return self._paused_properties
             if client_disconnected is True:
                 self._client_disconnected = True

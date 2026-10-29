@@ -200,3 +200,28 @@ def test_rejects_a_snapshot_without_pause_timestamps_and_counters(analytics, cap
     assert resumed.id != first.id and "resume" in caplog.text
     first.end()
     resumed.end()
+
+
+def test_concurrent_pauses_emit_one_segment(analytics, monkeypatch):
+    import concurrent.futures
+    import threading
+    import time
+
+    interaction = start_interaction(user_id="u")
+    build = interaction._build_response_properties
+
+    def slow_build(*args, **kwargs):
+        time.sleep(0.02)
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(interaction, "_build_response_properties", slow_build)
+    ready = threading.Barrier(2)
+
+    def pause():
+        ready.wait(timeout=5)
+        return interaction.pause()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        snapshots = list(pool.map(lambda _: pause(), range(2)))
+    assert len(analytics.named("ai_response_received")) == 1
+    assert snapshots[0] == snapshots[1]
