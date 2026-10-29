@@ -182,23 +182,27 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
     runs: list[dict[str, Any]] = []
     tool_calls: list[dict[str, Any]] = []
 
-    # browser AI event names: only these count as AI traffic when they carry source: client
+    # Client schema names and declared tools count as browser AI traffic.
     client_names = {n for n in client["$defs"] if n.startswith("ai_")}
+    browser_events = 0
     for i, m in enumerate(events):
         name, props = m["event"], obj(m.get("properties"))
         user = m.get("userId") or m.get("user_id")
         anon = m.get("anonymousId") or m.get("anonymous_id")
         context = obj(m.get("context"))
         w = obj(context.get("wrapperLibrary"))
-        # A legacy event may use source too. Recognize client tools by tool_name or tool_status.
+        # Legacy events can carry tool fields too; --expect-legacy disambiguates customer names.
         is_client = props.get("source") == "client" and (
             name in client_names
             or (
                 not name.startswith(("ai_", "mcp_"))
                 and not w
+                and name not in opts.expect_legacy
                 and ("tool_name" in props or "tool_status" in props)
             )
         )
+        if is_client:
+            browser_events += 1
         where = f"#{i} {name}"
         # Provenance: only an AI SDK's wrapperLibrary marks an AI send; another adapter's tag is legacy,
         # unless the event uses an AI name not listed in --expect-legacy (then it fails the SDK-name check).
@@ -547,9 +551,6 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
     # browser AI events carry no wrapperLibrary: trackAi must follow the switch too
     sdk_events = sum(
         1 for m in events if obj(obj(m.get("context")).get("wrapperLibrary")).get("name") in SDK_NAMES
-    )
-    browser_events = sum(
-        1 for m in events if obj(m.get("properties")).get("source") == "client" and m["event"] in client_names
     )
     if opts.no_ai_events and sdk_events:
         problems.append(f"{sdk_events} AI SDK events sent with the AI events switch off")

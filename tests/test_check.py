@@ -302,3 +302,10 @@ def test_recorder_stringifies_identities_like_the_client(tmp_path):
         "anonymous_id": "7",
         "event": "chatTurnCompleted",
     }
+
+
+def test_documents_every_standard_user_action():
+    schema = json.loads((ROOT / "spec" / SPEC_FILE).read_text())
+    docs = (ROOT / "docs/events.md").read_text()
+    for action in schema["$defs"]["ai_user_action"]["properties"]["action_type"]["enum"]:
+        assert f"`{action}`" in docs
