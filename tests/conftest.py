@@ -30,6 +30,7 @@ SPEC_EVENTS = {
     "ai_response_received",
     "ai_user_action",
     "ai_llm_response_received",
+    "ai_limit_reached",
     "ai_interaction_classified",
     "ai_interaction_scored",
 }
@@ -118,6 +119,7 @@ def reset() -> None:
         event_rules=None,
         classifier=None,
         evaluator=None,
+        credits=None,
         server_feedback=True,
         azure_deployment_models=None,
         on_error=None,

@@ -36,7 +36,10 @@ from ._classify import Classifier
 from ._cookies import CookieIdentity, CookieSource, cookie_header, read_identity, rudderstack_cookies
 from ._errors import OnError, guarded, report, report_sdk, set_handler
 from ._pricing import (
+    CreditCall,
+    CreditsFn,
     Price,
+    credits_of,
     price_call,
     register_prices,
     round_cost,
@@ -73,7 +76,7 @@ ACTION_TYPES = frozenset(
     }
 )
 
-ResponseStatus = Literal["success", "error", "timeout", "cancelled", "paused", "incomplete"]
+ResponseStatus = Literal["success", "error", "timeout", "cancelled", "paused", "incomplete", "blocked"]
 PauseReason = Literal["approval", "human_input", "deferred_tool", "auth_required", "other"]
 Surface = Literal[
     "web", "mobile", "slack", "teams", "email", "chatgpt_app", "claude_app", "ide", "api", "other"
@@ -110,7 +113,13 @@ Integration = Literal[
     "tracing",
 ]
 
-_RESPONSE_STATUSES = frozenset({"success", "error", "timeout", "cancelled", "paused", "incomplete"})
+_RESPONSE_STATUSES = frozenset(
+    {"success", "error", "timeout", "cancelled", "paused", "incomplete", "blocked"}
+)
+BlockReason = Literal["guardrail", "policy", "unsupported", "skipped", "other"]
+Confidence = Literal["low", "medium", "high"]
+_BLOCK_REASONS = frozenset({"guardrail", "policy", "unsupported", "skipped", "other"})
+_CONFIDENCES = frozenset({"low", "medium", "high"})
 _PAUSE_REASONS = frozenset({"approval", "human_input", "deferred_tool", "auth_required", "other"})
 _SURFACES = frozenset(
     {"web", "mobile", "slack", "teams", "email", "chatgpt_app", "claude_app", "ide", "api", "other"}
@@ -184,6 +193,7 @@ class _Config:
     evaluator: _classify.EvaluateFn | None = None
     server_feedback: bool = True
     flush_on_exit: bool = True
+    credits: CreditsFn | None = None
 
     @property
     def limits(self) -> Limits:
@@ -249,6 +259,7 @@ def configure(
     *,
     analytics: AnalyticsClient | None = _UNSET,
     prices: Mapping[str, Mapping[str, Any] | Price] | None = None,
+    credits: CreditsFn | None = _UNSET,
     azure_deployment_models: Mapping[str, str] | None = _UNSET,
     capture_content: bool = _UNSET,
     emit_llm_calls: bool = _UNSET,
@@ -269,6 +280,7 @@ def configure(
         analytics: Your existing RudderStack client (the ``rudderstack.analytics`` module or a
             ``Client``). The global fallback: a client passed to an interaction, context or
             adapter wins over it. Pass ``None`` to clear it.
+        credits: Price successful calls in app credits after USD pricing; None clears the hook.
         prices: ``{model: {"input_per_mtok": ..., "output_per_mtok": ..., "cached_input_per_mtok": ...,
             "cache_write_per_mtok": ..., "provider": ...}}``, added to the registered prices.
         azure_deployment_models: ``{deployment_name: model}`` for Azure OpenAI deployments, whose names
@@ -324,6 +336,8 @@ def configure(
             rule has the wrong type, or a limit is not a positive integer.
         ValueError: A tool rule is invalid, e.g. its event name starts with ``ai_`` or ``mcp_``.
     """
+    if credits is not _UNSET and credits is not None and not callable(credits):
+        raise TypeError("credits must be a function (call) -> amount or None")
     deployments = (
         validate_azure_deployment_models(azure_deployment_models)
         if azure_deployment_models is not _UNSET
@@ -345,6 +359,8 @@ def configure(
         _config.analytics = analytics
         note_client(analytics)
         _emit_warnings.clear()
+    if credits is not _UNSET:
+        _config.credits = credits
     if prices:
         register_prices(prices)
     if deployments is not None:
@@ -910,6 +926,8 @@ class AIContext:
     analytics: AnalyticsClient | None = None
     context: Mapping[str, Any] | None = None
     account_id: str | None = None
+    agent_version: str | None = None
+    variant: str | None = None
     on_behalf_of: str | None = None
     cookies: CookieSource | None = None
     """The request's RudderStack cookies, read by each interaction (see ``identity_from_cookies``)."""
@@ -987,6 +1005,8 @@ def ai_context(
     analytics: AnalyticsClient | None = None,
     context: Mapping[str, Any] | None = None,
     account_id: str | None = None,
+    agent_version: str | None = None,
+    variant: str | None = None,
     on_behalf_of: str | None = None,
     request: Any = None,
     cookies: CookieSource | None = None,
@@ -1006,6 +1026,8 @@ def ai_context(
         context: Merged into every track call's ``context``. An outer library's
             ``wrapperLibrary`` set here is nested inside ours.
         account_id: Customer, workspace or tenant the work is for.
+        agent_version: App release or configuration version; falls back to ai_context.
+        variant: App experiment arm or rollout variant; falls back to ai_context.
         on_behalf_of: The human who requested or owns the work (not the actor: see :func:`ai_task`).
         request: The incoming request (Starlette, Django, Flask/Werkzeug, an ASGI scope or a header
             mapping). Interactions take ``anonymousId``, ``context.sessionId`` and a fallback ``userId``
@@ -1029,6 +1051,8 @@ def ai_context(
             "context": context,
             "account_id": account_id,
             "on_behalf_of": on_behalf_of,
+            "agent_version": agent_version,
+            "variant": variant,
             "cookies": _cookie_source(request, cookies),
             "surface": surface,  # validated where it is read
         }.items()
@@ -1108,6 +1132,12 @@ class _Call:
     ended_ns: int = 0
     matched: bool = False
     usage_known: bool = True
+    credits: float | None = None
+    call_purpose: str | None = None
+    fallback_used: bool | None = None
+    byok: bool | None = None
+    latency_ms: int | None = None
+    time_to_first_token_ms: int | None = None
     fold: _Fold | None = None  # set on a group of calls folded past max_calls_per_interaction
 
     def merge_twin(self, later: _Call) -> None:
@@ -1127,6 +1157,16 @@ class _Call:
         self.response_id = self.response_id or later.response_id
         self.finish_reason = self.finish_reason or later.finish_reason
         self.error_count = max(self.error_count, later.error_count)
+        for field in (
+            "credits",
+            "call_purpose",
+            "fallback_used",
+            "byok",
+            "latency_ms",
+            "time_to_first_token_ms",
+        ):
+            if getattr(self, field) is None:
+                setattr(self, field, getattr(later, field))
 
     def _take_usage(self, other: _Call, cost_usd: float | None) -> None:
         self.input_tokens, self.output_tokens = other.input_tokens, other.output_tokens
@@ -1158,6 +1198,7 @@ class _Fold:
     ok: bool  # a call of the group succeeded
     unpriced_ok: bool  # a successful call of the group was not priced
     unpriced_server_tools: bool
+    uncredited_ok: bool = False
 
 
 def _fold_call(into: _Call, call: _Call) -> None:
@@ -1165,6 +1206,7 @@ def _fold_call(into: _Call, call: _Call) -> None:
     fold = into.fold or _Fold(False, False, False)
     into.fold = fold
     fold.ok = fold.ok or call.error_type is None
+    fold.uncredited_ok = fold.uncredited_ok or (call.error_type is None and call.credits is None)
     fold.unpriced_ok = fold.unpriced_ok or (call.error_type is None and call.cost_usd is None)
     fold.unpriced_server_tools = fold.unpriced_server_tools or bool(
         call.server_tool_call_count and call.server_tool_cost_usd is None
@@ -1188,6 +1230,10 @@ def _fold_call(into: _Call, call: _Call) -> None:
         into.cost_usd = None
     elif into.cost_usd is not None or call.cost_usd is not None:
         into.cost_usd = (into.cost_usd or 0.0) + (call.cost_usd or 0.0)
+    if fold.uncredited_ok:
+        into.credits = None
+    elif into.credits is not None or call.credits is not None:
+        into.credits = (into.credits or 0.0) + (call.credits or 0.0)
     # Read as one call by the totals: successful when any was.
     into.error_type = None if fold.ok else (into.error_type or call.error_type)
 
@@ -1227,6 +1273,12 @@ class _ToolCall:
 _RESERVED_PROPERTIES = frozenset(
     {
         "spec_version",
+        "block_reason",
+        "confidence",
+        "total_credits",
+        "compaction_count",
+        "agent_version",
+        "variant",
         "conversation_id",
         "interaction_id",
         "feature",
@@ -1279,6 +1331,8 @@ _TOOL_EVENT_RESERVED = _RESERVED_PROPERTIES | {
     "tool_call_id",
     "tool_status",
     "tool_duration_ms",
+    "mcp_server",
+    "result_size_bytes",
 }
 
 
@@ -1393,6 +1447,8 @@ class Interaction:
         trace_id: ID of the same interaction in a tracing tool.
         trigger: ``user`` or ``system``.
         account_id: Customer, workspace or tenant the work is for.
+        agent_version: App release or configuration version; falls back to ai_context.
+        variant: App experiment arm or rollout variant; falls back to ai_context.
         on_behalf_of: The human who requested or owns the work.
         trigger_source: Why the run started (``schedule``, ``webhook``, ``agent``...).
         task_name: The job or task being run.
@@ -1421,6 +1477,8 @@ class Interaction:
         integration: str | None = None,
         context: Mapping[str, Any] | None = None,
         account_id: str | None = None,
+        agent_version: str | None = None,
+        variant: str | None = None,
         on_behalf_of: str | None = None,
         trigger_source: str | None = None,
         task_name: str | None = None,
@@ -1447,6 +1505,10 @@ class Interaction:
         self.trigger: Trigger = "system"
         self.account_id: str | None = None
         self.on_behalf_of: str | None = None
+        self.agent_version: str | None = None
+        self.variant: str | None = None
+        self.confidence: Confidence | None = None
+        self._compactions = 0
         self.trigger_source: str | None = None
         self.task_name: str | None = None
         self.parent_interaction_id: str | None = None
@@ -1478,6 +1540,8 @@ class Interaction:
             self.trigger = trigger
             self.account_id = account_id or ctx.account_id
             self.on_behalf_of = on_behalf_of or ctx.on_behalf_of
+            self.agent_version = _text_or_none(agent_version) or _text_or_none(ctx.agent_version)
+            self.variant = _text_or_none(variant) or _text_or_none(ctx.variant)
             self.trigger_source = trigger_source
             self.task_name = task_name
             self.parent_interaction_id = parent_interaction_id
@@ -1603,6 +1667,8 @@ class Interaction:
             "surface": self.surface,
             "account_id": self.account_id,
             "on_behalf_of": self.on_behalf_of,
+            "agent_version": self.agent_version,
+            "variant": self.variant,
             "trigger_source": self.trigger_source,
             "trigger_event_id": self.trigger_event_id,
             "task_name": self.task_name,
@@ -1620,6 +1686,19 @@ class Interaction:
     def set_outcome(self, outcome: str) -> None:
         """Set the outcome (``resolved``, ``escalated``...). Goes on ``ai_response_received``."""
         self.outcome = outcome
+
+    def set_confidence(self, confidence: Confidence | None) -> None:
+        """Set app confidence: low, medium or high; invalid values are ignored."""
+        if confidence is not None and confidence not in _CONFIDENCES:
+            _warn_emit("invalid_confidence", "invalid confidence %r; not sent", confidence)
+            return
+        self.confidence = confidence
+
+    def record_compaction(self, count: int = 1) -> None:
+        """Count context compactions, sent as compaction_count when positive."""
+        with self._lock:
+            if not self._ended:
+                self._compactions += _count(count)
 
     def set_trace_id(self, trace_id: str) -> None:
         """Link the interaction to a tracing tool (Langfuse, LangSmith, OTel)."""
@@ -1716,6 +1795,11 @@ class Interaction:
         integration: str | None = None,
         service_tier: str | None = None,
         server_tool_calls: Mapping[str, int] | None = None,
+        credits: float | None = None,
+        call_purpose: str | None = None,
+        fallback_used: bool | None = None,
+        byok: bool | None = None,
+        first_token_ns: int | None = None,
     ) -> bool:
         """Report one model call, or ``call_count`` calls aggregated.
 
@@ -1752,6 +1836,11 @@ class Interaction:
             service_tier: The tier the provider reports (``default``, ``flex``, ``priority``, ``batch``...),
                 normalised to ``batch``, ``flex``, ``standard``, ``fast`` or ``other``. Registered prices
                 apply its multiplier.
+            credits: App credits for this call; overrides the configured credit hook.
+            call_purpose: App-set purpose; included in the usage grouping.
+            fallback_used: Whether the app selected a fallback model or provider.
+            byok: Whether the call used the end customer's provider key.
+            first_token_ns: Observed first streamed output timestamp in time.time_ns() units.
             server_tool_calls: Provider-hosted tool calls billed per call, by kind: ``{"web_search": 2}``.
 
         Returns:
@@ -1782,6 +1871,11 @@ class Interaction:
             ended_ns=ended_ns,
             service_tier=service_tier,
             server_tool_calls=server_tool_calls,
+            credits=credits,
+            call_purpose=call_purpose,
+            fallback_used=fallback_used,
+            byok=byok,
+            first_token_ns=first_token_ns,
         )
 
     @guarded("interaction.record_span_call", default=False)
@@ -1811,7 +1905,9 @@ class Interaction:
                 # The earliest mark wins; one before the interaction started is not its first token.
                 if mark >= self._started and (self._first_token is None or mark < self._first_token):
                     self._first_token = mark
-        return self._record(started_ns=started_ns, ended_ns=ended_ns, from_span=True, **call)
+        return self._record(
+            started_ns=started_ns, ended_ns=ended_ns, first_token_ns=first_token_ns, from_span=True, **call
+        )
 
     def _record(
         self,
@@ -1838,6 +1934,11 @@ class Interaction:
         from_span: bool = False,
         service_tier: str | None = None,
         server_tool_calls: Mapping[str, int] | None = None,
+        credits: float | None = None,
+        call_purpose: str | None = None,
+        fallback_used: bool | None = None,
+        byok: bool | None = None,
+        first_token_ns: int | None = None,
     ) -> bool:
         if self._untracked:
             return False
@@ -1911,6 +2012,36 @@ class Interaction:
                 )
                 if priced is not None:
                     cost_usd, server_tool_cost = priced
+            details = _call_details.get() or {}
+            call_purpose = _text_or_none(call_purpose) or _text_or_none(details.get("call_purpose"))
+            fallback_used = fallback_used if isinstance(fallback_used, bool) else details.get("fallback_used")
+            byok = byok if isinstance(byok, bool) else details.get("byok")
+            first_token_ns = first_token_ns if first_token_ns is not None else details.get("first_token_ns")
+            credits = None if error_type == "cancelled" else credits_of(credits)
+            if credits is None and _config.credits and error_type is None and usage_known:
+                try:
+                    credits = credits_of(
+                        _config.credits(
+                            CreditCall(
+                                provider=provider,
+                                model=model,
+                                input_tokens=input_tokens,
+                                output_tokens=output_tokens,
+                                reasoning_tokens=reasoning_tokens,
+                                cached_input_tokens=cached_input_tokens,
+                                cache_write_tokens=cache_write_tokens,
+                                service_tier=tier,
+                                cost_usd=cost_usd,
+                                call_count=call_count,
+                                agent_name=agent_name,
+                                call_purpose=call_purpose,
+                                fallback_used=fallback_used,
+                                byok=byok,
+                            )
+                        )
+                    )
+                except Exception as exc:
+                    report("user_callback", "credits", exc)
             call = _Call(
                 provider=provider,
                 model=model,
@@ -1935,6 +2066,18 @@ class Interaction:
                 started_ns=started,
                 ended_ns=ended,
                 usage_known=usage_known,
+                credits=credits,
+                call_purpose=call_purpose,
+                fallback_used=fallback_used if isinstance(fallback_used, bool) else None,
+                byok=byok if isinstance(byok, bool) else None,
+                latency_ms=round_half_up((ended - started) / 1e6) if started_ns is not None else None,
+                time_to_first_token_ms=(
+                    round_half_up((first_token_ns - started) / 1e6)
+                    if started_ns is not None
+                    and first_token_ns is not None
+                    and started <= first_token_ns <= ended
+                    else None
+                ),
             )
             # The same call reported by a wrapper and by a span without a shared response ID: the other
             # source's unmatched call of the same provider and a compatible model whose window overlaps
@@ -1970,7 +2113,10 @@ class Interaction:
         else:
             unpriced_tools = bool(call.server_tool_call_count and call.server_tool_cost_usd is None)
             fold = _Fold(
-                call.error_type is None, call.error_type is None and call.cost_usd is None, unpriced_tools
+                call.error_type is None,
+                call.error_type is None and call.cost_usd is None,
+                unpriced_tools,
+                call.error_type is None and call.credits is None,
             )
             self._overflow[key] = replace(call, matched=True, fold=fold)
 
@@ -2019,6 +2165,12 @@ class Interaction:
             "server_tool_call_count": call.server_tool_call_count or None,
             "server_tool_cost_usd": call.server_tool_cost_usd,
             "cost_usd": call.cost_usd,
+            "credits": call.credits,
+            "call_purpose": call.call_purpose,
+            "fallback_used": call.fallback_used,
+            "byok": call.byok,
+            "latency_ms": call.latency_ms,
+            "time_to_first_token_ms": call.time_to_first_token_ms,
             "response_id": response_id,
             "finish_reason": call.finish_reason,
             "error_type": call.error_type,
@@ -2267,7 +2419,27 @@ class Interaction:
         props["tool_name"] = call.name
         if call.call_id:
             props["tool_call_id"] = call.call_id
-        props["tool_status"] = "unknown" if call.error is None else "error" if call.error else "success"
+        props["tool_status"] = (
+            "denied"
+            if call.error and call.error_type == "denied"
+            else "unknown"
+            if call.error is None
+            else "error"
+            if call.error
+            else "success"
+        )
+        if call.mcp_server:
+            props["mcp_server"] = call.mcp_server
+        if call.result is not None:
+            try:
+                text = (
+                    call.result
+                    if isinstance(call.result, str)
+                    else json.dumps(call.result, ensure_ascii=False, separators=(",", ":"))
+                )
+                props["result_size_bytes"] = len(text.encode("utf-8"))
+            except Exception as exc:
+                report("internal", "toolEvent", exc)
         # An unknown outcome never reports a 0 duration.
         if call.duration_ms is not None and not (call.error is None and call.duration_ms == 0):
             props["tool_duration_ms"] = round_half_up(call.duration_ms)
@@ -2432,6 +2604,7 @@ class Interaction:
         trace_id: str | None = None,
         extra_properties: Mapping[str, Any] | None = None,
         pause_reason: PauseReason | None = None,
+        block_reason: BlockReason | None = None,
         client_disconnected: bool | None = None,
     ) -> dict[str, Any] | None:
         """Emit ``ai_response_received``. Only the first call emits; later calls are no-ops.
@@ -2449,6 +2622,7 @@ class Interaction:
                 ``response_text``, ``total_cost_usd``...) are ignored, so they can't override computed values.
             pause_reason: What a ``paused`` run waits for: ``approval``, ``human_input``,
                 ``deferred_tool``, ``auth_required`` or ``other`` (the default). Ignored unless paused.
+            block_reason: Why an answer is blocked; defaults to other. Ignored unless blocked.
             client_disconnected: ``True`` when the client went away (request closed, stream aborted) before
                 the answer finished.
 
@@ -2467,6 +2641,7 @@ class Interaction:
                 extra_properties,
                 pause_reason,
                 client_disconnected,
+                block_reason,
             )
         except Exception as exc:
             report("internal", "interaction.end", exc)
@@ -2486,6 +2661,7 @@ class Interaction:
         extra_properties: Mapping[str, Any] | None,
         pause_reason: PauseReason | None,
         client_disconnected: bool | None,
+        block_reason: BlockReason | None,
     ) -> dict[str, Any] | None:
         if status is not None and status not in _RESPONSE_STATUSES:
             _warn_emit("invalid_status", "invalid status %r; derived from the calls instead", status)
@@ -2522,7 +2698,9 @@ class Interaction:
         self._tool_events_closed = True
         try:
             try:
-                computed = self._build_response_properties(status, error_type, response_text, pause_reason)
+                computed = self._build_response_properties(
+                    status, error_type, response_text, pause_reason, block_reason
+                )
                 extras = {k: v for k, v in (extra_properties or {}).items() if k not in _RESERVED_PROPERTIES}
                 props = {**extras, **computed}
             except Exception as exc:
@@ -2600,6 +2778,7 @@ class Interaction:
         error_type: str | None,
         response_text: str | None,
         pause_reason: str | None = None,
+        block_reason: str | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             calls = self._all_calls()
@@ -2634,6 +2813,11 @@ class Interaction:
                 _warn_emit("invalid_pause_reason", "invalid pause reason %r; sent as other", pause_reason)
                 pause_reason = None
             props["pause_reason"] = pause_reason or "other"
+        if status == "blocked":
+            if block_reason is not None and block_reason not in _BLOCK_REASONS:
+                _warn_emit("invalid_block_reason", "invalid block reason %r; sent as other", block_reason)
+                block_reason = None
+            props["block_reason"] = block_reason or "other"
         props["trigger"] = self.trigger
         if self._client_disconnected:
             props["client_disconnected"] = True
@@ -2673,12 +2857,19 @@ class Interaction:
             props["total_cost_usd"] = total_cost
         if last_ok is not None and last_ok[0].finish_reason:
             props["finish_reason"] = last_ok[0].finish_reason
-        if status != "success" and error_type:
+        if status not in ("success", "blocked") and error_type:
             props["error_type"] = error_type
         if self.intent:
             props["intent"] = self.intent
         if self.outcome:
             props["outcome"] = self.outcome
+        total_credits = _credited_total(calls)
+        if total_credits is not None:
+            props["total_credits"] = total_credits
+        if self.confidence is not None:
+            props["confidence"] = self.confidence
+        if self._compactions:
+            props["compaction_count"] = self._compactions
         breakdown = _breakdown(calls)
         if breakdown:
             props["usage_breakdown"] = breakdown
@@ -2704,9 +2895,17 @@ def _priced_total(calls: list[_Call]) -> float | None:
     return round_cost(sum(priced))
 
 
+def _credited_total(calls: list[_Call]) -> float | None:
+    """Total credits only when all successful calls have credits."""
+    amounts = [c.credits for c in calls if c.credits is not None]
+    if not amounts or any(c.error_type is None and c.credits is None for c in calls):
+        return None
+    return round_cost(sum(amounts))
+
+
 def _breakdown_key(c: _Call) -> tuple[str | None, ...]:
     """A call's ``usage_breakdown`` group."""
-    return (c.agent_name, c.provider, c.model, c.requested_model, c.service_tier)
+    return (c.agent_name, c.call_purpose, c.provider, c.model, c.requested_model, c.service_tier)
 
 
 def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:
@@ -2718,6 +2917,7 @@ def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:
             key,
             {
                 "agent_name": c.agent_name,
+                "call_purpose": c.call_purpose,
                 "provider": c.provider,
                 "model": c.model,
                 "requested_model": c.requested_model,
@@ -2755,6 +2955,11 @@ def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:
         used = [c for c in members[group] if c.server_tool_call_count]
         if used and all(c.server_tool_cost_usd is not None for c in used):
             entry["server_tool_cost_usd"] = round_cost(sum(c.server_tool_cost_usd or 0.0 for c in used))
+        credits = _credited_total(members[group])
+        if credits is not None:
+            entry["credits"] = credits
+        if entry["call_purpose"] is None:
+            entry.pop("call_purpose")
         if entry["agent_name"] is None:
             entry.pop("agent_name")
         if entry["requested_model"] is None:
@@ -2878,6 +3083,8 @@ def start_interaction(
     integration: str | None = None,
     context: Mapping[str, Any] | None = None,
     account_id: str | None = None,
+    agent_version: str | None = None,
+    variant: str | None = None,
     on_behalf_of: str | None = None,
     trigger_source: str | None = None,
     task_name: str | None = None,
@@ -2919,6 +3126,8 @@ def start_interaction(
         context: ``context`` for this interaction's track calls, replacing the :func:`ai_context`
             one. A ``wrapperLibrary`` here is nested inside ours.
         account_id: Customer, workspace or tenant the work is for. Falls back to :func:`ai_context`.
+        agent_version: App release or configuration version; falls back to ai_context.
+        variant: App experiment arm or rollout variant; falls back to ai_context.
         on_behalf_of: The human who requested or owns the work. Falls back to :func:`ai_context`.
         trigger_source: Why the run started: ``schedule``, ``webhook``, ``slack``, ``queue``,
             ``agent``, ``api``, ``user`` or your own value.
@@ -2957,6 +3166,8 @@ def start_interaction(
         context=context,
         account_id=account_id,
         on_behalf_of=on_behalf_of,
+        agent_version=agent_version,
+        variant=variant,
         trigger_source=trigger_source,
         task_name=task_name,
         parent_interaction_id=parent_interaction_id,
@@ -2987,6 +3198,8 @@ def _run_context(interaction: Interaction, base: AIContext | None = None) -> Ite
         base or _ctx_var.get() or AIContext(),
         account_id=interaction.account_id,
         on_behalf_of=interaction.on_behalf_of,
+        agent_version=interaction.agent_version,
+        variant=interaction.variant,
     )
     token = _ctx_var.set(ctx)
     try:
@@ -3048,6 +3261,8 @@ def ai_interaction(
     context: Mapping[str, Any] | None = None,
     trigger: Trigger = "user",
     account_id: str | None = None,
+    agent_version: str | None = None,
+    variant: str | None = None,
     on_behalf_of: str | None = None,
     trigger_source: str | None = None,
     task_name: str | None = None,
@@ -3091,6 +3306,8 @@ def ai_interaction(
         trigger: ``user`` for a user prompt, ``system`` for background work (no prompt event).
         account_id: Customer, workspace or tenant the work is for. Falls back to :func:`ai_context`.
             Applies to the body too, like ``on_behalf_of``: nested tasks and actions inherit it.
+        agent_version: App release or configuration version; falls back to ai_context.
+        variant: App experiment arm or rollout variant; falls back to ai_context.
         on_behalf_of: The human who requested or owns the work. Falls back to :func:`ai_context`.
         trigger_source: Why the run started: ``schedule``, ``webhook``, ``slack``, ``queue``,
             ``agent``, ``api``, ``user`` or your own value.
@@ -3131,6 +3348,8 @@ def ai_interaction(
         trigger=trigger,
         account_id=account_id,
         on_behalf_of=on_behalf_of,
+        agent_version=agent_version,
+        variant=variant,
         trigger_source=trigger_source,
         task_name=task_name,
         parent_interaction_id=parent_interaction_id,
@@ -3242,6 +3461,8 @@ class AITask:
             conversation_id=interaction.conversation_id,
             account_id=interaction.account_id,
             on_behalf_of=interaction.on_behalf_of,
+            agent_version=interaction.agent_version,
+            variant=interaction.variant,
             surface=interaction.surface,
         )
         return _TaskRun(interaction, body, chained)
@@ -3442,6 +3663,8 @@ def ai_task(
     flush: bool | Mapping[str, float] | None = None,
     parent_interaction_id: str | None = _UNSET,
     account_id: str | None = None,
+    agent_version: str | None = None,
+    variant: str | None = None,
     on_behalf_of: str | None = None,
     trigger_source: str | None = None,
     user_id: str | None = None,
@@ -3484,6 +3707,8 @@ def ai_task(
         parent_interaction_id: The interaction that started this run. Defaults to the current
             interaction; ``None`` opts out of chaining.
         account_id: Customer, workspace or tenant the work is for. Falls back to :func:`ai_context`.
+        agent_version: App release or configuration version; falls back to ai_context.
+        variant: App experiment arm or rollout variant; falls back to ai_context.
         on_behalf_of: The human who requested or owns the work. Falls back to :func:`ai_context`.
         trigger_source: Why the run started: ``schedule``, ``webhook``, ``slack``, ``queue``,
             ``agent``, ``api``, ``user`` or your own value.
@@ -3516,6 +3741,8 @@ def ai_task(
     options: dict[str, Any] = {
         "account_id": account_id,
         "on_behalf_of": on_behalf_of,
+        "agent_version": agent_version,
+        "variant": variant,
         "trigger_source": trigger_source,
         "user_id": user_id,
         "anonymous_id": anonymous_id,
@@ -3553,6 +3780,8 @@ def track_action(
     analytics: AnalyticsClient | None = None,
     context: Mapping[str, Any] | None = None,
     account_id: str | None = None,
+    agent_version: str | None = None,
+    variant: str | None = None,
     on_behalf_of: str | None = None,
     surface: Surface | None = None,
 ) -> None:
@@ -3579,6 +3808,8 @@ def track_action(
         context: The event's ``context``, replacing the :func:`ai_context` one. A
             ``wrapperLibrary`` here is nested inside ours.
         account_id: Customer, workspace or tenant of the run acted on. Falls back to :func:`ai_context`.
+        agent_version: App release or configuration version; falls back to ai_context.
+        variant: App experiment arm or rollout variant; falls back to ai_context.
         on_behalf_of: The human the run acted on was for. Falls back to :func:`ai_context`.
         surface: Where the user acted (``web``, ``slack``...). Falls back to :func:`ai_context`.
     """
@@ -3600,6 +3831,8 @@ def track_action(
         run = {
             "account_id": account_id or ctx.account_id,
             "on_behalf_of": on_behalf_of or ctx.on_behalf_of,
+            "agent_version": _text_or_none(agent_version) or _text_or_none(ctx.agent_version),
+            "variant": _text_or_none(variant) or _text_or_none(ctx.variant),
             "surface": valid_surface(surface) or valid_surface(ctx.surface),
         }
         props.update({k: v for k, v in run.items() if v})
@@ -3653,6 +3886,8 @@ def track_score(
     surface: Surface | None = None,
     trigger: Trigger | None = None,
     account_id: str | None = None,
+    agent_version: str | None = None,
+    variant: str | None = None,
     on_behalf_of: str | None = None,
     analytics: AnalyticsClient | None = None,
     context: Mapping[str, Any] | None = None,
@@ -3679,6 +3914,8 @@ def track_score(
         surface: Where the user met the AI. Falls back to :func:`ai_context`.
         trigger: ``user`` or ``system``: who started the scored answer.
         account_id: Customer, workspace or tenant. Falls back to :func:`ai_context`.
+        agent_version: App release or configuration version; falls back to ai_context.
+        variant: App experiment arm or rollout variant; falls back to ai_context.
         on_behalf_of: The human who owns the work scored. Falls back to :func:`ai_context`.
         analytics: RudderStack client. Falls back to :func:`ai_context`, then :func:`configure`.
         context: The event's ``context``, replacing the :func:`ai_context` one.
@@ -3711,6 +3948,8 @@ def track_score(
             "surface": valid_surface(surface) or valid_surface(ctx.surface),
             "account_id": account_id or ctx.account_id,
             "on_behalf_of": on_behalf_of or ctx.on_behalf_of,
+            "agent_version": _text_or_none(agent_version) or _text_or_none(ctx.agent_version),
+            "variant": _text_or_none(variant) or _text_or_none(ctx.variant),
             "trigger": trigger if trigger in ("user", "system") else None,
         }
         base.update({k: v for k, v in scope.items() if v})
@@ -3992,6 +4231,8 @@ def _error_code(exc: BaseException) -> Any:
 def error_type_for(name: str, status: Any = None, exc: BaseException | None = None) -> str:
     """Map an error (class) name and HTTP status, plus the exception if any, to an ``error_type``."""
     name = name.lower()
+    code = str(_error_code(exc) or "").lower() if exc is not None else ""
+    message = str(exc).lower() if exc is not None else ""
     if status == 429 or "ratelimit" in name or "throttling" in name:
         return "rate_limit"
     if status in (408, 504) or isinstance(exc, TimeoutError) or "timeout" in name:
@@ -4013,6 +4254,11 @@ def error_type_for(name: str, status: Any = None, exc: BaseException | None = No
         or "unprocessable" in name
         or "validationexception" in name
     ):
+        if code in {"context_length_exceeded", "context_window_exceeded", "prompt_too_long"} or any(
+            x in message
+            for x in ("maximum context length", "context window", "prompt is too long", "input is too long")
+        ):
+            return "context_limit"
         return "invalid_request"
     if "connection" in name:
         return "connection_error"
@@ -4061,3 +4307,70 @@ def safe_call(fn: Any, *args: Any, **kwargs: Any) -> Any:
     except Exception as exc:
         report("internal", getattr(fn, "__qualname__", None) or "tracking", exc)
         return None
+
+
+_call_details: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "rudderstack_ai_call_details", default=None
+)
+
+
+@contextlib.contextmanager
+def call_details(details: dict[str, Any] | None) -> Iterator[None]:
+    """Scope app call metadata and the first streamed token timestamp (internal)."""
+    token = _call_details.set(details)
+    try:
+        yield
+    finally:
+        _call_details.reset(token)
+
+
+def track_limit_reached(
+    limit_type: str,
+    *,
+    feature: str | None = None,
+    interaction_id: str | None = None,
+    conversation_id: str | None = None,
+    user_id: str | None = None,
+    anonymous_id: str | None = None,
+    account_id: str | None = None,
+    on_behalf_of: str | None = None,
+    surface: Surface | None = None,
+    agent_version: str | None = None,
+    variant: str | None = None,
+    analytics: AnalyticsClient | None = None,
+    context: Mapping[str, Any] | None = None,
+) -> None:
+    """Emit ai_limit_reached for an app-enforced AI usage limit.
+
+    Identity and scope fall back to ai_context. Provider rate limits remain model errors.
+    No conversation or interaction is required.
+    """
+    try:
+        if not _text_or_none(limit_type):
+            _warn_emit("invalid_limit_type", "ai_limit_reached needs a non-empty limit_type; dropped")
+            return
+        ctx = _ctx_var.get() or AIContext()
+        props: dict[str, Any] = {"limit_type": limit_type}
+        scope = {
+            "feature": feature or ctx.feature,
+            "interaction_id": interaction_id,
+            "conversation_id": conversation_id or ctx.conversation_id,
+            "account_id": account_id or ctx.account_id,
+            "on_behalf_of": on_behalf_of or ctx.on_behalf_of,
+            "surface": valid_surface(surface) or valid_surface(ctx.surface),
+            "agent_version": _text_or_none(agent_version) or _text_or_none(ctx.agent_version),
+            "variant": _text_or_none(variant) or _text_or_none(ctx.variant),
+        }
+        props.update({k: v for k, v in scope.items() if v})
+        cookie = _cookie_identity(ctx.cookies, ctx.identity_from_cookies)
+        _emit(
+            analytics or ctx.analytics or _config.analytics,
+            "ai_limit_reached",
+            user_id or ctx.user_id or _cookie_user(cookie, anonymous_id or ctx.anonymous_id),
+            anonymous_id or ctx.anonymous_id or cookie.anonymous_id,
+            props,
+            integration=MANUAL,
+            context=_with_session(context if context is not None else ctx.context, cookie.session_id),
+        )
+    except Exception as exc:
+        report("internal", "track_limit_reached", exc)

@@ -126,7 +126,7 @@ class _ConverseStreamObserver(BaseStreamObserver):
             self.tool_args.append(None)
         delta_event = get(chunk, "contentBlockDelta")
         if delta_event is not None:
-            self.interaction.mark_first_token()
+            self.note_first_token()
             delta = get(delta_event, "delta")
             if get(delta, "text") is not None:
                 self.add_text(get(delta, "text"))
@@ -200,7 +200,14 @@ def _interceptor(analytics: AnalyticsClient | None, *, stream: bool) -> Intercep
     return interceptor
 
 
-def wrap_bedrock[ClientT](client: ClientT, *, analytics: AnalyticsClient | None = None) -> ClientT:
+def wrap_bedrock[ClientT](
+    client: ClientT,
+    *,
+    analytics: AnalyticsClient | None = None,
+    call_purpose: str | None = None,
+    fallback_used: bool | None = None,
+    byok: bool | None = None,
+) -> ClientT:
     """Return a proxy that tracks a boto3 Bedrock Runtime client's Converse calls.
 
     The original client is untouched and available as ``proxy.unwrapped``. No boto3
@@ -209,5 +216,11 @@ def wrap_bedrock[ClientT](client: ClientT, *, analytics: AnalyticsClient | None 
     interceptors: dict[Path, Interceptor] = {
         ("converse",): _interceptor(analytics, stream=False),
         ("converse_stream",): _interceptor(analytics, stream=True),
+    }
+    from ._intercept import scoped_interceptor
+
+    details = {"call_purpose": call_purpose, "fallback_used": fallback_used, "byok": byok}
+    interceptors = {
+        path: scoped_interceptor(interceptor, details) for path, interceptor in interceptors.items()
     }
     return cast(ClientT, ClientProxy(client, interceptors))

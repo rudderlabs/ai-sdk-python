@@ -32,6 +32,8 @@ from ._core import (
     AIContext,
     AITask,
     AnalyticsClient,
+    BlockReason,
+    Confidence,
     Interaction,
     InteractionScope,
     PauseReason,
@@ -54,13 +56,23 @@ from ._core import (
     start_interaction,
     status_for_exception,
     track_action,
+    track_limit_reached,
     track_score,
 )
 from ._core import (
     WRAPPER_NAME as LIBRARY_NAME,
 )
 from ._errors import ErrorInfo, ErrorKind, OnError, RudderStackAIError
-from ._pricing import LongContextPrice, Price, clear_prices, estimate_cost, register_price, register_prices
+from ._pricing import (
+    CreditCall,
+    CreditsFn,
+    LongContextPrice,
+    Price,
+    clear_prices,
+    estimate_cost,
+    register_price,
+    register_prices,
+)
 from ._proxy import unwrap
 from ._version import __version__
 
@@ -73,7 +85,11 @@ __all__ = [
     "AITask",
     "ActionType",
     "AnalyticsClient",
+    "BlockReason",
     "Classifier",
+    "Confidence",
+    "CreditCall",
+    "CreditsFn",
     "ErrorInfo",
     "ErrorKind",
     "EvaluateFn",
@@ -111,6 +127,7 @@ __all__ = [
     "start_interaction",
     "status_for_exception",
     "track_action",
+    "track_limit_reached",
     "track_score",
     "unwrap",
 ]

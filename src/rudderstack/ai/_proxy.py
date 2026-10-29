@@ -116,7 +116,10 @@ class _StreamProxyBase:
             self._done = True
             if self._interaction is not None:
                 safe_call(self._interaction.untrack_stream, self)
-            safe_call(self._observer.finish, status, exc)
+            from ._core import call_details
+
+            with call_details(getattr(self._observer, "details", None)):
+                safe_call(self._observer.finish, status, exc)
 
     def finish_cancelled(self) -> None:
         """Report the stream as cancelled if it hasn't finished (called when its interaction ends)."""

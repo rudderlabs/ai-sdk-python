@@ -14,6 +14,7 @@ import json
 import math
 import pathlib
 import re
+import time
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -35,6 +36,7 @@ from rudderstack.ai import (
     clear_prices,
     register_price,
     track_action,
+    track_limit_reached,
     track_score,
 )
 from rudderstack.ai.anthropic import wrap_anthropic
@@ -227,6 +229,9 @@ class Driver:
             params["timeout"] = step["timeout_ms"] / 1000
         during = step.get("during")
         openai_client, anthropic_client = self.openai, self.anthropic
+        if options := step.get("call_options"):
+            openai_client = wrap_openai(self.openai.unwrapped, **options)
+            anthropic_client = wrap_anthropic(self.anthropic.unwrapped, **options)
         if step.get("wrap_twice"):  # a library wrapping the app's wrapped client again
             openai_client, anthropic_client = wrap_openai(openai_client), wrap_anthropic(anthropic_client)
         if api == "anthropic.messages.stream":
@@ -321,14 +326,33 @@ class Driver:
             status=step.get("status"),
             error_type=step.get("error_type"),
             pause_reason=step.get("pause_reason"),
+            block_reason=step.get("block_reason"),
             client_disconnected=step.get("client_disconnected"),
         )
 
     async def op_shutdown(self, step: dict[str, Any]) -> None:
         await rudderstack.ai.ashutdown()
 
+    async def op_set_confidence(self, step: dict[str, Any]) -> None:
+        self.interactions[-1].set_confidence(step["value"])
+
+    async def op_record_compaction(self, step: dict[str, Any]) -> None:
+        self.interactions[-1].record_compaction(step.get("count", 1))
+
+    async def op_track_limit_reached(self, step: dict[str, Any]) -> None:
+        options = dict(step["options"])
+        if options.get("interaction_id") == "$last":
+            options["interaction_id"] = self.last_interaction_id
+        track_limit_reached(options.pop("limit_type", None), **options)
+
     async def op_record_call(self, step: dict[str, Any]) -> None:
-        self.interactions[-1].record_call(**{k: v for k, v in step.items() if k != "op"})
+        fields = {k: v for k, v in step.items() if k not in {"op", "timing"}}
+        if timing := step.get("timing"):
+            fields["ended_ns"] = time.time_ns()
+            fields["started_ns"] = fields["ended_ns"] - int(timing["duration_ms"] * 1e6)
+            if "first_token_ms" in timing:
+                fields["first_token_ns"] = fields["started_ns"] + int(timing["first_token_ms"] * 1e6)
+        self.interactions[-1].record_call(**fields)
 
     async def op_record_tool_call(self, step: dict[str, Any]) -> None:
         calls = step.get("calls")
@@ -864,6 +888,20 @@ def evaluator_config(config: dict[str, Any]) -> Any:
     return evaluate
 
 
+def credits_config(config: dict[str, Any]) -> Any:
+    """Build the shared fixture's deterministic credit pricing hook."""
+    spec = config.get("credits")
+    if spec is None:
+        return None
+
+    def price(call: Any) -> Any:
+        if spec == "throw":
+            raise RuntimeError("credits failed")
+        return spec["by_model"].get(call.model)
+
+    return price
+
+
 # Shared scenarios a Python library cannot meet (documented in the README's platform differences).
 PLATFORM_LIMITS = {
     "openai_agents_chat_length": "the Python Agents SDK drops a Chat Completions finish_reason "
@@ -882,6 +920,7 @@ async def test_conformance(server, scenario):
     config = scenario.get("config", {})
     rudderstack.ai.configure(
         analytics=client,
+        credits=credits_config(config),
         capture_content=config.get("capture_content", False),
         emit_llm_calls=config.get("emit_llm_calls", False),
         tool_breakdown=config.get("tool_breakdown", False),

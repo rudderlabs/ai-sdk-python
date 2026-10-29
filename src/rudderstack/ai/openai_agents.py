@@ -222,6 +222,7 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         self.provider = provider
         self.hooks = hooks
         self._in_flight: BoundedDict[tuple[int, int], Any] = BoundedDict("openai-agents.inFlight")
+        self._llm_starts: BoundedDict[tuple[int, int], int] = BoundedDict("openai-agents.llmStarts")
         self._tool_starts: BoundedDict[str, int] = BoundedDict("openai-agents.toolStarts")
 
     async def _forward(self, name: str, *args: Any) -> None:
@@ -233,6 +234,7 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         """Note the model call in flight, then forward."""
         with guard("openai_agents.on_llm_start"):  # the caller's hook stays outside: its errors are its own
             _put_bounded(self._in_flight, (id(context), id(agent)), agent)
+            _put_bounded(self._llm_starts, (id(context), id(agent)), time.time_ns())
             self.interaction.flush_prompt()
         try:
             await self._forward("on_llm_start", context, agent, system_prompt, input_items)
@@ -244,15 +246,16 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         """Record the model call and the tools it asked for, then forward."""
         with guard("openai_agents.on_llm_end"):
             self._in_flight.pop((id(context), id(agent)), None)
-            self._record_response(agent, response)
+            self._record_response(agent, response, self._llm_starts.pop((id(context), id(agent)), None))
         await self._forward("on_llm_end", context, agent, response)
 
-    def _record_response(self, agent: Any, response: Any) -> None:
+    def _record_response(self, agent: Any, response: Any, started_ns: int | None = None) -> None:
         agent_name = _text(get(agent, "name"))
         finish_reason = _finish_reason(_response_status(response))
         error_type = _call_error(finish_reason)
         self.interaction.record_call(
             provider=self.provider,
+            started_ns=started_ns,
             model=_model_name(agent),
             **_usage_fields(get(response, "usage")),
             response_id=_response_id(response),

@@ -311,7 +311,7 @@ class _GoogleStreamObserver(BaseStreamObserver):
             text = get(part, "text")
             call = _function_call(part)
             if text or call is not None:
-                self.interaction.mark_first_token()
+                self.note_first_token()
             if text and not get(part, "thought"):
                 self.add_text(text)
             if call is not None:
@@ -458,6 +458,11 @@ def _chats_create(analytics: AnalyticsClient | None, provider: str) -> Intercept
                 ("send_message",): _chat_method(analytics, provider, chat, stream=False),
                 ("send_message_stream",): _chat_method(analytics, provider, chat, stream=True),
             }
+            from ._core import _call_details
+            from ._intercept import scoped_interceptor
+
+            details = dict(_call_details.get() or {})
+            methods = {path: scoped_interceptor(method, details) for path, method in methods.items()}
             return ClientProxy(chat, methods)
 
         create.__wrapped__ = original  # type: ignore[attr-defined]
@@ -468,7 +473,13 @@ def _chats_create(analytics: AnalyticsClient | None, provider: str) -> Intercept
 
 
 def wrap_google_genai[ClientT](
-    client: ClientT, *, analytics: AnalyticsClient | None = None, provider: str | None = None
+    client: ClientT,
+    *,
+    analytics: AnalyticsClient | None = None,
+    provider: str | None = None,
+    call_purpose: str | None = None,
+    fallback_used: bool | None = None,
+    byok: bool | None = None,
 ) -> ClientT:
     """Return a tracked view of a ``google.genai.Client``, for the Gemini API or Vertex AI.
 
@@ -478,6 +489,9 @@ def wrap_google_genai[ClientT](
     method pass through untracked.
 
     Args:
+        call_purpose: App-set purpose of calls; included in usage grouping.
+        fallback_used: Whether the app selected a fallback model or provider.
+        byok: Whether calls use the end customer's provider key.
         client: The client to wrap. It is not modified.
         analytics: RudderStack client for calls made through this wrapper when no interaction or
             context names one.
@@ -493,4 +507,10 @@ def wrap_google_genai[ClientT](
         interceptors[(*prefix, "models", "generate_content")] = generate
         interceptors[(*prefix, "models", "generate_content_stream")] = stream
         interceptors[(*prefix, "chats", "create")] = chats
+    from ._intercept import scoped_interceptor
+
+    details = {"call_purpose": call_purpose, "fallback_used": fallback_used, "byok": byok}
+    interceptors = {
+        path: scoped_interceptor(interceptor, details) for path, interceptor in interceptors.items()
+    }
     return cast(ClientT, ClientProxy(client, interceptors))

@@ -27,6 +27,7 @@ SPEC_EVENTS = {
     "ai_interaction_classified",
     "ai_interaction_scored",
     "ai_llm_response_received",
+    "ai_limit_reached",
 }
 CLIENT_COPIES = {"ai_user_prompt_created", "ai_response_received", "ai_user_action"}
 FAILURE_STATUSES = ("cancelled", "error", "incomplete", "timeout")  # what an app-caught failure may report
@@ -57,7 +58,7 @@ MCP_EVENTS = {
     "mcp_event_delivered",
 }
 # a standalone score carries a feature only when given; ai_otel_span (tracing) carries none by default
-OPTIONAL_FEATURE = {"ai_interaction_scored", "ai_otel_span"}
+OPTIONAL_FEATURE = {"ai_interaction_scored", "ai_otel_span", "ai_limit_reached"}
 REQUEST_CONTEXT_FIELDS = {
     "intent",
     "user_sentiment",

@@ -17,6 +17,8 @@ from typing import Any
 from ._core import (
     AnalyticsClient,
     Interaction,
+    _call_details,
+    call_details,
     error_type_for_exception,
     logger,
     mark_recorded,
@@ -388,6 +390,7 @@ class _StreamManagerProxy:
         fallback: Prepared | None = None,
         reopen: Callable[[], Any] | None = None,
     ) -> None:
+        self._details = dict(_call_details.get() or {})
         self._manager = manager
         self._interaction = interaction
         self._ephemeral = ephemeral
@@ -422,6 +425,7 @@ class _StreamManagerProxy:
         if observer is not None:
             if isinstance(observer, BaseStreamObserver):
                 observer.started_ns = self._started
+                observer.details = dict(self._details)
                 safe_call(observer.on_stream, raw)
             stream._raw_stream = wrap_stream(raw, observer, self._interaction, self._ephemeral)
         return stream
@@ -508,6 +512,12 @@ class BaseStreamObserver(StreamObserver):
         self.mcp_servers: list[str | None] = []  # aligned with tool_call_ids when populated
         self.text_parts: list[str] = []  # the answer's text, only for a classifier or evaluator
         self.started_ns: int | None = None  # set by the interceptor
+        self.details = dict(_call_details.get() or {})
+
+    def note_first_token(self) -> None:
+        """Record the first streamed output for this call and the answer."""
+        self.details.setdefault("first_token_ns", time.time_ns())
+        self.interaction.mark_first_token()
 
     def add_text(self, text: str) -> None:
         """Keep a chunk of the answer's text, only when a classifier or evaluator will read it."""
@@ -591,3 +601,26 @@ class BaseStreamObserver(StreamObserver):
             )
         if self.ephemeral:
             self.interaction.end()  # status derived from the recorded call
+
+
+def scoped_interceptor(interceptor: Interceptor, details: dict[str, Any]) -> Interceptor:
+    """Retain app call metadata across sync and async provider calls (internal)."""
+
+    def apply(original: Callable[..., Any]) -> Callable[..., Any]:
+        tracked = interceptor(original)
+
+        def run(*args: Any, **kwargs: Any) -> Any:
+            with call_details(details):
+                result = tracked(*args, **kwargs)
+            if inspect.isawaitable(result):
+
+                async def finish() -> Any:
+                    with call_details(details):
+                        return await result
+
+                return finish()
+            return result
+
+        return run
+
+    return apply

@@ -83,3 +83,29 @@ Public names only. Every function and class has a docstring with the details; th
 ## Deprecated
 
 Working, removed in 1.0: the `Interaction` methods `adopt_analytics`, `note_integration`, `flush_prompt`, `record_span_call`, `note_outcome`, `note_client_disconnected`, `mark_first_token`, `track_stream`, `untrack_stream`; `start_interaction(integration=...)`; `rudderstack.ai.tracing.AnalyticsClient`, `__version__`, `CONTENT_*`, `is_content_attribute`, `is_content_event`.
+
+## Server fields added since v0.4
+
+The SDK continues to emit specVersion `0.3.0` while the stacked tickets are developed.
+Pass `agent_version` and `variant` to `ai_context`, interactions, tasks, actions, or scores.
+Use `interaction.end(status="blocked", block_reason="policy")` to decline an answer,
+`interaction.set_confidence("high")` for app confidence, and `interaction.record_compaction()`
+to count context compactions. A human handoff uses `outcome="escalated"` and a declared tool event.
+The default outcomes also include `unsupported`.
+
+`configure(credits=price_call)` accepts a function taking `CreditCall` and returning a finite
+nonnegative amount or `None`. It runs after USD pricing for successful calls with known usage.
+`record_call(credits=...)` overrides the hook. Totals and usage entries omit credits if any
+successful call has no credit price; cancelled calls contribute no credits.
+`track_limit_reached("credits", feature="support_bot", user_id="u")` sends an app usage limit.
+Provider rate limits remain `error_type="rate_limit"`.
+
+Provider wrappers accept `call_purpose`, `fallback_used`, and `byok`; manual `record_call` accepts
+them too. Usage is grouped by call purpose as well as agent, provider, model, and service tier.
+Observed call boundaries produce per-call `latency_ms` and streamed `time_to_first_token_ms`.
+Manual integrations can supply `started_ns`, `ended_ns`, and `first_token_ns` using wall-clock
+nanoseconds. Unknown boundaries stay absent.
+
+Declared tool events include `mcp_server` and the UTF-8 `result_size_bytes` of observed results,
+without copying result content. Report `error=True, error_type="denied"` to emit `tool_status="denied"`.
+Context-window overflow maps to the open `error_type` value `context_limit`.
