@@ -25,6 +25,7 @@ import uuid
 import weakref
 from collections import Counter
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_checkable
@@ -1335,6 +1336,73 @@ class _ToolCall:
     calls: int = 1  # more than one: calls folded past max_calls_per_interaction (count only)
 
 
+_PENDING_CALL_FIELDS = (
+    ("provider", "provider", "s"),
+    ("model", "model", "s"),
+    ("requested_model", "requested_model", "s"),
+    ("agent_name", "agent_name", "s"),
+    ("call_count", "call_count", "i"),
+    ("error_count", "error_count", "i"),
+    ("input_tokens", "input_tokens", "i"),
+    ("output_tokens", "output_tokens", "i"),
+    ("reasoning_tokens", "reasoning_tokens", "pi"),
+    ("cached_input_tokens", "cached_input_tokens", "i"),
+    ("cache_write_tokens", "cache_write_tokens", "i"),
+    ("cache_write_1h_tokens", "cache_write_1h_tokens", "i"),
+    ("cost_usd", "cost_usd", "pf"),
+    ("finish_reason", "finish_reason", "s"),
+    ("error_type", "error_type", "s"),
+    ("response_id", "response_id", "s"),
+    ("service_tier", "service_tier", "s"),
+    ("server_tool_call_count", "server_tool_call_count", "i"),
+    ("server_tool_cost_usd", "server_tool_cost_usd", "pf"),
+)
+
+_PENDING_TOOL_FIELDS = (
+    ("tool_name", "name", "s"),
+    ("raw_name", "raw_name", "s"),
+    ("tool_call_id", "call_id", "s"),
+    ("agent_name", "agent_name", "s"),
+    ("mcp_server", "mcp_server", "s"),
+    ("parent_tool", "parent_tool", "s"),
+    ("call_count", "calls", "i"),
+    ("error", "error", "pb"),
+    ("error_type", "error_type", "s"),
+    ("duration_ms", "duration_ms", "pf"),
+    ("settled", "resolved", "b"),
+    ("fired", "fired", "b"),
+)
+
+
+def _pending_record(value: _Call | _ToolCall, fields: tuple[tuple[str, str, str], ...]) -> dict[str, Any]:
+    record = {key: v for key, field, _ in fields if (v := getattr(value, field)) is not None and v != ""}
+    if isinstance(value, _Call) and value.fold is not None:
+        if value.fold.unpriced_ok:
+            record["unpriced"] = True
+        if value.fold.unpriced_server_tools:
+            record["fees_unknown"] = True
+    return record
+
+
+def _restore_pending_record(
+    value: Mapping[str, Any], fields: tuple[tuple[str, str, str], ...]
+) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, field, kind in fields:
+        v = value.get(key)
+        if kind == "s":
+            v = _text_or_none(v)
+        elif kind.endswith("b"):
+            v = v if isinstance(v, bool) else (False if kind == "b" else None)
+        else:
+            valid = isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
+            v = v if valid else (1 if key == "call_count" else 0) if kind == "i" else None
+            if v is not None and kind in ("i", "pi"):
+                v = int(v)
+        result[field] = v
+    return result
+
+
 # New optional server fields are merged over app extras only when the SDK sets them.
 # SDK-owned property names: custom properties never override them, so they can't bypass the
 # computed values or the content-capture and cost rules (same list as the Node.js SDK).
@@ -1702,6 +1770,8 @@ class Interaction:
             self._untracked = True
             return
         _open_interactions[self.id] = self
+        if snapshot is not None:
+            self._restore_pending(snapshot)
 
     def _init_state(self) -> None:
         self._started = time.monotonic()
@@ -2854,15 +2924,17 @@ class Interaction:
                 self._pause_count += 1
         if flight.owner != threading.get_ident():
             flight.done.wait()
-            return flight.snapshot
+            return deepcopy(flight.snapshot)
         try:
-            flight.snapshot = self._finish_pause(open_streams, reason, response_text, extra_properties)
-            return flight.snapshot
+            self._finish_pause(open_streams, reason, response_text, extra_properties)
         finally:
             with self._lock:
+                # Delivery callbacks and concurrent writers may have added next-segment usage.
+                flight.snapshot = self._snapshot()
                 self._pausing = False
                 self._pause_inflight = None
                 flight.done.set()
+        return deepcopy(flight.snapshot)
 
     def _finish_pause(
         self,
@@ -2870,7 +2942,7 @@ class Interaction:
         reason: PauseReason | None,
         response_text: str | None,
         extra_properties: Mapping[str, Any] | None,
-    ) -> dict[str, Any]:
+    ) -> None:
         # Finalizers, tool callbacks, redaction and emission must run without the interaction lock.
         if _open_interactions.get(self.id) is self:
             _open_interactions.pop(self.id, None)
@@ -2900,11 +2972,9 @@ class Interaction:
             self._tool_calls, self._tool_calls_by_id = [], {}
             self._client_disconnected = False
             self._first_token = self._span_response_text = None
-            snapshot = self._snapshot()
         self._send("ai_response_received", self._paused_properties)
         if _open_interactions.get(self.id) is self:
             _open_interactions.pop(self.id, None)
-        return snapshot
 
     def resume(self) -> None:
         """Resume a paused run in this process: the next segment starts now.
@@ -2925,6 +2995,32 @@ class Interaction:
         self._started = time.monotonic()
         self._started_ns = time.time_ns()
 
+    def _restore_pending(self, snapshot: Mapping[str, Any]) -> None:
+        calls = snapshot.get("pending_calls")
+        for p in calls if isinstance(calls, list) else []:
+            if not isinstance(p, Mapping):
+                continue
+            call = _Call(**_restore_pending_record(p, _PENDING_CALL_FIELDS), matched=True)
+            if p.get("unpriced") is True:
+                call.cost_usd = call.error_type = None
+            if p.get("fees_unknown") is True:
+                call.server_tool_cost_usd = None
+            if p.get("history_only") is not True:
+                self._calls.append(call)
+                self._call_count += call.call_count
+            if p.get("last") is True:
+                self._last_call = call
+            if p.get("last_ok") is True:
+                self._last_ok = (call, self._call_count)
+        tools = snapshot.get("pending_tools")
+        for p in tools if isinstance(tools, list) else []:
+            if not isinstance(p, Mapping):
+                continue
+            tool = _ToolCall(**_restore_pending_record(p, _PENDING_TOOL_FIELDS))
+            self._tool_calls.append(tool)
+            if tool.call_id:
+                self._tool_calls_by_id[tool.call_id] = tool
+
     def _snapshot(self) -> dict[str, Any]:
         snapshot: dict[str, Any] = {
             "interaction_id": self.id,
@@ -2942,6 +3038,28 @@ class Interaction:
                     self._seen_response_ids, key=lambda pair: tuple(_utf16_units(v) for v in pair)
                 )
             ]
+        calls = [*self._calls, *self._overflow.values()]
+        pending = []
+        for call in calls:
+            p = _pending_record(call, _PENDING_CALL_FIELDS)
+            if call is self._last_call:
+                p["last"] = True
+            if self._last_ok is not None and call is self._last_ok[0]:
+                p["last_ok"] = True
+            pending.append(p)
+        for selected, role in (
+            (self._last_call, "last"),
+            (self._last_ok[0] if self._last_ok else None, "last_ok"),
+        ):
+            if selected is not None and not any(selected is c for c in calls):
+                pending.append(
+                    {**_pending_record(selected, _PENDING_CALL_FIELDS), "history_only": True, role: True}
+                )
+        if pending:
+            snapshot["pending_calls"] = pending
+        tools = [*self._tool_calls, *self._tool_overflow.values()]
+        if tools:
+            snapshot["pending_tools"] = [_pending_record(tool, _PENDING_TOOL_FIELDS) for tool in tools]
         return snapshot
 
     def _task_started(self) -> None:

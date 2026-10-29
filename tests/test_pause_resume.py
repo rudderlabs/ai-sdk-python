@@ -22,6 +22,109 @@ def last(analytics: Any) -> dict[str, Any]:
     return analytics.named("ai_response_received")[-1]["properties"]
 
 
+@pytest.mark.parametrize("unpriced", [False, True])
+def test_restores_shared_pending_usage_without_replaying_call_events(analytics, unpriced):
+    configure(emit_llm_calls=True, tool_breakdown=True)
+    fixture = json.loads(
+        (Path(__file__).parents[1] / "spec/fixtures/pause-pending-usage-v0.1.json").read_text()
+    )
+    if unpriced:
+        fixture["snapshot"]["pending_calls"][0]["unpriced"] = True
+        fixture["expected"].pop("total_cost_usd")
+    interaction = start_interaction(resume=fixture["snapshot"])
+    assert analytics.events == []
+    assert not interaction.record_call(provider="openai", model="m", response_id="late")
+    interaction.end()
+    assert {key: last(analytics)[key] for key in fixture["expected"]} == fixture["expected"]
+    if unpriced:
+        assert "total_cost_usd" not in last(analytics)
+    assert analytics.named("ai_llm_response_received") == []
+
+
+@pytest.mark.parametrize("source", ["finalizer", "redactor"])
+def test_pause_callback_reentry_returns_immediately(analytics, source):
+    nested = []
+
+    def reenter():
+        nested.append(interaction.pause())
+        interaction.record_call(provider="openai", model="m", response_id="buffered")
+
+    def redact(text):
+        if source == "redactor":
+            reenter()
+        return text
+
+    configure(capture_content=True, redact=redact)
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+
+    class BufferedStream:
+        def finish_cancelled(self):
+            if source == "finalizer":
+                reenter()
+
+    interaction.track_stream(BufferedStream())
+    snapshot = interaction.pause(response_text="approval")
+    assert nested == [None]
+    assert snapshot["seen_response_ids"] == [["openai", "buffered"]]
+    assert last(analytics)["llm_call_count"] == 1
+
+
+@pytest.mark.parametrize("restore", [False, True])
+def test_pause_delivery_carries_late_usage_into_next_segment(analytics, monkeypatch, restore):
+    interaction = start_interaction(user_id="u")
+    interaction.record_call(
+        provider="openai", model="m", response_id="first", input_tokens=10, output_tokens=2
+    )
+    delivering, release, waiting = threading.Event(), threading.Event(), threading.Event()
+    snapshots = []
+    send = interaction._send
+
+    def blocked_send(event, props, timestamp=None):
+        if event == "ai_response_received" and props["response_status"] == "paused":
+            delivering.set()
+            assert release.wait(timeout=3)
+        return send(event, props, timestamp)
+
+    monkeypatch.setattr(interaction, "_send", blocked_send)
+    first = threading.Thread(target=lambda: snapshots.append(interaction.pause()))
+    first.start()
+    assert delivering.wait(timeout=3)
+    flight = interaction._pause_inflight
+    wait = flight.done.wait
+
+    def observed_wait(timeout=None):
+        waiting.set()
+        return wait(timeout)
+
+    monkeypatch.setattr(flight.done, "wait", observed_wait)
+    second = threading.Thread(target=lambda: snapshots.append(interaction.pause()))
+    second.start()
+    assert waiting.wait(timeout=3)
+    try:
+        assert interaction.record_call(
+            provider="openai", model="m", response_id="late", input_tokens=5, output_tokens=2, cost_usd=0.01
+        )
+        interaction.record_tool_call(tool_names=["late-tool"], tool_call_ids=["late-tool"])
+    finally:
+        release.set()
+        first.join(timeout=3)
+        second.join(timeout=3)
+    assert not first.is_alive() and not second.is_alive()
+    assert snapshots[0] == snapshots[1] == interaction.pause()
+    assert snapshots[0]["seen_response_ids"] == [["openai", "first"], ["openai", "late"]]
+    if restore:
+        interaction = start_interaction(resume=json.loads(json.dumps(snapshots[0])))
+    interaction.resume()
+    assert _core._open_interactions.get(interaction.id) is interaction
+    assert not interaction.record_call(provider="openai", model="m", response_id="late")
+    interaction.end()
+    segments = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert [p["llm_call_count"] for p in segments] == [1, 1]
+    assert [p["total_tokens"] for p in segments] == [12, 7]
+    assert [p["tool_call_count"] for p in segments] == [0, 1]
+    assert segments[1]["total_cost_usd"] == 0.01
+
+
 @pytest.mark.parametrize("mode", ["pause", "paused_end", "hinted_pause", "sdk_end"])
 def test_finalization_releases_interaction_lock_before_langchain_handler(analytics, monkeypatch, mode):
     from rudderstack.ai.langchain import RudderStackCallbackHandler
