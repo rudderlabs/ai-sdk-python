@@ -43,7 +43,6 @@ CLIENT_ONLY = {
     "ai_agent_selected",
     "ai_suggestion_shown",
     "ai_feedback_requested",
-    "ai_limit_reached",
 }
 # feedback about a whole conversation or feature: its interaction_id is minted for it, no answer has it
 SCOPED_FEEDBACK = ("conversation", "feature")
