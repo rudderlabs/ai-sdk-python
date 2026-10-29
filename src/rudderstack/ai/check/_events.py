@@ -157,7 +157,7 @@ def is_client_event(
     tool = not name.startswith(("ai_", "mcp_")) and bool({"tool_name", "tool_status"} & props.keys())
     joined = {"conversation_id", "interaction_id"} <= props.keys()
     return props.get("source") == "client" and (
-        name in CLIENT_COPIES | CLIENT_ONLY | (client_names or set())
+        name in CLIENT_COPIES | CLIENT_ONLY | {"ai_limit_reached"} | (client_names or set())
         or (tool and (joined or (not wrapper and name not in (expect_legacy or []))))
     )
 
