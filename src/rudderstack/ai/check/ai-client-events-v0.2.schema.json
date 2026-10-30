@@ -173,7 +173,20 @@
         }
       ],
       "description": "Since v0.4. The user pinned a conversation.",
-      "not": { "anyOf": [{ "required": ["title"] }, { "required": ["name"] }] }
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "title"
+            ]
+          },
+          {
+            "required": [
+              "name"
+            ]
+          }
+        ]
+      }
     },
     "ai_conversation_shared": {
       "description": "Since v0.4. The user shared a conversation. Never send the share URL.",
@@ -194,9 +207,21 @@
               "share_url"
             ]
           },
-          { "required": ["share_link"] },
-          { "required": ["title"] },
-          { "required": ["name"] }
+          {
+            "required": [
+              "share_link"
+            ]
+          },
+          {
+            "required": [
+              "title"
+            ]
+          },
+          {
+            "required": [
+              "name"
+            ]
+          }
         ]
       }
     },
