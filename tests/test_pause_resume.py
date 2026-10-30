@@ -1334,3 +1334,33 @@ def test_finished_pause_does_not_clear_a_later_pause_guard(analytics, monkeypatc
     monkeypatch.setattr(interaction, "_prepare_pending_tool_rules", prepare_then_race)
     interaction.pause()
     assert interaction._pausing
+
+
+def test_recorded_answer_text_is_published_before_on_error_can_end(analytics):
+    seen = []
+
+    def classify(turn):
+        seen.append(turn.answer)
+        return {"intent": "other", "outcome": "resolved"}
+
+    configure(
+        limits={"max_calls_per_interaction": 1},
+        classifier={"classify": classify},
+        on_error=lambda error, info: interaction.end(),
+    )
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_call(provider="openai", model="m", output_text="first")
+    interaction.record_call(provider="openai", model="m", output_text="second")
+    assert interaction.ended
+    assert rudderstack.ai.flush(5)
+    assert seen == ["second"]
+
+
+def test_oversized_pause_extras_are_dropped_to_keep_the_segment_usage(analytics):
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    record(interaction)
+    interaction.pause(extra_properties={"blob": "x" * 40000})
+    sent = last(analytics)
+    assert "blob" not in sent
+    assert sent["total_tokens"] == 12
+    interaction.end()

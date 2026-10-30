@@ -2113,7 +2113,13 @@ class Interaction:
             ``False`` when the call was already reported or the interaction has ended.
         """
         self.note_integration(integration)
+
+        def publish() -> None:  # called with the lock held, before any callback can end the run
+            if error_type is None:
+                self._note_answer(output_text)
+
         recorded = self._record(
+            publish=publish,
             provider=provider,
             model=model,
             requested_model=requested_model,
@@ -2141,8 +2147,9 @@ class Interaction:
             byok=byok,
             first_token_ns=first_token_ns,
         )
-        if error_type is None:
-            self._note_answer(output_text)
+        if not recorded:  # merged or rejected: no callback follows
+            with self._lock:
+                publish()
         return recorded
 
     @guarded("interaction.record_span_call", default=False)
@@ -2399,7 +2406,8 @@ class Interaction:
             if twins:
                 min(twins, key=lambda t: t[0])[1].merge_twin(call)
                 return False
-            self.resume()  # Only a new call resumes; a counterpart merged above adds nothing.
+            # Only a new call resumes; a counterpart merged above adds nothing.
+            self._resume_span(started) if from_span else self.resume()
             cap = _limits().max_calls_per_interaction
             if key is not None and len(self._seen_response_ids) < cap:
                 self._seen_response_ids.add(key)
@@ -2540,6 +2548,7 @@ class Interaction:
         parent_tools: Iterable[str | None] | None = None,
         parent_tool: str | None = None,
         span: bool = False,
+        started_ns: int | None = None,
     ) -> None:
         """Count tool calls made while producing the answer.
 
@@ -2559,6 +2568,8 @@ class Interaction:
             span: Reported by a tool span (internal). Without a provider ID, such a call is the execution
                 of the earliest call of that tool still without an outcome and not yet matched by another
                 span, so it completes that call instead of counting again.
+            started_ns: With ``span``, when the span started (internal); a paused run resumed by it
+                counts only the time from there as active.
         """
         if self._untracked:
             return
@@ -2609,7 +2620,8 @@ class Interaction:
                     if seen.resolved:  # its event may have waited for the name
                         resolved.append(seen)
                     continue
-                self.resume()  # only a newly counted tool resumes
+                # only a newly counted tool resumes
+                self._resume_span(started_ns) if span else self.resume()
                 provider_id = (
                     tool_call_id if tool_call_id and not tool_call_id.startswith(_KEY_PREFIXES) else None
                 )
@@ -3096,7 +3108,10 @@ class Interaction:
             for call in unfired:
                 visited.add(id(call))  # Calls without a declared rule do not become fired.
                 self._fire_tool_event(call)
-        self._send("ai_response_received", self._paused_properties)
+        self._send(
+            "ai_response_received",
+            fit_response_properties(self._paused_properties, set(extras) - set(computed)),
+        )
         if _open_interactions.get(self.id) is self:
             _open_interactions.pop(self.id, None)
 
@@ -3120,15 +3135,10 @@ class Interaction:
         self._started = time.monotonic()
         self._started_ns = time.time_ns()
 
-    def _resume_span(self, started_ns: int | None, response_key: tuple[str, str] | None = None) -> None:
-        """Resume a late-classified span from its start, excluding the pause before that span.
-
-        A span of a response already reported (``response_key``) adds nothing, so it does not resume.
-        """
+    def _resume_span(self, started_ns: int | None) -> None:
+        """Resume for a newly counted span from its start, excluding the pause before that span."""
         with self._lock:
             if self._paused_at is None or self._ending or self._pausing or self._ended:
-                return
-            if response_key is not None and response_key in self._seen_response_ids:
                 return
             now_ns = time.time_ns()
             start = (

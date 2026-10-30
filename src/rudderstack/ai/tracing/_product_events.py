@@ -96,6 +96,7 @@ def record_span(
             mcp_servers=[_first_string(a, "gen_ai.tool.mcp.server", "mcp.server.name")],
             parent_tool=_first_string(a, "gen_ai.tool.parent.name", "tool.parent.name"),
             span=True,
+            started_ns=span.start_time,
         )
         if tool_call_id and span.start_time is not None and span.end_time is not None:
             interaction.record_tool_result(

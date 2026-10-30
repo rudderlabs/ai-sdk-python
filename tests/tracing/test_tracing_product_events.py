@@ -730,3 +730,31 @@ def test_review_pause_preserves_span_captured_output(analytics, tracer):
         span(tracer, "chat", {**CHAT, "output.value": "captured answer", "output.mime_type": "text/plain"})
         interaction.pause()
     assert analytics.one("ai_response_received")["properties"]["response_text"] == "captured answer"
+
+
+def test_late_span_merged_into_a_pending_call_leaves_the_run_paused(analytics, tracer):
+    # A call recorded while the pause is delivered waits in the paused run; its span is the same call.
+    with ai_interaction(user_id="u") as interaction:
+        send = interaction._send
+
+        def deliver(event, props, timestamp=None):
+            send(event, props, timestamp)
+            if event == "ai_response_received" and props["response_status"] == "paused":
+                interaction.record_call(
+                    provider="anthropic",
+                    model="claude-haiku-4-5",
+                    input_tokens=5,
+                    started_ns=T0,
+                    ended_ns=T0 + 500 * MS,
+                )
+
+        interaction._send = deliver  # type: ignore[method-assign]
+        interaction.pause()
+        interaction._send = send  # type: ignore[method-assign]
+        late = tracer.start_span("chat", start_time=T0)
+        late.set_attributes({**CHAT, "gen_ai.response.id": "", "rudderstack.interaction_id": interaction.id})
+        late.end(end_time=T0 + 500 * MS)
+        assert interaction.paused
+    segments = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert [p["response_status"] for p in segments] == ["paused"]
+    assert interaction._call_count == 1  # merged, not counted twice
