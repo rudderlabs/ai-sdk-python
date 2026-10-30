@@ -1692,7 +1692,7 @@ class Interaction:
 
     def set_confidence(self, confidence: Confidence | None) -> None:
         """Set app confidence: low, medium or high; invalid values are ignored."""
-        if confidence is not None and confidence not in _CONFIDENCES:
+        if confidence is not None and not (isinstance(confidence, str) and confidence in _CONFIDENCES):
             _warn_emit("invalid_confidence", "invalid confidence %r; not sent", confidence)
             return
         self.confidence = confidence

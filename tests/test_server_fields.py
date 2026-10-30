@@ -109,6 +109,13 @@ def test_round3_duplicate_enrichment_clears_stale_credits(analytics):
     assert "credits" not in props["usage_breakdown"][0]
 
 
+@pytest.mark.parametrize("value", [["high"], {"a": 1}, 3])
+def test_set_confidence_ignores_unhashable_and_non_string(analytics, value):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.set_confidence(value)
+    assert "confidence" not in analytics.one("ai_response_received")["properties"]
+
+
 def test_round3_wrapped_context_message_on_http_500():
     error = Exception("upstream failed")
     error.status_code = 500
