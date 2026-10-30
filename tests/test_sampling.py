@@ -245,3 +245,22 @@ def test_review_declared_tool_sampling_stamp_fits_budget(analytics):
 def test_unpaired_surrogate_hashes_as_replacement_character(lone):
     # Node's UTF-8 encoder and Go's string conversion both turn a lone surrogate into U+FFFD.
     assert _sample.bucket(f"a{lone}b") == _sample.bucket(f"a{chr(0xFFFD)}b")
+
+
+def test_response_extras_share_the_budget_with_sample_rate(analytics):
+    def end_with(blob: str, rate: float | None) -> dict[str, Any]:
+        rudderstack.ai.configure(sample_rates={"ai_response_received": rate} if rate else {})
+        i = rudderstack.ai.start_interaction(user_id="u", emit_prompt=False, interaction_id=KEPT)
+        i.end(extra_properties={"blob": blob})
+        return analytics.named("ai_response_received")[-1]["properties"]
+
+    base = _core._properties_bytes(end_with("", None))
+    blob = "x" * (_core.MAX_PROPERTIES_BYTES - base)
+    unsampled = end_with(blob, None)
+    assert _core._properties_bytes(unsampled) == _core.MAX_PROPERTIES_BYTES
+    assert unsampled["blob"] == blob
+    sampled = end_with(blob, 0.5)
+    assert "blob" not in sampled
+    assert sampled["sample_rate"] == 0.5
+    assert sampled["response_status"] == "success"
+    assert _core._properties_bytes(sampled) <= _core.MAX_PROPERTIES_BYTES

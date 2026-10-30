@@ -888,6 +888,22 @@ def fit_tool_event_properties(
     return p
 
 
+def fit_response_properties(properties: dict[str, Any], custom: Iterable[str]) -> dict[str, Any]:
+    """An ``ai_response_received``'s ``properties`` with the sampling stamp inside the budget (internal).
+
+    After :func:`fit_properties`, an event still over budget loses its app extras (``custom``), never
+    SDK-built fields.
+    """
+    stamped = {k: v for k, v in properties.items() if k != "sample_rate"}
+    rate = _config.sample_rates.get("ai_response_received")
+    if rate is not None and 0 < rate < 1:
+        stamped["sample_rate"] = rate
+    fitted = fit_properties("ai_response_received", stamped)
+    if _properties_bytes(fitted) <= MAX_PROPERTIES_BYTES:
+        return fitted
+    return {k: v for k, v in fitted.items() if k not in set(custom) or k == "sample_rate"}
+
+
 def _emit(
     analytics: AnalyticsClient | None,
     event: str,
@@ -2769,7 +2785,7 @@ class Interaction:
             except Exception as exc:
                 report("internal", "interaction.end", exc)
                 return None
-            self._send("ai_response_received", props)
+            self._send("ai_response_received", fit_response_properties(props, set(extras) - set(computed)))
             self._evaluate_after(props["response_status"], response_text)
             self._classify_after(props["response_status"], response_text)
             return props
