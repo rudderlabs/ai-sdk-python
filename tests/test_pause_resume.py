@@ -1279,3 +1279,58 @@ def test_review_task_started_catalog_fields():
     rule = catalog.split("id: ai_task_started_rule", 1)[1].split("- type: event_rule", 1)[0]
     for field in ("sample_rate", "agent_version", "variant"):
         assert f"#property:{field}" in rule
+
+
+def test_span_output_is_published_before_on_error_can_pause(analytics):
+    configure(limits={"max_calls_per_interaction": 1}, on_error=lambda error, info: interaction.pause())
+    interaction = start_interaction(user_id="u", emit_prompt=False, capture_content=True)
+    for n, text in enumerate(("one", "two")):
+        interaction.record_span_call(
+            provider="openai",
+            model="m",
+            response_id=f"r{n}",
+            input_tokens=5,
+            output_tokens=1,
+            started_ns=n * 10**9,
+            ended_ns=n * 10**9 + 10**8,
+            output_text=text,
+        )
+    paused = last(analytics)
+    assert paused["response_status"] == "paused"
+    assert paused["llm_call_count"] == 2
+    assert paused["response_text"] == "two"
+
+
+def test_repeated_pending_tool_id_does_not_resume_a_paused_run(analytics, monkeypatch):
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    send = interaction._send
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if event == "ai_response_received":
+            interaction.record_tool_call(tool_call_ids=["a"], tool_names=["a"])
+
+    monkeypatch.setattr(interaction, "_send", deliver)
+    assert interaction.pause() is not None
+    monkeypatch.setattr(interaction, "_send", send)
+    assert interaction.paused
+    interaction.record_tool_call(tool_call_ids=["a"], tool_names=["a"])
+    assert interaction.paused
+    interaction.record_tool_call(tool_call_ids=["b"], tool_names=["b"])
+    assert not interaction.paused
+
+
+def test_finished_pause_does_not_clear_a_later_pause_guard(analytics, monkeypatch):
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    prepare = interaction._prepare_pending_tool_rules
+
+    def prepare_then_race():
+        snapshot = prepare()
+        interaction.resume()
+        with interaction._lock:  # a second pause begins before the first returns
+            interaction._pausing = True
+        return snapshot
+
+    monkeypatch.setattr(interaction, "_prepare_pending_tool_rules", prepare_then_race)
+    interaction.pause()
+    assert interaction._pausing

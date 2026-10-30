@@ -2153,12 +2153,10 @@ class Interaction:
 
         Deprecated: internal (adapters only), removed in 1.0.
         """
-        recorded = self._record(
-            started_ns=started_ns, ended_ns=ended_ns, first_token_ns=first_token_ns, from_span=True, **call
-        )
-        with self._lock:
+
+        def publish() -> None:  # called with the lock held
             if self._untracked or self._ended or self._paused_at is not None:
-                return recorded
+                return
             if call.get("error_type") is None:
                 self._span_response_text = output_text  # the last successful call's text
             if first_token_ns is not None:
@@ -2166,6 +2164,18 @@ class Interaction:
                 # The earliest mark wins; one before the interaction started is not its first token.
                 if mark >= self._started and (self._first_token is None or mark < self._first_token):
                     self._first_token = mark
+
+        recorded = self._record(
+            started_ns=started_ns,
+            ended_ns=ended_ns,
+            first_token_ns=first_token_ns,
+            from_span=True,
+            publish=publish,
+            **call,
+        )
+        if not recorded:  # merged or rejected: nothing was published, and no callback follows
+            with self._lock:
+                publish()
         return recorded
 
     def _record(
@@ -2198,6 +2208,7 @@ class Interaction:
         fallback_used: bool | None = None,
         byok: bool | None = None,
         first_token_ns: int | None = None,
+        publish: Callable[[], None] | None = None,
     ) -> bool:
         if self._untracked:
             return False
@@ -2392,6 +2403,8 @@ class Interaction:
                 self._calls.append(call)
             else:
                 self._fold(call, cap)
+            if publish is not None:  # before any callback below can pause or end
+                publish()
         if _config.emit_llm_calls:
             self._emit_llm_call(call, response_id)
         self._report_cap()
@@ -2554,7 +2567,6 @@ class Interaction:
                 ids = [None if i is None else str(i) for i in tool_call_ids]
             if not ids:
                 return
-            self.resume()
             for i, tool_call_id in enumerate(ids):
                 raw_name = names[i] if i < len(names) and names[i] else None
                 server = servers[i] if i < len(servers) and servers[i] else None
@@ -2588,6 +2600,7 @@ class Interaction:
                     if seen.resolved:  # its event may have waited for the name
                         resolved.append(seen)
                     continue
+                self.resume()  # only a newly counted tool resumes
                 provider_id = (
                     tool_call_id if tool_call_id and not tool_call_id.startswith(_KEY_PREFIXES) else None
                 )
@@ -2998,11 +3011,10 @@ class Interaction:
             self._finish_pause(open_streams, reason, response_text, extra_properties)
             snapshot = self._prepare_pending_tool_rules()
         finally:
-            with self._lock:
-                # Delivery callbacks and concurrent writers may have added next-segment usage.
-                if snapshot is None:
+            if snapshot is None:  # preparation already released the guard when it returned a snapshot
+                with self._lock:
                     snapshot = self._snapshot()
-                self._pausing = False
+                    self._pausing = False
         return snapshot
 
     def _prepare_pending_tool_rules(self) -> dict[str, Any]:
