@@ -204,7 +204,9 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         anon = m.get("anonymousId") or m.get("anonymous_id")
         context = obj(m.get("context"))
         w = obj(context.get("wrapperLibrary"))
-        is_client = is_client_event(m, opts.expect_legacy, set(client["$defs"]))
+        is_client = is_client_event(
+            m, opts.expect_legacy, {d for d in client["$defs"] if d.startswith("ai_")}
+        )
         if is_client:
             browser_events += 1
         where = f"#{i} {name}"
@@ -241,8 +243,10 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
             problems.append(f"{where}: not an AI events spec name (misspelled?)")
         if name in CLIENT_ONLY and not is_client:
             problems.append(f"{where}: client-only event without source: client")
-        if is_client:  # client_names come from the client schema's $defs
-            client_definition = name if name in client["$defs"] else "declared_tool_event"
+        if is_client:  # client_names: the client schema's ai_* $defs (helper defs are not events)
+            client_definition = (
+                name if name.startswith("ai_") and name in client["$defs"] else "declared_tool_event"
+            )
             problems += [
                 f"{where} (client schema): {e}" for e in schemas.errors(client, client_definition, props)
             ]

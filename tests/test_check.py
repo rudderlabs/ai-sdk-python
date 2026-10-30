@@ -378,6 +378,39 @@ def test_review_client_tool_missing_name_is_ai(tmp_path):
     assert "AI events" in out
 
 
+def test_schema_helper_names_are_not_client_events(tmp_path):
+    path = tmp_path / "events.jsonl"
+    path.write_text(
+        json.dumps({"type": "track", "event": "common", "userId": "u1", "properties": {"source": "client"}})
+    )
+    code, out, _ = run_cli(str(path), "--expect-legacy", "common", "--no-ai-events")
+    assert code == 0, out
+
+
+def test_client_tool_named_like_a_helper_uses_declared_tool_event(tmp_path):
+    path = tmp_path / "events.jsonl"
+    path.write_text(
+        json.dumps(
+            {
+                "type": "track",
+                "event": "common",
+                "userId": "u1",
+                "properties": {
+                    "source": "client",
+                    "conversation_id": "c1",
+                    "interaction_id": "i1",
+                    "tool_name": "t",
+                    "tool_status": "success",
+                    "arguments": {"q": 1},
+                },
+            }
+        )
+    )
+    code, out, _ = run_cli(str(path))
+    assert code == 1
+    assert "(client schema)" in out
+
+
 def test_review_client_tools_keep_legacy_diff_row():
     from rudderstack.ai.check._what_changes import what_changes
 
