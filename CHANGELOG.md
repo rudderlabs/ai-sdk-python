@@ -8,6 +8,23 @@
 - SDK-5992: per-event sampling with stable interaction draws and `sample_rate` on kept events; answers remain unsampled by default.
 - SDK-5991: repeated pause/resume segments, JSON snapshot restoration and optional `ai_task_started` for new background runs.
 
+## [0.8.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.7.0...v0.8.0) (2026-10-30)
+
+
+### Features
+
+* add one-shot interactions and v0.4 client events ([#56](https://github.com/rudderlabs/ai-sdk-python/issues/56)) ([1f1c5b1](https://github.com/rudderlabs/ai-sdk-python/commit/1f1c5b163000a066cf2b1092b8b5721ee33f8e5b))
+* add per-event sampling with sample_rate ([#58](https://github.com/rudderlabs/ai-sdk-python/issues/58)) ([05a22ef](https://github.com/rudderlabs/ai-sdk-python/commit/05a22ef6219ce4a7ba3488b7f2e3c48bb111367f))
+* add v0.4 server fields from the customer audit ([#57](https://github.com/rudderlabs/ai-sdk-python/issues/57)) ([7eb4c7d](https://github.com/rudderlabs/ai-sdk-python/commit/7eb4c7dfe4fc837f416e7a09e15b1151a166fda8))
+* **spec:** release AI events spec v0.4.0 ([#60](https://github.com/rudderlabs/ai-sdk-python/issues/60)) ([6117a65](https://github.com/rudderlabs/ai-sdk-python/commit/6117a65283516a43ca2e403f8afc241d53366058))
+* support runs that pause and resume more than once ([#59](https://github.com/rudderlabs/ai-sdk-python/issues/59)) ([6fb7b7b](https://github.com/rudderlabs/ai-sdk-python/commit/6fb7b7b2270ab7264df761120ff0d36d48c7c502))
+
+
+### Miscellaneous
+
+* move the PR title check to check-pr-title v2.0.3 ([#54](https://github.com/rudderlabs/ai-sdk-python/issues/54)) ([4fbab29](https://github.com/rudderlabs/ai-sdk-python/commit/4fbab290c8b0b0b41c8b4411e20f65ca9fb4cf44))
+* run CI on stacked PRs and drop the develop branch ([#62](https://github.com/rudderlabs/ai-sdk-python/issues/62)) ([866858c](https://github.com/rudderlabs/ai-sdk-python/commit/866858c55ff31b075f22247e27b8b8c3d29a0d24))
+
 ## [0.7.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.6.0...v0.7.0) (2026-10-27)
 
 
