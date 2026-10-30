@@ -98,6 +98,50 @@ def test_schema_overrides(tmp_path):
     assert "cannot read schema" in err
 
 
+def test_client_schema_override_recognizes_new_event(tmp_path):
+    schema = json.loads(Path(bundled(CLIENT_FILE)).read_text())
+    schema["$defs"]["ai_custom_action"] = {"type": "object", "required": ["custom_field"]}
+    override = tmp_path / "client.json"
+    override.write_text(json.dumps(schema))
+    capture = tmp_path / "events.jsonl"
+    capture.write_text(
+        json.dumps(
+            {"type": "track", "event": "ai_custom_action", "userId": "u", "properties": {"source": "client"}}
+        )
+    )
+    code, out, _ = run_cli(str(capture), "--client-schema", str(override))
+    assert code == 1
+    assert "missing required 'custom_field'" in out
+    assert "legacy or other events (no wrapperLibrary): {}" in out
+
+
+@pytest.mark.parametrize(
+    ("event", "field"),
+    [
+        ("ai_conversation_pinned", "title"),
+        ("ai_conversation_pinned", "name"),
+        ("ai_conversation_shared", "title"),
+        ("ai_conversation_shared", "name"),
+        ("ai_conversation_shared", "share_link"),
+    ],
+)
+def test_conversation_prohibited_fields(tmp_path, event, field):
+    capture = tmp_path / "events.jsonl"
+    capture.write_text(
+        json.dumps(
+            {
+                "type": "track",
+                "event": event,
+                "userId": "u",
+                "properties": {"source": "client", "conversation_id": "c", field: "secret"},
+            }
+        )
+    )
+    code, out, _ = run_cli(str(capture))
+    assert code == 1
+    assert "matches a schema it must not" in out
+
+
 def test_help_and_usage_errors():
     code, out, _ = run_cli("--help")
     assert code == 0

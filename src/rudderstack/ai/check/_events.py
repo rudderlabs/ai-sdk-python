@@ -148,14 +148,16 @@ def _key(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def is_client_event(message: dict[str, Any], expect_legacy: list[str] | None = None) -> bool:
+def is_client_event(
+    message: dict[str, Any], expect_legacy: list[str] | None = None, client_names: set[str] | None = None
+) -> bool:
     """Recognize browser names and joined customer tools without merging legacy traffic."""
     name, props = message["event"], obj(message.get("properties"))
     wrapper = obj(obj(message.get("context")).get("wrapperLibrary"))
     tool = not name.startswith(("ai_", "mcp_")) and bool({"tool_name", "tool_status"} & props.keys())
     joined = {"conversation_id", "interaction_id"} <= props.keys()
     return props.get("source") == "client" and (
-        name in CLIENT_COPIES | CLIENT_ONLY
+        name in CLIENT_COPIES | CLIENT_ONLY | (client_names or set())
         or (tool and (joined or (not wrapper and name not in (expect_legacy or []))))
     )
 
@@ -202,7 +204,7 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         anon = m.get("anonymousId") or m.get("anonymous_id")
         context = obj(m.get("context"))
         w = obj(context.get("wrapperLibrary"))
-        is_client = is_client_event(m, opts.expect_legacy)
+        is_client = is_client_event(m, opts.expect_legacy, set(client["$defs"]))
         if is_client:
             browser_events += 1
         where = f"#{i} {name}"
@@ -240,7 +242,7 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         if name in CLIENT_ONLY and not is_client:
             problems.append(f"{where}: client-only event without source: client")
         if is_client:  # client_names come from the client schema's $defs
-            client_definition = name if name.startswith(("ai_", "mcp_")) else "declared_tool_event"
+            client_definition = name if name in client["$defs"] else "declared_tool_event"
             problems += [
                 f"{where} (client schema): {e}" for e in schemas.errors(client, client_definition, props)
             ]
