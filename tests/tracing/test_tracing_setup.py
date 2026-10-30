@@ -244,7 +244,7 @@ def errors() -> Iterator[list[Any]]:
     ("target", "where"),
     [
         ("_tag", "tracing.on_start"),
-        ("_key", "tracing.on_end"),
+        ("_key", "tracing.on_start"),  # on_start keys the owner map before on_end runs
         ("record_span", "tracing.product_events"),
     ],
 )

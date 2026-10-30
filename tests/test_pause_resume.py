@@ -167,7 +167,23 @@ def test_pause_clock_starts_after_finalization(analytics, monkeypatch, mode):
 
 @pytest.mark.parametrize("unpriced", [False, True])
 def test_restores_shared_pending_usage_without_replaying_call_events(analytics, unpriced):
-    configure(emit_llm_calls=True, tool_breakdown=True)
+    def unexpected_rule(args, result):
+        pytest.fail("restored rule_outcome must replace rule evaluation")
+
+    configure(
+        emit_llm_calls=True,
+        tool_breakdown=True,
+        event_rules={
+            "tools": {
+                "late-tool": {
+                    "event": "late_tool_done",
+                    "when": unexpected_rule,
+                    "properties": unexpected_rule,
+                },
+                "overflow-tool": "overflow_tool_done",
+            }
+        },
+    )
     fixture = json.loads(
         (Path(__file__).parents[1] / "spec/fixtures/pause-pending-usage-v0.1.json").read_text()
     )
@@ -182,6 +198,12 @@ def test_restores_shared_pending_usage_without_replaying_call_events(analytics, 
     if unpriced:
         assert "total_cost_usd" not in last(analytics)
     assert analytics.named("ai_llm_response_received") == []
+    assert last(analytics)["tool_call_count"] == 3
+    assert last(analytics)["compaction_count"] == 1
+    assert analytics.named("overflow_tool_done") == []
+    tool = analytics.one("late_tool_done")["properties"]
+    assert tool["result_kind"] == "list"
+    assert tool["result_size_bytes"] == 42
 
 
 @pytest.mark.parametrize("source", ["finalizer", "redactor"])

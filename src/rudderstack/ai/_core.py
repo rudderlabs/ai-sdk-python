@@ -1324,6 +1324,7 @@ class _ToolCall:
     fired: bool = False  # its declared tool event was sent
     span_matched: bool = False  # a tool span already reported this call's execution
     calls: int = 1  # more than one: calls folded past max_calls_per_interaction (count only)
+    rule_outcome: dict[str, Any] | None = None  # portable, evaluated before pause returns
 
 
 _PENDING_CALL_FIELDS = (
@@ -1494,10 +1495,37 @@ def _resume_snapshot(resume: Any) -> Mapping[str, Any] | None:
             or not minimum <= resume[key] <= 9007199254740991
             for key, minimum in (("pause_count", 1), ("total_paused_ms", 0), ("paused_at", 0))
         )
+        or not _snapshot_extensions_valid(resume)
     ):
         _warn_emit("invalid_resume", "resume: not a paused interaction snapshot; starting a new interaction")
         return None
     return resume
+
+
+def _snapshot_integer(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 9007199254740991
+
+
+def _snapshot_extensions_valid(snapshot: Mapping[str, Any]) -> bool:
+    for key in ("report_count", "successful_call_sequence", "pending_compactions"):
+        if key in snapshot and not _snapshot_integer(snapshot[key]):
+            return False
+    tools = snapshot.get("pending_tools")
+    for tool in tools if isinstance(tools, list) else []:
+        if not isinstance(tool, Mapping):
+            continue  # retain the older pending-record handling
+        if "overflow" in tool and not isinstance(tool["overflow"], bool):
+            return False
+        if "rule_outcome" in tool:
+            outcome = tool["rule_outcome"]
+            if (
+                not isinstance(outcome, Mapping)
+                or not isinstance(outcome.get("suppressed"), bool)
+                or not isinstance(outcome.get("properties"), Mapping)
+                or ("result_size_bytes" in outcome and not _snapshot_integer(outcome["result_size_bytes"]))
+            ):
+                return False
+    return True
 
 
 def _non_negative(value: Any) -> float:
@@ -2076,9 +2104,7 @@ class Interaction:
             ``False`` when the call was already reported or the interaction has ended.
         """
         self.note_integration(integration)
-        if error_type is None:
-            self._note_answer(output_text)
-        return self._record(
+        recorded = self._record(
             provider=provider,
             model=model,
             requested_model=requested_model,
@@ -2106,6 +2132,9 @@ class Interaction:
             byok=byok,
             first_token_ns=first_token_ns,
         )
+        if error_type is None:
+            self._note_answer(output_text)
+        return recorded
 
     @guarded("interaction.record_span_call", default=False)
     def record_span_call(
@@ -2124,10 +2153,12 @@ class Interaction:
 
         Deprecated: internal (adapters only), removed in 1.0.
         """
+        recorded = self._record(
+            started_ns=started_ns, ended_ns=ended_ns, first_token_ns=first_token_ns, from_span=True, **call
+        )
         with self._lock:
-            if self._ended:
-                return False
-            self.resume()
+            if self._untracked or self._ended or self._paused_at is not None:
+                return recorded
             if call.get("error_type") is None:
                 self._span_response_text = output_text  # the last successful call's text
             if first_token_ns is not None:
@@ -2135,9 +2166,7 @@ class Interaction:
                 # The earliest mark wins; one before the interaction started is not its first token.
                 if mark >= self._started and (self._first_token is None or mark < self._first_token):
                     self._first_token = mark
-        return self._record(
-            started_ns=started_ns, ended_ns=ended_ns, first_token_ns=first_token_ns, from_span=True, **call
-        )
+        return recorded
 
     def _record(
         self,
@@ -2513,7 +2542,6 @@ class Interaction:
             return
         resolved: list[_ToolCall] = []
         with self._lock:
-            self.resume()
             # Bad input is dropped, never raised: a non-string name or server is unknown, an ID a string.
             names = [_text_or_none(n) for n in tool_names] if tool_names is not None else []
             args = list(tool_args) if tool_args is not None else []
@@ -2524,6 +2552,9 @@ class Interaction:
                 ids: list[str | None] = [None] * (len(names) if tool_names is not None else _count(count))
             else:
                 ids = [None if i is None else str(i) for i in tool_call_ids]
+            if not ids:
+                return
+            self.resume()
             for i, tool_call_id in enumerate(ids):
                 raw_name = names[i] if i < len(names) and names[i] else None
                 server = servers[i] if i < len(servers) and servers[i] else None
@@ -2652,7 +2683,7 @@ class Interaction:
         if rule is None:
             return
         with self._lock:
-            if call.fired or self._tool_events_closed:
+            if call.fired or self._tool_events_closed or (self._pausing and self._paused_at is not None):
                 return
             call.fired = True
         try:
@@ -2664,15 +2695,16 @@ class Interaction:
             self.flush_prompt()  # the prompt came first
             self._send(rule.event, props)
 
-    def _tool_event_properties(self, rule: ToolRule, call: _ToolCall) -> dict[str, Any] | None:
+    def _evaluate_tool_rule(self, rule: ToolRule, call: _ToolCall) -> dict[str, Any]:
+        """Evaluate callbacks without the interaction lock, retaining only their portable outcome."""
         custom: Mapping[str, Any] = {}
         if rule.when is not None:
             try:
                 if not rule.when(call.args, call.result):
-                    return None
+                    return {"suppressed": True, "properties": {}}
             except Exception as exc:  # a broken filter can't say the call qualifies
                 report("user_callback", "event_rules.when", exc)
-                return None
+                return {"suppressed": True, "properties": {}}
         if rule.properties is not None:
             try:
                 returned: Any = rule.properties(call.args, call.result)
@@ -2686,9 +2718,33 @@ class Interaction:
                     )
             except Exception as exc:
                 report("user_callback", "event_rules.properties", exc)
+        outcome: dict[str, Any] = {
+            "suppressed": False,
+            "properties": {
+                str(k): v
+                for k, v in custom.items()
+                if k not in _TOOL_EVENT_RESERVED or k in {"mcp_server", "result_size_bytes"}
+            },
+        }
+        if call.has_result:
+            try:
+                text = (
+                    call.result
+                    if isinstance(call.result, str)
+                    else json.dumps(call.result, ensure_ascii=False, separators=(",", ":"))
+                )
+                outcome["result_size_bytes"] = len(text.encode("utf-8"))
+            except Exception as exc:
+                report("internal", "toolEvent", exc)
+        return outcome
+
+    def _tool_event_properties(self, rule: ToolRule, call: _ToolCall) -> dict[str, Any] | None:
+        outcome = call.rule_outcome if call.rule_outcome is not None else self._evaluate_tool_rule(rule, call)
+        if outcome["suppressed"]:
+            return None
         props = {
             str(k): v
-            for k, v in custom.items()
+            for k, v in outcome["properties"].items()
             if k not in _TOOL_EVENT_RESERVED or k in {"mcp_server", "result_size_bytes"}
         }
         base = self._base_properties()
@@ -2714,18 +2770,10 @@ class Interaction:
             props["mcp_server"] = call.mcp_server
             if "mcp_server" in custom_keys:
                 custom_keys.remove("mcp_server")
-        if call.has_result:
-            try:
-                text = (
-                    call.result
-                    if isinstance(call.result, str)
-                    else json.dumps(call.result, ensure_ascii=False, separators=(",", ":"))
-                )
-                props["result_size_bytes"] = len(text.encode("utf-8"))
-                if "result_size_bytes" in custom_keys:
-                    custom_keys.remove("result_size_bytes")
-            except Exception as exc:
-                report("internal", "toolEvent", exc)
+        if "result_size_bytes" in outcome:
+            props["result_size_bytes"] = outcome["result_size_bytes"]
+            if "result_size_bytes" in custom_keys:
+                custom_keys.remove("result_size_bytes")
         # An unknown outcome never reports a 0 duration.
         if call.duration_ms is not None and not (call.error is None and call.duration_ms == 0):
             props["tool_duration_ms"] = round_half_up(call.duration_ms)
@@ -2734,7 +2782,7 @@ class Interaction:
     @property
     def _wants_text(self) -> bool:
         """Whether prompt, messages and answer text are kept for intent classification or evaluation."""
-        if self._ended:
+        if self._ended or self._paused_at is not None:
             return False
         classify = self.classify and _config.classifier is not None
         return classify or _config.evaluator is not None
@@ -2761,7 +2809,7 @@ class Interaction:
         Deprecated: internal (adapters only), removed in 1.0.
         """
         with self._lock:
-            if self._first_token is None:
+            if not self._ended and self._paused_at is None and self._first_token is None:
                 self._first_token = time.monotonic()
 
     @guarded("interaction.track_stream")
@@ -2947,12 +2995,32 @@ class Interaction:
     ) -> dict[str, Any]:
         try:
             self._finish_pause(open_streams, reason, response_text, extra_properties)
+            self._prepare_pending_tool_rules()
         finally:
             with self._lock:
                 # Delivery callbacks and concurrent writers may have added next-segment usage.
                 snapshot = self._snapshot()
                 self._pausing = False
         return snapshot
+
+    def _prepare_pending_tool_rules(self) -> None:
+        """Freeze rules for unfired tools accepted during delivery, before making the snapshot."""
+        visited: set[int] = set()
+        while True:
+            with self._lock:
+                pending = [tool for tool in self._tool_calls if not tool.fired and id(tool) not in visited]
+            if not pending:
+                return
+            for tool in pending:
+                visited.add(id(tool))
+                rules = _config.tool_rules
+                name = tool.raw_name or tool.name
+                rule = rules.get(name) if rules and name else None
+                if rule is not None:
+                    if tool.rule_outcome is None:
+                        tool.rule_outcome = self._evaluate_tool_rule(rule, tool)
+                    tool.args = tool.result = None
+                    tool.has_result = False
 
     def _finish_pause(
         self,
@@ -2994,7 +3062,7 @@ class Interaction:
                     self._tool_calls, self._tool_calls_by_id = [], {}
                     self._client_disconnected = False
                     self._compactions = 0
-                    self._first_token = self._span_response_text = None
+                    self._first_token = self._span_response_text = self._answer_text = None
                     break
             for call in unfired:
                 visited.add(id(call))  # Calls without a declared rule do not become fired.
@@ -3022,8 +3090,26 @@ class Interaction:
         self._started = time.monotonic()
         self._started_ns = time.time_ns()
 
+    def _resume_span(self, started_ns: int | None) -> None:
+        """Resume a late-classified span from its start, excluding the pause before that span."""
+        with self._lock:
+            if self._paused_at is None or self._ending or self._pausing or self._ended:
+                return
+            now_ns = time.time_ns()
+            start = (
+                started_ns if started_ns is not None and started_ns >= int(self._paused_at * 1e9) else now_ns
+            )
+            active_ns = max(0, now_ns - start)
+            self._restart()
+            self._paused_ms = max(0.0, self._paused_ms - active_ns / 1e6)
+            self._started -= active_ns / 1e9
+            self._started_ns -= active_ns
+            _open_interactions[self.id] = self
+
     def _restore_pending(self, snapshot: Mapping[str, Any]) -> None:
-        self._compactions = _count(snapshot.get("pending_compaction_count"))
+        self._compactions = _count(
+            snapshot.get("pending_compactions", snapshot.get("pending_compaction_count"))
+        )
         calls = snapshot.get("pending_calls")
         for p in calls if isinstance(calls, list) else []:
             if not isinstance(p, Mapping):
@@ -3047,6 +3133,9 @@ class Interaction:
             if p.get("last_ok") is True:
                 # A restored success precedes any override applied after restoration.
                 self._last_ok = (call, self._call_count - 1)
+        self._call_count = snapshot.get("report_count", self._call_count)
+        if self._last_ok is not None and "successful_call_sequence" in snapshot:
+            self._last_ok = (self._last_ok[0], snapshot["successful_call_sequence"] - 1)
         primary = snapshot.get("primary")
         if (
             isinstance(primary, list)
@@ -3077,6 +3166,12 @@ class Interaction:
             if not isinstance(p, Mapping):
                 continue
             tool = _ToolCall(**_restore_pending_record(p, _PENDING_TOOL_FIELDS))
+            if "rule_outcome" in p:
+                tool.rule_outcome = dict(p["rule_outcome"])
+            if p.get("overflow") is True:
+                key = (tool.agent_name, tool.mcp_server, tool.name or UNKNOWN_TOOL, tool.parent_tool)
+                self._tool_overflow[key] = tool
+                continue
             self._tool_calls.append(tool)
             if tool.call_id:
                 self._tool_calls_by_id[tool.call_id] = tool
@@ -3096,7 +3191,11 @@ class Interaction:
         if self._outcome_hint is not None:
             snapshot["outcome_hint"] = list(self._outcome_hint)
         if self._compactions:
-            snapshot["pending_compaction_count"] = self._compactions
+            snapshot["pending_compactions"] = self._compactions
+        if self._call_count:
+            snapshot["report_count"] = self._call_count
+        if self._last_ok is not None:
+            snapshot["successful_call_sequence"] = self._last_ok[1] + 1
         if self._seen_response_ids:
             snapshot["seen_response_ids"] = [
                 list(pair)
@@ -3125,7 +3224,16 @@ class Interaction:
             snapshot["pending_calls"] = pending
         tools = [*self._tool_calls, *self._tool_overflow.values()]
         if tools:
-            snapshot["pending_tools"] = [_pending_record(tool, _PENDING_TOOL_FIELDS) for tool in tools]
+            pending_tools = []
+            overflow_ids = {id(tool) for tool in self._tool_overflow.values()}
+            for tool in tools:
+                p = _pending_record(tool, _PENDING_TOOL_FIELDS)
+                if id(tool) in overflow_ids:
+                    p["overflow"] = True
+                if tool.rule_outcome is not None:
+                    p["rule_outcome"] = tool.rule_outcome
+                pending_tools.append(p)
+            snapshot["pending_tools"] = pending_tools
         return snapshot
 
     def _task_started(self) -> None:
@@ -3233,6 +3341,10 @@ class Interaction:
             status = None
         with self._lock:
             if self._ending or self._pausing or (sdk_reason is not None and self.paused):
+                return None
+            if sdk_reason == "ttl_expired" and self._started >= (
+                time.monotonic() - _limits().interaction_ttl_ms / 1000
+            ):
                 return None
             if sdk_reason is not None:
                 self._end_reason = sdk_reason
