@@ -292,7 +292,7 @@ class Driver:
             if options:
                 anthropic_client = wrap_anthropic(anthropic_client.unwrapped, provider=provider, **options)
             if step.get("wrap_twice"):
-                anthropic_client = wrap_anthropic(anthropic_client)
+                anthropic_client = wrap_anthropic(anthropic_client, provider=provider)
         if api.startswith("openai.") and "provider" in step:  # an OpenAI-compatible gateway's label
             provider = step["provider"]
             if provider not in self.openai_providers:
@@ -304,7 +304,7 @@ class Driver:
             if options:
                 openai_client = wrap_openai(openai_client.unwrapped, provider=provider, **options)
             if step.get("wrap_twice"):
-                openai_client = wrap_openai(openai_client)
+                openai_client = wrap_openai(openai_client, provider=provider)
         create = {
             "openai.chat": openai_client.chat.completions.create,
             "openai.responses": openai_client.responses.create,

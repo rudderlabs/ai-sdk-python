@@ -2055,16 +2055,24 @@ class Interaction:
                     self._lock.acquire()
                 if self.ended:
                     return False
-                if (
-                    key is not None
-                    and key in self._seen_response_ids
-                    and (duplicate is None or duplicate.matched)
-                ):
-                    if agent_name:
-                        for seen in self._calls:
-                            if (seen.provider or "", seen.response_id) == key and seen.agent_name is None:
-                                seen.agent_name = agent_name
-                    return False
+                if key is not None and key in self._seen_response_ids:
+                    # The other source may have reported the call while the hook ran unlocked.
+                    duplicate = next(
+                        (
+                            seen
+                            for seen in self._calls
+                            if (seen.provider or "", seen.response_id) == key
+                            and seen.from_span != from_span
+                            and not seen.matched
+                        ),
+                        None,
+                    )
+                    if duplicate is None:
+                        if agent_name:
+                            for seen in self._calls:
+                                if (seen.provider or "", seen.response_id) == key and seen.agent_name is None:
+                                    seen.agent_name = agent_name
+                        return False
             call = _Call(
                 provider=provider,
                 model=model,
@@ -2844,12 +2852,16 @@ class Interaction:
         if self._end_reason is not None:
             props["end_reason"] = self._end_reason
         if status == "paused":
-            if pause_reason is not None and pause_reason not in _PAUSE_REASONS:
+            if pause_reason is not None and not (
+                isinstance(pause_reason, str) and pause_reason in _PAUSE_REASONS
+            ):
                 _warn_emit("invalid_pause_reason", "invalid pause reason %r; sent as other", pause_reason)
                 pause_reason = None
             props["pause_reason"] = pause_reason or "other"
         if status == "blocked":
-            if block_reason is not None and block_reason not in _BLOCK_REASONS:
+            if block_reason is not None and not (
+                isinstance(block_reason, str) and block_reason in _BLOCK_REASONS
+            ):
                 _warn_emit("invalid_block_reason", "invalid block reason %r; sent as other", block_reason)
                 block_reason = None
             props["block_reason"] = block_reason or "other"

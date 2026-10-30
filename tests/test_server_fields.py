@@ -128,6 +128,34 @@ def test_wrapper_usage_wins_over_span_with_same_response_id(analytics, span_firs
     assert props["usage_breakdown"][0]["call_purpose"] == "answer"
 
 
+def test_span_reported_during_the_credits_hook_is_enriched_by_the_wrapper(analytics):
+    def price(call):
+        interaction.record_span_call(
+            provider="openai", model="m", response_id="r", started_ns=100, ended_ns=200, usage_known=False
+        )
+        return 2
+
+    configure(analytics=analytics, credits=price)
+    with ai_interaction(user_id="u") as interaction:
+        assert not interaction.record_call(
+            provider="openai", model="m", response_id="r", input_tokens=5, call_purpose="answer"
+        )
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["llm_call_count"] == 1
+    assert props["total_input_tokens"] == 5
+    assert props["total_credits"] == 2
+    assert props["usage_breakdown"][0]["call_purpose"] == "answer"
+
+
+@pytest.mark.parametrize("value", [["high"], {"a": 1}, 3])
+@pytest.mark.parametrize("status", ["paused", "blocked"])
+def test_invalid_pause_and_block_reasons_fall_back_to_other(analytics, status, value):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.end(status=status, **{f"{'pause' if status == 'paused' else 'block'}_reason": value})
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["pause_reason" if status == "paused" else "block_reason"] == "other"
+
+
 @pytest.mark.parametrize("value", [["high"], {"a": 1}, 3])
 def test_set_confidence_ignores_unhashable_and_non_string(analytics, value):
     with ai_interaction(user_id="u") as interaction:
