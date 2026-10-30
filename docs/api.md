@@ -34,7 +34,7 @@ Public names only. Every function and class has a docstring with the details; th
 | `ErrorKind`, `ErrorInfo`, `OnError`, `RudderStackAIError` | what `on_error` receives: `ErrorInfo` is `{"kind", "where"}`; `ErrorKind` is `internal` (an SDK bug or a value it could not handle), `user_callback` (your redact, classifier, evaluator, event-rule or identify function raised), `limit_reached`, `redaction_timeout`, `flush_timeout`, `flush_failed` (a RudderStack client's `flush()` raised; the error is the client's) or `client_outdated`; `RudderStackAIError` is the error passed for a problem without an exception of its own |
 | `error_type_for_exception`, `status_for_exception` | the spec `error_type` / `response_status` of an exception, for custom integrations |
 | `unwrap` | `unwrap(client)`: the original client of a wrapped one (or the client itself) |
-| `LIBRARY_NAME`, `SPEC_VERSION`, `SYSTEM_ANONYMOUS_ID`, `__version__` | `"rudderstack-ai"`, `"0.3.0"`, `"ai_system"`, the package version |
+| `LIBRARY_NAME`, `SPEC_VERSION`, `SYSTEM_ANONYMOUS_ID`, `__version__` | `"rudderstack-ai"`, `"0.4.0"`, `"ai_system"`, the package version |
 
 ## Integrations
 
@@ -86,7 +86,7 @@ Working, removed in 1.0: the `Interaction` methods `adopt_analytics`, `note_inte
 
 ## Server fields added since v0.4
 
-The SDK continues to emit specVersion `0.3.0` while the stacked tickets are developed.
+The SDK emits specVersion `0.4.0`; the migration checker accepts both 0.3.0 and 0.4.0 captures.
 Pass `agent_version` and `variant` to `ai_context`, interactions, tasks, actions, or scores.
 Use `interaction.end(status="blocked", block_reason="policy")` to decline an answer,
 `interaction.set_confidence("high")` for app confidence, and `interaction.record_compaction()`

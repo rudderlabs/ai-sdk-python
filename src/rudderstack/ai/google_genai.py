@@ -1,6 +1,6 @@
 """Google Gen AI (``google-genai``) integration, for the Gemini API and Vertex AI.
 
-Token normalisation (spec v0.3), from ``GenerateContentResponseUsageMetadata``:
+Token normalisation (spec v0.4), from ``GenerateContentResponseUsageMetadata``:
 ``total_token_count = prompt_token_count + tool_use_prompt_token_count + candidates_token_count +
 thoughts_token_count``, and ``prompt_token_count`` already includes ``cached_content_token_count``.
 Input is prompt + tool-use prompt, output is candidates + thoughts, and thoughts are also reported

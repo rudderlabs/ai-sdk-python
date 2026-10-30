@@ -61,7 +61,7 @@ CI also runs:
 
 ## How the tests work
 
-Nothing above the network is mocked. [`tests/mock_server.py`](tests/mock_server.py) is a small HTTP server that speaks the OpenAI (Chat Completions, Responses), Anthropic Messages (direct, Bedrock InvokeModel and Vertex AI rawPredict), Bedrock Converse, Google Gen AI and RudderStack data plane (`/v1/batch`) APIs. Tests point the real provider SDK clients and a real `rudderstack.analytics` client at it, and every event that reaches the data plane is validated against [`spec/ai-events-v0.3.schema.json`](spec/ai-events-v0.3.schema.json). A test fails if any spec event is invalid.
+Nothing above the network is mocked. [`tests/mock_server.py`](tests/mock_server.py) is a small HTTP server that speaks the OpenAI (Chat Completions, Responses), Anthropic Messages (direct, Bedrock InvokeModel and Vertex AI rawPredict), Bedrock Converse, Google Gen AI and RudderStack data plane (`/v1/batch`) APIs. Tests point the real provider SDK clients and a real `rudderstack.analytics` client at it, and every event that reaches the data plane is validated against [`spec/ai-events-v0.4.schema.json`](spec/ai-events-v0.4.schema.json). A test fails if any spec event is invalid.
 
 - Queue exact provider replies with `server.script(route, ...)` (routes `chat`, `responses`, `messages`, `google.generate`, `google.stream`; items `{"json": ...}`, `{"sse": ...}`, `{"eventstream": ...}` or `{"hang": True}`); otherwise the server answers like a tiny model that calls the first offered tool once.
 - The Claude Agent SDK unit tests drive the real `query()` with a scripted CLI transport; the examples' e2e tests run the bundled Claude Code CLI against the mock server.
@@ -75,7 +75,7 @@ Nothing above the network is mocked. [`tests/mock_server.py`](tests/mock_server.
 
 | Fixture | Run by |
 | --- | --- |
-| [`conformance-v0.3.json`](spec/fixtures/conformance-v0.3.json) (format: [`FIXTURE-FORMAT.md`](spec/fixtures/FIXTURE-FORMAT.md)) | [`tests/test_conformance.py`](tests/test_conformance.py): every scenario, normalised events compared with `expected` |
+| [`conformance-v0.4.json`](spec/fixtures/conformance-v0.4.json) (format: [`FIXTURE-FORMAT.md`](spec/fixtures/FIXTURE-FORMAT.md)) | [`tests/test_conformance.py`](tests/test_conformance.py): every scenario, normalised events compared with `expected` |
 | [`tracing-conformance-v0.1.json`](spec/fixtures/tracing-conformance-v0.1.json), [`tracing-product-events-v0.1.json`](spec/fixtures/tracing-product-events-v0.1.json) | [`tests/tracing/test_tracing_conformance.py`](tests/tracing/test_tracing_conformance.py), [`tests/tracing/test_tracing_product_events_conformance.py`](tests/tracing/test_tracing_product_events_conformance.py) |
 | [`cassette-conformance-v0.1.json`](spec/fixtures/cassette-conformance-v0.1.json), [`cassettes/`](spec/fixtures/cassettes) (format: [`CASSETTE-FORMAT.md`](spec/fixtures/CASSETTE-FORMAT.md)) | [`tests/test_cassette_conformance.py`](tests/test_cassette_conformance.py) and the examples' e2e tests |
 | [`migration-check-v0.1.json`](spec/fixtures/migration-check-v0.1.json), [`migration-check/`](spec/fixtures/migration-check) (format: [`MIGRATION-CHECK-FORMAT.md`](spec/fixtures/MIGRATION-CHECK-FORMAT.md)), shared with the Go SDK too | [`tests/test_check.py`](tests/test_check.py): every case through `python -m rudderstack.ai.check`, exit code and stdout compared |

@@ -1,6 +1,6 @@
 # Events reference
 
-All events are RudderStack `track` calls. The JSON Schema is [`spec/ai-events-v0.3.schema.json`](../spec/ai-events-v0.3.schema.json); [`spec/rudderstack-catalog/`](../spec/rudderstack-catalog) holds the same events as a RudderStack data catalog and tracking plan. The Node.js SDK sends identical events, pinned by [`spec/fixtures/conformance-v0.3.json`](../spec/fixtures/conformance-v0.3.json).
+All events are RudderStack `track` calls. The JSON Schema is [`spec/ai-events-v0.4.schema.json`](../spec/ai-events-v0.4.schema.json); [`spec/rudderstack-catalog/`](../spec/rudderstack-catalog) holds the same events as a RudderStack data catalog and tracking plan. The Node.js SDK sends identical events, pinned by [`spec/fixtures/conformance-v0.4.json`](../spec/fixtures/conformance-v0.4.json).
 
 Every event's `properties` stay within 30,000 serialized bytes, since RudderStack rejects an event over 32 KiB. An event over that budget loses its captured text first (`response_text`, `prompt_text`, `action_details.feedback_text`), then `tool_breakdown` and `usage_breakdown` entries from the end, so its metrics still arrive. A [declared tool event](#declared-tool-events) over it (on chat integrations or an MCP server) is sent without its `properties()` output. The budget covers the `mcp_*` events too.
 
@@ -344,7 +344,7 @@ Every event carries `context.wrapperLibrary` next to the RudderStack client's `c
 ```json
 {
   "library": {"name": "analytics-python", "version": "2.1.9"},
-  "wrapperLibrary": {"name": "rudderstack-ai", "version": "<version>", "integration": "openai", "specVersion": "0.3.0"}
+  "wrapperLibrary": {"name": "rudderstack-ai", "version": "<version>", "integration": "openai", "specVersion": "0.4.0"}
 }
 ```
 

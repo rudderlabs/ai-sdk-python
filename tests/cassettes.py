@@ -368,7 +368,7 @@ def expected_interactions(
         last = succeeded[-1] if succeeded else None
         status = "error" if taken and taken[-1]["status"] == "error" else "success"
         if status == "success" and last and last["finish_reason"] == "length":
-            status = "incomplete"  # spec v0.3: an answer cut off at the output-token limit
+            status = "incomplete"  # spec v0.4: an answer cut off at the output-token limit
         expected.append(
             {
                 "status": status,

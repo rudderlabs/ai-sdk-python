@@ -318,7 +318,7 @@ jobs:
       - name: Install
         run: uv sync --locked --all-extras --no-extra litellm --no-extra all
 
-      # spec/fixtures/conformance-v0.3.json, tracing-conformance-v0.1.json and
+      # spec/fixtures/conformance-v0.4.json, tracing-conformance-v0.1.json and
       # tracing-product-events-v0.1.json are shared byte for byte with @rudderstack/ai;
       # migration-check-v0.1.json with @rudderstack/ai and ai-sdk-go.
       - name: Run every scenario of the shared fixtures

@@ -145,7 +145,7 @@ def assert_valid(events: list[dict[str, Any]], integration: str) -> None:
     for event in events:
         assert not conformance_errors(event), (event["event"], conformance_errors(event))
         tag = event["context"]["wrapperLibrary"]
-        assert tag["name"] == "rudderstack-ai" and tag["specVersion"] == "0.3.0"
+        assert tag["name"] == "rudderstack-ai" and tag["specVersion"] == "0.4.0"
         # Evaluator scores carry the answer's integration, track_score ones "manual".
         if event["event"] != "ai_interaction_scored":
             assert tag["integration"] == (integration if event["event"] != "ai_user_action" else "manual")
@@ -529,7 +529,7 @@ def check_background_agent(server: MockServer, live: bool, model: str | None = N
     child, run = (e["properties"] for e in events)
     for event in events:
         assert not conformance_errors(event), (event["event"], conformance_errors(event))
-        assert event["context"]["wrapperLibrary"]["specVersion"] == "0.3.0"
+        assert event["context"]["wrapperLibrary"]["specVersion"] == "0.4.0"
         # The actor of a background run is the system; the human it works for is on_behalf_of.
         assert event.get("userId") is None and event["anonymousId"] == "ai_system"
         p = event["properties"]
@@ -882,7 +882,7 @@ def test_approval_loop(data_plane):
     for event in events:
         assert not conformance_errors(event), conformance_errors(event)
         assert event.get("userId") is None and event["anonymousId"] == "ai_system"
-        assert event["context"]["wrapperLibrary"]["specVersion"] == "0.3.0"
+        assert event["context"]["wrapperLibrary"]["specVersion"] == "0.4.0"
     segments = [e["properties"] for e in events[1:]]
     assert [s["response_status"] for s in segments] == ["paused", "paused", "success"]
     assert [s["llm_call_count"] for s in segments] == [1, 1, 1]

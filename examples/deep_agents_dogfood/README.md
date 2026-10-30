@@ -1,6 +1,6 @@
 # Deep Agents dogfood
 
-A fast check of the multi-agent fields. By default it records two agents' calls and two tool calls by hand (`record_call`, `record_tool_call`, `record_tool_result`) against an in-memory analytics client, asserts agent rows, cache writes, MCP name splitting, `parent_tool` nesting, safe tool error types and measured durations, validates every event against `spec/ai-events-v0.3.schema.json`, and prints the `ai_response_received` properties. With `DOGFOOD_LIVE=1` it drives the same checks through a real Deep Agents graph (`support` delegating to a `researcher` subagent with `lookup_order`) on Claude.
+A fast check of the multi-agent fields. By default it records two agents' calls and two tool calls by hand (`record_call`, `record_tool_call`, `record_tool_result`) against an in-memory analytics client, asserts agent rows, cache writes, MCP name splitting, `parent_tool` nesting, safe tool error types and measured durations, validates every event against `spec/ai-events-v0.4.schema.json`, and prints the `ai_response_received` properties. With `DOGFOOD_LIVE=1` it drives the same checks through a real Deep Agents graph (`support` delegating to a `researcher` subagent with `lookup_order`) on Claude.
 
 ## Run
 

@@ -13,7 +13,7 @@ Run the server alone for your own client: `uv run server.py` (stdio) or `uv run 
 
 ## Test
 
-From the repository root, in the `mcp1` dependency group. Against the mock data plane, asserting every event field by field and against the v0.3 schema (CI):
+From the repository root, in the `mcp1` dependency group. Against the mock data plane, asserting every event field by field and against the v0.4 schema (CI):
 
 ```bash
 uv sync --no-default-groups --group mcp1

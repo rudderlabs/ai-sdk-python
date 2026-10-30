@@ -1,4 +1,4 @@
-"""Cross-SDK conformance: run every scenario of spec/fixtures/conformance-v0.3.json.
+"""Cross-SDK conformance: run every scenario of spec/fixtures/conformance-v0.4.json.
 
 The fixture is shared byte for byte with the Node.js SDK (@rudderstack/ai); its format is
 described next to it in spec/fixtures/FIXTURE-FORMAT.md. Each scenario runs
@@ -45,7 +45,7 @@ from rudderstack.ai.google_genai import wrap_google_genai
 from rudderstack.ai.openai import wrap_openai
 
 FIXTURE = json.loads(
-    (pathlib.Path(__file__).resolve().parents[1] / "spec" / "fixtures" / "conformance-v0.3.json").read_text()
+    (pathlib.Path(__file__).resolve().parents[1] / "spec" / "fixtures" / "conformance-v0.4.json").read_text()
 )
 ROUTES = {
     "openai.chat": "chat",

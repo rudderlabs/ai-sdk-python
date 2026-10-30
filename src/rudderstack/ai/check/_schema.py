@@ -22,7 +22,7 @@ except ImportError as exc:  # pragma: no cover - covered in a subprocess without
     raise ImportError(EXTRA_HINT) from exc
 
 DIALECT = "https://json-schema.org/draft/2020-12/schema"  # the only one the three SDKs' checkers implement
-SPEC_FILE = "ai-events-v0.3.schema.json"
+SPEC_FILE = "ai-events-v0.4.schema.json"
 CLIENT_FILE = "ai-client-events-v0.2.schema.json"
 
 

@@ -1,6 +1,6 @@
-"""Spec v0.3 core behaviour: statuses, pause reasons, surface, attachments, cost detail, scores.
+"""Spec v0.4 core behaviour: statuses, pause reasons, surface, attachments, cost detail, scores.
 
-Mirrors the Node.js SDK's test/spec-v03.test.ts, so both SDKs are held to the same rules.
+Mirrors the Node.js SDK's test/spec-v04.test.ts, so both SDKs are held to the same rules.
 """
 
 from __future__ import annotations
@@ -45,11 +45,11 @@ def call(finish_reason: str) -> dict[str, Any]:
     }
 
 
-def test_sends_spec_version_0_3_0(analytics):
+def test_sends_spec_version_0_4_0(analytics):
     with ai_interaction(user_id="u"):
         pass
-    assert SPEC_VERSION == "0.3.0"
-    assert analytics.one("ai_response_received")["context"]["wrapperLibrary"]["specVersion"] == "0.3.0"
+    assert SPEC_VERSION == "0.4.0"
+    assert analytics.one("ai_response_received")["context"]["wrapperLibrary"]["specVersion"] == "0.4.0"
 
 
 # --------------------------------------------------------------------------- response status
@@ -678,3 +678,21 @@ def test_feedback_text_is_dropped_from_action_details(analytics):
         "action_type": "feedback_given",
         "action_details": {"feedback_type": "text"},
     }
+
+
+@pytest.mark.parametrize("bundled", [False, True])
+def test_review_sample_rate_zero_fails_v04_schema(bundled):
+    import json
+    from pathlib import Path
+
+    from jsonschema import Draft202012Validator
+
+    path = (
+        Path(__file__).parents[1]
+        / ("src/rudderstack/ai/check" if bundled else "spec")
+        / "ai-events-v0.4.schema.json"
+    )
+    schema = json.loads(path.read_text())
+    validator = Draft202012Validator(schema["$defs"]["sample_rate"])
+    assert not validator.is_valid(0)
+    assert validator.is_valid(0.5)

@@ -48,7 +48,7 @@ What each integration tracks, and its edge cases. Setup snippets are in the [REA
 - Each `executable_code` part (Gemini's hosted code execution) is a `code_execution` tool call. Vertex AI's streamed function-call arguments (`partial_args`) are joined into one call.
 - A function response tells its outcome by Google's convention: an `error` key is a failed tool call (an `output` key is its result). The Gemini API sends no function call `id`, so a response can only be tied to its call (for `tool_breakdown` errors) when the model sent one.
 - Errors map by HTTP status: 429 `RESOURCE_EXHAUSTED` is `rate_limit`, 400 `INVALID_ARGUMENT` and 422 are `invalid_request`, 401 and 403 `PERMISSION_DENIED` are `auth_error`, 408 and 504 are `timeout`.
-- `embed_content` and every other method pass through untracked: AI events v0.3 has no embedding event.
+- `embed_content` and every other method pass through untracked: AI events v0.4 has no embedding event.
 
 ## Amazon Bedrock (Converse)
 
