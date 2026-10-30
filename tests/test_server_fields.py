@@ -10,6 +10,112 @@ from rudderstack.ai import (
 )
 
 
+def test_round3_litellm_stream_records_per_call_first_token(analytics, monkeypatch):
+    from rudderstack.ai import _core
+    from rudderstack.ai.litellm import _StreamObserver
+
+    configure(emit_llm_calls=True)
+    with ai_interaction(user_id="u") as interaction:
+        observer = _StreamObserver(interaction, False, "m", 1_000_000_000, False)
+        monkeypatch.setattr(_core.time, "time_ns", lambda: 1_050_000_000)
+        observer.on_chunk({"choices": [{"index": 0, "delta": {"content": "hi"}}]})
+        observer.input_tokens, observer.output_tokens = 1, 1
+        with _core.call_details(observer.details):
+            observer.finish(None, None)
+    props = analytics.one("ai_llm_response_received")["properties"]
+    assert props["time_to_first_token_ms"] == 50
+
+
+@pytest.mark.parametrize("async_stream", [False, True])
+async def test_round3_span_on_stream_exhaustion_inherits_metadata(analytics, async_stream):
+    from rudderstack.ai._intercept import BaseStreamObserver
+    from rudderstack.ai._proxy import AsyncStreamProxy, SyncStreamProxy
+
+    configure(emit_llm_calls=True)
+    with ai_interaction(user_id="u") as interaction:
+        observer = BaseStreamObserver(interaction, False, "m", "openai")
+        observer.details = {"call_purpose": "answer", "byok": False, "fallback_used": True}
+        observer.started_ns = 100
+        observer.response_id = "r"
+
+        def finish_provider():
+            interaction.record_span_call(
+                provider="openai", model="m", response_id="r", started_ns=100, ended_ns=200
+            )
+
+        def chunks():
+            yield {}
+            finish_provider()
+
+        async def async_chunks():
+            yield {}
+            finish_provider()
+
+        if async_stream:
+            async for _ in AsyncStreamProxy(async_chunks(), observer, interaction):
+                pass
+        else:
+            list(SyncStreamProxy(chunks(), observer, interaction))
+    props = analytics.one("ai_llm_response_received")["properties"]
+    assert props["call_purpose"] == "answer"
+    assert props["byok"] is False
+    assert props["fallback_used"] is True
+
+
+def test_round3_same_response_wrapper_enriches_span_without_counting(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_span_call(
+            provider="openai",
+            model="m",
+            response_id="r",
+            started_ns=100,
+            ended_ns=200,
+            usage_known=False,
+            credits=9,
+        )
+        assert not interaction.record_call(
+            provider="openai",
+            model="m",
+            response_id="r",
+            input_tokens=5,
+            credits=2,
+            call_purpose="answer",
+            byok=False,
+            fallback_used=True,
+        )
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["llm_call_count"] == 1
+    assert props["total_input_tokens"] == 5
+    assert props["total_credits"] == 2
+    assert props["usage_breakdown"][0]["call_purpose"] == "answer"
+    assert interaction._calls[0].byok is False
+    assert interaction._calls[0].fallback_used is True
+
+
+def test_round3_duplicate_enrichment_clears_stale_credits(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_span_call(
+            provider="openai",
+            model="m",
+            response_id="r",
+            started_ns=100,
+            ended_ns=200,
+            usage_known=False,
+            credits=9,
+        )
+        interaction.record_call(provider="openai", model="m", response_id="r", input_tokens=5)
+    props = analytics.one("ai_response_received")["properties"]
+    assert "total_credits" not in props
+    assert "credits" not in props["usage_breakdown"][0]
+
+
+def test_round3_wrapped_context_message_on_http_500():
+    error = Exception("upstream failed")
+    error.status_code = 500
+    error.body = {"error": {"message": "prompt is too long"}}
+    assert error_type_for_exception(error) == "context_limit"
+
+
 def test_credits_invalid_missing_and_overflow_never_emit_partial_totals(analytics):
     configure(
         analytics=analytics,

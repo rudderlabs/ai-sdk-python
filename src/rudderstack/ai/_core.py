@@ -1140,11 +1140,16 @@ class _Call:
     time_to_first_token_ms: int | None = None
     fold: _Fold | None = None  # set on a group of calls folded past max_calls_per_interaction
 
-    def merge_twin(self, later: _Call) -> None:
+    def merge_twin(self, later: _Call, keep_usage: bool = False) -> None:
         """Absorb the same call reported by the other source (a wrapper and a span)."""
         self.matched = True
         adapter = self if later.from_span else later
-        if adapter is later and later.usage_known and later.error_type is None:
+        if (
+            adapter is later
+            and later.usage_known
+            and later.error_type is None
+            and not (keep_usage and self.usage_known)
+        ):
             self._take_usage(later, self.cost_usd if later.cost_usd is None else later.cost_usd)
         elif not self.usage_known and later.usage_known:
             self._take_usage(later, later.cost_usd)
@@ -1964,15 +1969,19 @@ class Interaction:
             ended = ended_ns if ended_ns is not None and math.isfinite(ended_ns) else time.time_ns()
             started = min(started_ns, ended) if timing_known and started_ns is not None else ended
             key = None
+            duplicate = None
             if response_id:
                 key = (provider or "", response_id)  # response IDs are unique per provider only
                 if key in self._seen_response_ids:
                     # Already reported (e.g. by a provider wrapper); a framework may add the agent.
-                    if agent_name:
-                        for seen in self._calls:
-                            if (seen.provider or "", seen.response_id) == key and seen.agent_name is None:
-                                seen.agent_name = agent_name
-                    return False
+                    for seen in self._calls:
+                        if (seen.provider or "", seen.response_id) == key:
+                            seen.agent_name = seen.agent_name or agent_name
+                            if seen.from_span != from_span and not seen.matched:
+                                duplicate = seen
+                            break
+                    if duplicate is None:
+                        return False
             # An invalid framework cost is ignored, so registered prices can apply instead.
             if cost_usd is not None and not (
                 isinstance(cost_usd, int | float)
@@ -2051,7 +2060,11 @@ class Interaction:
                     self._lock.acquire()
                 if self.ended:
                     return False
-                if key is not None and key in self._seen_response_ids:
+                if (
+                    key is not None
+                    and key in self._seen_response_ids
+                    and (duplicate is None or duplicate.matched)
+                ):
                     if agent_name:
                         for seen in self._calls:
                             if (seen.provider or "", seen.response_id) == key and seen.agent_name is None:
@@ -2095,6 +2108,9 @@ class Interaction:
             # The same call reported by a wrapper and by a span without a shared response ID: the other
             # source's unmatched call of the same provider and a compatible model whose window overlaps
             # (closest window first).
+            if duplicate is not None:
+                duplicate.merge_twin(call, keep_usage=True)
+                return False
             twins = [(d, c) for c in self._calls if (d := c.twin_distance(call)) is not None]
             if twins:
                 min(twins, key=lambda t: t[0])[1].merge_twin(call)
@@ -4260,6 +4276,15 @@ def error_type_for(name: str, status: Any = None, exc: BaseException | None = No
     name = name.lower()
     code = str(_error_code(exc) or "").lower() if exc is not None else ""
     message = str(exc).lower() if exc is not None else ""
+    wrapped_message = False
+    if exc is not None:
+        body = getattr(exc, "body", None)
+        if isinstance(body, dict):
+            error = body.get("error")
+            for source in (body, error):
+                if isinstance(source, dict) and isinstance(source.get("message"), str):
+                    message += " " + source["message"].lower()
+                    wrapped_message = True
     if status == 429 or "ratelimit" in name or "throttling" in name:
         return "rate_limit"
     if status in (408, 504) or isinstance(exc, TimeoutError) or "timeout" in name:
@@ -4275,17 +4300,17 @@ def error_type_for(name: str, status: Any = None, exc: BaseException | None = No
         or "accessdenied" in name
     ):
         return "auth_error"
-    if (
+    request_error = (
         status in (400, 422)
         or (
             status is None
             and code in {"context_length_exceeded", "context_window_exceeded", "prompt_too_long"}
         )
-        or "badrequest" in name
-        or "unprocessable" in name
-        or "validationexception" in name
-    ):
-        if code in {"context_length_exceeded", "context_window_exceeded", "prompt_too_long"} or any(
+        or any(x in name for x in ("badrequest", "unprocessable", "validationexception"))
+    )
+    if (request_error or (status == 500 and wrapped_message)) and (
+        code in {"context_length_exceeded", "context_window_exceeded", "prompt_too_long"}
+        or any(
             x in message
             for x in (
                 "maximum context length",
@@ -4294,8 +4319,10 @@ def error_type_for(name: str, status: Any = None, exc: BaseException | None = No
                 "input is too long",
                 "exceeds the maximum number of tokens",
             )
-        ):
-            return "context_limit"
+        )
+    ):
+        return "context_limit"
+    if request_error:
         return "invalid_request"
     if "connection" in name:
         return "connection_error"
