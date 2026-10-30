@@ -2334,7 +2334,6 @@ class Interaction:
                                 if (seen.provider or "", seen.response_id) == key and seen.agent_name is None:
                                     seen.agent_name = agent_name
                         return False
-            self.resume()  # Resume only accepted calls, including after a credits hook paused.
             call = _Call(
                 provider=provider,
                 model=model,
@@ -2380,6 +2379,7 @@ class Interaction:
             if twins:
                 min(twins, key=lambda t: t[0])[1].merge_twin(call)
                 return False
+            self.resume()  # Only a new call resumes; a counterpart merged above adds nothing.
             cap = _limits().max_calls_per_interaction
             if key is not None and len(self._seen_response_ids) < cap:
                 self._seen_response_ids.add(key)
@@ -2993,24 +2993,31 @@ class Interaction:
         response_text: str | None,
         extra_properties: Mapping[str, Any] | None,
     ) -> dict[str, Any]:
+        snapshot: dict[str, Any] | None = None
         try:
             self._finish_pause(open_streams, reason, response_text, extra_properties)
-            self._prepare_pending_tool_rules()
+            snapshot = self._prepare_pending_tool_rules()
         finally:
             with self._lock:
                 # Delivery callbacks and concurrent writers may have added next-segment usage.
-                snapshot = self._snapshot()
+                if snapshot is None:
+                    snapshot = self._snapshot()
                 self._pausing = False
         return snapshot
 
-    def _prepare_pending_tool_rules(self) -> None:
-        """Freeze rules for unfired tools accepted during delivery, before making the snapshot."""
+    def _prepare_pending_tool_rules(self) -> dict[str, Any]:
+        """Freeze rules for unfired tools accepted during delivery, then snapshot.
+
+        The last pending check and the snapshot share one lock hold, so no tool slips in unfrozen.
+        """
         visited: set[int] = set()
         while True:
             with self._lock:
                 pending = [tool for tool in self._tool_calls if not tool.fired and id(tool) not in visited]
-            if not pending:
-                return
+                if not pending:
+                    snapshot = self._snapshot()
+                    self._pausing = False
+                    return snapshot
             for tool in pending:
                 visited.add(id(tool))
                 rules = _config.tool_rules
@@ -3038,7 +3045,7 @@ class Interaction:
             except Exception as exc:
                 report("internal", "interaction.pause.stream", exc)
         self.flush_prompt()
-        if reason is not None and reason not in _PAUSE_REASONS:
+        if reason is not None and not (isinstance(reason, str) and reason in _PAUSE_REASONS):
             _warn_emit("invalid_pause_reason", "invalid pause reason %r; sent as other", reason)
             reason = None
         if response_text is None:

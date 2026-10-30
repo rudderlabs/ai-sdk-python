@@ -693,6 +693,37 @@ def test_review_late_classified_span_resumes_paused_interaction(analytics, trace
     assert analytics.named("ai_response_received")[-1]["properties"]["llm_call_count"] == 1
 
 
+def test_span_naming_another_interaction_leaves_the_paused_run_paused(analytics, tracer):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.pause()
+        span(tracer, "chat", {**CHAT, "rudderstack.interaction_id": "someone-else"})  # named at start
+        assert interaction.paused
+        late = tracer.start_span("chat")  # names it only after the start
+        late.set_attributes({**CHAT, "gen_ai.response.id": "msg_2", "rudderstack.interaction_id": "other"})
+        late.end()
+        assert interaction.paused
+    assert [e["properties"]["response_status"] for e in analytics.named("ai_response_received")] == ["paused"]
+
+
+def test_late_classified_router_span_of_a_reported_response_leaves_the_run_paused(analytics, tracer):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="gpt-4o", response_id="r1", input_tokens=5)
+        interaction.pause()
+        late = tracer.start_span("chat")
+        late.set_attributes(
+            {
+                **CHAT,
+                "gen_ai.provider.name": "openrouter",
+                "gen_ai.request.model": "openai/gpt-4o",
+                "gen_ai.response.model": "openai/gpt-4o",
+                "gen_ai.response.id": "r1",
+            }
+        )
+        late.end()
+        assert interaction.paused
+    assert [e["properties"]["response_status"] for e in analytics.named("ai_response_received")] == ["paused"]
+
+
 def test_review_pause_preserves_span_captured_output(analytics, tracer):
     rudderstack.ai.configure(capture_content=True)
     with ai_interaction(user_id="u") as interaction:

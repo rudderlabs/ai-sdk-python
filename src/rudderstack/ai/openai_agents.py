@@ -235,6 +235,7 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         with guard("openai_agents.on_llm_start"):  # the caller's hook stays outside: its errors are its own
             _put_bounded(self._in_flight, (id(context), id(agent)), agent)
             _put_bounded(self._llm_starts, (id(context), id(agent)), time.time_ns())
+            self.interaction.resume()
             self.interaction.flush_prompt()
         try:
             await self._forward("on_llm_start", context, agent, system_prompt, input_items)

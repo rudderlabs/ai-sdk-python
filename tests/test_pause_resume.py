@@ -1161,6 +1161,46 @@ def test_review_duplicate_does_not_resume_pause(analytics):
     assert len(analytics.named("ai_response_received")) == 1
 
 
+def test_counterpart_of_usage_accepted_during_pause_delivery_does_not_resume(analytics, monkeypatch):
+    interaction = start_interaction(user_id="u")
+    send = interaction._send
+
+    def delivering(event, props, timestamp=None):
+        if event == "ai_response_received" and props["response_status"] == "paused":
+            interaction.record_call(provider="openai", model="m", response_id="late", input_tokens=5)
+        return send(event, props, timestamp)
+
+    monkeypatch.setattr(interaction, "_send", delivering)
+    interaction.pause()
+    assert interaction.paused
+    assert not interaction.record_span_call(
+        provider="openai", model="m", response_id="late", started_ns=100, ended_ns=200
+    )
+    assert interaction.paused
+
+
+@pytest.mark.parametrize("reason", [["approval"], {"a": 1}, 3])
+def test_pause_with_a_non_string_reason_sends_other(analytics, reason):
+    interaction = start_interaction(user_id="u")
+    assert interaction.pause(reason=reason) is not None
+    assert analytics.one("ai_response_received")["properties"]["pause_reason"] == "other"
+
+
+def test_snapshot_is_taken_with_the_last_pending_tool_check(analytics, monkeypatch):
+    configure(event_rules={"tools": {"late": {"event": "late_done"}}})
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    prepare = interaction._prepare_pending_tool_rules
+
+    def prepare_then_race():
+        snapshot = prepare()
+        interaction.record_tool_call(tool_names=["late"], tool_call_ids=["raced"])  # after the check
+        return snapshot
+
+    monkeypatch.setattr(interaction, "_prepare_pending_tool_rules", prepare_then_race)
+    snapshot = interaction.pause()
+    assert "pending_tools" not in snapshot
+
+
 @pytest.mark.parametrize("task", [False, True])
 @pytest.mark.parametrize("ambient", [False, True])
 def test_review_resumed_body_uses_snapshot_scope(analytics, task, ambient):

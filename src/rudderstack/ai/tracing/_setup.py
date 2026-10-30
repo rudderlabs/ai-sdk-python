@@ -28,10 +28,12 @@ from .._core import (
 )
 from .._errors import guard, report
 from .._mcp_meta import TRACE_LINKED
+from .._providers import router_vendor
 from ._event import (
     ANONYMOUS_ID_ATTRIBUTE,
     CONVERSATION_ID_ATTRIBUTE,
     INTERACTION_ID_ATTRIBUTE,
+    as_string,
     is_ai_span,
 )
 from ._exporter import RudderStackSpanExporter
@@ -116,7 +118,12 @@ class RudderStackSpanProcessor(SpanProcessor):
         """Identity, conversation and interaction on AI spans; other spans keep theirs for children only."""
         own = span.attributes or {}
         interaction = current_interaction()
-        if self._product_events and interaction is not None:
+        # A span naming another interaction is routed there (or dropped), not to the ambient one.
+        if (
+            self._product_events
+            and interaction is not None
+            and as_string(own.get(INTERACTION_ID_ATTRIBUTE)) in (None, interaction.id)
+        ):
             self._owners[_key(span)] = weakref.ref(interaction)
             if span_role(span) is not None:
                 interaction.resume()
@@ -162,8 +169,12 @@ class RudderStackSpanProcessor(SpanProcessor):
                 if span_role(span) == "llm":
                     fields = call_fields(span)
                     if fields["response_id"]:
-                        response_key = (fields["provider"] or "", fields["response_id"])
-                owner._resume_span(span.start_time, response_key)
+                        # Keyed as the interaction stores it: a router's call under its model's vendor.
+                        provider = router_vendor(fields["provider"], fields["model"])
+                        response_key = (provider or "", fields["response_id"])
+                # An ID set after the start may name another interaction.
+                if as_string((span.attributes or {}).get(INTERACTION_ID_ATTRIBUTE)) in (None, owner.id):
+                    owner._resume_span(span.start_time, response_key)
         except Exception as exc:
             report("internal", "tracing.on_end", exc)
         if self._product_events:
