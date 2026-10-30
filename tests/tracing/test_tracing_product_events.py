@@ -196,6 +196,20 @@ def test_a_span_that_ends_after_its_interaction_is_ignored(analytics: Recorder, 
     assert interaction.ended
 
 
+def test_a_tool_span_that_ends_after_its_interaction_is_ignored(
+    analytics: Recorder, tracer: Tracer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[Any] = []
+    monkeypatch.setattr(
+        rudderstack.ai.Interaction, "record_tool_call", lambda *a, **k: calls.append(k), raising=True
+    )
+    with ai_interaction() as interaction:
+        late = tracer.start_span("tool", attributes={"gen_ai.operation.name": "execute_tool"})
+    assert interaction.ended
+    late.end()
+    assert calls == []
+
+
 def test_spans_outside_an_interaction_or_naming_an_unknown_one_produce_nothing(
     analytics: Recorder, tracer: Tracer
 ) -> None:
@@ -659,3 +673,102 @@ def test_review_tool_span_result_presence(analytics, tracer, captured):
         span(tracer, "save", attributes)
     props = analytics.one("saved")["properties"]
     assert props.get("result_size_bytes") == (4 if captured else None)
+
+
+def test_review_product_span_resumes_paused_interaction(analytics, tracer):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.pause()
+        span(tracer, "chat", CHAT)
+        assert not interaction.paused
+    assert analytics.named("ai_response_received")[-1]["properties"]["llm_call_count"] == 1
+
+
+def test_duplicate_span_of_a_reported_response_leaves_the_run_paused(analytics, tracer):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="anthropic", model="m", response_id="r1", input_tokens=5)
+        interaction.pause()
+        late = tracer.start_span("chat")  # classified only at its end, when its response ID is known
+        late.set_attributes({**CHAT, "gen_ai.response.id": "r1"})
+        late.end()
+        assert interaction.paused
+    assert [e["properties"]["response_status"] for e in analytics.named("ai_response_received")] == ["paused"]
+
+
+def test_review_late_classified_span_resumes_paused_interaction(analytics, tracer):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.pause()
+        http = tracer.start_span("http")  # never classified: must not resume the run
+        http.end()
+        assert interaction.paused
+        late = tracer.start_span("chat")  # starts bare, gets its role afterwards
+        late.set_attributes(CHAT)
+        late.end()
+        assert not interaction.paused
+    assert analytics.named("ai_response_received")[-1]["properties"]["llm_call_count"] == 1
+
+
+def test_span_naming_another_interaction_leaves_the_paused_run_paused(analytics, tracer):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.pause()
+        span(tracer, "chat", {**CHAT, "rudderstack.interaction_id": "someone-else"})  # named at start
+        assert interaction.paused
+        late = tracer.start_span("chat")  # names it only after the start
+        late.set_attributes({**CHAT, "gen_ai.response.id": "msg_2", "rudderstack.interaction_id": "other"})
+        late.end()
+        assert interaction.paused
+    assert [e["properties"]["response_status"] for e in analytics.named("ai_response_received")] == ["paused"]
+
+
+def test_late_classified_router_span_of_a_reported_response_leaves_the_run_paused(analytics, tracer):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="openai", model="gpt-4o", response_id="r1", input_tokens=5)
+        interaction.pause()
+        late = tracer.start_span("chat")
+        late.set_attributes(
+            {
+                **CHAT,
+                "gen_ai.provider.name": "openrouter",
+                "gen_ai.request.model": "openai/gpt-4o",
+                "gen_ai.response.model": "openai/gpt-4o",
+                "gen_ai.response.id": "r1",
+            }
+        )
+        late.end()
+        assert interaction.paused
+    assert [e["properties"]["response_status"] for e in analytics.named("ai_response_received")] == ["paused"]
+
+
+def test_review_pause_preserves_span_captured_output(analytics, tracer):
+    rudderstack.ai.configure(capture_content=True)
+    with ai_interaction(user_id="u") as interaction:
+        span(tracer, "chat", {**CHAT, "output.value": "captured answer", "output.mime_type": "text/plain"})
+        interaction.pause()
+    assert analytics.one("ai_response_received")["properties"]["response_text"] == "captured answer"
+
+
+def test_late_span_merged_into_a_pending_call_leaves_the_run_paused(analytics, tracer):
+    # A call recorded while the pause is delivered waits in the paused run; its span is the same call.
+    with ai_interaction(user_id="u") as interaction:
+        send = interaction._send
+
+        def deliver(event, props, timestamp=None):
+            send(event, props, timestamp)
+            if event == "ai_response_received" and props["response_status"] == "paused":
+                interaction.record_call(
+                    provider="anthropic",
+                    model="claude-haiku-4-5",
+                    input_tokens=5,
+                    started_ns=T0,
+                    ended_ns=T0 + 500 * MS,
+                )
+
+        interaction._send = deliver  # type: ignore[method-assign]
+        interaction.pause()
+        interaction._send = send  # type: ignore[method-assign]
+        late = tracer.start_span("chat", start_time=T0)
+        late.set_attributes({**CHAT, "gen_ai.response.id": "", "rudderstack.interaction_id": interaction.id})
+        late.end(end_time=T0 + 500 * MS)
+        assert interaction.paused
+    segments = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert [p["response_status"] for p in segments] == ["paused"]
+    assert interaction._call_count == 1  # merged, not counted twice

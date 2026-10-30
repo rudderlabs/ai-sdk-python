@@ -148,6 +148,14 @@ class Driver:
         self.interactions: list[rudderstack.ai.Interaction] = []
         self.last_interaction_id: str | None = None
         self.last_conversation_id: str | None = None
+        self.saved: dict[str, str] = {}  # pause snapshots by save_as name, as JSON, as a store would
+
+    def run_options(self, step: dict[str, Any]) -> dict[str, Any]:
+        """Interaction or task options, with ``resume`` naming a saved pause snapshot."""
+        options = dict(step.get("options", {}))
+        if "resume" in options:
+            options["resume"] = json.loads(self.saved[options["resume"]])
+        return options
 
     async def close(self) -> None:
         await self.openai.close()
@@ -163,7 +171,7 @@ class Driver:
 
     async def op_interaction(self, step: dict[str, Any]) -> None:
         try:
-            with ai_interaction(**step.get("options", {})) as interaction:
+            with ai_interaction(**self.run_options(step)) as interaction:
                 self.interactions.append(interaction)
                 self.last_interaction_id = interaction.id
                 self.last_conversation_id = interaction.conversation_id
@@ -180,7 +188,7 @@ class Driver:
 
     async def op_task(self, step: dict[str, Any]) -> None:
         try:
-            async with ai_task(step["task_name"], **step.get("options", {})) as interaction:
+            async with ai_task(step["task_name"], **self.run_options(step)) as interaction:
                 self.interactions.append(interaction)
                 self.last_interaction_id = interaction.id
                 self.last_conversation_id = interaction.conversation_id
@@ -364,6 +372,18 @@ class Driver:
             options["interaction_id"] = self.last_interaction_id
         track_limit_reached(options.pop("limit_type", None), **options)
 
+    async def op_pause(self, step: dict[str, Any]) -> None:
+        paused = self.interactions[-1].pause(
+            reason=step.get("reason"),
+            response_text=step.get("response_text"),
+            extra_properties=step.get("extra_properties"),
+        )
+        if "save_as" in step:
+            self.saved[step["save_as"]] = json.dumps(paused)
+
+    async def op_resume(self, step: dict[str, Any]) -> None:
+        self.interactions[-1].resume()
+
     async def op_record_call(self, step: dict[str, Any]) -> None:
         fields = {k: v for k, v in step.items() if k not in {"op", "timing"}}
         if timing := step.get("timing"):
@@ -372,6 +392,37 @@ class Driver:
             if "first_token_ms" in timing:
                 fields["first_token_ns"] = fields["started_ns"] + int(timing["first_token_ms"] * 1e6)
         self.interactions[-1].record_call(**fields)
+
+    async def op_buffer_call(self, step: dict[str, Any]) -> None:
+        interaction = self.interactions[-1]
+
+        class BufferedStream:
+            def finish_cancelled(self) -> None:
+                interaction.record_call(**{k: v for k, v in step.items() if k not in ("op", "reenter_end")})
+                if step.get("reenter_end"):
+                    interaction.end(status="error")
+
+        interaction.track_stream(BufferedStream())
+
+    async def op_bind_paused(self, step: dict[str, Any]) -> None:
+        interaction = self.interactions[-1]
+
+        async def source():
+            interaction.pause()
+            yield "approval"
+
+        async for _ in interaction.bind(source()):
+            pass
+
+    async def op_pause_on_shutdown_selection(self, step: dict[str, Any]) -> None:
+        interaction = self.interactions[-1]
+        original = interaction._end_by_sdk
+
+        def selected(reason: str) -> None:
+            interaction.pause()
+            original(reason)
+
+        interaction._end_by_sdk = selected
 
     async def op_record_tool_call(self, step: dict[str, Any]) -> None:
         calls = step.get("calls")
@@ -784,7 +835,13 @@ def normalise(
         for key, kind in ALIASED.items():
             if key in props:
                 props[key] = alias(kind, props[key])
-        for key in ("latency_ms", "time_to_first_token_ms", "tool_duration_ms", "classifier_duration_ms"):
+        for key in (
+            "latency_ms",
+            "time_to_first_token_ms",
+            "tool_duration_ms",
+            "classifier_duration_ms",
+            "total_paused_ms",
+        ):
             if (
                 exact_call_timing
                 and event["event"] == "ai_llm_response_received"
@@ -950,6 +1007,7 @@ async def test_conformance(server, scenario):
         credits=credits_config(config),
         capture_content=config.get("capture_content", False),
         emit_llm_calls=config.get("emit_llm_calls", False),
+        emit_task_started=config.get("emit_task_started", False),
         tool_breakdown=config.get("tool_breakdown", False),
         identity_from_cookies=config.get("identity_from_cookies", True),
         redact=config.get("redact", True),

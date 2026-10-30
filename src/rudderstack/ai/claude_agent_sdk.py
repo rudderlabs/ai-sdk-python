@@ -1090,6 +1090,7 @@ async def _track(
         assert outer is not None
         outer.note_integration(INTEGRATION)
         outer.adopt_analytics(analytics)
+        safe_call(outer.resume)  # the query is the work starting again after a pause
     turn_open = True  # the current turn has no result yet (one turn per result, in a multi-turn stream)
     try:
         async for message in messages:

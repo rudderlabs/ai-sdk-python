@@ -309,6 +309,16 @@ async def test_error_result_inside_caller_interaction_sets_its_status(analytics)
     assert p["response_status"] == "incomplete" and p["error_type"] == "max_turns"
 
 
+async def test_query_inside_a_paused_caller_interaction_resumes_when_it_starts(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.pause()
+        messages = tracked_query(prompt="q", transport=ScriptedCLITransport(SCRIPT))
+        async for _ in messages:
+            assert not interaction.paused
+            break
+        await messages.aclose()
+
+
 async def test_early_close_inside_caller_interaction_is_cancelled(analytics):
     with ai_interaction(user_id="u"):
         messages = tracked_query(prompt="q", transport=ScriptedCLITransport(SCRIPT))

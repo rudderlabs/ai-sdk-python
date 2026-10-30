@@ -32,10 +32,11 @@ from ._event import (
     ANONYMOUS_ID_ATTRIBUTE,
     CONVERSATION_ID_ATTRIBUTE,
     INTERACTION_ID_ATTRIBUTE,
+    as_string,
     is_ai_span,
 )
 from ._exporter import RudderStackSpanExporter
-from ._product_events import record_span
+from ._product_events import record_span, span_role
 
 if TYPE_CHECKING:
     from opentelemetry.context import Context
@@ -98,6 +99,8 @@ class RudderStackSpanProcessor(SpanProcessor):
         self._identities: weakref.WeakKeyDictionary[Any, dict[str, Any]] = weakref.WeakKeyDictionary()
         # Tags of spans that were not AI spans when they started, applied at the end if they became one.
         self._pending: BoundedDict[tuple[int, int], dict[str, Any]] = BoundedDict("tracing.pending")
+        # Every product span retains its owner, even if that owner pauses before the span ends.
+        self._owners: BoundedDict[tuple[int, int], weakref.ref[Interaction]] = BoundedDict("tracing.owners")
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
         # The OTel SDK calls processors unguarded: nothing here may raise into the app's span start.
@@ -114,6 +117,15 @@ class RudderStackSpanProcessor(SpanProcessor):
         """Identity, conversation and interaction on AI spans; other spans keep theirs for children only."""
         own = span.attributes or {}
         interaction = current_interaction()
+        # A span naming another interaction is routed there (or dropped), not to the ambient one.
+        if (
+            self._product_events
+            and interaction is not None
+            and as_string(own.get(INTERACTION_ID_ATTRIBUTE)) in (None, interaction.id)
+        ):
+            self._owners[_key(span)] = weakref.ref(interaction)
+            if span_role(span) is not None:
+                interaction.resume()
         tags = _ai_context_attributes(interaction)
         if self._identity_keys and not (interaction is not None and interaction.trigger == "system"):
             # Instrumentations usually set identity on the root span only. A background run (ai_task)
@@ -141,6 +153,7 @@ class RudderStackSpanProcessor(SpanProcessor):
             on_ending(span)
 
     def on_end(self, span: ReadableSpan) -> None:
+        owner = None
         try:
             key = _key(span)
             if key in self._suppressed:
@@ -149,11 +162,14 @@ class RudderStackSpanProcessor(SpanProcessor):
             pending = self._pending.pop(key, None)
             if pending and is_ai_span(span):
                 span = _with_attributes(span, pending)
+            # The owner resumes a paused run only when recording accepts the span as new work.
+            origin = self._owners.pop(key, None)
+            owner = origin() if origin is not None else None
         except Exception as exc:
             report("internal", "tracing.on_end", exc)
         if self._product_events:
             with guard("tracing.product_events"):
-                record_span(span, self.exporter.analytics)
+                record_span(span, self.exporter.analytics, owner)
         self._inner.on_end(span)
 
     def shutdown(self) -> None:

@@ -1,7 +1,7 @@
 """Configuration, request-scoped context and the interaction accumulator.
 
 One :class:`Interaction` is one user prompt and one final answer. Adapters report every
-model call into the active interaction, and it emits exactly one ``ai_response_received``.
+model call into the active interaction; it emits a response for each pause and one final answer.
 
 Rule zero: nothing in here may break or slow down the customer's LLM call. Every
 emission is wrapped in a catch-all and goes through the RudderStack client's queue.
@@ -159,6 +159,19 @@ class _OpenStream(Protocol):
     def finish_cancelled(self) -> None: ...
 
 
+def _utf16_units(value: str) -> tuple[int, ...]:
+    """Compare JavaScript code units, including unpaired surrogates, without encoding."""
+    units: list[int] = []
+    for char in value:
+        point = ord(char)
+        if point >= 0x10000:
+            point -= 0x10000
+            units.extend((0xD800 + (point >> 10), 0xDC00 + (point & 0x3FF)))
+        else:
+            units.append(point)
+    return tuple(units)
+
+
 def wrapper_context(integration: str | None, context: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Build the ``context`` of a track call, tagged for adoption measurement.
 
@@ -186,6 +199,7 @@ class _Config:
     analytics: AnalyticsClient | None = None
     capture_content: bool = False
     emit_llm_calls: bool = False
+    emit_task_started: bool = False
     tool_breakdown: bool = False
     identity_from_cookies: bool = True
     redact: Callable[[str], str] | bool = True
@@ -265,6 +279,7 @@ def configure(
     azure_deployment_models: Mapping[str, str] | None = _UNSET,
     capture_content: bool = _UNSET,
     emit_llm_calls: bool = _UNSET,
+    emit_task_started: bool = _UNSET,
     tool_breakdown: bool = _UNSET,
     identity_from_cookies: bool = _UNSET,
     redact: Callable[[str], str] | bool | None = _UNSET,
@@ -292,6 +307,8 @@ def configure(
             ``None`` or ``{}`` clears it. :func:`clear_prices` leaves it in place.
         capture_content: Send prompt, response and feedback text. Off by default.
         emit_llm_calls: Also send one ``ai_llm_response_received`` per model call. Off by default.
+        emit_task_started: Also send ``ai_task_started`` when an :func:`ai_task` run starts (never when
+            it resumes), so runs still in flight or abandoned show up. Off by default.
         tool_breakdown: Add ``tool_breakdown`` (calls, errors and durations per agent, MCP server,
             tool and parent tool) to ``ai_response_received``. Off by default.
         identity_from_cookies: Read ``anonymousId``, ``context.sessionId`` and a fallback ``userId``
@@ -380,6 +397,8 @@ def configure(
         _config.capture_content = bool(capture_content)
     if emit_llm_calls is not _UNSET:
         _config.emit_llm_calls = bool(emit_llm_calls)
+    if emit_task_started is not _UNSET:
+        _config.emit_task_started = bool(emit_task_started)
     if tool_breakdown is not _UNSET:
         _config.tool_breakdown = bool(tool_breakdown)
     if identity_from_cookies is not _UNSET:
@@ -1305,6 +1324,86 @@ class _ToolCall:
     fired: bool = False  # its declared tool event was sent
     span_matched: bool = False  # a tool span already reported this call's execution
     calls: int = 1  # more than one: calls folded past max_calls_per_interaction (count only)
+    rule_outcome: dict[str, Any] | None = None  # portable, evaluated before pause returns
+
+
+_PENDING_CALL_FIELDS = (
+    ("provider", "provider", "s"),
+    ("model", "model", "s"),
+    ("requested_model", "requested_model", "s"),
+    ("agent_name", "agent_name", "s"),
+    ("call_count", "call_count", "i"),
+    ("error_count", "error_count", "i"),
+    ("input_tokens", "input_tokens", "i"),
+    ("output_tokens", "output_tokens", "i"),
+    ("reasoning_tokens", "reasoning_tokens", "pi"),
+    ("cached_input_tokens", "cached_input_tokens", "i"),
+    ("cache_write_tokens", "cache_write_tokens", "i"),
+    ("cache_write_1h_tokens", "cache_write_1h_tokens", "i"),
+    ("cost_usd", "cost_usd", "pf"),
+    ("finish_reason", "finish_reason", "s"),
+    ("error_type", "error_type", "s"),
+    ("response_id", "response_id", "s"),
+    ("service_tier", "service_tier", "s"),
+    ("server_tool_call_count", "server_tool_call_count", "i"),
+    ("server_tool_cost_usd", "server_tool_cost_usd", "pf"),
+    ("from_span", "from_span", "b"),
+    ("started_ns", "started_ns", "i"),
+    ("ended_ns", "ended_ns", "i"),
+    ("matched", "matched", "b"),
+    ("usage_known", "usage_known", "pb"),
+    ("credits", "credits", "pf"),
+    ("call_purpose", "call_purpose", "s"),
+    ("fallback_used", "fallback_used", "pb"),
+    ("byok", "byok", "pb"),
+    ("latency_ms", "latency_ms", "pi"),
+    ("time_to_first_token_ms", "time_to_first_token_ms", "pi"),
+)
+
+_PENDING_TOOL_FIELDS = (
+    ("tool_name", "name", "s"),
+    ("raw_name", "raw_name", "s"),
+    ("tool_call_id", "call_id", "s"),
+    ("agent_name", "agent_name", "s"),
+    ("mcp_server", "mcp_server", "s"),
+    ("parent_tool", "parent_tool", "s"),
+    ("call_count", "calls", "i"),
+    ("error", "error", "pb"),
+    ("error_type", "error_type", "s"),
+    ("duration_ms", "duration_ms", "pf"),
+    ("settled", "resolved", "b"),
+    ("fired", "fired", "b"),
+    ("span_matched", "span_matched", "b"),
+)
+
+
+def _pending_record(value: _Call | _ToolCall, fields: tuple[tuple[str, str, str], ...]) -> dict[str, Any]:
+    record = {key: v for key, field, _ in fields if (v := getattr(value, field)) is not None and v != ""}
+    if isinstance(value, _Call) and value.fold is not None:
+        if value.fold.unpriced_ok:
+            record["unpriced"] = True
+        if value.fold.unpriced_server_tools:
+            record["fees_unknown"] = True
+    return record
+
+
+def _restore_pending_record(
+    value: Mapping[str, Any], fields: tuple[tuple[str, str, str], ...]
+) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, attr, kind in fields:
+        v = value.get(key)
+        if kind == "s":
+            v = _text_or_none(v)
+        elif kind.endswith("b"):
+            v = v if isinstance(v, bool) else (False if kind == "b" else None)
+        else:
+            valid = isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
+            v = v if valid else (1 if key == "call_count" else 0) if kind == "i" else None
+            if v is not None and kind in ("i", "pi"):
+                v = int(v)
+        result[attr] = v
+    return result
 
 
 # New optional server fields are merged over app extras only when the SDK sets them.
@@ -1351,11 +1450,87 @@ _RESERVED_PROPERTIES = frozenset(
         "pause_reason",
         "client_disconnected",
         "end_reason",
+        "pause_count",
+        "total_paused_ms",
         "attachment_count",
         "attachment_types",
         "trigger_event_id",
     }
 )
+
+# Snapshot keys that are interaction fields of the same name, restored by ``resume``.
+_RESUMED_FIELDS = (
+    "user_id",
+    "anonymous_id",
+    "feature",
+    "surface",
+    "account_id",
+    "on_behalf_of",
+    "trigger_source",
+    "task_name",
+    "trigger_event_id",
+    "parent_interaction_id",
+    "intent",
+    "trace_id",
+    "outcome",
+    "integration",
+    "agent_version",
+    "variant",
+    "confidence",
+)
+
+
+def _resume_snapshot(resume: Any) -> Mapping[str, Any] | None:
+    """The ``resume`` snapshot when it is one; ``None`` (with a warning) when it is not."""
+    if resume is None:
+        return None
+    if (
+        not isinstance(resume, Mapping)
+        or not _text_or_none(resume.get("interaction_id"))
+        or not _text_or_none(resume.get("conversation_id"))
+        or resume.get("trigger") not in ("user", "system")
+        or any(
+            not isinstance(resume.get(key), int)
+            or isinstance(resume.get(key), bool)
+            or not minimum <= resume[key] <= 9007199254740991
+            for key, minimum in (("pause_count", 1), ("total_paused_ms", 0), ("paused_at", 0))
+        )
+        or not _snapshot_extensions_valid(resume)
+    ):
+        _warn_emit("invalid_resume", "resume: not a paused interaction snapshot; starting a new interaction")
+        return None
+    return resume
+
+
+def _snapshot_integer(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 9007199254740991
+
+
+def _snapshot_extensions_valid(snapshot: Mapping[str, Any]) -> bool:
+    for key in ("report_count", "successful_call_sequence", "pending_compactions"):
+        if key in snapshot and not _snapshot_integer(snapshot[key]):
+            return False
+    tools = snapshot.get("pending_tools")
+    for tool in tools if isinstance(tools, list) else []:
+        if not isinstance(tool, Mapping):
+            continue  # retain the older pending-record handling
+        if "overflow" in tool and not isinstance(tool["overflow"], bool):
+            return False
+        if "rule_outcome" in tool:
+            outcome = tool["rule_outcome"]
+            if (
+                not isinstance(outcome, Mapping)
+                or not isinstance(outcome.get("suppressed"), bool)
+                or not isinstance(outcome.get("properties"), Mapping)
+                or ("result_size_bytes" in outcome and not _snapshot_integer(outcome["result_size_bytes"]))
+            ):
+                return False
+    return True
+
+
+def _non_negative(value: Any) -> float:
+    positive = isinstance(value, int | float) and not isinstance(value, bool) and value > 0
+    return float(value) if positive else 0.0
 
 
 # Customer properties on a declared tool event never override these either.
@@ -1394,6 +1569,8 @@ def _text_or_none(value: Any) -> str | None:
 # Interactions not yet ended, by id, so a span's rudderstack.interaction_id finds its interaction.
 # Weak values: an interaction that is never ended must not leak.
 _open_interactions: weakref.WeakValueDictionary[str, Interaction] = weakref.WeakValueDictionary()
+# Paused runs hold their slot toward limits.max_open_interactions until they end, so resuming never fails.
+_paused_interactions: weakref.WeakValueDictionary[str, Interaction] = weakref.WeakValueDictionary()
 
 
 _next_sweep = 0.0
@@ -1433,14 +1610,19 @@ def _sweep_open_guarded() -> None:
         report("internal", "interaction.end", exc)
 
 
-def _admit() -> bool:
-    """Whether a new interaction may be tracked: fewer than ``limits.max_open_interactions`` are open."""
+def _admit(interaction_id: str | None = None) -> bool:
+    """Whether a new interaction may be tracked: fewer than ``limits.max_open_interactions`` open or paused.
+
+    A run this process already counts as paused is always admitted: resuming it takes its own slot back.
+    """
     try:
+        if interaction_id is not None and interaction_id in _paused_interactions:
+            return True
         _sweep_open()
         cap = _limits().max_open_interactions
-        if len(_open_interactions) >= cap:
+        if len(_open_interactions) + len(_paused_interactions) >= cap:
             _sweep_open(force=True)
-        if len(_open_interactions) < cap:
+        if len(_open_interactions) + len(_paused_interactions) < cap:
             return True
         report_sdk(
             "limit_reached",
@@ -1524,6 +1706,7 @@ class Interaction:
         classify: bool | None = None,
         surface: Surface | None = None,
         trigger_event_id: str | None = None,
+        resume: Mapping[str, Any] | None = None,
     ) -> None:
         # Safe values first: when reading the arguments fails, the interaction runs untracked.
         self._untracked = False
@@ -1558,6 +1741,31 @@ class Interaction:
         self._request_state: RequestState | None = None
         self._init_state()
         try:
+            snapshot = _resume_snapshot(resume)
+            if snapshot is not None:
+                # The paused run's own values win over the arguments.
+                f = {k: _text_or_none(snapshot.get(k)) or None for k in _RESUMED_FIELDS}
+                user_id, anonymous_id, feature = f["user_id"], f["anonymous_id"], f["feature"]
+                surface = cast("Surface | None", f["surface"])
+                account_id, on_behalf_of, intent = f["account_id"], f["on_behalf_of"], f["intent"]
+                trace_id, trigger_source, task_name = f["trace_id"], f["trigger_source"], f["task_name"]
+                trigger_event_id, parent_interaction_id = f["trigger_event_id"], f["parent_interaction_id"]
+                conversation_id = snapshot["conversation_id"]
+                trigger = "system" if snapshot.get("trigger") == "system" else "user"
+                self.id = snapshot["interaction_id"]
+                self._resumed = True
+                self._pause_count = int(_non_negative(snapshot.get("pause_count")))
+                for pair in snapshot.get("seen_response_ids", []) or []:
+                    if len(self._seen_response_ids) >= _limits().max_calls_per_interaction:
+                        break
+                    if (
+                        isinstance(pair, list | tuple)
+                        and len(pair) == 2
+                        and all(isinstance(v, str) for v in pair)
+                    ):
+                        self._seen_response_ids.add((pair[0], pair[1]))
+                waited = max(0.0, time.time() - _non_negative(snapshot.get("paused_at")) / 1000)
+                self._paused_ms = _non_negative(snapshot.get("total_paused_ms")) + waited * 1000
             ctx = _ctx_var.get() or AIContext()
             # Explicit values > the context's > JavaScript SDK cookies (the interaction's, else context's).
             if identity_from_cookies is None:
@@ -1590,15 +1798,27 @@ class Interaction:
             # Resolution order: explicit > context > adapter (adopt_analytics) > global.
             self._analytics = analytics or ctx.analytics
             self._track_context = context if context is not None else ctx.context
+            if snapshot is not None:
+                # Absent snapshot fields must not inherit a different request's actor or tenant.
+                for key in _RESUMED_FIELDS:
+                    setattr(self, key, _text_or_none(snapshot.get(key)))
+                self.confidence = cast(
+                    "Confidence | None", self.confidence if self.confidence in _CONFIDENCES else None
+                )
+                self.session_id = None
             self._request_state = ctx.request_state
         except Exception as exc:
             self._untracked = True
             report("internal", "interaction.start", exc)
             return
-        if not _admit():
+        if not _admit(self.id if snapshot is not None else None):
             self._untracked = True
             return
+        if snapshot is not None:
+            _paused_interactions.pop(self.id, None)  # the restored run takes over the paused slot
         _open_interactions[self.id] = self
+        if snapshot is not None:
+            self._restore_pending(snapshot)
 
     def _init_state(self) -> None:
         self._started = time.monotonic()
@@ -1627,12 +1847,19 @@ class Interaction:
         self._ending = False
         self._ended = False
         self._lock = threading.RLock()
+        self._pending_cap: int | None = None
         # Turn content for intent classification only: kept in memory, never sent.
         self._prompt_text: str | None = None
         self._request_messages: Any = None
         self._answer_text: str | None = None
         self._classification: _classify.Handle | None = None
         self._evaluation: _classify.Handle | None = None
+        self._paused_at: float | None = None  # wall clock (s) when the current pause started
+        self._pausing = False
+        self._paused_properties: dict[str, Any] | None = None
+        self._pause_count = 0
+        self._paused_ms = 0.0
+        self._resumed = False  # continued from a ``resume`` snapshot
 
     def __repr__(self) -> str:
         return f"<Interaction {self.id} conversation={self.conversation_id} ended={self._ended}>"
@@ -1653,6 +1880,11 @@ class Interaction:
     def ended(self) -> bool:
         """Whether ``ai_response_received`` was already emitted."""
         return self._ended
+
+    @property
+    def paused(self) -> bool:
+        """Whether the run is paused (:meth:`pause`) and not resumed or ended yet."""
+        return self._pausing or self._paused_at is not None
 
     @guarded("interaction.adopt_analytics")
     def adopt_analytics(self, analytics: AnalyticsClient | None) -> None:
@@ -1881,9 +2113,13 @@ class Interaction:
             ``False`` when the call was already reported or the interaction has ended.
         """
         self.note_integration(integration)
-        if error_type is None:
-            self._note_answer(output_text)
-        return self._record(
+
+        def publish() -> None:  # called with the lock held, before any callback can end the run
+            if error_type is None:
+                self._note_answer(output_text)
+
+        recorded = self._record(
+            publish=publish,
             provider=provider,
             model=model,
             requested_model=requested_model,
@@ -1911,6 +2147,10 @@ class Interaction:
             byok=byok,
             first_token_ns=first_token_ns,
         )
+        if not recorded:  # merged or rejected: no callback follows
+            with self._lock:
+                publish()
+        return recorded
 
     @guarded("interaction.record_span_call", default=False)
     def record_span_call(
@@ -1929,9 +2169,10 @@ class Interaction:
 
         Deprecated: internal (adapters only), removed in 1.0.
         """
-        with self._lock:
-            if self._ended:
-                return False
+
+        def publish() -> None:  # called with the lock held
+            if self._untracked or self._ended or self._paused_at is not None:
+                return
             if call.get("error_type") is None:
                 self._span_response_text = output_text  # the last successful call's text
             if first_token_ns is not None:
@@ -1939,9 +2180,19 @@ class Interaction:
                 # The earliest mark wins; one before the interaction started is not its first token.
                 if mark >= self._started and (self._first_token is None or mark < self._first_token):
                     self._first_token = mark
-        return self._record(
-            started_ns=started_ns, ended_ns=ended_ns, first_token_ns=first_token_ns, from_span=True, **call
+
+        recorded = self._record(
+            started_ns=started_ns,
+            ended_ns=ended_ns,
+            first_token_ns=first_token_ns,
+            from_span=True,
+            publish=publish,
+            **call,
         )
+        if not recorded:  # merged or rejected: nothing was published, and no callback follows
+            with self._lock:
+                publish()
+        return recorded
 
     def _record(
         self,
@@ -1973,6 +2224,7 @@ class Interaction:
         fallback_used: bool | None = None,
         byok: bool | None = None,
         first_token_ns: int | None = None,
+        publish: Callable[[], None] | None = None,
     ) -> bool:
         if self._untracked:
             return False
@@ -2154,6 +2406,8 @@ class Interaction:
             if twins:
                 min(twins, key=lambda t: t[0])[1].merge_twin(call)
                 return False
+            # Only a new call resumes; a counterpart merged above adds nothing.
+            self._resume_span(started) if from_span else self.resume()
             cap = _limits().max_calls_per_interaction
             if key is not None and len(self._seen_response_ids) < cap:
                 self._seen_response_ids.add(key)
@@ -2166,8 +2420,11 @@ class Interaction:
                 self._calls.append(call)
             else:
                 self._fold(call, cap)
+            if publish is not None:  # before any callback below can pause or end
+                publish()
         if _config.emit_llm_calls:
             self._emit_llm_call(call, response_id)
+        self._report_cap()
         return True
 
     def _fold(self, call: _Call, cap: int) -> None:
@@ -2189,6 +2446,14 @@ class Interaction:
             self._overflow[key] = replace(call, matched=True, fold=fold)
 
     def _cap_reached(self, cap: int) -> None:
+        self._pending_cap = cap
+
+    def _report_cap(self) -> None:
+        # Detach the notice with the state settled; on_error may pause, end or record usage.
+        with self._lock:
+            cap, self._pending_cap = self._pending_cap, None
+        if cap is None:
+            return
         report_sdk(
             "limit_reached",
             "maxCallsPerInteraction",
@@ -2209,8 +2474,7 @@ class Interaction:
 
     def _end_by_sdk(self, reason: str) -> None:
         """End an interaction the app left open (TTL, shutdown): ``incomplete`` with ``end_reason``."""
-        self._end_reason = reason
-        self.end(status="incomplete")
+        self._end_safely("incomplete", sdk_reason=reason)
 
     def _emit_llm_call(self, call: _Call, response_id: str | None) -> None:
         props = self._base_properties()
@@ -2284,6 +2548,7 @@ class Interaction:
         parent_tools: Iterable[str | None] | None = None,
         parent_tool: str | None = None,
         span: bool = False,
+        started_ns: int | None = None,
     ) -> None:
         """Count tool calls made while producing the answer.
 
@@ -2303,6 +2568,8 @@ class Interaction:
             span: Reported by a tool span (internal). Without a provider ID, such a call is the execution
                 of the earliest call of that tool still without an outcome and not yet matched by another
                 span, so it completes that call instead of counting again.
+            started_ns: With ``span``, when the span started (internal); a paused run resumed by it
+                counts only the time from there as active.
         """
         if self._untracked:
             return
@@ -2318,6 +2585,8 @@ class Interaction:
                 ids: list[str | None] = [None] * (len(names) if tool_names is not None else _count(count))
             else:
                 ids = [None if i is None else str(i) for i in tool_call_ids]
+            if not ids:
+                return
             for i, tool_call_id in enumerate(ids):
                 raw_name = names[i] if i < len(names) and names[i] else None
                 server = servers[i] if i < len(servers) and servers[i] else None
@@ -2351,6 +2620,8 @@ class Interaction:
                     if seen.resolved:  # its event may have waited for the name
                         resolved.append(seen)
                     continue
+                # only a newly counted tool resumes
+                self._resume_span(started_ns) if span else self.resume()
                 provider_id = (
                     tool_call_id if tool_call_id and not tool_call_id.startswith(_KEY_PREFIXES) else None
                 )
@@ -2373,6 +2644,7 @@ class Interaction:
                     self._tool_calls_by_id[tool_call_id] = call
         for call in resolved:
             self._fire_tool_event(call)
+        self._report_cap()
 
     def _fold_tool(self, call: _ToolCall, cap: int) -> None:
         if not self._overflow and not self._tool_overflow:
@@ -2445,7 +2717,7 @@ class Interaction:
         if rule is None:
             return
         with self._lock:
-            if call.fired or self._tool_events_closed:
+            if call.fired or self._tool_events_closed or (self._pausing and self._paused_at is not None):
                 return
             call.fired = True
         try:
@@ -2457,15 +2729,16 @@ class Interaction:
             self.flush_prompt()  # the prompt came first
             self._send(rule.event, props)
 
-    def _tool_event_properties(self, rule: ToolRule, call: _ToolCall) -> dict[str, Any] | None:
+    def _evaluate_tool_rule(self, rule: ToolRule, call: _ToolCall) -> dict[str, Any]:
+        """Evaluate callbacks without the interaction lock, retaining only their portable outcome."""
         custom: Mapping[str, Any] = {}
         if rule.when is not None:
             try:
                 if not rule.when(call.args, call.result):
-                    return None
+                    return {"suppressed": True, "properties": {}}
             except Exception as exc:  # a broken filter can't say the call qualifies
                 report("user_callback", "event_rules.when", exc)
-                return None
+                return {"suppressed": True, "properties": {}}
         if rule.properties is not None:
             try:
                 returned: Any = rule.properties(call.args, call.result)
@@ -2479,9 +2752,33 @@ class Interaction:
                     )
             except Exception as exc:
                 report("user_callback", "event_rules.properties", exc)
+        outcome: dict[str, Any] = {
+            "suppressed": False,
+            "properties": {
+                str(k): v
+                for k, v in custom.items()
+                if k not in _TOOL_EVENT_RESERVED or k in {"mcp_server", "result_size_bytes"}
+            },
+        }
+        if call.has_result:
+            try:
+                text = (
+                    call.result
+                    if isinstance(call.result, str)
+                    else json.dumps(call.result, ensure_ascii=False, separators=(",", ":"))
+                )
+                outcome["result_size_bytes"] = len(text.encode("utf-8"))
+            except Exception as exc:
+                report("internal", "toolEvent", exc)
+        return outcome
+
+    def _tool_event_properties(self, rule: ToolRule, call: _ToolCall) -> dict[str, Any] | None:
+        outcome = call.rule_outcome if call.rule_outcome is not None else self._evaluate_tool_rule(rule, call)
+        if outcome["suppressed"]:
+            return None
         props = {
             str(k): v
-            for k, v in custom.items()
+            for k, v in outcome["properties"].items()
             if k not in _TOOL_EVENT_RESERVED or k in {"mcp_server", "result_size_bytes"}
         }
         base = self._base_properties()
@@ -2507,18 +2804,10 @@ class Interaction:
             props["mcp_server"] = call.mcp_server
             if "mcp_server" in custom_keys:
                 custom_keys.remove("mcp_server")
-        if call.has_result:
-            try:
-                text = (
-                    call.result
-                    if isinstance(call.result, str)
-                    else json.dumps(call.result, ensure_ascii=False, separators=(",", ":"))
-                )
-                props["result_size_bytes"] = len(text.encode("utf-8"))
-                if "result_size_bytes" in custom_keys:
-                    custom_keys.remove("result_size_bytes")
-            except Exception as exc:
-                report("internal", "toolEvent", exc)
+        if "result_size_bytes" in outcome:
+            props["result_size_bytes"] = outcome["result_size_bytes"]
+            if "result_size_bytes" in custom_keys:
+                custom_keys.remove("result_size_bytes")
         # An unknown outcome never reports a 0 duration.
         if call.duration_ms is not None and not (call.error is None and call.duration_ms == 0):
             props["tool_duration_ms"] = round_half_up(call.duration_ms)
@@ -2527,7 +2816,7 @@ class Interaction:
     @property
     def _wants_text(self) -> bool:
         """Whether prompt, messages and answer text are kept for intent classification or evaluation."""
-        if self._ended:
+        if self._ended or self._paused_at is not None:
             return False
         classify = self.classify and _config.classifier is not None
         return classify or _config.evaluator is not None
@@ -2554,7 +2843,7 @@ class Interaction:
         Deprecated: internal (adapters only), removed in 1.0.
         """
         with self._lock:
-            if self._first_token is None:
+            if not self._ended and self._paused_at is None and self._first_token is None:
                 self._first_token = time.monotonic()
 
     @guarded("interaction.track_stream")
@@ -2636,7 +2925,8 @@ class Interaction:
             self._end_failed(exc)
             raise
         else:
-            self.end()
+            if not self.paused:
+                self.end()
 
     def _end_failed(self, exc: BaseException) -> None:
         """End on an exception from the bound stream; a cancellation is the consumer going away."""
@@ -2672,7 +2962,330 @@ class Interaction:
             self._end_failed(exc)
             raise
         else:
-            self.end()
+            if not self.paused:
+                self.end()
+
+    def pause(
+        self,
+        *,
+        reason: PauseReason | None = None,
+        response_text: str | None = None,
+        extra_properties: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Pause the run while it waits for something outside it (an approval, a person's answer).
+
+        Sends ``ai_response_received`` with ``response_status: paused`` and this segment's totals, then
+        starts the next segment's totals from zero, so summing the segments counts each call once. A
+        paused run is never ended by the TTL or :func:`shutdown`, and :func:`ai_interaction` /
+        :func:`ai_task` leave it paused when their block exits. Pausing again before a resume sends
+        nothing.
+
+        Args:
+            reason: What the run waits for: ``approval``, ``human_input``, ``deferred_tool``,
+                ``auth_required`` or ``other`` (the default).
+            response_text: What the run said before it paused, such as the question. Sent only with
+                content capture on.
+            extra_properties: Custom properties for this event. SDK-owned names are ignored.
+
+        Returns:
+            The snapshot (a JSON-ready dict) to :meth:`resume` from, or to pass as ``resume=`` to
+            :func:`ai_interaction`, :func:`ai_task` or :func:`start_interaction` in another process;
+            ``None`` once ended or while another pause is in progress, including delivery.
+            Retry after that pause returns to obtain its completed snapshot. Never raises.
+        """
+        if self._untracked:
+            return None
+        try:
+            return self._pause(reason, response_text, extra_properties)
+        except Exception as exc:
+            report("internal", "interaction.pause", exc)
+            return None
+
+    def _pause(
+        self,
+        reason: PauseReason | None,
+        response_text: str | None,
+        extra_properties: Mapping[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        if self._pausing:
+            return None
+        with self._lock:
+            if self._ending or self._pausing:
+                # Callbacks may delegate to another thread: no caller can wait on this flight.
+                return None
+            if self._paused_at is not None:
+                return self._snapshot()
+            open_streams, self._open_streams = self._open_streams, []
+            self._pausing = True
+            self._pause_count += 1
+        return self._complete_pause(open_streams, reason, response_text, extra_properties)
+
+    def _complete_pause(
+        self,
+        open_streams: list[_OpenStream],
+        reason: PauseReason | None,
+        response_text: str | None,
+        extra_properties: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
+        snapshot: dict[str, Any] | None = None
+        try:
+            self._finish_pause(open_streams, reason, response_text, extra_properties)
+            snapshot = self._prepare_pending_tool_rules()
+        finally:
+            if snapshot is None:  # preparation already released the guard when it returned a snapshot
+                with self._lock:
+                    snapshot = self._snapshot()
+                    self._pausing = False
+        return snapshot
+
+    def _prepare_pending_tool_rules(self) -> dict[str, Any]:
+        """Freeze rules for unfired tools accepted during delivery, then snapshot.
+
+        The last pending check and the snapshot share one lock hold, so no tool slips in unfrozen.
+        """
+        visited: set[int] = set()
+        while True:
+            with self._lock:
+                pending = [tool for tool in self._tool_calls if not tool.fired and id(tool) not in visited]
+                if not pending:
+                    snapshot = self._snapshot()
+                    self._pausing = False
+                    return snapshot
+            for tool in pending:
+                visited.add(id(tool))
+                rules = _config.tool_rules
+                name = tool.raw_name or tool.name
+                rule = rules.get(name) if rules and name else None
+                if rule is not None:
+                    if tool.rule_outcome is None:
+                        tool.rule_outcome = self._evaluate_tool_rule(rule, tool)
+                    tool.args = tool.result = None
+                    tool.has_result = False
+
+    def _finish_pause(
+        self,
+        open_streams: list[_OpenStream],
+        reason: PauseReason | None,
+        response_text: str | None,
+        extra_properties: Mapping[str, Any] | None,
+    ) -> None:
+        # Finalizers, tool callbacks, redaction and emission must run without the interaction lock.
+        if _open_interactions.get(self.id) is self:
+            _paused_interactions[self.id] = self
+            _open_interactions.pop(self.id, None)
+        for stream in open_streams:
+            try:
+                stream.finish_cancelled()
+            except Exception as exc:
+                report("internal", "interaction.pause.stream", exc)
+        self.flush_prompt()
+        if reason is not None and not (isinstance(reason, str) and reason in _PAUSE_REASONS):
+            _warn_emit("invalid_pause_reason", "invalid pause reason %r; sent as other", reason)
+            reason = None
+        if response_text is None:
+            response_text = self._span_response_text
+        masked = mask_text(response_text) if response_text is not None and self.capture_content else None
+        extras = {k: v for k, v in (extra_properties or {}).items() if k not in _RESERVED_PROPERTIES}
+        # Redactors may add tools. Drain their events outside the lock, including any added by rules.
+        visited: set[int] = set()
+        while True:
+            with self._lock:
+                unfired = [c for c in self._tool_calls if not c.fired and id(c) not in visited]
+                if not unfired:
+                    computed = self._build_response_properties("paused", None, None, reason, final=False)
+                    self._paused_properties = {**extras, **computed}
+                    if masked is not None:
+                        self._paused_properties["response_text"] = masked
+                    self._paused_at = time.time()
+                    self._calls, self._overflow, self._call_count = [], {}, 0
+                    self._last_call = self._last_ok = self._outcome_hint = self._primary = None
+                    self._tool_overflow = {}
+                    self._tool_calls, self._tool_calls_by_id = [], {}
+                    self._client_disconnected = False
+                    self._compactions = 0
+                    self._first_token = self._span_response_text = self._answer_text = None
+                    break
+            for call in unfired:
+                visited.add(id(call))  # Calls without a declared rule do not become fired.
+                self._fire_tool_event(call)
+        self._send(
+            "ai_response_received",
+            fit_response_properties(self._paused_properties, set(extras) - set(computed)),
+        )
+        if _open_interactions.get(self.id) is self:
+            _open_interactions.pop(self.id, None)
+
+    def resume(self) -> None:
+        """Resume a paused run in this process: the next segment starts now.
+
+        A model or tool call recorded while paused resumes it too. No-op unless paused.
+        """
+        with self._lock:
+            if self._paused_at is None or self._ending or self._pausing:
+                return
+            self._restart()
+            _open_interactions[self.id] = self
+            _paused_interactions.pop(self.id, None)
+
+    def _restart(self) -> None:
+        """Count the pause so far as paused time; the next segment's clocks start now."""
+        if self._paused_at is not None:
+            self._paused_ms += max(0.0, time.time() - self._paused_at) * 1000
+        self._paused_at = None
+        self._started = time.monotonic()
+        self._started_ns = time.time_ns()
+
+    def _resume_span(self, started_ns: int | None) -> None:
+        """Resume for a newly counted span from its start, excluding the pause before that span."""
+        with self._lock:
+            if self._paused_at is None or self._ending or self._pausing or self._ended:
+                return
+            now_ns = time.time_ns()
+            start = (
+                started_ns if started_ns is not None and started_ns >= int(self._paused_at * 1e9) else now_ns
+            )
+            active_ns = max(0, now_ns - start)
+            self._restart()
+            self._paused_ms = max(0.0, self._paused_ms - active_ns / 1e6)
+            self._started -= active_ns / 1e9
+            self._started_ns -= active_ns
+            _open_interactions[self.id] = self
+            _paused_interactions.pop(self.id, None)
+
+    def _restore_pending(self, snapshot: Mapping[str, Any]) -> None:
+        self._compactions = _count(
+            snapshot.get("pending_compactions", snapshot.get("pending_compaction_count"))
+        )
+        calls = snapshot.get("pending_calls")
+        for p in calls if isinstance(calls, list) else []:
+            if not isinstance(p, Mapping):
+                continue
+            restored = _restore_pending_record(p, _PENDING_CALL_FIELDS)
+            # Older snapshots have no matching window and must not match an unrelated span.
+            if "matched" not in p:
+                restored["matched"] = True
+            if restored["usage_known"] is None:
+                restored["usage_known"] = True
+            call = _Call(**restored)
+            if p.get("unpriced") is True:
+                call.cost_usd = call.error_type = None
+            if p.get("fees_unknown") is True:
+                call.server_tool_cost_usd = None
+            if p.get("history_only") is not True:
+                self._calls.append(call)
+                self._call_count += call.call_count
+            if p.get("last") is True:
+                self._last_call = call
+            if p.get("last_ok") is True:
+                # A restored success precedes any override applied after restoration.
+                self._last_ok = (call, self._call_count - 1)
+        self._call_count = snapshot.get("report_count", self._call_count)
+        if self._last_ok is not None and "successful_call_sequence" in snapshot:
+            self._last_ok = (self._last_ok[0], snapshot["successful_call_sequence"] - 1)
+        primary = snapshot.get("primary")
+        if (
+            isinstance(primary, list)
+            and len(primary) == 3
+            and isinstance(primary[2], int)
+            and not isinstance(primary[2], bool)
+            and 0 <= primary[2] <= self._call_count
+        ):
+            self._primary = (_text_or_none(primary[0]), _text_or_none(primary[1]), primary[2])
+        hint = snapshot.get("outcome_hint")
+        if (
+            isinstance(hint, list)
+            and len(hint) == 4
+            and isinstance(hint[0], str)
+            and hint[0] in _RESPONSE_STATUSES
+            and isinstance(hint[2], int)
+            and not isinstance(hint[2], bool)
+            and 0 <= hint[2] <= self._call_count
+        ):
+            self._outcome_hint = (
+                cast("ResponseStatus", hint[0]),
+                _text_or_none(hint[1]),
+                hint[2],
+                _text_or_none(hint[3]),
+            )
+        tools = snapshot.get("pending_tools")
+        for p in tools if isinstance(tools, list) else []:
+            if not isinstance(p, Mapping):
+                continue
+            tool = _ToolCall(**_restore_pending_record(p, _PENDING_TOOL_FIELDS))
+            if "rule_outcome" in p:
+                tool.rule_outcome = dict(p["rule_outcome"])
+            if p.get("overflow") is True:
+                key = (tool.agent_name, tool.mcp_server, tool.name or UNKNOWN_TOOL, tool.parent_tool)
+                self._tool_overflow[key] = tool
+                continue
+            self._tool_calls.append(tool)
+            if tool.call_id:
+                self._tool_calls_by_id[tool.call_id] = tool
+
+    def _snapshot(self) -> dict[str, Any]:
+        snapshot: dict[str, Any] = {
+            "interaction_id": self.id,
+            "conversation_id": self.conversation_id,
+            "trigger": self.trigger,
+            "pause_count": self._pause_count,
+            "total_paused_ms": round_half_up(self._paused_ms),
+            "paused_at": round_half_up((self._paused_at or time.time()) * 1000),
+        }
+        snapshot.update({k: v for k in _RESUMED_FIELDS if (v := getattr(self, k))})
+        if self._primary is not None:
+            snapshot["primary"] = list(self._primary)
+        if self._outcome_hint is not None:
+            snapshot["outcome_hint"] = list(self._outcome_hint)
+        if self._compactions:
+            snapshot["pending_compactions"] = self._compactions
+        if self._call_count:
+            snapshot["report_count"] = self._call_count
+        if self._last_ok is not None:
+            snapshot["successful_call_sequence"] = self._last_ok[1] + 1
+        if self._seen_response_ids:
+            snapshot["seen_response_ids"] = [
+                list(pair)
+                for pair in sorted(
+                    self._seen_response_ids, key=lambda pair: tuple(_utf16_units(v) for v in pair)
+                )
+            ]
+        calls = [*self._calls, *self._overflow.values()]
+        pending = []
+        for call in calls:
+            p = _pending_record(call, _PENDING_CALL_FIELDS)
+            if call is self._last_call:
+                p["last"] = True
+            if self._last_ok is not None and call is self._last_ok[0]:
+                p["last_ok"] = True
+            pending.append(p)
+        for selected, role in (
+            (self._last_call, "last"),
+            (self._last_ok[0] if self._last_ok else None, "last_ok"),
+        ):
+            if selected is not None and not any(selected is c for c in calls):
+                pending.append(
+                    {**_pending_record(selected, _PENDING_CALL_FIELDS), "history_only": True, role: True}
+                )
+        if pending:
+            snapshot["pending_calls"] = pending
+        tools = [*self._tool_calls, *self._tool_overflow.values()]
+        if tools:
+            pending_tools = []
+            overflow_ids = {id(tool) for tool in self._tool_overflow.values()}
+            for tool in tools:
+                p = _pending_record(tool, _PENDING_TOOL_FIELDS)
+                if id(tool) in overflow_ids:
+                    p["overflow"] = True
+                if tool.rule_outcome is not None:
+                    p["rule_outcome"] = tool.rule_outcome
+                pending_tools.append(p)
+            snapshot["pending_tools"] = pending_tools
+        return snapshot
+
+    def _task_started(self) -> None:
+        """Send ``ai_task_started`` when it is switched on and the run did not resume."""
+        if _config.emit_task_started and not self._resumed and not self._ended:
+            self._send("ai_task_started", self._base_properties())
 
     def end(
         self,
@@ -2686,7 +3299,7 @@ class Interaction:
         block_reason: BlockReason | None = None,
         client_disconnected: bool | None = None,
     ) -> dict[str, Any] | None:
-        """Emit ``ai_response_received``. Only the first call emits; later calls are no-ops.
+        """Emit the segment response. A paused end can resume; a final end is idempotent.
 
         Args:
             status: Override the status. By default the last call decides: a failed retry
@@ -2711,6 +3324,30 @@ class Interaction:
         if self._untracked:
             self._ending = self._ended = True
             return None
+        return self._end_safely(
+            status,
+            error_type,
+            response_text,
+            trace_id,
+            extra_properties,
+            pause_reason,
+            client_disconnected,
+            block_reason=block_reason,
+        )
+
+    def _end_safely(
+        self,
+        status: ResponseStatus | None = None,
+        error_type: str | None = None,
+        response_text: str | None = None,
+        trace_id: str | None = None,
+        extra_properties: Mapping[str, Any] | None = None,
+        pause_reason: PauseReason | None = None,
+        client_disconnected: bool | None = None,
+        *,
+        sdk_reason: str | None = None,
+        block_reason: BlockReason | None = None,
+    ) -> dict[str, Any] | None:
         try:
             props = self._end(
                 status,
@@ -2721,12 +3358,15 @@ class Interaction:
                 pause_reason,
                 client_disconnected,
                 block_reason,
+                sdk_reason=sdk_reason,
             )
         except Exception as exc:
             report("internal", "interaction.end", exc)
             self._ending = self._ended = True
             if _open_interactions.get(self.id) is self:
                 _open_interactions.pop(self.id, None)
+            if _paused_interactions.get(self.id) is self:
+                _paused_interactions.pop(self.id, None)
             return None
         _sweep_open_guarded()  # the TTL check also runs on ends (at most once a second)
         return props
@@ -2741,19 +3381,41 @@ class Interaction:
         pause_reason: PauseReason | None,
         client_disconnected: bool | None,
         block_reason: BlockReason | None,
+        *,
+        sdk_reason: str | None = None,
     ) -> dict[str, Any] | None:
         if status is not None and status not in _RESPONSE_STATUSES:
             _warn_emit("invalid_status", "invalid status %r; derived from the calls instead", status)
             status = None
         with self._lock:
-            if self._ending:
+            if self._ending or self._pausing or (sdk_reason is not None and self.paused):
                 return None
+            if sdk_reason == "ttl_expired" and self._started >= (
+                time.monotonic() - _limits().interaction_ttl_ms / 1000
+            ):
+                return None
+            if sdk_reason is not None:
+                self._end_reason = sdk_reason
+            hint = self._outcome_hint
+            hinted_pause = (
+                status is None and hint is not None and hint[2] == self._call_count and hint[0] == "paused"
+            )
             if client_disconnected is True:
                 self._client_disconnected = True
             if self._request_state is not None and self._request_state.disconnected:
                 self._client_disconnected = True
-            self._ending = True
-            open_streams, self._open_streams = self._open_streams, []
+            if self._end_reason is None and (status == "paused" or hinted_pause):
+                if trace_id:
+                    self.trace_id = trace_id
+                reason = pause_reason or (hint[3] if hinted_pause and hint is not None else None)
+                should_pause = True
+            else:
+                should_pause = False
+                self._ending = True
+                open_streams, self._open_streams = self._open_streams, []
+        if should_pause:
+            self._pause(cast("PauseReason | None", reason), response_text, extra_properties)
+            return self._paused_properties
         # Close out streams still open (e.g. an async stream abandoned with `break`) before
         # `_ended` is set, so their calls are still recorded.
         for stream in open_streams:
@@ -2762,7 +3424,31 @@ class Interaction:
             except Exception as exc:
                 report("internal", "interaction.end.stream", exc)
         with self._lock:
-            self._ended = True
+            # A stream finalizer can supply the first pause hint. Reserve a pause before ending.
+            hint = self._outcome_hint
+            finalizer_pause = (
+                self._end_reason is None
+                and status is None
+                and hint is not None
+                and hint[2] == self._call_count
+                and hint[0] == "paused"
+            )
+            if finalizer_pause:
+                self._ending = False
+                self._pausing = True
+                self._pause_count += 1
+            else:
+                self._ended = True
+                if _paused_interactions.get(self.id) is self:
+                    _paused_interactions.pop(self.id, None)
+                if self._paused_at is not None:  # ended while paused: the final segment starts now
+                    self._restart()
+        if finalizer_pause:
+            if trace_id:
+                self.trace_id = trace_id
+            reason = pause_reason or (hint[3] if hint is not None else None)
+            self._complete_pause([], cast("PauseReason | None", reason), response_text, extra_properties)
+            return self._paused_properties
         if _open_interactions.get(self.id) is self:
             _open_interactions.pop(self.id, None)
         if trace_id:
@@ -2858,6 +3544,8 @@ class Interaction:
         response_text: str | None,
         pause_reason: str | None = None,
         block_reason: str | None = None,
+        *,
+        final: bool = True,
     ) -> dict[str, Any]:
         with self._lock:
             calls = self._all_calls()
@@ -2964,6 +3652,9 @@ class Interaction:
                 props["response_text"] = masked
         if self.trace_id:
             props["trace_id"] = self.trace_id
+        if final and self._pause_count:
+            props["pause_count"] = self._pause_count
+            props["total_paused_ms"] = round_half_up(self._paused_ms)
         return props
 
 
@@ -3184,6 +3875,7 @@ def start_interaction(
     trigger_event_id: str | None = None,
     attachment_count: int | None = None,
     attachment_types: Iterable[AttachmentType | str] | None = None,
+    resume: Mapping[str, Any] | None = None,
 ) -> Interaction:
     """Create an interaction without activating it, for frameworks with their own lifecycle hooks.
 
@@ -3232,6 +3924,9 @@ def start_interaction(
             Events delivery (with ``trigger_source="mcp_event"``).
         attachment_count: Files the user attached to the prompt (prompt event).
         attachment_types: Kinds attached: ``image``, ``audio``, ``video``, ``pdf``, ``file``.
+        resume: The snapshot :meth:`Interaction.pause` returned: continues that paused run, in this or
+            another process. Its IDs, identity and background fields win over these arguments, no prompt
+            event or ``ai_task_started`` is sent, and its pause count and paused time carry on.
 
     Returns:
         The new :class:`Interaction`.
@@ -3264,8 +3959,9 @@ def start_interaction(
         classify=classify,
         surface=surface,
         trigger_event_id=trigger_event_id,
+        resume=resume,
     )
-    if emit_prompt and trigger == "user":
+    if emit_prompt and trigger == "user" and not interaction._resumed:
         interaction.emit_prompt(
             input_method=input_method,
             prompt_text=prompt_text,
@@ -3362,6 +4058,7 @@ def ai_interaction(
     trigger_event_id: str | None = None,
     attachment_count: int | None = None,
     attachment_types: Iterable[AttachmentType | str] | None = None,
+    resume: Mapping[str, Any] | None = None,
 ) -> Iterator[Interaction]:
     """Track one prompt and its answer. Every instrumented model call inside is aggregated.
 
@@ -3412,6 +4109,9 @@ def ai_interaction(
             Events delivery (with ``trigger_source="mcp_event"``).
         attachment_count: Files the user attached to the prompt (prompt event).
         attachment_types: Kinds attached: ``image``, ``audio``, ``video``, ``pdf``, ``file``.
+        resume: The snapshot :meth:`Interaction.pause` returned: continues that paused run, in this or
+            another process. Its IDs, identity and background fields win over these arguments, no prompt
+            event or ``ai_task_started`` is sent, and its pause count and paused time carry on.
 
     Yields:
         The active :class:`Interaction`.
@@ -3448,6 +4148,7 @@ def ai_interaction(
         trigger_event_id=trigger_event_id,
         attachment_count=attachment_count,
         attachment_types=attachment_types,
+        resume=resume,
     )
     # The body sees the interaction's own values (as the Node.js SDK does), e.g. for track_action inside it.
     own: dict[str, Any] = {
@@ -3462,13 +4163,33 @@ def ai_interaction(
         "surface": surface,
     }
     body = replace(_ctx_var.get() or AIContext(), **{k: v for k, v in own.items() if v is not None})
+    if interaction._resumed:
+        body = replace(
+            body,
+            **{
+                key: getattr(interaction, key)
+                for key in (
+                    "user_id",
+                    "anonymous_id",
+                    "conversation_id",
+                    "feature",
+                    "surface",
+                    "account_id",
+                    "on_behalf_of",
+                    "agent_version",
+                    "variant",
+                )
+            },
+            cookies=None,
+            identity_from_cookies=False,
+        )
     with _run_context(interaction, body), interaction.activate():
         try:
             yield interaction
         except BaseException as exc:
             interaction.end(status=status_for_exception(exc), error_type=answer_error_type_for_exception(exc))
             raise
-    if not interaction._deferred:
+    if not interaction._deferred and not interaction.paused:  # a paused run stays open for its resume
         interaction.end()
 
 
@@ -3539,11 +4260,13 @@ class AITask:
             )
         finally:
             _ctx_var.reset(token)
+        interaction._task_started()
         # The body sees the run's own values (as with ai_interaction), never the scrubbed person's.
         body = replace(
             base,
-            user_id=options.get("user_id") or None,
-            anonymous_id=options.get("anonymous_id") or None,
+            user_id=interaction.user_id,
+            anonymous_id=interaction.anonymous_id,
+            feature=interaction.feature,
             conversation_id=interaction.conversation_id,
             account_id=interaction.account_id,
             on_behalf_of=interaction.on_behalf_of,
@@ -3558,7 +4281,7 @@ class AITask:
         interaction = run.interaction
         if exc is not None:
             interaction.end(status=status_for_exception(exc), error_type=answer_error_type_for_exception(exc))
-        elif not interaction._deferred:
+        elif not interaction._deferred and not interaction.paused:  # a paused run stays open for its resume
             interaction.end()
         # A task chained inside a run leaves flushing to that run's owner, unless asked.
         flush = not run.chained if self._flush is None else self._flush
@@ -3768,6 +4491,7 @@ def ai_task(
     classify: bool = False,
     surface: Surface | None = None,
     trigger_event_id: str | None = None,
+    resume: Mapping[str, Any] | None = None,
 ) -> AITask:
     """Track one background run (a scheduled job, webhook handler, queue worker or sub-agent).
 
@@ -3817,6 +4541,9 @@ def ai_task(
             :func:`ai_context`.
         trigger_event_id: The ID of the update that started the run, e.g. the ``event_id`` of an MCP
             Events delivery (with ``trigger_source="mcp_event"``).
+        resume: The snapshot :meth:`Interaction.pause` returned: continues that paused run, in this or
+            another process, without ``ai_task_started``. A run still paused when the block exits stays
+            open for its resume.
 
     Returns:
         An :class:`AITask`; entering it yields the active :class:`Interaction`.
@@ -3845,6 +4572,7 @@ def ai_task(
         "classify": classify,
         "surface": surface,
         "trigger_event_id": trigger_event_id,
+        "resume": resume,
     }
     flush_timeout = TASK_FLUSH_TIMEOUT
     if isinstance(flush, Mapping):
@@ -4126,6 +4854,7 @@ def resolve_interaction_for_call(
         return None
     active = _interaction_var.get()
     if active is not None and not active.ended:
+        active.resume()
         active.note_integration(integration)
         active.adopt_analytics(analytics)
         active.flush_prompt()  # a model call is starting

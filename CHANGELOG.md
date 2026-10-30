@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- SDK-5991: add repeated pauses, persisted resumes and optional task-started events; preserve sampling decisions across segments and JSON restore.
+- SDK-5990: add server version, confidence, credits, compaction and per-call fields, blocked answers, denied tools and app usage limits.
+
 - SDK-5992: add per-event `sample_rates`, retaining server fields and complete credit totals when individual call events are sampled out.
 - SDK-5989: add `one_shot=True` on interactions and tasks, using the interaction ID as conversation ID when no thread exists. Existing chat defaults retain a separate generated ID.
 - SDK-5989: extend the shared client schemas, documentation and checker fixtures for web/mobile prompts, actionable suggestions, scoped feedback, exports, conversation/agent controls, limits and declared client tool events. Schema filenames and spec version remain unchanged.

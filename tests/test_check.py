@@ -497,3 +497,24 @@ def test_review_feedback_request_system_trigger_is_not_actor(tmp_path):
 def test_review_catalog_destination_limit():
     catalog = (ROOT / "spec/rudderstack-catalog/properties.yaml").read_text()
     assert "maxLength" not in catalog
+
+
+@pytest.mark.parametrize("mode", ["joined", "duplicate", "opt-out"])
+def test_review_paused_client_copies_are_accounted(tmp_path, mode):
+    events = [
+        json.loads(line)
+        for line in (FIXTURES / "migration-check/v04_multi_pause_client_joins.jsonl").read_text().splitlines()
+    ][:4]
+    if mode == "duplicate":
+        events.append(events[-1])
+    path = tmp_path / "events.jsonl"
+    path.write_text("\n".join(json.dumps(event) for event in events))
+    args = ["--expect-joins"]
+    if mode == "opt-out":
+        args += ["--client-opt-out", "client_response"]
+    code, out, _ = run_cli(str(path), *args)
+    assert code == (0 if mode == "joined" else 1), out
+    if mode == "duplicate":
+        assert "2 client ai_response_received" in out
+    elif mode == "opt-out":
+        assert "client answer copy sent, but the plan opts it out" in out

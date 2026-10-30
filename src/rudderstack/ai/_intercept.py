@@ -523,6 +523,8 @@ class BaseStreamObserver(StreamObserver):
 
     def note_first_token(self) -> None:
         """Record the first streamed output for this call and the answer."""
+        if self.interaction._paused_at is not None or self.interaction.ended:
+            return
         self.details.setdefault("first_token_ns", time.time_ns())
         self.interaction.mark_first_token()
 

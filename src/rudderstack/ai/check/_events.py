@@ -23,6 +23,7 @@ SDK_NAMES = (
 SPEC_EVENTS = {
     "ai_user_prompt_created",
     "ai_response_received",
+    "ai_task_started",
     "ai_user_action",
     "ai_interaction_classified",
     "ai_interaction_scored",
@@ -385,7 +386,8 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
 
     # Server rows are the counted ones; client copies (source: client) sit alongside them, one per side.
     has_client_copies = any(
-        c[("ai_response_received", "client")] or c[("ai_user_prompt_created", "client")]
+        (c[("ai_response_received", "client")] + c[("ai_response_received (paused)", "client")])
+        or c[("ai_user_prompt_created", "client")]
         for c in by_interaction.values()
     )
 
@@ -420,8 +422,11 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         # one browser copy per answer the browser rendered: a paused one and the resumed final one
         shown = max(1, c[("ai_response_received", "server")] + c[("ai_response_received (paused)", "server")])
         for side, limit in (("server", 1), ("client", shown)):
-            if c[("ai_response_received", side)] > limit:
-                count, at_most = c[("ai_response_received", side)], "at most " if limit > 1 else ""
+            count = c[("ai_response_received", side)] + (
+                c[("ai_response_received (paused)", side)] if side == "client" else 0
+            )
+            if count > limit:
+                at_most = "at most " if limit > 1 else ""
                 problems.append(
                     f"interaction {iid}: {count} {side} ai_response_received (expected {at_most}{limit})"
                 )
@@ -457,14 +462,18 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
                 )
             if (
                 (c[("ai_response_received", "server")] or c[("ai_response_received (paused)", "server")])
-                and not c[("ai_response_received", "client")]
+                and not (
+                    c[("ai_response_received", "client")] + c[("ai_response_received (paused)", "client")]
+                )
                 and "client_response" not in opts.client_opt_out
             ):
                 gap(
                     f"interaction {iid}: server answer with no client copy "
                     "(not shown, client left, or client event lost)"
                 )
-            if c[("ai_response_received", "client")] and not (
+            if (
+                c[("ai_response_received", "client")] + c[("ai_response_received (paused)", "client")]
+            ) and not (
                 c[("ai_response_received", "server")] or c[("ai_response_received (paused)", "server")]
             ):  # the browser sends a success copy for an approval pause
                 gap(
@@ -493,7 +502,9 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         # An opted-out copy was dropped from the plan, so sending it is a regression, not a gap.
         if "client_prompt" in opts.client_opt_out and c[("ai_user_prompt_created", "client")]:
             problems.append(f"interaction {iid}: client prompt copy sent, but the plan opts it out")
-        if "client_response" in opts.client_opt_out and c[("ai_response_received", "client")]:
+        if "client_response" in opts.client_opt_out and (
+            c[("ai_response_received", "client")] + c[("ai_response_received (paused)", "client")]
+        ):
             problems.append(f"interaction {iid}: client answer copy sent, but the plan opts it out")
         if "client_feedback" in opts.client_opt_out and any(
             actions[iid]["client"][a] for a in server_actions(iid)

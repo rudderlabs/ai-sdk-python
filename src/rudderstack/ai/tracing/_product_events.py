@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
     from opentelemetry.sdk.trace import ReadableSpan
 
-    from .._core import AnalyticsClient
+    from .._core import AnalyticsClient, Interaction
 
 logger = logging.getLogger("rudderstack.ai.tracing")
 
@@ -59,7 +59,9 @@ def span_role(span: ReadableSpan) -> SpanRole | None:
     return None
 
 
-def record_span(span: ReadableSpan, analytics: AnalyticsClient | None) -> None:
+def record_span(
+    span: ReadableSpan, analytics: AnalyticsClient | None, owner: Interaction | None = None
+) -> None:
     """Record a finished LLM-call or tool span into the open interaction it names.
 
     The interaction is the one in ``rudderstack.interaction_id``. Other spans, and spans of unknown or
@@ -72,8 +74,10 @@ def record_span(span: ReadableSpan, analytics: AnalyticsClient | None) -> None:
     interaction_id = as_string(a.get(INTERACTION_ID_ATTRIBUTE))
     if interaction_id is None:
         return
-    interaction = open_interaction(interaction_id)
-    if interaction is None:
+    interaction = (
+        owner if owner is not None and owner.id == interaction_id else open_interaction(interaction_id)
+    )
+    if interaction is None or interaction.ended:
         logger.debug("span %r of an unknown or ended interaction (%s) ignored", span.name, interaction_id)
         return
     if role == "tool":
@@ -92,6 +96,7 @@ def record_span(span: ReadableSpan, analytics: AnalyticsClient | None) -> None:
             mcp_servers=[_first_string(a, "gen_ai.tool.mcp.server", "mcp.server.name")],
             parent_tool=_first_string(a, "gen_ai.tool.parent.name", "tool.parent.name"),
             span=True,
+            started_ns=span.start_time,
         )
         if tool_call_id and span.start_time is not None and span.end_time is not None:
             interaction.record_tool_result(

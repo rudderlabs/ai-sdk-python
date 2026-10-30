@@ -238,3 +238,27 @@ def test_a_full_classifier_queue_is_a_limit(analytics, errors, monkeypatch):
     with ai_interaction(user_id="u", prompt_text="hi"):
         pass
     assert {"kind": "limit_reached", "where": "classifier.queue"} in errors
+
+
+def test_a_paused_run_keeps_its_slot_and_resumes_in_process_and_from_a_snapshot(analytics, errors):
+    configure(limits={"max_open_interactions": 1})
+    a = start_interaction(user_id="u", emit_prompt=False)
+    snapshot = a.pause()
+    assert a.paused and a.id not in _core._open_interactions
+    b = start_interaction(user_id="u", emit_prompt=False)
+    assert b.record_call(provider="openai", model="gpt-4o-mini") is False
+    assert errors == [{"kind": "limit_reached", "where": "maxOpenInteractions"}]
+    # Resuming a counted run always succeeds, in process and from its snapshot.
+    a.resume()
+    assert not a.paused and _core._open_interactions[a.id] is a
+    assert a.pause() is not None
+    restored = start_interaction(user_id="u", resume=snapshot, emit_prompt=False)
+    assert restored.record_call(provider="openai", model="gpt-4o-mini") is True
+    assert len(errors) == 1
+    # A snapshot of a run this process does not count is admitted normally.
+    foreign = start_interaction(
+        user_id="u", resume={**snapshot, "interaction_id": "other"}, emit_prompt=False
+    )
+    assert foreign.record_call(provider="openai", model="gpt-4o-mini") is False
+    restored.end()
+    assert start_interaction(user_id="u", emit_prompt=False).record_call(provider="openai", model="m") is True

@@ -626,6 +626,17 @@ async def test_run_hooks_bound_calls_that_never_end(errors: Any) -> None:
     assert [i for _, i in errors] == [{"kind": "limit_reached", "where": "openai-agents.inFlight"}]
 
 
+async def test_run_hooks_resume_a_paused_interaction_when_the_model_call_starts(analytics: Any) -> None:
+    import types
+
+    with ai_interaction(user_id="u") as interaction:
+        interaction.pause()
+        await RudderStackRunHooks(interaction).on_llm_start(
+            types.SimpleNamespace(), types.SimpleNamespace(name="a"), None, []
+        )
+        assert not interaction.paused
+
+
 async def test_run_hooks_bound_tools_that_never_end(errors: Any) -> None:
     import types
 

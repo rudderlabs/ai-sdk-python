@@ -558,6 +558,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             or _text(params.get("model_name"))
             or _text((metadata or {}).get("ls_model_name"))
         )
+        info.interaction.resume()
         info.started_ns = time.time_ns()
         info.open_call = _OpenModelCall(self, run_id)
         info.interaction.track_stream(info.open_call)
