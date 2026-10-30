@@ -1140,16 +1140,11 @@ class _Call:
     time_to_first_token_ms: int | None = None
     fold: _Fold | None = None  # set on a group of calls folded past max_calls_per_interaction
 
-    def merge_twin(self, later: _Call, keep_usage: bool = False) -> None:
+    def merge_twin(self, later: _Call) -> None:
         """Absorb the same call reported by the other source (a wrapper and a span)."""
         self.matched = True
         adapter = self if later.from_span else later
-        if (
-            adapter is later
-            and later.usage_known
-            and later.error_type is None
-            and not (keep_usage and self.usage_known)
-        ):
+        if adapter is later and later.usage_known and later.error_type is None:
             self._take_usage(later, self.cost_usd if later.cost_usd is None else later.cost_usd)
         elif not self.usage_known and later.usage_known:
             self._take_usage(later, later.cost_usd)
@@ -2109,7 +2104,7 @@ class Interaction:
             # source's unmatched call of the same provider and a compatible model whose window overlaps
             # (closest window first).
             if duplicate is not None:
-                duplicate.merge_twin(call, keep_usage=True)
+                duplicate.merge_twin(call)
                 return False
             twins = [(d, c) for c in self._calls if (d := c.twin_distance(call)) is not None]
             if twins:

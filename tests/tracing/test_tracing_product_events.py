@@ -645,7 +645,8 @@ def test_a_real_openllmetry_streamed_call_counts_once(server: MockServer, analyt
         provider.shutdown()
     spans_only, wrapped = [e["properties"] for e in analytics.named("ai_response_received")]
     assert spans_only["llm_call_count"] == wrapped["llm_call_count"] == 1
-    assert spans_only["total_tokens"] == wrapped["total_tokens"] > 0
+    # The wrapper's usage is authoritative when both report the call (the span counts one more token).
+    assert (spans_only["total_tokens"], wrapped["total_tokens"]) == (62, 61)
 
 
 @pytest.mark.parametrize("captured", [False, True])

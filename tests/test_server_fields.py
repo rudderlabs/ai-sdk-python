@@ -109,6 +109,25 @@ def test_round3_duplicate_enrichment_clears_stale_credits(analytics):
     assert "credits" not in props["usage_breakdown"][0]
 
 
+@pytest.mark.parametrize("span_first", [True, False])
+def test_wrapper_usage_wins_over_span_with_same_response_id(analytics, span_first):
+    span = {"started_ns": 100, "ended_ns": 200, "input_tokens": 9, "output_tokens": 9, "credits": 9}
+    wrapper = {"input_tokens": 5, "output_tokens": 1, "credits": 0, "call_purpose": "answer"}
+    ids = {"provider": "openai", "model": "m", "response_id": "r"}
+    with ai_interaction(user_id="u") as interaction:
+        if span_first:
+            interaction.record_span_call(**ids, **span)
+            assert not interaction.record_call(**ids, **wrapper)
+        else:
+            interaction.record_call(**ids, **wrapper)
+            assert not interaction.record_span_call(**ids, **span)
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["llm_call_count"] == 1
+    assert (props["total_input_tokens"], props["total_output_tokens"]) == (5, 1)
+    assert props["total_credits"] == 0
+    assert props["usage_breakdown"][0]["call_purpose"] == "answer"
+
+
 @pytest.mark.parametrize("value", [["high"], {"a": 1}, 3])
 def test_set_confidence_ignores_unhashable_and_non_string(analytics, value):
     with ai_interaction(user_id="u") as interaction:
