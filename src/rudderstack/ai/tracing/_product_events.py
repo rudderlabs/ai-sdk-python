@@ -77,7 +77,7 @@ def record_span(
     interaction = (
         owner if owner is not None and owner.id == interaction_id else open_interaction(interaction_id)
     )
-    if interaction is None:
+    if interaction is None or interaction.ended:
         logger.debug("span %r of an unknown or ended interaction (%s) ignored", span.name, interaction_id)
         return
     if role == "tool":

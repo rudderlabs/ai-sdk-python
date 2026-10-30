@@ -196,6 +196,20 @@ def test_a_span_that_ends_after_its_interaction_is_ignored(analytics: Recorder, 
     assert interaction.ended
 
 
+def test_a_tool_span_that_ends_after_its_interaction_is_ignored(
+    analytics: Recorder, tracer: Tracer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[Any] = []
+    monkeypatch.setattr(
+        rudderstack.ai.Interaction, "record_tool_call", lambda *a, **k: calls.append(k), raising=True
+    )
+    with ai_interaction() as interaction:
+        late = tracer.start_span("tool", attributes={"gen_ai.operation.name": "execute_tool"})
+    assert interaction.ended
+    late.end()
+    assert calls == []
+
+
 def test_spans_outside_an_interaction_or_naming_an_unknown_one_produce_nothing(
     analytics: Recorder, tracer: Tracer
 ) -> None:
