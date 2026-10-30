@@ -669,6 +669,17 @@ def test_review_product_span_resumes_paused_interaction(analytics, tracer):
     assert analytics.named("ai_response_received")[-1]["properties"]["llm_call_count"] == 1
 
 
+def test_duplicate_span_of_a_reported_response_leaves_the_run_paused(analytics, tracer):
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(provider="anthropic", model="m", response_id="r1", input_tokens=5)
+        interaction.pause()
+        late = tracer.start_span("chat")  # classified only at its end, when its response ID is known
+        late.set_attributes({**CHAT, "gen_ai.response.id": "r1"})
+        late.end()
+        assert interaction.paused
+    assert [e["properties"]["response_status"] for e in analytics.named("ai_response_received")] == ["paused"]
+
+
 def test_review_late_classified_span_resumes_paused_interaction(analytics, tracer):
     with ai_interaction(user_id="u") as interaction:
         interaction.pause()

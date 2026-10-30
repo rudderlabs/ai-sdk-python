@@ -35,7 +35,7 @@ from ._event import (
     is_ai_span,
 )
 from ._exporter import RudderStackSpanExporter
-from ._product_events import record_span, span_role
+from ._product_events import call_fields, record_span, span_role
 
 if TYPE_CHECKING:
     from opentelemetry.context import Context
@@ -158,7 +158,12 @@ class RudderStackSpanProcessor(SpanProcessor):
                 span = _with_attributes(span, pending)
             origin = self._owners.pop(key, None)
             if origin is not None and (owner := origin()) is not None and span_role(span) is not None:
-                owner._resume_span(span.start_time)
+                response_key: tuple[str, str] | None = None
+                if span_role(span) == "llm":
+                    fields = call_fields(span)
+                    if fields["response_id"]:
+                        response_key = (fields["provider"] or "", fields["response_id"])
+                owner._resume_span(span.start_time, response_key)
         except Exception as exc:
             report("internal", "tracing.on_end", exc)
         if self._product_events:

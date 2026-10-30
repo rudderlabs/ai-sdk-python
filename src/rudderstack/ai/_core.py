@@ -3090,10 +3090,15 @@ class Interaction:
         self._started = time.monotonic()
         self._started_ns = time.time_ns()
 
-    def _resume_span(self, started_ns: int | None) -> None:
-        """Resume a late-classified span from its start, excluding the pause before that span."""
+    def _resume_span(self, started_ns: int | None, response_key: tuple[str, str] | None = None) -> None:
+        """Resume a late-classified span from its start, excluding the pause before that span.
+
+        A span of a response already reported (``response_key``) adds nothing, so it does not resume.
+        """
         with self._lock:
             if self._paused_at is None or self._ending or self._pausing or self._ended:
+                return
+            if response_key is not None and response_key in self._seen_response_ids:
                 return
             now_ns = time.time_ns()
             start = (
