@@ -4276,7 +4276,6 @@ def error_type_for(name: str, status: Any = None, exc: BaseException | None = No
     name = name.lower()
     code = str(_error_code(exc) or "").lower() if exc is not None else ""
     message = str(exc).lower() if exc is not None else ""
-    wrapped_message = False
     if exc is not None:
         body = getattr(exc, "body", None)
         if isinstance(body, dict):
@@ -4284,7 +4283,6 @@ def error_type_for(name: str, status: Any = None, exc: BaseException | None = No
             for source in (body, error):
                 if isinstance(source, dict) and isinstance(source.get("message"), str):
                     message += " " + source["message"].lower()
-                    wrapped_message = True
     if status == 429 or "ratelimit" in name or "throttling" in name:
         return "rate_limit"
     if status in (408, 504) or isinstance(exc, TimeoutError) or "timeout" in name:
@@ -4308,7 +4306,7 @@ def error_type_for(name: str, status: Any = None, exc: BaseException | None = No
         )
         or any(x in name for x in ("badrequest", "unprocessable", "validationexception"))
     )
-    if (request_error or (status == 500 and wrapped_message)) and (
+    if request_error and (
         code in {"context_length_exceeded", "context_window_exceeded", "prompt_too_long"}
         or any(
             x in message

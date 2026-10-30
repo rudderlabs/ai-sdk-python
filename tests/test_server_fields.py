@@ -116,11 +116,11 @@ def test_set_confidence_ignores_unhashable_and_non_string(analytics, value):
     assert "confidence" not in analytics.one("ai_response_received")["properties"]
 
 
-def test_round3_wrapped_context_message_on_http_500():
+def test_http_500_with_a_wrapped_context_message_stays_api_error():
     error = Exception("upstream failed")
     error.status_code = 500
     error.body = {"error": {"message": "prompt is too long"}}
-    assert error_type_for_exception(error) == "context_limit"
+    assert error_type_for_exception(error) == "api_error"
 
 
 def test_credits_invalid_missing_and_overflow_never_emit_partial_totals(analytics):
