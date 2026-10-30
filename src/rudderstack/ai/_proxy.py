@@ -12,7 +12,7 @@ import inspect
 from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any, cast
 
-from ._core import Interaction, logger, safe_call
+from ._core import Interaction, call_details, logger, safe_call
 
 Path = tuple[str, ...]
 Interceptor = Callable[[Callable[..., Any]], Callable[..., Any]]
@@ -116,7 +116,8 @@ class _StreamProxyBase:
             self._done = True
             if self._interaction is not None:
                 safe_call(self._interaction.untrack_stream, self)
-            safe_call(self._observer.finish, status, exc)
+            with call_details(getattr(self._observer, "details", None)):
+                safe_call(self._observer.finish, status, exc)
 
     def finish_cancelled(self) -> None:
         """Report the stream as cancelled if it hasn't finished (called when its interaction ends)."""
@@ -137,15 +138,23 @@ class SyncStreamProxy(_StreamProxyBase):
         # A fresh generator: CPython closes it as soon as a `for` loop breaks, so an
         # abandoned stream is reported as cancelled right away.
         try:
-            for chunk in self._stream:
-                if safe_call(self._observer.on_chunk, chunk) is not False:
+            iterator = iter(self._stream)
+            while True:
+                with call_details(getattr(self._observer, "details", None)):
+                    try:
+                        chunk = next(iterator)
+                    except StopIteration:
+                        break
+                    visible = safe_call(self._observer.on_chunk, chunk) is not False
+                if visible:
                     yield chunk
         except GeneratorExit:
             self._finish("cancelled")
             # The caller stopped early: release the HTTP response too.
             closer = getattr(self._stream, "close", None)
             if closer is not None:
-                safe_call(closer)
+                with call_details(getattr(self._observer, "details", None)):
+                    safe_call(closer)
             raise
         except BaseException as exc:
             self._finish("error", exc)
@@ -169,7 +178,8 @@ class SyncStreamProxy(_StreamProxyBase):
         try:
             closer = getattr(self._stream, "close", None)
             if closer is not None:
-                closer()
+                with call_details(getattr(self._observer, "details", None)):
+                    closer()
         finally:
             self._finish("cancelled")
 
@@ -183,8 +193,15 @@ class AsyncStreamProxy(_StreamProxyBase):
 
     async def _iterate(self) -> AsyncIterator[Any]:
         try:
-            async for chunk in self._stream:
-                if safe_call(self._observer.on_chunk, chunk) is not False:
+            iterator = aiter(self._stream)
+            while True:
+                with call_details(getattr(self._observer, "details", None)):
+                    try:
+                        chunk = await anext(iterator)
+                    except StopAsyncIteration:
+                        break
+                    visible = safe_call(self._observer.on_chunk, chunk) is not False
+                if visible:
                     yield chunk
         except GeneratorExit:
             self._finish("cancelled")
@@ -192,9 +209,10 @@ class AsyncStreamProxy(_StreamProxyBase):
             closer = getattr(self._stream, "close", None)
             if closer is not None:
                 try:
-                    result = closer()
-                    if inspect.isawaitable(result):
-                        await result
+                    with call_details(getattr(self._observer, "details", None)):
+                        result = closer()
+                        if inspect.isawaitable(result):
+                            await result
                 except Exception:
                     logger.debug("rudderstack.ai: failed to close stream", exc_info=True)
             raise
@@ -223,9 +241,10 @@ class AsyncStreamProxy(_StreamProxyBase):
         try:
             closer = getattr(self._stream, "close", None)
             if closer is not None:
-                result = closer()
-                if inspect.isawaitable(result):
-                    await result
+                with call_details(getattr(self._observer, "details", None)):
+                    result = closer()
+                    if inspect.isawaitable(result):
+                        await result
         finally:
             self._finish("cancelled")
 

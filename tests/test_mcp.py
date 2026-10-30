@@ -1531,3 +1531,31 @@ def test_expiries_are_capped_at_max_map_entries(local_analytics):
     assert ("srv", "a") not in expiries
     assert seen == [{"kind": "limit_reached", "where": "mcp.expiries"}]
     expiries.clear()
+
+
+@pytest.mark.parametrize("padding", [0, 31000])
+async def test_review_declared_mcp_reserved_fallbacks(local_analytics, padding):
+    server = build_server()
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        event_rules={
+            "tools": {
+                "add": {
+                    "event": "sum_computed",
+                    "properties": lambda a, r: {
+                        "mcp_server": "custom",
+                        "result_size_bytes": 123,
+                        "padding": "x" * padding,
+                    },
+                }
+            }
+        },
+    )
+    async with client(server, "legacy") as c:
+        await c.call_tool("add", {"a": 1, "b": 2})
+    (summed,) = props(local_analytics, "sum_computed")
+    if padding:
+        assert "mcp_server" not in summed and "result_size_bytes" not in summed
+    else:
+        assert summed["mcp_server"] == "custom" and summed["result_size_bytes"] == 123

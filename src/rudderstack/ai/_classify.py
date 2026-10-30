@@ -37,7 +37,7 @@ logger = logging.getLogger("rudderstack.ai")
 
 EVENT = "ai_interaction_classified"
 SCORED_EVENT = "ai_interaction_scored"
-DEFAULT_OUTCOMES = ("resolved", "partial", "unresolved", "escalated", "unclear")
+DEFAULT_OUTCOMES = ("resolved", "partial", "unresolved", "escalated", "unsupported", "unclear")
 OTHER_INTENT = "other"
 UNCLEAR_OUTCOME = "unclear"
 DEFAULT_TIMEOUT_MS = 5000

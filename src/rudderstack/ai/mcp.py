@@ -1096,7 +1096,11 @@ class _Middleware:
                 custom = returned if isinstance(returned, Mapping) else {}
             except Exception as exc:
                 report("user_callback", "event_rules.properties", exc)
-        props = {str(k): v for k, v in custom.items() if k not in _MCP_RESERVED}
+        props = {
+            str(k): v
+            for k, v in custom.items()
+            if k not in _MCP_RESERVED or k in {"mcp_server", "result_size_bytes"}
+        }
         custom_keys = list(props)
         props.update(self._common(req))
         props["tool_name"] = call.name

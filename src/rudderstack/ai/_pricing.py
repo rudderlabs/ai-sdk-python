@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 import re
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, fields
 from typing import Any
 
@@ -390,3 +390,33 @@ def price_call(
     if used and all(kind in fees_by_kind for kind in used):
         fees = round_cost(sum(n * fees_by_kind[kind] for kind, n in used.items()))
     return round_cost(tokens * multiplier + (fees or 0.0)), fees
+
+
+@dataclass(frozen=True)
+class CreditCall:
+    """A successful call passed to configure(credits=...), after USD pricing."""
+
+    provider: str | None
+    model: str | None
+    input_tokens: int
+    output_tokens: int
+    reasoning_tokens: int | None
+    cached_input_tokens: int
+    cache_write_tokens: int
+    service_tier: str | None
+    cost_usd: float | None
+    call_count: int
+    agent_name: str | None
+    call_purpose: str | None
+    fallback_used: bool | None
+    byok: bool | None
+
+
+CreditsFn = Callable[[CreditCall], float | None]
+
+
+def credits_of(value: Any) -> float | None:
+    """Return a finite nonnegative credit amount, preserving explicit zero."""
+    if isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
+        return float(value)
+    return None

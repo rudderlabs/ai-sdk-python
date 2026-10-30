@@ -7,6 +7,7 @@ async client; ``stream=True`` means a stream to wrap).
 
 from __future__ import annotations
 
+import functools
 import inspect
 import json
 import time
@@ -17,6 +18,8 @@ from typing import Any
 from ._core import (
     AnalyticsClient,
     Interaction,
+    _call_details,
+    call_details,
     error_type_for_exception,
     logger,
     mark_recorded,
@@ -388,6 +391,7 @@ class _StreamManagerProxy:
         fallback: Prepared | None = None,
         reopen: Callable[[], Any] | None = None,
     ) -> None:
+        self._details = dict(_call_details.get() or {})
         self._manager = manager
         self._interaction = interaction
         self._ephemeral = ephemeral
@@ -422,18 +426,22 @@ class _StreamManagerProxy:
         if observer is not None:
             if isinstance(observer, BaseStreamObserver):
                 observer.started_ns = self._started
+                observer.details = dict(self._details)
                 safe_call(observer.on_stream, raw)
             stream._raw_stream = wrap_stream(raw, observer, self._interaction, self._ephemeral)
         return stream
 
     def __enter__(self) -> Any:
-        self._started = time.time_ns()
-        try:
-            stream = self._enter()
-        except BaseException as exc:
-            record_error(self._interaction, self._ephemeral, self._provider, self._model, exc, self._started)
-            raise
-        return safe_call(self._observe, stream) or stream
+        with call_details(self._details):
+            self._started = time.time_ns()
+            try:
+                stream = self._enter()
+            except BaseException as exc:
+                record_error(
+                    self._interaction, self._ephemeral, self._provider, self._model, exc, self._started
+                )
+                raise
+            return safe_call(self._observe, stream) or stream
 
     def _enter(self) -> Any:
         try:
@@ -463,13 +471,16 @@ class _StreamManagerProxy:
         return self._manager.__exit__(*exc_info)
 
     async def __aenter__(self) -> Any:
-        self._started = time.time_ns()
-        try:
-            stream = await self._aenter()
-        except BaseException as exc:
-            record_error(self._interaction, self._ephemeral, self._provider, self._model, exc, self._started)
-            raise
-        return safe_call(self._observe, stream) or stream
+        with call_details(self._details):
+            self._started = time.time_ns()
+            try:
+                stream = await self._aenter()
+            except BaseException as exc:
+                record_error(
+                    self._interaction, self._ephemeral, self._provider, self._model, exc, self._started
+                )
+                raise
+            return safe_call(self._observe, stream) or stream
 
     async def __aexit__(self, *exc_info: Any) -> Any:
         return await self._manager.__aexit__(*exc_info)
@@ -508,6 +519,12 @@ class BaseStreamObserver(StreamObserver):
         self.mcp_servers: list[str | None] = []  # aligned with tool_call_ids when populated
         self.text_parts: list[str] = []  # the answer's text, only for a classifier or evaluator
         self.started_ns: int | None = None  # set by the interceptor
+        self.details = dict(_call_details.get() or {})
+
+    def note_first_token(self) -> None:
+        """Record the first streamed output for this call and the answer."""
+        self.details.setdefault("first_token_ns", time.time_ns())
+        self.interaction.mark_first_token()
 
     def add_text(self, text: str) -> None:
         """Keep a chunk of the answer's text, only when a classifier or evaluator will read it."""
@@ -591,3 +608,29 @@ class BaseStreamObserver(StreamObserver):
             )
         if self.ephemeral:
             self.interaction.end()  # status derived from the recorded call
+
+
+def scoped_interceptor(interceptor: Interceptor, details: dict[str, Any]) -> Interceptor:
+    """Retain app call metadata across sync and async provider calls (internal)."""
+
+    def apply(original: Callable[..., Any]) -> Callable[..., Any]:
+        tracked = interceptor(original)
+
+        @functools.wraps(tracked)
+        def run(*args: Any, **kwargs: Any) -> Any:
+            inherited = _call_details.get() or {}
+            effective = {**inherited, **{k: v for k, v in details.items() if v is not None}}
+            with call_details(effective):
+                result = tracked(*args, **kwargs)
+            if inspect.isawaitable(result):
+
+                async def finish() -> Any:
+                    with call_details(effective):
+                        return await result
+
+                return finish()
+            return result
+
+        return run
+
+    return apply

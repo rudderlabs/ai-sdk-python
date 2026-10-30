@@ -133,10 +133,15 @@ def _record_tool_results(interaction: Interaction, kwargs: dict[str, Any]) -> No
         for block in content:
             if get(block, "type") == "tool_result" and get(block, "tool_use_id"):
                 # Results of an earlier turn's calls are ignored: no call of this interaction has their ID.
+                result: dict[str, Any] = {}
+                missing = object()
+                content = get(block, "content", missing)
+                if content is not missing:
+                    result["result"] = tool_result_value(content)
                 interaction.record_tool_result(
                     get(block, "tool_use_id"),
                     error=get(block, "is_error") is True,
-                    result=tool_result_value(get(block, "content")),
+                    **result,
                 )
 
 
@@ -191,7 +196,7 @@ class _MessagesStreamObserver(BaseStreamObserver):
                 self.tool_args.append(get(block, "input"))
                 self.mcp_servers.append(_mcp_server(block))
         elif kind == "content_block_delta":
-            self.interaction.mark_first_token()
+            self.note_first_token()
             delta = get(chunk, "delta")
             if get(delta, "type") == "text_delta":
                 self.add_text(get(delta, "text") or "")
@@ -276,7 +281,13 @@ def _tool_runner(interceptors: dict[Path, Interceptor]) -> Interceptor:
 
 
 def wrap_anthropic[ClientT](
-    client: ClientT, *, analytics: AnalyticsClient | None = None, provider: str = "anthropic"
+    client: ClientT,
+    *,
+    analytics: AnalyticsClient | None = None,
+    provider: str = "anthropic",
+    call_purpose: str | None = None,
+    fallback_used: bool | None = None,
+    byok: bool | None = None,
 ) -> ClientT:
     """Return a proxy of ``client`` that reports every Messages API call to RudderStack.
 
@@ -285,6 +296,9 @@ def wrap_anthropic[ClientT](
     return instrumented clients too.
 
     Args:
+        call_purpose: App-set purpose of calls; included in usage grouping.
+        fallback_used: Whether the app selected a fallback model or provider.
+        byok: Whether calls use the end customer's provider key.
         client: An ``anthropic.Anthropic`` or ``AsyncAnthropic`` (also Bedrock, Vertex, Foundry clients).
         analytics: RudderStack client for these calls. Used when neither the interaction
             nor :func:`~rudderstack.ai.ai_context` sets one; falls back to
@@ -315,4 +329,10 @@ def wrap_anthropic[ClientT](
             on_request=_record_tool_results,
         )
     interceptors[("beta", "messages", "tool_runner")] = _tool_runner(interceptors)
+    from ._intercept import scoped_interceptor
+
+    details = {"call_purpose": call_purpose, "fallback_used": fallback_used, "byok": byok}
+    interceptors.update(
+        {path: scoped_interceptor(interceptor, details) for path, interceptor in interceptors.items()}
+    )
     return cast(ClientT, ClientProxy(client, interceptors))

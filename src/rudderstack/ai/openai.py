@@ -265,7 +265,7 @@ class _ChatStreamObserver(BaseStreamObserver):
         for choice in choices:
             delta = get(choice, "delta")
             if get(delta, "content") or get(delta, "refusal") or get(delta, "tool_calls"):
-                self.interaction.mark_first_token()
+                self.note_first_token()
             if get(delta, "content") and get(choice, "index", 0) == 0:  # the primary choice
                 self.add_text(get(delta, "content"))
             for tool_call in get(delta, "tool_calls") or []:
@@ -427,7 +427,7 @@ class _ResponsesStreamObserver(BaseStreamObserver):
     def on_chunk(self, chunk: Any) -> bool:
         kind = get(chunk, "type") or ""
         if kind.endswith(".delta"):
-            self.interaction.mark_first_token()
+            self.note_first_token()
         response = get(chunk, "response")
         if response is not None:
             self.model = get(response, "model") or self.model
@@ -541,6 +541,9 @@ def wrap_openai[ClientT](
     analytics: AnalyticsClient | None = None,
     provider: str = "openai",
     stream_usage: bool | None = None,
+    call_purpose: str | None = None,
+    fallback_used: bool | None = None,
+    byok: bool | None = None,
 ) -> ClientT:
     """Return a proxy of ``client`` that reports every model call to RudderStack.
 
@@ -549,6 +552,9 @@ def wrap_openai[ClientT](
     return instrumented clients too.
 
     Args:
+        call_purpose: App-set purpose of calls; included in usage grouping.
+        fallback_used: Whether the app selected a fallback model or provider.
+        byok: Whether calls use the end customer's provider key.
         client: An ``openai.OpenAI``, ``AsyncOpenAI``, ``AzureOpenAI`` or ``AsyncAzureOpenAI``.
         analytics: RudderStack client for these calls. Used when neither the interaction
             nor :func:`~rudderstack.ai.ai_context` sets one; falls back to
@@ -564,7 +570,8 @@ def wrap_openai[ClientT](
     Returns:
         The instrumented client.
     """
-    return _wrap(client, analytics, provider, stream_usage, set())
+    details = {"call_purpose": call_purpose, "fallback_used": fallback_used, "byok": byok}
+    return _wrap(client, analytics, provider, stream_usage, set(), details)
 
 
 def _wrap[ClientT](
@@ -573,6 +580,7 @@ def _wrap[ClientT](
     provider: str,
     stream_usage: bool | None,
     rejected_hosts: set[str],
+    details: dict[str, Any],
 ) -> ClientT:
     host = str(getattr(unwrap(client), "base_url", ""))
     inject = _usage_injector(stream_usage, rejected_hosts, host)
@@ -626,6 +634,11 @@ def _wrap[ClientT](
 
     def rewrap(copy: Any) -> Any:
         # A with_options() / copy() client (often one per request) shares what its hosts rejected.
-        return _wrap(copy, analytics, provider, stream_usage, rejected_hosts)
+        return _wrap(copy, analytics, provider, stream_usage, rejected_hosts, details)
 
+    from ._intercept import scoped_interceptor
+
+    interceptors = {
+        path: scoped_interceptor(interceptor, details) for path, interceptor in interceptors.items()
+    }
     return cast(ClientT, ClientProxy(client, interceptors, rewrap=rewrap))

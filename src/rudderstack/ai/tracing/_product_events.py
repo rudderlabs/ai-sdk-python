@@ -100,7 +100,13 @@ def record_span(span: ReadableSpan, analytics: AnalyticsClient | None) -> None:
                 error=span.status.status_code == StatusCode.ERROR,
                 error_type=(span_error_type(span) if span.status.status_code == StatusCode.ERROR else None),
                 duration_ms=(span.end_time - span.start_time) / 1e6,
-                result=_decoded(a, "gen_ai.tool.call.result", "output.value", "ai.toolCall.result"),
+                **(
+                    {"result": _decoded(a, "gen_ai.tool.call.result", "output.value", "ai.toolCall.result")}
+                    if any(
+                        key in a for key in ("gen_ai.tool.call.result", "output.value", "ai.toolCall.result")
+                    )
+                    else {}
+                ),
             )
         return
     interaction.note_integration(INTEGRATION)

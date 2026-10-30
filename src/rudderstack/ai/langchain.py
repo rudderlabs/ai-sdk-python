@@ -161,6 +161,7 @@ def _as_dict(message: BaseMessage) -> dict[str, Any]:
 class _RunInfo:
     __slots__ = (
         "agent_name",
+        "first_token_ns",
         "interaction",
         "model",
         "open_call",
@@ -181,6 +182,7 @@ class _RunInfo:
         self.provider: str | None = None
         self.model: str | None = None
         self.agent_name: str | None = None
+        self.first_token_ns: int | None = None
         self.started_ns: int | None = None  # when the model call started
         self.tool_call_id: str | None = None  # the ID a tool run was counted under
         self.tool_started: int | None = None  # time.monotonic_ns() at the tool run's start
@@ -297,6 +299,7 @@ def _call_fields(info: _RunInfo) -> dict[str, Any]:
         "model": info.model,
         "agent_name": info.agent_name,
         "started_ns": info.started_ns,
+        "first_token_ns": info.first_token_ns,
         "input_tokens": info.usage.get("input", 0),
         "output_tokens": info.usage.get("output", 0),
         "reasoning_tokens": info.usage.get("reasoning"),
@@ -583,6 +586,8 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         info.seen = _clock()
         message = getattr(chunk, "message", None)
         if token or getattr(message, "tool_call_chunks", None):
+            if info.first_token_ns is None:
+                info.first_token_ns = time.time_ns()
             safe_call(info.interaction.mark_first_token)
         safe_call(self._add_usage, info, getattr(message, "usage_metadata", None))
 
@@ -682,6 +687,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             finish_reason=_finish_reason(info.provider, metadata, extra, generation),
             usage_known=usage is not None,
             started_ns=info.started_ns,
+            first_token_ns=info.first_token_ns,
         )
 
     # ------------------------------------------------------------ tools

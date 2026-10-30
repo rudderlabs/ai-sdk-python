@@ -14,6 +14,7 @@ import json
 import math
 import pathlib
 import re
+import time
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -35,6 +36,7 @@ from rudderstack.ai import (
     clear_prices,
     register_price,
     track_action,
+    track_limit_reached,
     track_score,
 )
 from rudderstack.ai.anthropic import wrap_anthropic
@@ -227,6 +229,10 @@ class Driver:
             params["timeout"] = step["timeout_ms"] / 1000
         during = step.get("during")
         openai_client, anthropic_client = self.openai, self.anthropic
+        options = step.get("call_options") or {}
+        if options:
+            openai_client = wrap_openai(self.openai.unwrapped, **options)
+            anthropic_client = wrap_anthropic(self.anthropic.unwrapped, **options)
         if step.get("wrap_twice"):  # a library wrapping the app's wrapped client again
             openai_client, anthropic_client = wrap_openai(openai_client), wrap_anthropic(anthropic_client)
         if api == "anthropic.messages.stream":
@@ -241,6 +247,10 @@ class Driver:
             return
         if api in {"google.generate", "google.vertex.generate", "google.stream", "google.vertex.stream"}:
             client = self.google_vertex if api.startswith("google.vertex") else self.google
+            if options:
+                client = wrap_google_genai(client.unwrapped, **options)
+            if step.get("wrap_twice"):
+                client = wrap_google_genai(client)
             if api.endswith(".stream"):
                 result = client.models.generate_content_stream(**params)
                 for _ in result:
@@ -252,13 +262,19 @@ class Driver:
             else:
                 client.models.generate_content(**params)
             return
+        bedrock_client = self.bedrock
+        if api.startswith("bedrock."):
+            if options:
+                bedrock_client = wrap_bedrock(self.bedrock_raw, **options)
+            if step.get("wrap_twice"):
+                bedrock_client = wrap_bedrock(bedrock_client)
         if api == "bedrock.converse":
             self.bedrock_raw.step = step
-            self.bedrock.converse(**params)
+            bedrock_client.converse(**params)
             return
         if api == "bedrock.converse_stream":
             self.bedrock_raw.step = step
-            for _ in self.bedrock.converse_stream(**params)["stream"]:
+            for _ in bedrock_client.converse_stream(**params)["stream"]:
                 if during:
                     await self.run(during)
                     during = None
@@ -273,6 +289,10 @@ class Driver:
                     provider=provider,
                 )
             anthropic_client = self.anthropic_providers[provider]
+            if options:
+                anthropic_client = wrap_anthropic(anthropic_client.unwrapped, provider=provider, **options)
+            if step.get("wrap_twice"):
+                anthropic_client = wrap_anthropic(anthropic_client, provider=provider)
         if api.startswith("openai.") and "provider" in step:  # an OpenAI-compatible gateway's label
             provider = step["provider"]
             if provider not in self.openai_providers:
@@ -281,6 +301,10 @@ class Driver:
                     provider=provider,
                 )
             openai_client = self.openai_providers[provider]
+            if options:
+                openai_client = wrap_openai(openai_client.unwrapped, provider=provider, **options)
+            if step.get("wrap_twice"):
+                openai_client = wrap_openai(openai_client, provider=provider)
         create = {
             "openai.chat": openai_client.chat.completions.create,
             "openai.responses": openai_client.responses.create,
@@ -321,14 +345,33 @@ class Driver:
             status=step.get("status"),
             error_type=step.get("error_type"),
             pause_reason=step.get("pause_reason"),
+            block_reason=step.get("block_reason"),
             client_disconnected=step.get("client_disconnected"),
         )
 
     async def op_shutdown(self, step: dict[str, Any]) -> None:
         await rudderstack.ai.ashutdown()
 
+    async def op_set_confidence(self, step: dict[str, Any]) -> None:
+        self.interactions[-1].set_confidence(step["value"])
+
+    async def op_record_compaction(self, step: dict[str, Any]) -> None:
+        self.interactions[-1].record_compaction(step.get("count", 1))
+
+    async def op_track_limit_reached(self, step: dict[str, Any]) -> None:
+        options = dict(step["options"])
+        if options.get("interaction_id") == "$last":
+            options["interaction_id"] = self.last_interaction_id
+        track_limit_reached(options.pop("limit_type", None), **options)
+
     async def op_record_call(self, step: dict[str, Any]) -> None:
-        self.interactions[-1].record_call(**{k: v for k, v in step.items() if k != "op"})
+        fields = {k: v for k, v in step.items() if k not in {"op", "timing"}}
+        if timing := step.get("timing"):
+            fields["ended_ns"] = time.time_ns()
+            fields["started_ns"] = fields["ended_ns"] - int(timing["duration_ms"] * 1e6)
+            if "first_token_ms" in timing:
+                fields["first_token_ns"] = fields["started_ns"] + int(timing["first_token_ms"] * 1e6)
+        self.interactions[-1].record_call(**fields)
 
     async def op_record_tool_call(self, step: dict[str, Any]) -> None:
         calls = step.get("calls")
@@ -718,7 +761,9 @@ class FrameTransport(Transport):
         pass
 
 
-def normalise(events: list[dict[str, Any]], *, exact_durations: bool = False) -> list[dict[str, Any]]:
+def normalise(
+    events: list[dict[str, Any]], *, exact_durations: bool = False, exact_call_timing: bool = False
+) -> list[dict[str, Any]]:
     aliases: dict[tuple[str, str], str] = {}
     counters = {"interaction_id": 0, "conversation_id": 0}
 
@@ -740,6 +785,12 @@ def normalise(events: list[dict[str, Any]], *, exact_durations: bool = False) ->
             if key in props:
                 props[key] = alias(kind, props[key])
         for key in ("latency_ms", "time_to_first_token_ms", "tool_duration_ms", "classifier_duration_ms"):
+            if (
+                exact_call_timing
+                and event["event"] == "ai_llm_response_received"
+                and key in {"latency_ms", "time_to_first_token_ms"}
+            ):
+                continue
             if isinstance(props.get(key), int | float) and props[key] >= 0:
                 props[key] = "<number>"
         # Measured tool durations vary run to run; span-derived ones are exact.
@@ -864,6 +915,20 @@ def evaluator_config(config: dict[str, Any]) -> Any:
     return evaluate
 
 
+def credits_config(config: dict[str, Any]) -> Any:
+    """Build the shared fixture's deterministic credit pricing hook."""
+    spec = config.get("credits")
+    if spec is None:
+        return None
+
+    def price(call: Any) -> Any:
+        if spec == "throw":
+            raise RuntimeError("credits failed")
+        return spec["by_model"].get(call.model)
+
+    return price
+
+
 # Shared scenarios a Python library cannot meet (documented in the README's platform differences).
 PLATFORM_LIMITS = {
     "openai_agents_chat_length": "the Python Agents SDK drops a Chat Completions finish_reason "
@@ -882,6 +947,7 @@ async def test_conformance(server, scenario):
     config = scenario.get("config", {})
     rudderstack.ai.configure(
         analytics=client,
+        credits=credits_config(config),
         capture_content=config.get("capture_content", False),
         emit_llm_calls=config.get("emit_llm_calls", False),
         tool_breakdown=config.get("tool_breakdown", False),
@@ -904,5 +970,61 @@ async def test_conformance(server, scenario):
     emitted = [e for e in server.events if e.get("_write_key") == write_key]
     invalid = [(e["event"], errs) for e in emitted if (errs := conformance_errors(e))]
     assert not invalid, invalid
-    diffs = differences(normalise(emitted), scenario["expected"], exact=scenario.get("exact_numbers", False))
+    diffs = differences(
+        normalise(emitted, exact_call_timing=scenario.get("exact_call_timing", False)),
+        scenario["expected"],
+        exact=scenario.get("exact_numbers", False),
+    )
     assert not diffs, "\n".join(diffs)
+
+
+@pytest.mark.parametrize(
+    ("api", "provider"),
+    [
+        ("google.generate", None),
+        ("google.vertex.generate", None),
+        ("google.stream", None),
+        ("bedrock.converse", None),
+        ("bedrock.converse_stream", None),
+        ("openai.chat", "azure"),
+        ("anthropic.messages", "bedrock"),
+    ],
+)
+async def test_driver_passes_options_to_selected_client(monkeypatch, api, provider):
+    from types import SimpleNamespace
+
+    selected = []
+
+    def wrapper(raw, **options):
+        async def create(**kwargs):
+            selected.append(options)
+
+        def generate(**kwargs):
+            selected.append(options)
+            return iter(())
+
+        def converse(**kwargs):
+            selected.append(options)
+            return {"stream": iter(())}
+
+        return SimpleNamespace(
+            unwrapped=raw,
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create)),
+            messages=SimpleNamespace(create=create),
+            responses=SimpleNamespace(create=create),
+            models=SimpleNamespace(generate_content=generate, generate_content_stream=generate),
+            converse=converse,
+            converse_stream=converse,
+        )
+
+    for name in ("wrap_openai", "wrap_anthropic", "wrap_google_genai", "wrap_bedrock"):
+        monkeypatch.setattr(__import__(__name__), name, wrapper)
+    driver = Driver(SimpleNamespace(url="http://localhost"), "test")
+    step = {"api": api, "params": {}, "call_options": {"call_purpose": "answer", "byok": False}}
+    if provider:
+        step["provider"] = provider
+    await driver.call(step)
+    assert selected[0]["call_purpose"] == "answer"
+    assert selected[0]["byok"] is False
+    if provider:
+        assert selected[0]["provider"] == provider

@@ -222,6 +222,7 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         self.provider = provider
         self.hooks = hooks
         self._in_flight: BoundedDict[tuple[int, int], Any] = BoundedDict("openai-agents.inFlight")
+        self._llm_starts: BoundedDict[tuple[int, int], int] = BoundedDict("openai-agents.llmStarts")
         self._tool_starts: BoundedDict[str, int] = BoundedDict("openai-agents.toolStarts")
 
     async def _forward(self, name: str, *args: Any) -> None:
@@ -233,26 +234,29 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         """Note the model call in flight, then forward."""
         with guard("openai_agents.on_llm_start"):  # the caller's hook stays outside: its errors are its own
             _put_bounded(self._in_flight, (id(context), id(agent)), agent)
+            _put_bounded(self._llm_starts, (id(context), id(agent)), time.time_ns())
             self.interaction.flush_prompt()
         try:
             await self._forward("on_llm_start", context, agent, system_prompt, input_items)
         except BaseException:
             self._in_flight.pop((id(context), id(agent)), None)  # the caller's hook failed: no call started
+            self._llm_starts.pop((id(context), id(agent)), None)
             raise
 
     async def on_llm_end(self, context: Any, agent: Any, response: Any) -> None:
         """Record the model call and the tools it asked for, then forward."""
         with guard("openai_agents.on_llm_end"):
             self._in_flight.pop((id(context), id(agent)), None)
-            self._record_response(agent, response)
+            self._record_response(agent, response, self._llm_starts.pop((id(context), id(agent)), None))
         await self._forward("on_llm_end", context, agent, response)
 
-    def _record_response(self, agent: Any, response: Any) -> None:
+    def _record_response(self, agent: Any, response: Any, started_ns: int | None = None) -> None:
         agent_name = _text(get(agent, "name"))
         finish_reason = _finish_reason(_response_status(response))
         error_type = _call_error(finish_reason)
         self.interaction.record_call(
             provider=self.provider,
+            started_ns=started_ns,
             model=_model_name(agent),
             **_usage_fields(get(response, "usage")),
             response_id=_response_id(response),
@@ -322,8 +326,9 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         ``True`` when the run raised because its response was cut off at the output-token limit: that
         call is recorded as a billed one with ``finish_reason: length``.
         """
-        agents = list(self._in_flight.values())
+        calls = [(agent, self._llm_starts.pop(key, None)) for key, agent in self._in_flight.items()]
         self._in_flight.clear()
+        agents = [agent for agent, _ in calls]
         if isinstance(error, _GUARDRAIL_ERRORS) or was_recorded(error):
             return False
         terminal = _terminal_response(error) if len(agents) == 1 else None
@@ -331,6 +336,7 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
             self.interaction.record_call(
                 provider=self.provider,
                 model=_model_name(agents[0]),
+                started_ns=calls[0][1],
                 **_usage_fields(get(terminal, "usage")),
                 response_id=_text(get(terminal, "id")),
                 finish_reason="length",
@@ -340,11 +346,12 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
                 server_tool_calls=server_tool_calls(get(terminal, "output")),
             )
             return True
-        for agent in agents:
+        for agent, started_ns in calls:
             # A failed or incomplete response keeps the usage it reported; its ID matches a wrapper's report.
             self.interaction.record_call(
                 provider=self.provider,
                 model=_model_name(agent),
+                started_ns=started_ns,
                 **_usage_fields(get(terminal, "usage")),
                 response_id=_text(get(terminal, "id")),
                 error_type=error_type_for_exception(error),

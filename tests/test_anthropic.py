@@ -315,6 +315,8 @@ async def test_messages_stream_helper_async(analytics, async_client, messages):
 
 
 def test_messages_stream_helper_error_on_enter(analytics, client):
+    rudderstack.ai.configure(emit_llm_calls=True)
+    client = wrap_anthropic(unwrap(client), call_purpose="answer", fallback_used=True, byok=True)
     with (
         pytest.raises(anthropic.RateLimitError),
         ai_interaction(user_id="u"),
@@ -322,13 +324,23 @@ def test_messages_stream_helper_error_on_enter(analytics, client):
     ):
         pass
     assert analytics.one("ai_response_received")["properties"]["error_type"] == "rate_limit"
+    for event in analytics.named("ai_llm_response_received"):
+        assert event["properties"]["call_purpose"] == "answer"
+        assert event["properties"]["fallback_used"] is True
+        assert event["properties"]["byok"] is True
 
 
 async def test_async_messages_stream_helper_error_on_enter(analytics, async_client):
+    rudderstack.ai.configure(emit_llm_calls=True)
+    async_client = wrap_anthropic(unwrap(async_client), call_purpose="answer", fallback_used=True, byok=True)
     with pytest.raises(anthropic.RateLimitError), ai_interaction(user_id="u"):
         async with async_client.messages.stream(model="mock-rate-limited", max_tokens=10, messages=[]):
             pass
     assert analytics.one("ai_response_received")["properties"]["error_type"] == "rate_limit"
+    for event in analytics.named("ai_llm_response_received"):
+        assert event["properties"]["call_purpose"] == "answer"
+        assert event["properties"]["fallback_used"] is True
+        assert event["properties"]["byok"] is True
 
 
 def test_messages_parse(analytics, client, messages):
@@ -496,6 +508,8 @@ async def test_a_stream_cancelled_mid_way_keeps_the_tokens_seen(analytics, async
 
 
 def test_the_beta_tool_runner_is_tracked(analytics, client, server):
+    rudderstack.ai.configure(emit_llm_calls=True)
+    client = wrap_anthropic(unwrap(client), call_purpose="answer", fallback_used=True, byok=True)
     from anthropic import beta_tool
 
     @beta_tool
@@ -534,9 +548,15 @@ def test_the_beta_tool_runner_is_tracked(analytics, client, server):
     assert final.content[0].text == "It shipped."
     p = analytics.one("ai_response_received")["properties"]
     assert p["llm_call_count"] == 2 and p["tool_call_count"] == 1
+    for event in analytics.named("ai_llm_response_received"):
+        assert event["properties"]["call_purpose"] == "answer"
+        assert event["properties"]["fallback_used"] is True
+        assert event["properties"]["byok"] is True
 
 
 async def test_the_async_beta_tool_runner_is_tracked(analytics, async_client, server):
+    rudderstack.ai.configure(emit_llm_calls=True)
+    async_client = wrap_anthropic(unwrap(async_client), call_purpose="answer", fallback_used=True, byok=True)
     from anthropic import beta_async_tool
 
     @beta_async_tool
@@ -566,6 +586,10 @@ async def test_the_async_beta_tool_runner_is_tracked(analytics, async_client, se
         )
         await runner.until_done()
     assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 2
+    for event in analytics.named("ai_llm_response_received"):
+        assert event["properties"]["call_purpose"] == "answer"
+        assert event["properties"]["fallback_used"] is True
+        assert event["properties"]["byok"] is True
 
 
 def test_service_tier_web_searches_and_one_hour_writes_are_reported(analytics, client, messages):

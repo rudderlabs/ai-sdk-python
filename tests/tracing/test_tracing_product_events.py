@@ -645,4 +645,17 @@ def test_a_real_openllmetry_streamed_call_counts_once(server: MockServer, analyt
         provider.shutdown()
     spans_only, wrapped = [e["properties"] for e in analytics.named("ai_response_received")]
     assert spans_only["llm_call_count"] == wrapped["llm_call_count"] == 1
-    assert spans_only["total_tokens"] == wrapped["total_tokens"] > 0
+    # The wrapper's usage is authoritative when both report the call (the span counts one more token).
+    assert (spans_only["total_tokens"], wrapped["total_tokens"]) == (62, 61)
+
+
+@pytest.mark.parametrize("captured", [False, True])
+def test_review_tool_span_result_presence(analytics, tracer, captured):
+    rudderstack.ai.configure(event_rules={"tools": {"save": "saved"}})
+    attributes = {"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "save"}
+    if captured:
+        attributes["output.value"] = "null"
+    with ai_interaction(user_id="u"):
+        span(tracer, "save", attributes)
+    props = analytics.one("saved")["properties"]
+    assert props.get("result_size_bytes") == (4 if captured else None)

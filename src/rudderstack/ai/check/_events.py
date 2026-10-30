@@ -27,6 +27,7 @@ SPEC_EVENTS = {
     "ai_interaction_classified",
     "ai_interaction_scored",
     "ai_llm_response_received",
+    "ai_limit_reached",
 }
 CLIENT_COPIES = {"ai_user_prompt_created", "ai_response_received", "ai_user_action"}
 FAILURE_STATUSES = ("cancelled", "error", "incomplete", "timeout")  # what an app-caught failure may report
@@ -42,7 +43,6 @@ CLIENT_ONLY = {
     "ai_agent_selected",
     "ai_suggestion_shown",
     "ai_feedback_requested",
-    "ai_limit_reached",
 }
 # feedback about a whole conversation or feature: its interaction_id is minted for it, no answer has it
 SCOPED_FEEDBACK = ("conversation", "feature")
@@ -57,7 +57,7 @@ MCP_EVENTS = {
     "mcp_event_delivered",
 }
 # a standalone score carries a feature only when given; ai_otel_span (tracing) carries none by default
-OPTIONAL_FEATURE = {"ai_interaction_scored", "ai_otel_span"}
+OPTIONAL_FEATURE = {"ai_interaction_scored", "ai_otel_span", "ai_limit_reached"}
 REQUEST_CONTEXT_FIELDS = {
     "intent",
     "user_sentiment",
@@ -157,7 +157,7 @@ def is_client_event(
     tool = not name.startswith(("ai_", "mcp_")) and bool({"tool_name", "tool_status"} & props.keys())
     joined = {"conversation_id", "interaction_id"} <= props.keys()
     return props.get("source") == "client" and (
-        name in CLIENT_COPIES | CLIENT_ONLY | (client_names or set())
+        name in CLIENT_COPIES | CLIENT_ONLY | {"ai_limit_reached"} | (client_names or set())
         or (tool and (joined or (not wrapper and name not in (expect_legacy or []))))
     )
 

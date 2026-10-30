@@ -176,7 +176,7 @@ class _StreamObserver(BaseStreamObserver):
         for choice in choices:
             text = get(get(choice, "delta"), "content")
             if text or get(get(choice, "delta"), "tool_calls"):
-                self.interaction.mark_first_token()
+                self.note_first_token()
             if text and get(choice, "index", 0) == 0:
                 self.add_text(text)
             for tool_call in get(get(choice, "delta"), "tool_calls") or []:
