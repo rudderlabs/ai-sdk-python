@@ -72,7 +72,7 @@ Use one integration per call path. Everything inside one `ai_interaction` become
 Rules that apply to every chat app:
 
 - **Cost precedence:** use the provider or gateway's reported cost first, then a registered model price; omit cost when neither is known.
-- **One `ai_interaction` per user turn**, not per conversation. Pass your chat thread's ID as `conversation_id`. Resending the history on every turn is fine: usage is counted per model call, not from the history.
+- **One `ai_interaction` per user turn**, not per conversation. Pass your chat thread's ID as `conversation_id`. A one-shot feature with no thread (a Generate button, a suggested fix) sets `one_shot=True`: without an explicit or context conversation ID, `conversation_id` is the interaction's ID. The default still mints a separate conversation ID. Resending the history on every turn is fine: usage is counted per model call, not from the history.
 - **Streaming responses**: a route that returns a stream must keep the interaction open until the stream ends. Pass the generator through `interaction.bind()` ([example](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/integrations.md#streaming-from-a-route-handler)).
 - **Thread pools**: `ThreadPoolExecutor` and `loop.run_in_executor` do not copy context; wrap the function with `rudderstack.ai.propagate(fn)` (`asyncio.to_thread` copies it).
 - **A call outside any interaction** still sends its own `ai_response_received` (`trigger: user` when identity is in context, else `system`), but no prompt event and no classification.
@@ -348,7 +348,7 @@ On `mcp` 2.x both protocol eras work with the same code: the `initialize` handsh
 
 ### Feedback
 
-Return `interaction.id` with the answer, then report what the user did with it through `track_action()` ([quick start](#quick-start)). Action types: `feedback_given`, `feedback_retracted`, `copied_response`, `shared`, `reported`, `regenerated`, `accepted`, `rejected`, `edited` (the user kept an AI suggestion unchanged, discarded it, or kept it after changing it) and `clicked_through` (with `card_kind` / `target_type` in `action_details`). `feedback_retracted` clears the interaction's feedback, so the latest `feedback_given` / `feedback_retracted` per `interaction_id` is the final state. `conversation_id` is required (argument or `ai_context`); without it the event is dropped with a warning. `feedback_text` is sent only with content capture on. When the browser sends its own copy (`source: client`), `configure(server_feedback=False)` turns the server copy off.
+Return `interaction.id` with the answer, then report what the user did with it through `track_action()` ([quick start](#quick-start)). Action types: `feedback_given`, `feedback_retracted`, `feedback_dismissed`, `copied_response`, `shared`, `exported`, `reported`, `regenerated`, `accepted`, `rejected`, `edited` (the user kept an AI suggestion unchanged, discarded it, or kept it after changing it) and `clicked_through` (with `card_kind` / `target_type` in `action_details`). `feedback_retracted` clears the interaction's feedback, so the latest `feedback_given` / `feedback_retracted` per `interaction_id` is the final state. `conversation_id` is required (argument or `ai_context`); without it the event is dropped with a warning. For a one-shot interaction, pass its ID as both. `feedback_text` is sent only with content capture on. When the client app (web or mobile) sends its own copy (`source: client`), `configure(server_feedback=False)` turns the server copy off.
 
 ### Scores
 
@@ -502,7 +502,7 @@ Every event's `properties` stay within 30,000 serialized bytes, since RudderStac
 | `event_rules` | none | `{"tools": {name: rule}}`: declared tool events. |
 | `classifier` | none | Intent classification: `{client, model, intents, ...}` or `{classify, ...}`. |
 | `evaluator` | none | `(turn) -> score(s)`, sync or async: sends `ai_interaction_scored` after each successful answer. |
-| `server_feedback` | `True` | `False` stops `track_action()` when the browser sends its own `ai_user_action`. |
+| `server_feedback` | `True` | `False` stops `track_action()` when the client app sends its own `ai_user_action`. |
 | `azure_deployment_models` | none | `{deployment: model}`: price Azure OpenAI deployments as that model ([Cloud model IDs](#cloud-model-ids-and-pricing)). |
 | `on_error` | one warning per kind | `(error, {"kind", "where"})`: told about every failure the SDK contained ([Troubleshooting](#troubleshooting)). |
 | `flush_on_exit` | `True` | Flush for at most 2 s at interpreter exit when events were sent since the last flush. |
@@ -533,7 +533,7 @@ python -m rudderstack.ai.check ai-off.jsonl --no-ai-events --expect-legacy chatT
 python -m rudderstack.ai.check what-changes ai-off.jsonl events.jsonl  # redacted before/after diff for the PR
 ```
 
-`check` validates every event against the spec this version emits (and browser copies against the browser-event schema), and checks that legacy events keep sending (`--expect-legacy`) or stop when their switch is off (`--absent`, counted by provenance: events without `context.wrapperLibrary`, so an AI event with the same name does not count), that no AI event is sent with the AI switch off (`--no-ai-events`), client/server joins in both directions (`--expect-joins`, feedback copies per action type included, honouring `--client-opt-out client_prompt|client_response|client_feedback|server_feedback`, `--feedback-endpoint` and `--client-surface` for surfaces with a browser client), that app-caught failures are not reported as success (`--failed-interaction <id>`), plus identity (`--user-id`, `--expect-session`, and `--mcp-user-id` or `--mcp-anonymous` for MCP servers), content capture and MCP flags (`--help`). Exit code 0 passes, 1 fails, 2 is bad usage or an unreadable file. The Node.js (`npx @rudderstack/ai check`) and Go (`aicheck`) SDKs ship the same check, with the same output.
+`check` validates every event against the spec this version emits (and client copies against the client-event schema), and checks that legacy events keep sending (`--expect-legacy`) or stop when their switch is off (`--absent`, counted by provenance: events without `context.wrapperLibrary`, so an AI event with the same name does not count), that no AI event is sent with the AI switch off (`--no-ai-events`), client/server joins in both directions (`--expect-joins`, feedback copies per action type included, honouring `--client-opt-out client_prompt|client_response|client_feedback|server_feedback`, `--feedback-endpoint` and `--client-surface` for surfaces with a browser client), that app-caught failures are not reported as success (`--failed-interaction <id>`), plus identity (`--user-id`, `--expect-session`, and `--mcp-user-id` or `--mcp-anonymous` for MCP servers), content capture and MCP flags (`--help`). Exit code 0 passes, 1 fails, 2 is bad usage or an unreadable file. The Node.js (`npx @rudderstack/ai check`) and Go (`aicheck`) SDKs ship the same check, with the same output.
 
 ## Troubleshooting
 

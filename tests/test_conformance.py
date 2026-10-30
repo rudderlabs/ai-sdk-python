@@ -719,16 +719,19 @@ class FrameTransport(Transport):
 
 
 def normalise(events: list[dict[str, Any]], *, exact_durations: bool = False) -> list[dict[str, Any]]:
-    aliases: dict[str, str] = {}
+    aliases: dict[tuple[str, str], str] = {}
     counters = {"interaction_id": 0, "conversation_id": 0}
 
     def alias(key: str, value: Any) -> Any:
         if not isinstance(value, str) or not MINTED[key].match(value):
             return value
-        if value not in aliases:
+        # a one-shot interaction's conversation_id is its interaction_id
+        if key == "conversation_id" and ("interaction_id", value) in aliases:
+            return aliases[("interaction_id", value)]
+        if (key, value) not in aliases:
             counters[key] += 1
-            aliases[value] = f"${'int' if key == 'interaction_id' else 'conv'}{counters[key]}"
-        return aliases[value]
+            aliases[(key, value)] = f"${'int' if key == 'interaction_id' else 'conv'}{counters[key]}"
+        return aliases[(key, value)]
 
     out = []
     for event in events:

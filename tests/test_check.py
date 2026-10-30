@@ -98,6 +98,50 @@ def test_schema_overrides(tmp_path):
     assert "cannot read schema" in err
 
 
+def test_client_schema_override_recognizes_new_event(tmp_path):
+    schema = json.loads(Path(bundled(CLIENT_FILE)).read_text())
+    schema["$defs"]["ai_custom_action"] = {"type": "object", "required": ["custom_field"]}
+    override = tmp_path / "client.json"
+    override.write_text(json.dumps(schema))
+    capture = tmp_path / "events.jsonl"
+    capture.write_text(
+        json.dumps(
+            {"type": "track", "event": "ai_custom_action", "userId": "u", "properties": {"source": "client"}}
+        )
+    )
+    code, out, _ = run_cli(str(capture), "--client-schema", str(override))
+    assert code == 1
+    assert "missing required 'custom_field'" in out
+    assert "legacy or other events (no wrapperLibrary): {}" in out
+
+
+@pytest.mark.parametrize(
+    ("event", "field"),
+    [
+        ("ai_conversation_pinned", "title"),
+        ("ai_conversation_pinned", "name"),
+        ("ai_conversation_shared", "title"),
+        ("ai_conversation_shared", "name"),
+        ("ai_conversation_shared", "share_link"),
+    ],
+)
+def test_conversation_prohibited_fields(tmp_path, event, field):
+    capture = tmp_path / "events.jsonl"
+    capture.write_text(
+        json.dumps(
+            {
+                "type": "track",
+                "event": event,
+                "userId": "u",
+                "properties": {"source": "client", "conversation_id": "c", field: "secret"},
+            }
+        )
+    )
+    code, out, _ = run_cli(str(capture))
+    assert code == 1
+    assert "matches a schema it must not" in out
+
+
 def test_help_and_usage_errors():
     code, out, _ = run_cli("--help")
     assert code == 0
@@ -302,3 +346,154 @@ def test_recorder_stringifies_identities_like_the_client(tmp_path):
         "anonymous_id": "7",
         "event": "chatTurnCompleted",
     }
+
+
+def test_documents_every_standard_user_action():
+    schema = json.loads((ROOT / "spec" / SPEC_FILE).read_text())
+    docs = (ROOT / "docs/events.md").read_text()
+    for action in schema["$defs"]["ai_user_action"]["properties"]["action_type"]["enum"]:
+        assert f"`{action}`" in docs
+
+
+def test_review_client_tool_missing_name_is_ai(tmp_path):
+    path = tmp_path / "events.jsonl"
+    path.write_text(
+        json.dumps(
+            {
+                "type": "track",
+                "event": "run_query",
+                "userId": "u1",
+                "properties": {
+                    "source": "client",
+                    "conversation_id": "c1",
+                    "interaction_id": "i1",
+                    "tool_status": "success",
+                },
+            }
+        )
+    )
+    code, out, _ = run_cli(str(path), "--expect-legacy", "run_query", "--no-ai-events")
+    assert code == 1
+    assert "tool_name" in out
+    assert "AI events" in out
+
+
+def test_schema_helper_names_are_not_client_events(tmp_path):
+    path = tmp_path / "events.jsonl"
+    path.write_text(
+        json.dumps({"type": "track", "event": "common", "userId": "u1", "properties": {"source": "client"}})
+    )
+    code, out, _ = run_cli(str(path), "--expect-legacy", "common", "--no-ai-events")
+    assert code == 0, out
+
+
+def test_client_tool_named_like_a_helper_uses_declared_tool_event(tmp_path):
+    path = tmp_path / "events.jsonl"
+    path.write_text(
+        json.dumps(
+            {
+                "type": "track",
+                "event": "common",
+                "userId": "u1",
+                "properties": {
+                    "source": "client",
+                    "conversation_id": "c1",
+                    "interaction_id": "i1",
+                    "tool_name": "t",
+                    "tool_status": "success",
+                    "arguments": {"q": 1},
+                },
+            }
+        )
+    )
+    code, out, _ = run_cli(str(path))
+    assert code == 1
+    assert "(client schema)" in out
+
+
+def test_review_client_tools_keep_legacy_diff_row():
+    from rudderstack.ai.check._what_changes import what_changes
+
+    events = [
+        json.loads(line)
+        for line in (FIXTURES / "migration-check" / "client_tool_legacy_valid_migration.jsonl")
+        .read_text()
+        .splitlines()
+    ]
+    out = io.StringIO()
+    what_changes([events[-2]], events[-2:], out)
+    assert "| `run_query` | unchanged | 1 | 1 |" in out.getvalue()
+    assert "| `run_query (browser)` | new | 0 | 1 |" in out.getvalue()
+
+
+def test_review_feedback_scope_does_not_exempt_acceptance(tmp_path):
+    path = tmp_path / "events.jsonl"
+    path.write_text(
+        json.dumps(
+            {
+                "type": "track",
+                "event": "ai_user_action",
+                "userId": "u1",
+                "properties": {
+                    "source": "client",
+                    "conversation_id": "c1",
+                    "interaction_id": "i1",
+                    "action_type": "accepted",
+                    "action_details": {"feedback_scope": "feature"},
+                },
+            }
+        )
+    )
+    code, out, _ = run_cli(str(path), "--expect-joins")
+    assert code == 1
+    assert "ai_user_action for an answer not in this capture" in out
+
+
+@pytest.mark.parametrize("action_type", [[], {}])
+def test_malformed_action_type_reports_validation_failure(tmp_path, action_type):
+    path = tmp_path / "events.jsonl"
+    path.write_text(
+        json.dumps(
+            {
+                "type": "track",
+                "event": "ai_user_action",
+                "userId": "u1",
+                "properties": {
+                    "source": "client",
+                    "conversation_id": "c1",
+                    "interaction_id": "i1",
+                    "action_type": action_type,
+                },
+            }
+        )
+    )
+    code, out, err = run_cli(str(path))
+    assert code == 1, err
+    assert "action_type" in out
+    assert "RESULT" in out
+
+
+def test_review_feedback_request_system_trigger_is_not_actor(tmp_path):
+    path = tmp_path / "events.jsonl"
+    path.write_text(
+        json.dumps(
+            {
+                "type": "track",
+                "event": "ai_feedback_requested",
+                "userId": "u1",
+                "properties": {
+                    "source": "client",
+                    "trigger": "system",
+                    "conversation_id": "c1",
+                    "interaction_id": "i1",
+                },
+            }
+        )
+    )
+    code, out, _ = run_cli(str(path))
+    assert code == 0, out
+
+
+def test_review_catalog_destination_limit():
+    catalog = (ROOT / "spec/rudderstack-catalog/properties.yaml").read_text()
+    assert "maxLength" not in catalog

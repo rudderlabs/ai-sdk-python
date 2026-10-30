@@ -14,7 +14,7 @@ import re
 from typing import Any, TextIO
 
 from ._capture import obj, tracks
-from ._events import CLIENT_COPIES, CLIENT_ONLY, SDK_NAMES
+from ._events import SDK_NAMES, is_client_event
 
 DROP = {"messageId", "timestamp", "originalTimestamp", "sentAt", "receivedAt", "_metadata"}  # envelope only
 # \Z, not $: Python's $ also matches before a final newline, unlike JavaScript and Go.
@@ -49,7 +49,7 @@ def _without_otlp(m: dict[str, Any]) -> dict[str, Any]:
 def _row_key(m: dict[str, Any]) -> str:
     """Own rows for browser AI copies, legacy events with AI names, and SDK events with customer names."""
     name: str = m["event"]
-    if obj(m.get("properties")).get("source") == "client" and name in CLIENT_COPIES | CLIENT_ONLY:
+    if is_client_event(m, [name]):
         return name + " (browser)"
     sdk = obj(obj(m.get("context")).get("wrapperLibrary")).get("name") in SDK_NAMES
     reserved = name.startswith(("ai_", "mcp_"))

@@ -1494,3 +1494,23 @@ def test_a_self_nested_exception_group_is_walked_once():
     group = ExceptionGroup("outer", [inner])
     inner.__context__ = group  # a cycle through the group
     assert answer_error_type_for_exception(group) == "app_error"
+
+
+@pytest.mark.parametrize("own_id", [None, "turn_1"])
+def test_one_shot_uses_interaction_id(analytics, own_id):
+    with ai_interaction(user_id="u", interaction_id=own_id, one_shot=True) as interaction:
+        assert interaction.conversation_id == interaction.id
+    for event in analytics.events:
+        assert event["properties"]["conversation_id"] == interaction.id
+
+
+def test_one_shot_task_uses_interaction_id(analytics):
+    with ai_task("digest", one_shot=True) as task:
+        assert task.conversation_id == task.id
+
+
+@pytest.mark.parametrize("action", ["feedback_dismissed", "exported", "reverted"])
+def test_v04_actions_are_standard(analytics, caplog, action):
+    track_action(action, interaction_id="i", conversation_id="c", user_id="u")
+    assert "non-standard" not in caplog.text
+    assert analytics.one("ai_user_action")["properties"]["action_type"] == action
