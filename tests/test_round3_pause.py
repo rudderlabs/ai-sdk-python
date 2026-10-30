@@ -93,6 +93,7 @@ def test_ttl_selection_cannot_end_a_run_resumed_by_an_earlier_callback(analytics
 
 @pytest.mark.parametrize("role_at_start", [False, True])
 def test_spans_keep_owner_across_pause_and_exclude_paused_time(analytics, monkeypatch, role_at_start):
+    pytest.importorskip("opentelemetry.sdk", reason="needs the tracing extra")
     from opentelemetry.sdk.trace import TracerProvider
 
     from rudderstack.ai.tracing import create_span_processor

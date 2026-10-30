@@ -133,6 +133,7 @@ def reset() -> None:
     from rudderstack.ai import _classify, _core
 
     _core._open_interactions.clear()
+    _core._paused_interactions.clear()  # uncollected paused runs (3.14 GC) would eat the next test's cap
     # A client an earlier test remembered (one whose flush raises, say) must not answer a later flush().
     _core._clients.clear()
     _classify.stopped = False  # an earlier test's shutdown() would stop classification for good
