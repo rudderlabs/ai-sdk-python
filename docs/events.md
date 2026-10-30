@@ -24,6 +24,8 @@ Every event's `properties` stay within 30,000 serialized bytes, since RudderStac
 
 Every event has `conversation_id` and `interaction_id`, plus `feature` and `surface` when set. IDs the SDK mints are UUID v4 strings; IDs you pass are used as given. With `one_shot=True` and no explicit or context `conversation_id`, a one-shot feature uses its `interaction_id` as `conversation_id`. The default still mints a separate conversation ID. Optional properties are sent only when set, never as `null` or an empty value. The schema's `source`, `prompt_source`, `suggestion_id`, `prompt_length`, `agent_name` and `mode` (on the prompt), `context_item_count`, `context_item_types`, `client_error_kind` and `time_to_first_render_ms` belong to client copies of the events, sent by a web or mobile app; the SDK never sends them. Client-only events (assistant, conversation, suggestion, feedback-request, agent-selection and limit events, and tool events for tools the client runs) are in [`spec/ai-client-events-v0.2.schema.json`](../spec/ai-client-events-v0.2.schema.json).
 
+An event kept by [sampling](../README.md#sampling) also carries `sample_rate`, `ai_*` and `mcp_*` alike.
+
 `userId` / `anonymousId` come from the interaction, `ai_context` or the request's cookies ([Identity](../README.md#identity)). An event without either is sent with `anonymousId: "ai_system"`.
 
 `surface` is where the user met the AI: `web`, `mobile`, `slack`, `teams`, `email`, `chatgpt_app`, `claude_app`, `ide`, `api` or `other`. Set it on `ai_context`, `ai_interaction`, `start_interaction`, `ai_task`, `track_action` or `track_score`; the SDK cannot tell. An interaction's own value wins over the context's, and an invalid one is not sent (with a warning).

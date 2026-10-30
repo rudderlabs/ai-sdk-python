@@ -25,7 +25,7 @@ import uuid
 import weakref
 from collections import Counter
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_checkable
 
@@ -49,6 +49,7 @@ from ._pricing import (
 )
 from ._providers import normalize_service_tier, routed_model, router_vendor
 from ._redact import mask_builtin
+from ._sample import sample, sample_rates_of
 from ._version import __version__
 
 logger = logging.getLogger("rudderstack.ai")
@@ -194,6 +195,7 @@ class _Config:
     server_feedback: bool = True
     flush_on_exit: bool = True
     credits: CreditsFn | None = None
+    sample_rates: dict[str, float] = field(default_factory=dict)
 
     @property
     def limits(self) -> Limits:
@@ -273,6 +275,7 @@ def configure(
     on_error: OnError | None = _UNSET,
     limits: Limits | Mapping[str, Any] | None = _UNSET,
     flush_on_exit: bool = _UNSET,
+    sample_rates: Mapping[str, float] | None = _UNSET,
 ) -> None:
     """Set process-wide defaults. Only the arguments you pass change.
 
@@ -330,11 +333,18 @@ def configure(
         flush_on_exit: On by default: at interpreter exit (``atexit``), when events were sent since the last
             flush, flush for at most 2 s, so a script that just ends still delivers. No signal handlers:
             call :func:`shutdown` from your own SIGTERM handler.
+        sample_rates: Share of each event to send, by event name, from 0 to 1:
+            ``{"ai_llm_response_received": 0.1, "mcp_tool_called": 0.05}``. The draw is keyed on
+            ``interaction_id``, so the sampled events of one interaction are kept or dropped together (at
+            random for events without one); kept events carry ``sample_rate``. Events not listed are all
+            sent: leave ``ai_response_received`` out, as cost totals need every answer. Replaces the previous
+            rates; ``None`` clears them.
 
     Raises:
-        TypeError: ``redact``, ``azure_deployment_models``, ``evaluator``, ``on_error``, ``limits`` or a tool
-            rule has the wrong type, or a limit is not a positive integer.
-        ValueError: A tool rule is invalid, e.g. its event name starts with ``ai_`` or ``mcp_``.
+        TypeError: ``redact``, ``azure_deployment_models``, ``evaluator``, ``on_error``, ``limits``,
+            ``sample_rates`` or a tool rule has the wrong type, or a limit is not a positive integer.
+        ValueError: A tool rule is invalid, e.g. its event name starts with ``ai_`` or ``mcp_``, or a sample
+            rate is outside 0 to 1 or has an empty event name.
     """
     if credits is not _UNSET and credits is not None and not callable(credits):
         raise TypeError("credits must be a function (call) -> amount or None")
@@ -345,6 +355,7 @@ def configure(
     )
     rules = _tool_rules(event_rules) if event_rules is not _UNSET else None
     new_limits = limits_of(limits) if limits is not _UNSET else None
+    new_sample_rates = sample_rates_of(sample_rates) if sample_rates is not _UNSET else None
     if evaluator is not _UNSET and evaluator is not None and not callable(evaluator):
         raise TypeError("evaluator must be a function (turn) -> score(s)")
     if redact is not _UNSET and not (redact is None or isinstance(redact, bool) or callable(redact)):
@@ -390,6 +401,8 @@ def configure(
         _config.server_feedback = bool(server_feedback)
     if flush_on_exit is not _UNSET:
         _config.flush_on_exit = True if flush_on_exit is None else bool(flush_on_exit)
+    if new_sample_rates is not None:
+        _config.sample_rates = new_sample_rates
 
 
 def flush(timeout: float | None = None) -> bool:
@@ -859,9 +872,13 @@ def fit_tool_event_properties(
     When over, the rule's ``properties()`` output (the ``custom`` keys) is dropped and the SDK-owned
     fields are kept, as when ``properties()`` raises: :func:`fit_properties` has nothing to trim on them.
     """
+    properties = {k: v for k, v in properties.items() if k != "sample_rate"}
+    rate = _config.sample_rates.get(event)
+    if rate is not None and 0 < rate < 1:
+        properties["sample_rate"] = rate
     if _properties_bytes(properties) <= MAX_PROPERTIES_BYTES:
         return properties
-    p = {k: v for k, v in properties.items() if k not in set(custom)}
+    p = {k: v for k, v in properties.items() if k not in set(custom) or k == "sample_rate"}
     _warn_emit(
         "tool_event_too_large",
         "%s was over %d bytes; sent without its properties() output",
@@ -869,6 +886,22 @@ def fit_tool_event_properties(
         MAX_PROPERTIES_BYTES,
     )
     return p
+
+
+def fit_response_properties(properties: dict[str, Any], custom: Iterable[str]) -> dict[str, Any]:
+    """An ``ai_response_received``'s ``properties`` with the sampling stamp inside the budget (internal).
+
+    After :func:`fit_properties`, an event still over budget loses its app extras (``custom``), never
+    SDK-built fields.
+    """
+    stamped = {k: v for k, v in properties.items() if k != "sample_rate"}
+    rate = _config.sample_rates.get("ai_response_received")
+    if rate is not None and 0 < rate < 1:
+        stamped["sample_rate"] = rate
+    fitted = fit_properties("ai_response_received", stamped)
+    if _properties_bytes(fitted) <= MAX_PROPERTIES_BYTES:
+        return fitted
+    return {k: v for k, v in fitted.items() if k not in set(custom) or k == "sample_rate"}
 
 
 def _emit(
@@ -882,11 +915,14 @@ def _emit(
     context: Mapping[str, Any] | None,
     timestamp: datetime | None = None,
 ) -> None:
-    """Send one track call. Never raises."""
+    """Send one track call, unless ``sample_rates`` samples it out. Never raises."""
     if analytics is None:
         _warn_emit("no_client", "no RudderStack client (configure(analytics=...)); dropping %s", event)
         return
     note_client(analytics)
+    sampled = sample(event, properties, _config.sample_rates)
+    if sampled is None:
+        return
     if not user_id and not anonymous_id:
         anonymous_id = SYSTEM_ANONYMOUS_ID
     kwargs: dict[str, Any] = {}
@@ -897,7 +933,7 @@ def _emit(
             user_id=user_id,
             anonymous_id=anonymous_id,
             event=event,
-            properties=fit_properties(event, properties),
+            properties=fit_properties(event, sampled),
             context=wrapper_context(integration, context),
             **kwargs,
         )
@@ -1159,15 +1195,15 @@ class _Call:
         self.error_count = max(self.error_count, later.error_count)
         if self.credits is None and self.error_type is None and not self.usage_known:
             self.credits = later.credits
-        for field in (
+        for name in (
             "call_purpose",
             "fallback_used",
             "byok",
             "latency_ms",
             "time_to_first_token_ms",
         ):
-            if getattr(self, field) is None:
-                setattr(self, field, getattr(later, field))
+            if getattr(self, name) is None:
+                setattr(self, name, getattr(later, name))
 
     def _take_usage(self, other: _Call, cost_usd: float | None) -> None:
         self.input_tokens, self.output_tokens = other.input_tokens, other.output_tokens
@@ -2749,7 +2785,7 @@ class Interaction:
             except Exception as exc:
                 report("internal", "interaction.end", exc)
                 return None
-            self._send("ai_response_received", props)
+            self._send("ai_response_received", fit_response_properties(props, set(extras) - set(computed)))
             self._evaluate_after(props["response_status"], response_text)
             self._classify_after(props["response_status"], response_text)
             return props

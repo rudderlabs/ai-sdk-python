@@ -124,6 +124,7 @@ def reset() -> None:
         azure_deployment_models=None,
         on_error=None,
         limits=None,
+        sample_rates=None,
     )
     _pricing.clear_prices()
     # Interactions an earlier test left open would otherwise be ended by a later test's shutdown().
