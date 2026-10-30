@@ -1569,6 +1569,8 @@ def _text_or_none(value: Any) -> str | None:
 # Interactions not yet ended, by id, so a span's rudderstack.interaction_id finds its interaction.
 # Weak values: an interaction that is never ended must not leak.
 _open_interactions: weakref.WeakValueDictionary[str, Interaction] = weakref.WeakValueDictionary()
+# Paused runs hold their slot toward limits.max_open_interactions until they end, so resuming never fails.
+_paused_interactions: weakref.WeakValueDictionary[str, Interaction] = weakref.WeakValueDictionary()
 
 
 _next_sweep = 0.0
@@ -1608,14 +1610,19 @@ def _sweep_open_guarded() -> None:
         report("internal", "interaction.end", exc)
 
 
-def _admit() -> bool:
-    """Whether a new interaction may be tracked: fewer than ``limits.max_open_interactions`` are open."""
+def _admit(interaction_id: str | None = None) -> bool:
+    """Whether a new interaction may be tracked: fewer than ``limits.max_open_interactions`` open or paused.
+
+    A run this process already counts as paused is always admitted: resuming it takes its own slot back.
+    """
     try:
+        if interaction_id is not None and interaction_id in _paused_interactions:
+            return True
         _sweep_open()
         cap = _limits().max_open_interactions
-        if len(_open_interactions) >= cap:
+        if len(_open_interactions) + len(_paused_interactions) >= cap:
             _sweep_open(force=True)
-        if len(_open_interactions) < cap:
+        if len(_open_interactions) + len(_paused_interactions) < cap:
             return True
         report_sdk(
             "limit_reached",
@@ -1804,9 +1811,11 @@ class Interaction:
             self._untracked = True
             report("internal", "interaction.start", exc)
             return
-        if not _admit():
+        if not _admit(self.id if snapshot is not None else None):
             self._untracked = True
             return
+        if snapshot is not None:
+            _paused_interactions.pop(self.id, None)  # the restored run takes over the paused slot
         _open_interactions[self.id] = self
         if snapshot is not None:
             self._restore_pending(snapshot)
@@ -3050,6 +3059,7 @@ class Interaction:
     ) -> None:
         # Finalizers, tool callbacks, redaction and emission must run without the interaction lock.
         if _open_interactions.get(self.id) is self:
+            _paused_interactions[self.id] = self
             _open_interactions.pop(self.id, None)
         for stream in open_streams:
             try:
@@ -3100,6 +3110,7 @@ class Interaction:
                 return
             self._restart()
             _open_interactions[self.id] = self
+            _paused_interactions.pop(self.id, None)
 
     def _restart(self) -> None:
         """Count the pause so far as paused time; the next segment's clocks start now."""
@@ -3129,6 +3140,7 @@ class Interaction:
             self._started -= active_ns / 1e9
             self._started_ns -= active_ns
             _open_interactions[self.id] = self
+            _paused_interactions.pop(self.id, None)
 
     def _restore_pending(self, snapshot: Mapping[str, Any]) -> None:
         self._compactions = _count(
@@ -3343,6 +3355,8 @@ class Interaction:
             self._ending = self._ended = True
             if _open_interactions.get(self.id) is self:
                 _open_interactions.pop(self.id, None)
+            if _paused_interactions.get(self.id) is self:
+                _paused_interactions.pop(self.id, None)
             return None
         _sweep_open_guarded()  # the TTL check also runs on ends (at most once a second)
         return props
@@ -3415,6 +3429,8 @@ class Interaction:
                 self._pause_count += 1
             else:
                 self._ended = True
+                if _paused_interactions.get(self.id) is self:
+                    _paused_interactions.pop(self.id, None)
                 if self._paused_at is not None:  # ended while paused: the final segment starts now
                     self._restart()
         if finalizer_pause:

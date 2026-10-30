@@ -16,7 +16,7 @@ class Limits:
     """Memory limits, all configurable with ``configure(limits=...)``.
 
     Attributes:
-        max_open_interactions: Interactions open at once; past it new ones run untracked.
+        max_open_interactions: Interactions open or paused at once; past it new ones run untracked.
         interaction_ttl_ms: An interaction open longer than this is ended as ``incomplete``
             (``end_reason: ttl_expired``).
         max_calls_per_interaction: Model calls, and tool calls, stored per interaction; past it only the
