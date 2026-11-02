@@ -829,7 +829,7 @@ async def test_subagent_message_falls_back_to_its_own_subagent_type(analytics):
             model_usage={SUB: {**MODEL_USAGE[SUB], "inputTokens": 5, "outputTokens": 2, "costUSD": 0.01}},
         )
 
-    async for _ in tracked_messages(stream(), user_id="u"):
+    async for _ in tracked_messages(stream(), user_id="u", agent_name="main"):
         pass
     (row,) = analytics.one("ai_response_received")["properties"]["usage_breakdown"]
     assert row["agent_name"] == "critic"
@@ -2032,7 +2032,11 @@ async def test_require_interaction_passes_through_and_warns_once(analytics, capl
         out = [
             m
             async for m in lifecycle_stream(
-                entry_point, SCRIPT, require_interaction=True, on_usage_snapshot=snapshots.append
+                entry_point,
+                SCRIPT,
+                require_interaction=True,
+                agent_name="ignored",
+                on_usage_snapshot=snapshots.append,
             )
         ]
         assert len(out) == len(SCRIPT)
@@ -2168,3 +2172,186 @@ async def test_usage_snapshot_callback_clears_result_followed_by_user_message(an
     async for _ in tracked_messages(stream(), user_id="u", on_usage_snapshot=snapshots.append):
         pass
     assert snapshots == [None]
+
+
+async def three_named_runs(entry_point, named):
+    expected = []
+    model = "claude-sonnet-4-5"
+    with ai_interaction(user_id="u", prompt_text="Handle this request"):
+        for i, agent_name in enumerate(["router", "main", "summarizer"]):
+            inputs, outputs, cost = (i + 1) * 10, (i + 1) * 5, (i + 1) * 0.01
+            frames = [
+                _with_usage(
+                    {**assistant(agent_name, model, []), "session_id": agent_name},
+                    input_tokens=inputs,
+                    output_tokens=outputs,
+                ),
+                result_frame(
+                    session_id=agent_name,
+                    num_turns=1,
+                    usage={"input_tokens": inputs, "output_tokens": outputs},
+                    modelUsage={model: {"inputTokens": inputs, "outputTokens": outputs, "costUSD": cost}},
+                    total_cost_usd=cost,
+                ),
+            ]
+            kwargs = {"agent_name": agent_name} if named else {}
+            out = [m async for m in lifecycle_stream(entry_point, frames, **kwargs)]
+            assert isinstance(out[-1], ResultMessage)
+            expected.append(
+                {
+                    **({"agent_name": agent_name} if named else {}),
+                    "provider": "anthropic",
+                    "model": model,
+                    "call_count": 1,
+                    "input_tokens": inputs,
+                    "output_tokens": outputs,
+                    "cost_usd": cost,
+                }
+            )
+    return expected
+
+
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
+async def test_splits_three_named_runs_in_one_interaction_by_agent_name_with_tokens_and_cost(
+    analytics, entry_point
+):
+    expected = await three_named_runs(entry_point, True)
+    properties = analytics.one("ai_response_received")["properties"]
+    rows = properties["usage_breakdown"]
+    assert len(rows) == 3
+    for row in expected:
+        actual = next(r for r in rows if r["agent_name"] == row["agent_name"])
+        assert {key: actual[key] for key in row} == {**row, "cost_usd": pytest.approx(row["cost_usd"])}
+    assert properties["total_cost_usd"] == pytest.approx(0.06)
+
+
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
+async def test_merges_three_runs_in_one_interaction_into_one_unnamed_group_when_agent_name_is_omitted(
+    analytics, entry_point
+):
+    expected = await three_named_runs(entry_point, False)
+    (row,) = analytics.one("ai_response_received")["properties"]["usage_breakdown"]
+    assert "agent_name" not in row
+    for key in ["call_count", "input_tokens", "output_tokens", "cost_usd"]:
+        assert row[key] == pytest.approx(sum(r[key] for r in expected))
+
+
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
+async def test_keeps_claude_subagent_names_ahead_of_the_run_agent_name(analytics, entry_point):
+    from claude_agent_sdk import query
+
+    rudderstack.ai.configure(tool_breakdown=True)
+    model = "claude-sonnet-4-5"
+    frames = [
+        _with_usage(
+            assistant(
+                "main",
+                model,
+                [
+                    {
+                        "type": "tool_use",
+                        "id": "task_1",
+                        "name": "Agent",
+                        "input": {"subagent_type": "researcher"},
+                    }
+                ],
+            ),
+            input_tokens=3,
+            output_tokens=2,
+        ),
+        _with_usage(
+            assistant(
+                "sub",
+                model,
+                [{"type": "tool_use", "id": "tool_1", "name": "tool", "input": {}}],
+                parent="task_1",
+            ),
+            input_tokens=7,
+            output_tokens=4,
+        ),
+        result_frame(
+            num_turns=1,
+            usage={"input_tokens": 3, "output_tokens": 2},
+            modelUsage={model: {"inputTokens": 10, "outputTokens": 6, "costUSD": 0.00012}},
+            total_cost_usd=0.00012,
+        ),
+    ]
+
+    # The parent launch's name wins over the message fallback as well as the run name.
+    async def messages():
+        async for message in query(prompt="q", transport=ScriptedCLITransport(frames)):
+            if isinstance(message, AssistantMessage) and message.parent_tool_use_id:
+                message.subagent_type = "message_fallback"
+            yield message
+
+    stream = (
+        lifecycle_stream(entry_point, frames, agent_name="main")
+        if entry_point == "query"
+        else tracked_messages(messages(), user_id="u", agent_name="main")
+    )
+    async for _ in stream:
+        pass
+    properties = analytics.one("ai_response_received")["properties"]
+    rows = properties["usage_breakdown"]
+    assert [r["agent_name"] for r in rows] == ["researcher", "main"]
+    assert [(r["call_count"], r["input_tokens"], r["output_tokens"]) for r in rows] == [(1, 7, 4), (1, 3, 2)]
+    assert [r["cost_usd"] for r in rows] == [0.000081, 0.000039]
+    assert properties["tool_breakdown"] == [
+        {"agent_name": "main", "tool_name": "Agent", "call_count": 1},
+        {"agent_name": "researcher", "tool_name": "tool", "parent_tool": "Agent", "call_count": 1},
+    ]
+
+
+@pytest.mark.parametrize("mode", ["result only", "main-loop usage only", "resumed", "unfinished"])
+async def test_names_every_recorded_call_when_the_stream_is(analytics, prices, mode):
+    from claude_agent_sdk import query
+
+    rudderstack.ai.configure(emit_llm_calls=True)
+    frames = _turn_frames("main", 10, 5, (10, 5, 0.01), session=mode)
+    if mode in {"result only", "main-loop usage only"}:
+        frames = frames[-1:]
+    if mode == "main-loop usage only":
+        frames[-1]["modelUsage"] = {}
+    if mode == "unfinished":
+        frames = frames[:1]
+    async for _ in tracked_messages(
+        query(prompt="q", transport=ScriptedCLITransport(frames)),
+        user_id="u",
+        agent_name="router",
+        resumed=mode == "resumed",
+    ):
+        pass
+    rows = analytics.one("ai_response_received")["properties"]["usage_breakdown"]
+    assert rows and all(row["agent_name"] == "router" for row in rows)
+    calls = analytics.named("ai_llm_response_received")
+    assert calls and all(event["properties"]["agent_name"] == "router" for event in calls)
+
+
+async def test_ignores_agent_name_without_an_interaction_when_require_interaction_is_true(analytics):
+    rudderstack.ai.configure(emit_llm_calls=True, tool_breakdown=True)
+    items = [AssistantMessage(content=[], model=MAIN), _result()]
+
+    async def messages():
+        for item in items:
+            yield item
+
+    seen = [m async for m in tracked_messages(messages(), require_interaction=True, agent_name="ignored")]
+    assert seen == items
+    assert analytics.names() == []
+
+
+def test_names_every_model_in_a_standalone_result_with_agent_name(analytics):
+    result = ResultMessage(
+        subtype="success",
+        duration_ms=1,
+        duration_api_ms=1,
+        is_error=False,
+        num_turns=1,
+        session_id="standalone",
+        total_cost_usd=0.2415,
+        usage={},
+        model_usage=MODEL_USAGE,
+    )
+    record_claude_result(result, user_id="u", agent_name="main")
+    rows = analytics.one("ai_response_received")["properties"]["usage_breakdown"]
+    assert len(rows) == 2 and all(row["agent_name"] == "main" for row in rows)

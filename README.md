@@ -185,6 +185,8 @@ result = graph.invoke(
 
 **Without an outer `ai_interaction`, each run opens its own interaction** (one per turn for streaming input). Use `require_interaction=True` on `tracked_query` or `tracked_messages` to require a current interaction: otherwise it warns once and passes the stream through untracked.
 
+Pass `agent_name` to `tracked_query` or `tracked_messages` to label a run, for example `tracked_messages(query(prompt=question), agent_name='router')`. Runs named `router`, `main` and `summarizer` inside one interaction produce separate `usage_breakdown` entries with `agent_name`, tokens and cost. Claude subagent names take precedence; calls and tools without a derived subagent name use the run's name. Omitting the option preserves unnamed main-loop groups. An untracked stream with `require_interaction=True` ignores it.
+
 ```python
 from claude_agent_sdk import ClaudeAgentOptions
 from rudderstack.ai.claude_agent_sdk import tracked_query
@@ -430,7 +432,7 @@ A rule is an event name or a `ToolRule` (or a mapping with `event`, `properties`
 `usage_breakdown` has one entry per agent, provider, served model and differing requested model, and `tool_breakdown` one per agent, MCP server, tool and parent tool, so the same model or tool used by several agents stays apart. Agents are named by:
 
 - LangChain / LangGraph: `agent_name` / `lc_agent_name` run metadata (Deep Agents subagents set it), an `agent:<name>` tag, the parent run's agent, the handler's `agent_name`, else the root run's name (a LangGraph graph or Deep Agents agent).
-- Claude Agent SDK: a subagent's calls and tools take the `subagent_type` of the `Task` / `Agent` call that launched it, and its tools carry that call's name as `parent_tool`; main-loop calls have no `agent_name`. Each model's tokens and cost still add up to the SDK's `modelUsage`: a subagent's answer, which is not streamed, counts from its tool result's usage; when the streamed messages still fall short, the main loop keeps the result's own usage and the subagents share the rest, and a model's cost is split between its agents by Claude's price ratios.
+- Claude Agent SDK: a subagent's calls and tools take the `subagent_type` of the `Task` / `Agent` call that launched it, and its tools carry that call's name as `parent_tool`; calls and tools without a derived subagent name use the run's `agent_name`, when supplied. Each model's tokens and cost still add up to the SDK's `modelUsage`: a subagent's answer, which is not streamed, counts from its tool result's usage; when the streamed messages still fall short, the main loop keeps the result's own usage and the subagents share the rest, and a model's cost is split between its agents by Claude's price ratios.
 - `record_call` and `record_tool_call`: the `agent_name` you pass.
 
 Every `usage_breakdown` entry has `cache_write_tokens` (summed in `total_cache_write_tokens`) and `error_count` (failed calls, retries included). Nested `ai_task`s report separately; roll a run tree up by `parent_interaction_id` ([query](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/events.md#nested-task-rollups)).

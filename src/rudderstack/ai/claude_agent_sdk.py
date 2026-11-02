@@ -478,7 +478,9 @@ class _Recorder:
         resumed: bool = False,
         remembered: bool = False,
         calls_by_model: Mapping[str, int] | None = None,
+        agent_name: str | None = None,
     ) -> None:
+        self.agent_name = agent_name if isinstance(agent_name, str) and agent_name else None
         self.previous = _previous({})  # model_usage alias -> counters
         self.previous_cost: Any = _FRESH
         # Resumed without a baseline: the next result's cumulative figures include restored turns.
@@ -556,7 +558,7 @@ class _Recorder:
             self.task_agents.get(parent_tool_use_id) or _string(get(message, "subagent_type"))
             if parent_tool_use_id
             else None
-        )
+        ) or self.agent_name
         parent_tool = self.tool_names.get(parent_tool_use_id) if parent_tool_use_id else None
         message_id = getattr(message, "message_id", None)
         if not message_id and not message.content and message.usage is not None:
@@ -635,7 +637,7 @@ class _Recorder:
             last[2]["outputTokens"] = max(last[2]["outputTokens"], call["outputTokens"])
             return
         model = self._api_model(resolved_model)
-        agent_name = self.task_agents.get(tool_use_id) or _string(detail.get("agentType"))
+        agent_name = self.task_agents.get(tool_use_id) or _string(detail.get("agentType")) or self.agent_name
         self.turn_calls[f"result:{tool_use_id}"] = (model, False, call, agent_name)
         self.calls[model] += 1
 
@@ -869,6 +871,7 @@ class _Recorder:
                 # SDK-reported cost wins over registered prices
                 cost_usd=None if delta["cost"] is None else round_cost(delta["cost"]),
                 call_count=self.calls.get(model, 1),
+                agent_name=self.agent_name,
                 finish_reason=stop_reason if alias == primary_alias else None,
                 **(_main_loop_extras(result) if alias == primary_alias else {}),
             )
@@ -894,6 +897,7 @@ class _Recorder:
                 cost_usd=cost,
                 call_count=sum(group.calls for group in groups if group.main)
                 or (self.calls.get(main, turns) if main else turns),
+                agent_name=self.agent_name,
                 finish_reason=stop_reason,
                 usage_known=any(_number(get(usage, key)) for key in _USAGE_KEYS),
                 **_main_loop_extras(result),
@@ -983,6 +987,7 @@ def record_claude_result(
     calls_by_model: dict[str, int] | None = None,
     primary_model: str | None = None,
     usage_baseline: Mapping[str, Any] | ResultMessage | None = None,
+    agent_name: str | None = None,
     end: bool = True,
     **interaction_kwargs: Any,
 ) -> dict[str, Any] | None:
@@ -1002,6 +1007,7 @@ def record_claude_result(
         primary_model: Model of the main agent. Defaults to the model that cost the most.
         usage_baseline: :func:`usage_snapshot` of the session's previous turn (or that
             ``ResultMessage``). Its usage and cost are subtracted, so the event covers this turn only.
+        agent_name: Default agent name for this run's calls and tools. Claude subagent names take precedence.
         end: End the interaction. An interaction created here always ends.
         **interaction_kwargs: Used when a new interaction is created.
 
@@ -1017,7 +1023,9 @@ def record_claude_result(
             )
             owned = True
     interaction.note_integration(INTEGRATION)
-    recorder = _Recorder(baseline=usage_baseline, remembered=True, calls_by_model=calls_by_model)
+    recorder = _Recorder(
+        baseline=usage_baseline, remembered=True, calls_by_model=calls_by_model, agent_name=agent_name
+    )
     recorder.record(interaction, result, primary_model)
     return _conclude(interaction, result, end or owned)
 
@@ -1031,6 +1039,7 @@ def tracked_messages(
     resumed: bool = False,
     on_usage_snapshot: Callable[[dict[str, Any] | None], Any] | None = None,
     require_interaction: bool = False,
+    agent_name: str | None = None,
     **interaction_kwargs: Any,
 ) -> AsyncGenerator[Message]:
     """Pass a Claude Agent SDK message stream through unchanged, emitting the spec events.
@@ -1059,6 +1068,7 @@ def tracked_messages(
             Failures go to ``configure(on_error=...)`` as ``user_callback`` and do not interrupt the stream.
         require_interaction: With no current interaction, warn once and pass through untracked.
             Defaults to false: each run opens its own interaction without an outer one.
+        agent_name: Default agent name for this run's calls and tools. Claude subagent names take precedence.
         **interaction_kwargs: Options of an interaction it opens, as for
             :func:`~rudderstack.ai.start_interaction` (``user_id``, ``conversation_id``, ``feature``,
             ``account_id``, ``classify``...).
@@ -1077,6 +1087,7 @@ def tracked_messages(
         reply_trigger="user",  # no prompt known here: a turn starting with its reply is still the person's
         on_usage_snapshot=on_usage_snapshot,
         require_interaction=require_interaction,
+        agent_name=agent_name,
     )
 
 
@@ -1095,6 +1106,7 @@ async def _track(
     *,
     on_usage_snapshot: Callable[[dict[str, Any] | None], Any] | None = None,
     require_interaction: bool = False,
+    agent_name: str | None = None,
     **kwargs: Any,
 ) -> AsyncGenerator[Message]:
     outer = current_interaction()
@@ -1107,7 +1119,7 @@ async def _track(
         )
         stream = messages
     else:
-        stream = _track_run(messages, run_unfinished=unfinished, **kwargs)
+        stream = _track_run(messages, run_unfinished=unfinished, agent_name=agent_name, **kwargs)
     run_stream = _RunStream(outer) if outer is not None and not owned else None
     if run_stream is not None:
         safe_call(run_stream.interaction.track_stream, run_stream)
@@ -1165,10 +1177,17 @@ async def _track_run(
     run_unfinished: list[bool],
     prompt_watch: _PromptWatch | None = None,
     reply_trigger: Trigger = "system",
+    agent_name: str | None = None,
 ) -> AsyncGenerator[Message]:
     outer = current_interaction()
     owned = outer is None or outer.ended
-    recorder = _Recorder(baseline=usage_baseline, resumed=resumed, remembered=remembered, calls_by_model={})
+    recorder = _Recorder(
+        baseline=usage_baseline,
+        resumed=resumed,
+        remembered=remembered,
+        calls_by_model={},
+        agent_name=agent_name,
+    )
     options = {k: v for k, v in interaction_kwargs.items() if k not in ("emit_prompt", "integration")}
     options.setdefault("classify", False)  # an integration-opened turn is classified only on request
     turns: list[Interaction] = []  # turns started and not yet answered, oldest first
@@ -1332,6 +1351,7 @@ async def tracked_query(
     usage_baseline: Mapping[str, Any] | ResultMessage | None = None,
     on_usage_snapshot: Callable[[dict[str, Any] | None], Any] | None = None,
     require_interaction: bool = False,
+    agent_name: str | None = None,
     **interaction_kwargs: Any,
 ) -> AsyncGenerator[Message]:
     """Drop-in for ``claude_agent_sdk.query()`` that also emits the spec events.
@@ -1354,6 +1374,7 @@ async def tracked_query(
             Failures go to ``configure(on_error=...)`` as ``user_callback`` without breaking the stream.
         require_interaction: Require a current interaction; otherwise warn once and pass through
             untracked. Defaults to false: without an outer interaction each run opens its own.
+        agent_name: Default agent name for this run's calls and tools. Claude subagent names take precedence.
         **interaction_kwargs: Options of an interaction it opens, as for
             :func:`~rudderstack.ai.start_interaction` (``user_id``, ``conversation_id``, ``feature``,
             ``input_method``, ``account_id``, ``on_behalf_of``, ``classify``...).
@@ -1383,6 +1404,7 @@ async def tracked_query(
         prompt_watch=prompt_watch,
         on_usage_snapshot=on_usage_snapshot,
         require_interaction=require_interaction,
+        agent_name=agent_name,
     )
     # aclosing: an early `break` by the caller closes the tracker (cancelled) and the CLI stream.
     async with contextlib.aclosing(tracked) as messages:
