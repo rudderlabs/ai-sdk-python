@@ -36,9 +36,11 @@ points to its Usage and Cost API for invoice reconciliation.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import contextvars
 import copy
+import inspect
 import math
 import re
 import threading
@@ -83,6 +85,19 @@ from ._providers import normalize_provider
 __all__ = ["record_claude_result", "tracked_messages", "tracked_query", "usage_snapshot"]
 
 INTEGRATION = "claude-agent-sdk"
+
+# Keep fire-and-catch callbacks alive until their futures finish.
+_snapshot_callbacks: set[asyncio.Future[Any]] = set()
+
+
+def _snapshot_callback_done(future: asyncio.Future[Any]) -> None:
+    """Release a finished usage callback and contain its failure."""
+    _snapshot_callbacks.discard(future)
+    try:
+        future.result()
+    except BaseException as exc:
+        report("user_callback", "claude_agent_sdk.on_usage_snapshot", exc)
+
 
 _HTTP_ERRORS = {
     429: "rate_limit",
@@ -1037,9 +1052,10 @@ def tracked_messages(
             tokens come from ``result.usage`` (this turn only), subagents' from their messages, and
             they are priced with registered prices.
         on_usage_snapshot: Called once at stream close, after unfinished-turn cleanup, with fresh usage,
-            or ``None`` if no fresh result
-            finishes the run. Save a value; delete your persisted baseline on ``None``.
-            Callback failures go to ``configure(on_error=...)`` and do not interrupt the stream.
+            or ``None`` if no fresh result finishes the run, or the result is zeroed or cancelled.
+            Save a value; delete your persisted baseline on ``None``.
+            Sync and async callbacks are accepted; async callbacks run without delaying stream close.
+            Failures go to ``configure(on_error=...)`` as ``user_callback`` and do not interrupt the stream.
         require_interaction: With no current interaction, warn once and pass through untracked.
             Defaults to false: each run opens its own interaction without an outer one.
         **interaction_kwargs: Options of an interaction it opens, as for
@@ -1100,7 +1116,12 @@ async def _track(
             if isinstance(message, AssistantMessage | StreamEvent | UserMessage):
                 snapshot = None  # a later turn started: the previous result is no longer fresh
             elif isinstance(message, ResultMessage):
-                snapshot = usage_snapshot(message)
+                snapshot = (
+                    None
+                    if _zeroed(message, get(message, "model_usage") or {})
+                    or _status(message)[0] == "cancelled"
+                    else usage_snapshot(message)
+                )
             if run_stream is not None:
                 if isinstance(message, ResultMessage):
                     run_stream.open = False
@@ -1122,7 +1143,11 @@ async def _track(
                 safe_call(run_stream.interaction.untrack_stream, run_stream)
             if on_usage_snapshot is not None:
                 try:
-                    on_usage_snapshot(None if unfinished[0] else snapshot)
+                    returned = on_usage_snapshot(None if unfinished[0] else snapshot)
+                    if inspect.isawaitable(returned):
+                        future = asyncio.ensure_future(returned)
+                        _snapshot_callbacks.add(future)
+                        future.add_done_callback(_snapshot_callback_done)
                 except BaseException as exc:
                     report("user_callback", "claude_agent_sdk.on_usage_snapshot", exc)
 
@@ -1322,9 +1347,10 @@ async def tracked_query(
         usage_baseline: :func:`usage_snapshot` of the session's previous turn, when ``options.resume``
             continues a session. Without it, the turn's tokens are counted from the turn itself.
         on_usage_snapshot: Called once at stream close, after unfinished-turn cleanup, with its latest
-            fresh snapshot, or ``None``
-            on failure or an unfinished turn. Save a value; delete the baseline on ``None``.
-            Callback failures go to ``configure(on_error=...)`` without breaking the stream.
+            fresh snapshot, or ``None`` on failure, a zeroed or cancelled result, or an unfinished turn.
+            Save a value; delete the baseline on ``None``.
+            Sync and async callbacks are accepted; async callbacks run without delaying stream close.
+            Failures go to ``configure(on_error=...)`` as ``user_callback`` without breaking the stream.
         require_interaction: Require a current interaction; otherwise warn once and pass through
             untracked. Defaults to false: without an outer interaction each run opens its own.
         **interaction_kwargs: Options of an interaction it opens, as for

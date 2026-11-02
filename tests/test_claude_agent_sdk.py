@@ -1795,6 +1795,155 @@ async def test_usage_snapshot_callback_multi_turn_uses_latest_fresh_result(analy
 
 
 @pytest.mark.parametrize("entry_point", ["query", "messages"])
+@pytest.mark.parametrize("early_close", [False, True])
+async def test_async_usage_snapshot_callback_does_not_delay_close(analytics, entry_point, early_close):
+    import rudderstack.ai.claude_agent_sdk as claude
+
+    release = asyncio.Event()
+    started = asyncio.Event()
+    calls = []
+
+    async def callback(snapshot):
+        calls.append(snapshot)
+        started.set()
+        await release.wait()
+
+    async def consume():
+        async with contextlib.aclosing(
+            lifecycle_stream(entry_point, SCRIPT, on_usage_snapshot=callback)
+        ) as stream:
+            out = []
+            async for message in stream:
+                out.append(message)
+                if early_close:
+                    break
+            return out
+
+    try:
+        out = await asyncio.wait_for(consume(), timeout=2)
+        await asyncio.wait_for(started.wait(), timeout=2)
+        assert len(out) == (1 if early_close else len(SCRIPT))
+        assert calls == [None if early_close else claude.usage_snapshot(out[-1])]
+        assert len(claude._snapshot_callbacks) == 1
+    finally:
+        release.set()
+        await asyncio.gather(*claude._snapshot_callbacks)
+        await asyncio.sleep(0)  # allow completion callbacks to release their references
+    assert not claude._snapshot_callbacks
+
+
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
+@pytest.mark.parametrize("with_result", [False, True])
+async def test_async_usage_snapshot_callback_failure_is_reported(analytics, errors, entry_point, with_result):
+    import rudderstack.ai.claude_agent_sdk as claude
+
+    failure = ValueError("async callback failed")
+    calls = []
+
+    async def callback(snapshot):
+        calls.append(snapshot)
+        await asyncio.sleep(0)
+        raise failure
+
+    frames = SCRIPT if with_result else SCRIPT[:1]
+    out = [m async for m in lifecycle_stream(entry_point, frames, on_usage_snapshot=callback)]
+    await asyncio.gather(*claude._snapshot_callbacks, return_exceptions=True)
+    await asyncio.sleep(0)
+    assert len(out) == len(frames) and len(calls) == 1
+    assert isinstance(out[0], AssistantMessage) and out[0].model == MAIN
+    assert calls == [claude.usage_snapshot(out[-1]) if with_result else None]
+    assert errors == [(failure, {"kind": "user_callback", "where": "claude_agent_sdk.on_usage_snapshot"})]
+    assert not claude._snapshot_callbacks
+
+
+@pytest.mark.parametrize("awaitable_kind", ["coroutine", "future", "custom"])
+async def test_async_usage_snapshot_callback_preserves_stream_error(analytics, errors, awaitable_kind):
+    import rudderstack.ai.claude_agent_sdk as claude
+
+    stream_error = RuntimeError("original stream error")
+    callback_error = ValueError("callback failed")
+    message = AssistantMessage(content=[], model=MAIN, usage={"input_tokens": 1})
+    calls = []
+
+    async def failing():
+        yield message
+        raise stream_error
+
+    async def reject():
+        await asyncio.sleep(0)
+        raise callback_error
+
+    class Awaitable:
+        def __await__(self):
+            return reject().__await__()
+
+    def callback(snapshot):
+        calls.append(snapshot)
+        if awaitable_kind == "future":
+            return asyncio.ensure_future(reject())
+        if awaitable_kind == "custom":
+            return Awaitable()
+        return reject()
+
+    out = []
+
+    async def consume():
+        async for yielded in tracked_messages(failing(), user_id="u", on_usage_snapshot=callback):
+            out.append(yielded)
+
+    with pytest.raises(RuntimeError) as caught:
+        await consume()
+    assert caught.value is stream_error
+    assert out == [message] and out[0] is message
+    await asyncio.gather(*claude._snapshot_callbacks, return_exceptions=True)
+    await asyncio.sleep(0)
+    assert calls == [None]
+    assert errors == [
+        (callback_error, {"kind": "user_callback", "where": "claude_agent_sdk.on_usage_snapshot"})
+    ]
+    assert not claude._snapshot_callbacks
+
+
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
+@pytest.mark.parametrize("result_kind", ["zeroed", "cancelled_zeroed", "cancelled_nonzero"])
+async def test_empty_usage_snapshot_callback_resumes_with_only_current_turn(
+    analytics, monkeypatch, entry_point, result_kind
+):
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    import rudderstack.ai.claude_agent_sdk as claude
+
+    if result_kind.startswith("cancelled") and "terminal_reason" not in {
+        f.name for f in dataclasses.fields(ResultMessage)
+    }:
+        pytest.skip("this claude-agent-sdk version does not report terminal_reason")
+    snapshots = []
+    result = result_frame()
+    if result_kind != "cancelled_nonzero":
+        result.update(modelUsage={}, usage={}, total_cost_usd=0)
+    if result_kind.startswith("cancelled"):
+        result["terminal_reason"] = "aborted_streaming"
+    # A previous successful result must also be invalidated by this final empty/cancelled result.
+    frames = [*_turn_frames("previous", 100, 10, (100, 10, 0.01), session="sess_1"), result]
+    out = [m async for m in lifecycle_stream(entry_point, frames, on_usage_snapshot=snapshots.append)]
+    assert len(out) == len(frames) and isinstance(out[-1], ResultMessage)
+    assert snapshots == [None]
+
+    # Simulate a new worker receiving the persisted callback value, without process-local history.
+    monkeypatch.setattr(claude, "_sessions", type(claude._sessions)())
+    resumed = _turn_frames("current", 10, 2, (110, 12, 0.02), session="sess_1")
+    kwargs = {"usage_baseline": snapshots[0], "on_usage_snapshot": snapshots.append}
+    if entry_point == "query":
+        kwargs["options"] = ClaudeAgentOptions(resume="sess_1")
+    else:
+        kwargs["resumed"] = True
+    resumed_out = [m async for m in lifecycle_stream(entry_point, resumed, **kwargs)]
+    properties = analytics.named("ai_response_received")[-1]["properties"]
+    assert (properties["total_input_tokens"], properties["total_output_tokens"]) == (10, 2)
+    assert snapshots == [None, claude.usage_snapshot(resumed_out[-1])]
+
+
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
 async def test_require_interaction_passes_through_and_warns_once(analytics, caplog, entry_point):
     snapshots = []
     for _ in range(2):
