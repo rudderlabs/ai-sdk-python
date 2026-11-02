@@ -2094,6 +2094,47 @@ async def test_ending_outer_interaction_before_claude_result_is_empty_cancelled(
     assert p.get("total_tokens", 0) == 0 and "response_text" not in p
 
 
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
+@pytest.mark.parametrize("close_before_end", [False, True])
+async def test_new_user_turn_after_result_is_cancelled(analytics, entry_point, close_before_end):
+    snapshots = []
+    frames = [
+        *SCRIPT,
+        {"type": "user", "message": {"role": "user", "content": "next turn"}, "parent_tool_use_id": None},
+    ]
+    with ai_interaction(user_id="u") as interaction:
+        stream = lifecycle_stream(entry_point, frames, on_usage_snapshot=snapshots.append)
+        for _ in frames:
+            await anext(stream)
+        if close_before_end:
+            await stream.aclose()
+        interaction.end()
+        if not close_before_end:
+            await stream.aclose()
+    properties = analytics.one("ai_response_received")["properties"]
+    assert properties["response_status"] == "cancelled"
+    assert snapshots == [None]
+
+
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
+@pytest.mark.parametrize("close_before_end", [False, True])
+async def test_completed_turn_stays_success_on_close(analytics, entry_point, close_before_end):
+    from rudderstack.ai.claude_agent_sdk import usage_snapshot
+
+    snapshots = []
+    with ai_interaction(user_id="u") as interaction:
+        stream = lifecycle_stream(entry_point, SCRIPT, on_usage_snapshot=snapshots.append)
+        for _ in SCRIPT:
+            result = await anext(stream)
+        if close_before_end:
+            await stream.aclose()
+        interaction.end()
+        if not close_before_end:
+            await stream.aclose()
+    assert analytics.one("ai_response_received")["properties"]["response_status"] == "success"
+    assert snapshots == [usage_snapshot(result)]
+
+
 async def test_classify_error_preserves_error_recorded_by_adapter(analytics):
     from rudderstack.ai import classify_error
 

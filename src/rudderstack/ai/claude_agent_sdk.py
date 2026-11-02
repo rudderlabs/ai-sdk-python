@@ -1126,7 +1126,7 @@ async def _track(
             if run_stream is not None:
                 if isinstance(message, ResultMessage):
                     run_stream.open = False
-                elif isinstance(message, AssistantMessage | StreamEvent):
+                elif isinstance(message, AssistantMessage | StreamEvent | UserMessage):
                     run_stream.open = True
             yield message
     except GeneratorExit:
@@ -1210,7 +1210,7 @@ async def _track_run(
             # A turn no user message started (a background task's notification) is a system answer.
             if owned and interaction is None and isinstance(message, AssistantMessage | StreamEvent):
                 interaction = safe_call(start, None, reply_trigger)
-            if isinstance(message, AssistantMessage | StreamEvent):
+            if isinstance(message, AssistantMessage | StreamEvent | UserMessage):
                 turn_open = True
             if interaction is not None:
                 safe_call(recorder.observe, interaction, message)
