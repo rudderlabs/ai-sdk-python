@@ -160,6 +160,38 @@ async def test_tracked_query_is_a_drop_in_for_query(analytics):
     assert analytics.integrations() == ["claude-agent-sdk"] * 2
 
 
+async def test_empty_model_usage_counts_main_loop_calls_across_models(analytics):
+    script = [
+        assistant("sonnet", "claude-sonnet-4-5-20250929", [{"type": "text", "text": "Checking."}]),
+        assistant("opus", MAIN, [{"type": "text", "text": "Done."}]),
+        result_frame(modelUsage={}, num_turns=2),
+    ]
+    await run_turn(script)
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["llm_call_count"] == 2
+    assert p["primary_model"] == MAIN
+
+
+async def test_empty_model_usage_deduplicates_main_loop_message_ids(analytics):
+    script = [*SCRIPT[:2], result_frame(modelUsage={}, num_turns=2)]
+    await run_turn(script)
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
+
+
+@pytest.mark.parametrize("subagent_model", [MAIN, SUB])
+async def test_empty_model_usage_excludes_subagent_calls(analytics, subagent_model):
+    child = assistant("child", subagent_model, [{"type": "text", "text": "Found it."}], parent="t1")
+    script = [*SCRIPT[:2], child, SCRIPT[3], result_frame(modelUsage={}, num_turns=3)]
+    await run_turn(script)
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 2
+
+
+@pytest.mark.parametrize(("num_turns", "expected"), [(0, 1), (4, 4)])
+async def test_empty_model_usage_without_groups_falls_back_to_num_turns(analytics, num_turns, expected):
+    await run_turn([result_frame(modelUsage={}, num_turns=num_turns)])
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == expected
+
+
 async def test_model_usage_thinking_tokens_are_reasoning_tokens_only_when_recorded(analytics):
     usage = {MAIN: {**MODEL_USAGE[MAIN], "thinkingTokens": 300}, SUB: MODEL_USAGE[SUB]}
     script = [*SCRIPT[:-1], result_frame(modelUsage=usage)]

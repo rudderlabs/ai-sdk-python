@@ -892,7 +892,8 @@ class _Recorder:
                 cached_input_tokens=cache_read,
                 cache_write_tokens=cache_write,
                 cost_usd=cost,
-                call_count=self.calls.get(main, turns) if main else turns,
+                call_count=sum(group.calls for group in groups if group.main)
+                or (self.calls.get(main, turns) if main else turns),
                 finish_reason=stop_reason,
                 usage_known=any(_number(get(usage, key)) for key in _USAGE_KEYS),
                 **_main_loop_extras(result),
