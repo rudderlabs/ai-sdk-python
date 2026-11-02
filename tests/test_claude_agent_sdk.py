@@ -938,14 +938,14 @@ async def test_claude_sdk_client_turns_report_only_their_own_usage(analytics):
     assert turn2["total_cost_usd"] == pytest.approx(0.02) and turn2["llm_call_count"] == 1
 
 
-async def test_claude_sdk_client_cumulative_turn_detected_without_a_previous_turn(analytics):
-    # A client resumed in a new process: no snapshot, but the main model's row is bigger than this turn.
+async def test_claude_sdk_client_resumed_turn_without_a_previous_result_uses_turn_usage(analytics):
+    # A client resumed in a new process needs an explicit resumed flag without a snapshot.
     from claude_agent_sdk import ClaudeSDKClient
 
     transport = MultiTurnTransport([TURN_B], end_after_last=False)
     async with ClaudeSDKClient(transport=transport) as client:
         await client.query("two")
-        async for _ in tracked_messages(client.receive_response(), user_id="u"):
+        async for _ in tracked_messages(client.receive_response(), user_id="u", resumed=True):
             pass
     p = analytics.one("ai_response_received")["properties"]
     assert (p["total_input_tokens"], p["total_output_tokens"]) == (150, 20)
@@ -1566,3 +1566,84 @@ def test_completed_then_unfinished_sessions_keep_both_caches_bounded(monkeypatch
     assert len(claude._sessions) <= 3 and len(claude._conversations) <= 3
     assert claude._conversation_of("sess_9") == "conv_9"  # retained sessions keep their conversation
     assert claude._conversation_of("sess_0") is None
+
+
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
+async def test_first_turn_title_call_keeps_sdk_cost(analytics, entry_point):
+    from pathlib import Path
+
+    frames = json.loads(
+        (Path(__file__).parents[1] / "spec/fixtures/claude-title-call-v0.1.json").read_text()
+    )["messages"]
+    if entry_point == "query":
+        stream = tracked_query(prompt="q", transport=ScriptedCLITransport(frames), user_id="u")
+    else:
+        from claude_agent_sdk import query
+
+        stream = tracked_messages(query(prompt="q", transport=ScriptedCLITransport(frames)), user_id="u")
+    async for _ in stream:
+        pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["total_cost_usd"] == pytest.approx(0.0048)
+    assert p["llm_call_count"] == 1
+
+
+@pytest.mark.parametrize("has_id", [False, True])
+async def test_empty_assistant_with_usage_counts_as_a_call(analytics, has_id):
+    from claude_agent_sdk import query
+
+    frames = _turn_frames("nonempty", 100, 10)
+    empty = _with_usage(assistant("empty" if has_id else None, MAIN, []), input_tokens=110, output_tokens=0)
+    result = _turn_frames("unused", 210, 10, (210, 10, 0.02))[-1]
+    stream = query(prompt="q", transport=ScriptedCLITransport([*frames, empty, result]))
+    async for _ in tracked_messages(stream, user_id="u"):
+        pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["total_input_tokens"], p["total_output_tokens"]) == (2, 210, 10)
+
+
+@pytest.mark.parametrize("per_model", [False, True])
+@pytest.mark.parametrize(
+    ("model", "provider"),
+    [
+        ("us.anthropic.claude-sonnet-4-20250514-v1:0", "aws.bedrock"),
+        ("eu.anthropic.claude-sonnet-4-20250514-v1:0", "aws.bedrock"),
+        ("claude-sonnet-4@20250514", "gcp.vertex_ai"),
+    ],
+)
+async def test_result_provider_is_inferred_from_model_id(analytics, model, provider, per_model):
+    frame = _with_usage(assistant("cloud", model, []), input_tokens=100, output_tokens=10)
+    row = {"inputTokens": 100, "outputTokens": 10, "costUSD": 0.01}
+    result = result_frame(
+        num_turns=1,
+        usage={"input_tokens": 100, "output_tokens": 10},
+        modelUsage={model: row} if per_model else {},
+        total_cost_usd=0.01,
+    )
+    async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport([frame, result]), user_id="u"):
+        pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["primary_provider"] == provider
+    assert p["total_cost_usd"] == pytest.approx(0.01)
+    assert p["usage_breakdown"][0]["provider"] == provider
+
+
+async def test_empty_assistant_calls_without_ids_count_on_every_turn(analytics):
+    async def stream():
+        for total in (1, 2):
+            yield AssistantMessage(content=[], model=MAIN, usage={"input_tokens": 5, "output_tokens": 0})
+            yield ResultMessage(
+                subtype="success",
+                duration_ms=1,
+                duration_api_ms=1,
+                is_error=False,
+                num_turns=1,
+                session_id="empty-session",
+                total_cost_usd=total * 0.01,
+                usage={"input_tokens": 5, "output_tokens": 0},
+                model_usage={MAIN: {"inputTokens": total * 5, "outputTokens": 0, "costUSD": total * 0.01}},
+            )
+
+    async for _ in tracked_messages(stream(), user_id="u"):
+        pass
+    assert [e["properties"]["llm_call_count"] for e in analytics.named("ai_response_received")] == [1, 1]

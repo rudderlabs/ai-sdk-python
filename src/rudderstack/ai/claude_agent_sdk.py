@@ -24,7 +24,7 @@ every later result of a streaming-input ``query()``. Each event still carries it
   this process (the most recent 1000 sessions) and subtract it from the session's next result.
 * Across processes, keep :func:`usage_snapshot` of each turn's ``ResultMessage`` with the session and
   pass it as the next turn's ``usage_baseline``.
-* Without any of these, a resumed turn (or one whose usage is visibly the session's) takes its tokens
+* Without any of these, a resumed turn takes its tokens
   from the turn itself and prices them with the registered prices (no cost when none is registered).
 
 A run aborted by the caller is reported as ``cancelled`` only with claude-agent-sdk versions whose
@@ -106,8 +106,13 @@ def _int(value: Any) -> int:
     return round_half_up(_number(value))
 
 
-def _provider(label: Any) -> str:
-    return (normalize_provider(label) if isinstance(label, str) else label) or "anthropic"
+def _provider(label: Any, model: str | None = None) -> str:
+    if model:
+        if re.match(r"^(?:[a-z0-9-]+\.)*anthropic\.", model.lower()):
+            return "aws.bedrock"
+        if "@" in model:
+            return "gcp.vertex_ai"
+    return (normalize_provider(label) if isinstance(label, str) else None) or "anthropic"
 
 
 _MODEL_SUFFIX_PARTS = tuple(
@@ -463,11 +468,12 @@ class _Recorder:
         # Resumed without a baseline: the next result's cumulative figures include restored turns.
         self.unknown_baseline = resumed and baseline is None
         self.baseline_pending = False  # a baseline not yet checked against a result
-        # Look up the session's last result in this process (and detect cumulative usage) on the first result.
+        # Look up the session's last result in this process on the first result.
         self.remembered = remembered and baseline is None
         self.standalone = calls_by_model is None  # a result without its message stream
         self.calls = _Counts(calls_by_model or {})
         self.seen: BoundedSet[str] = BoundedSet("claude-agent-sdk.seenMessages")
+        self.empty_calls = 0
         self.main_model: str | None = None
         self.session_id: str | None = None  # the stream's session, from its messages and results
         # Message ID -> (model, main loop, usage, agent name).
@@ -537,6 +543,10 @@ class _Recorder:
         )
         parent_tool = self.tool_names.get(parent_tool_use_id) if parent_tool_use_id else None
         message_id = getattr(message, "message_id", None)
+        if not message_id and not message.content and message.usage is not None:
+            # Empty terminal replies still represent a billed call; there are no blocks to deduplicate.
+            self.empty_calls += 1
+            message_id = f"empty:{self.empty_calls}"
         # One API response can arrive as several AssistantMessages (one per content block).
         if message_id and message_id not in self.seen:
             self.seen.add(message_id)
@@ -653,13 +663,11 @@ class _Recorder:
             if previous is not None:  # a session already seen here: its last result is the baseline
                 self._load(previous)
                 self.unknown_baseline = False
-            elif not self.unknown_baseline and self._looks_cumulative(result, model_usage):
-                self.unknown_baseline = True
         if _zeroed(result, model_usage):
             self.unknown_baseline = False  # nothing ran (e.g. an interrupted or empty turn): no call
             # The observed main-loop model still answered the turn.
             if main := primary_model or self.main_model:
-                interaction.set_primary_model(main, "anthropic")
+                interaction.set_primary_model(main, _provider(None, main))
         elif self.unknown_baseline:
             self.unknown_baseline = False
             self._record_from_messages(interaction, result, model_usage)
@@ -686,7 +694,7 @@ class _Recorder:
         for model, _main, usage, agent_name in self.turn_calls.values():
             cache_read, cache_write = usage["cacheReadInputTokens"], usage["cacheCreationInputTokens"]
             interaction.record_call(
-                provider=_provider(None),
+                provider=_provider(None, model),
                 model=model,
                 input_tokens=usage["inputTokens"] + cache_read + cache_write,
                 output_tokens=usage["outputTokens"],
@@ -696,7 +704,7 @@ class _Recorder:
                 usage_known=any(usage.values()),
             )
         if self.main_model:
-            interaction.set_primary_model(self.main_model, _provider(None))
+            interaction.set_primary_model(self.main_model, _provider(None, self.main_model))
         if self.turn_calls:
             # The session's next result counts these calls too: no earlier result is its baseline any
             # more, so it is recorded from its own messages (as a resumed turn without a baseline).
@@ -706,26 +714,6 @@ class _Recorder:
         self.calls.clear()
         self.turn_calls.clear()
         self.main_model = None
-
-    def _looks_cumulative(self, result: Any, model_usage: Mapping[str, Any]) -> bool:
-        """The main model's row holds more input than this turn's main loop and subagents sent.
-
-        ``result.usage`` covers the turn's main loop; input counts in assistant messages are final.
-        """
-        usage = get(result, "usage")
-        if not usage or not self.turn_calls or self.main_model is None:
-            return False
-        row = next((u for a, u in model_usage.items() if self._api_model(a) == self.main_model), None)
-        if row is None:
-            return False
-        others = sum(
-            sum(v for k, v in observed.items() if k != "outputTokens")
-            for model, main, observed, _agent_name in self.turn_calls.values()
-            if model == self.main_model and not main
-        )
-        totals = _totals(row)
-        restored: float = totals["input"] + totals["cache_read"] + totals["cache_write"]
-        return restored > _input_side(usage) + others
 
     def _includes_baseline(self, result: Any, alias: str, model_usage: Mapping[str, Any]) -> bool:
         """Whether the result carries the baseline: its counter is at least the baseline plus this run.
@@ -812,7 +800,7 @@ class _Recorder:
                     if cost_usd is not None:
                         allocated = round_cost(allocated + cost_usd)
                     interaction.record_call(
-                        provider=_provider(get(usage, "provider")),
+                        provider=_provider(get(usage, "provider"), model),
                         model=model,
                         input_tokens=group.input + group.cache_read + group.cache_write,
                         output_tokens=group.output,
@@ -828,7 +816,7 @@ class _Recorder:
                 continue
             cache_read, cache_write = round_half_up(delta["cache_read"]), round_half_up(delta["cache_write"])
             interaction.record_call(
-                provider=_provider(get(usage, "provider")),
+                provider=_provider(get(usage, "provider"), model),
                 model=model,
                 # the SDK's inputTokens excludes cache reads and writes: normalise to the total
                 input_tokens=round_half_up(delta["input"]) + cache_read + cache_write,
@@ -859,14 +847,14 @@ class _Recorder:
             cache_read = _int(get(usage, "cache_read_input_tokens"))
             cache_write = _int(get(usage, "cache_creation_input_tokens"))
             interaction.record_call(
-                provider="anthropic",
+                provider=_provider(None, main),
                 model=main,
                 input_tokens=_int(get(usage, "input_tokens")) + cache_read + cache_write,
                 output_tokens=_int(get(usage, "output_tokens")),
                 cached_input_tokens=cache_read,
                 cache_write_tokens=cache_write,
                 cost_usd=cost,
-                call_count=turns,
+                call_count=self.calls.get(main, turns) if main else turns,
                 finish_reason=stop_reason,
                 usage_known=any(_number(get(usage, key)) for key in _USAGE_KEYS),
                 **_main_loop_extras(result),
@@ -876,7 +864,7 @@ class _Recorder:
             primary_row = next(
                 (u for a, u in model_usage.items() if self._api_model(a, main) == primary), None
             )
-            interaction.set_primary_model(primary, _provider(get(primary_row, "provider")))
+            interaction.set_primary_model(primary, _provider(get(primary_row, "provider"), primary))
 
     def _record_from_messages(
         self, interaction: Interaction, result: Any, model_usage: Mapping[str, Any]
@@ -893,7 +881,7 @@ class _Recorder:
         stop_reason = get(result, "stop_reason")
         for group in sorted(groups, key=lambda g: g is main):
             interaction.record_call(
-                provider=_provider(providers.get(group.model)),
+                provider=_provider(providers.get(group.model), group.model),
                 model=group.model,
                 input_tokens=group.input + group.cache_read + group.cache_write,
                 output_tokens=group.output,
@@ -905,7 +893,7 @@ class _Recorder:
                 **(_main_loop_extras(result) if group is main else {}),
             )
         if primary:
-            interaction.set_primary_model(primary, _provider(providers.get(primary)))
+            interaction.set_primary_model(primary, _provider(providers.get(primary), primary))
 
     def _message_groups(self, result: Any) -> tuple[list[_Group], _Group | None]:
         """This turn's messages by agent, loop and model; the main loop's tokens from ``result.usage``."""
