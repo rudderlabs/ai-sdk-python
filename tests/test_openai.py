@@ -1402,3 +1402,16 @@ def test_a_responses_stream_failing_after_its_terminal_event_keeps_its_usage(ana
     assert (call["input_tokens"], call["output_tokens"], call["error_type"]) == (300, 20, "api_error")
     p = analytics.one("ai_response_received")["properties"]
     assert (p["llm_call_count"], p["total_input_tokens"], p["total_output_tokens"]) == (1, 300, 20)
+
+
+@pytest.mark.parametrize("explicit_status", [None, "success"])
+def test_end_before_consuming_provider_stream_records_empty_answer(analytics, client, chat, explicit_status):
+    chat({"sse": sse(stream_chunks())})
+    with ai_interaction(user_id="u") as interaction:
+        stream = client.chat.completions.create(model="gpt-4o-mini", messages=[], stream=True)
+        interaction.end(status=explicit_status)
+        list(stream)
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == (explicit_status or "cancelled")
+    assert p["total_tokens"] == 0
+    assert "response_text" not in p

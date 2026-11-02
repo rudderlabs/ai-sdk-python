@@ -1458,6 +1458,32 @@ _RESERVED_PROPERTIES = frozenset(
     }
 )
 
+_CONTENT_FIELDS = frozenset(
+    {
+        "prompt_text",
+        "response_text",
+        "feedback_text",
+        "intent_summary",
+        "explanation",
+        "call_reason",
+        "capability_detail",
+    }
+)
+
+
+def _drop_custom_content(properties: Mapping[str, Any], capture_content: bool) -> dict[str, Any]:
+    if capture_content:
+        return dict(properties)
+    for name in properties:
+        if name in _CONTENT_FIELDS:
+            _classify.warn_once(
+                f"content_property:{name}",
+                "custom property %s was dropped because content capture is off",
+                name,
+            )
+    return {k: v for k, v in properties.items() if k not in _CONTENT_FIELDS}
+
+
 # Snapshot keys that are interaction fields of the same name, restored by ``resume``.
 _RESUMED_FIELDS = (
     "user_id",
@@ -2756,7 +2782,7 @@ class Interaction:
             "suppressed": False,
             "properties": {
                 str(k): v
-                for k, v in custom.items()
+                for k, v in _drop_custom_content(custom, self.capture_content).items()
                 if k not in _TOOL_EVENT_RESERVED or k in {"mcp_server", "result_size_bytes"}
             },
         }
@@ -3085,7 +3111,11 @@ class Interaction:
         if response_text is None:
             response_text = self._span_response_text
         masked = mask_text(response_text) if response_text is not None and self.capture_content else None
-        extras = {k: v for k, v in (extra_properties or {}).items() if k not in _RESERVED_PROPERTIES}
+        extras = {
+            k: v
+            for k, v in _drop_custom_content(extra_properties or {}, self.capture_content).items()
+            if k not in _RESERVED_PROPERTIES
+        }
         # Redactors may add tools. Drain their events outside the lock, including any added by rules.
         visited: set[int] = set()
         while True:
@@ -3466,7 +3496,11 @@ class Interaction:
                 computed = self._build_response_properties(
                     status, error_type, response_text, pause_reason, block_reason
                 )
-                extras = {k: v for k, v in (extra_properties or {}).items() if k not in _RESERVED_PROPERTIES}
+                extras = {
+                    k: v
+                    for k, v in _drop_custom_content(extra_properties or {}, self.capture_content).items()
+                    if k not in _RESERVED_PROPERTIES
+                }
                 props = {**extras, **computed}
             except Exception as exc:
                 report("internal", "interaction.end", exc)
@@ -4656,7 +4690,7 @@ def track_action(
             active = _interaction_var.get()
             capture = active.capture_content if active is not None else _config.capture_content
             if not capture:
-                details.pop("feedback_text", None)
+                details = _drop_custom_content(details, capture)
             elif isinstance(details.get("feedback_text"), str):
                 masked = mask_text(details["feedback_text"])
                 if masked is None:
@@ -4887,6 +4921,21 @@ def _warn_late_call(interaction_id: str) -> None:
         "with parent_interaction_id. End the interaction after the work, or bind() the stream that makes it",
         interaction_id,
     )
+
+
+def classify_error(error: BaseException) -> str:
+    """Return the ``error_type`` the SDK would record for an exception ending an interaction.
+
+    Provider errors retain their category; otherwise an unrecognised application exception is
+    ``app_error``. Follows causes, retry wrappers and provider signals using the SDK's own rules.
+
+    Args:
+        error: The exception to classify.
+
+    Returns:
+        The recorded error category (for example ``rate_limit``, ``timeout`` or ``app_error``).
+    """
+    return answer_error_type_for_exception(error)
 
 
 def error_type_for_exception(exc: BaseException) -> str:

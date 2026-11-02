@@ -60,6 +60,7 @@ from claude_agent_sdk.types import (
 )
 
 from ._bounded import BoundedDict, BoundedSet, limits
+from ._classify import warn_once
 from ._core import (
     AnalyticsClient,
     Interaction,
@@ -990,6 +991,8 @@ def tracked_messages(
     prompt_text: str | None = None,
     usage_baseline: Mapping[str, Any] | ResultMessage | None = None,
     resumed: bool = False,
+    on_usage_snapshot: Callable[[dict[str, Any] | None], Any] | None = None,
+    require_interaction: bool = False,
     **interaction_kwargs: Any,
 ) -> AsyncGenerator[Message]:
     """Pass a Claude Agent SDK message stream through unchanged, emitting the spec events.
@@ -1011,6 +1014,11 @@ def tracked_messages(
         resumed: The stream continues an earlier session and no baseline is known: the main agent's
             tokens come from ``result.usage`` (this turn only), subagents' from their messages, and
             they are priced with registered prices.
+        on_usage_snapshot: Called once with fresh cumulative usage, or ``None`` if no fresh result
+            finishes the run. Save a value; delete your persisted baseline on ``None``.
+            Callback failures go to ``configure(on_error=...)`` and do not interrupt the stream.
+        require_interaction: With no current interaction, warn once and pass through untracked.
+            Defaults to false: each run opens its own interaction without an outer one.
         **interaction_kwargs: Options of an interaction it opens, as for
             :func:`~rudderstack.ai.start_interaction` (``user_id``, ``conversation_id``, ``feature``,
             ``account_id``, ``classify``...).
@@ -1027,10 +1035,76 @@ def tracked_messages(
         remembered=True,  # a session already seen in this process has a known last result
         interaction_kwargs=interaction_kwargs,
         reply_trigger="user",  # no prompt known here: a turn starting with its reply is still the person's
+        on_usage_snapshot=on_usage_snapshot,
+        require_interaction=require_interaction,
     )
 
 
+@dataclass
+class _RunStream:
+    interaction: Interaction
+    open: bool = True
+
+    def finish_cancelled(self) -> None:
+        if self.open:
+            self.interaction.note_outcome("cancelled", "cancelled")
+
+
 async def _track(
+    messages: AsyncIterable[Message],
+    *,
+    on_usage_snapshot: Callable[[dict[str, Any] | None], Any] | None = None,
+    require_interaction: bool = False,
+    **kwargs: Any,
+) -> AsyncGenerator[Message]:
+    outer = current_interaction()
+    owned = outer is None or outer.ended
+    unfinished = [False]
+    if require_interaction and owned:
+        warn_once(
+            "claude-agent-sdk.require_interaction",
+            "Claude Agent SDK run has no current interaction; require_interaction leaves it untracked",
+        )
+        stream = messages
+    else:
+        stream = _track_run(messages, run_unfinished=unfinished, **kwargs)
+    run_stream = _RunStream(outer) if outer is not None and not owned else None
+    if run_stream is not None:
+        safe_call(run_stream.interaction.track_stream, run_stream)
+    snapshot = None
+    try:
+        async for message in stream:
+            if isinstance(message, AssistantMessage | StreamEvent | UserMessage):
+                snapshot = None  # a later turn started: the previous result is no longer fresh
+            elif isinstance(message, ResultMessage):
+                snapshot = usage_snapshot(message)
+            if run_stream is not None:
+                if isinstance(message, ResultMessage):
+                    run_stream.open = False
+                elif isinstance(message, AssistantMessage | StreamEvent):
+                    run_stream.open = True
+            yield message
+    except GeneratorExit:
+        raise
+    except BaseException:
+        snapshot = None
+        raise
+    finally:
+        try:
+            closer = getattr(stream, "aclose", None)
+            if closer is not None:
+                await closer()
+        finally:
+            if run_stream is not None:
+                safe_call(run_stream.interaction.untrack_stream, run_stream)
+            if on_usage_snapshot is not None:
+                try:
+                    on_usage_snapshot(None if unfinished[0] else snapshot)
+                except BaseException as exc:
+                    report("user_callback", "claude_agent_sdk.on_usage_snapshot", exc)
+
+
+async def _track_run(
     messages: AsyncIterable[Message],
     *,
     analytics: AnalyticsClient | None,
@@ -1039,6 +1113,7 @@ async def _track(
     resumed: bool,
     remembered: bool,
     interaction_kwargs: dict[str, Any],
+    run_unfinished: list[bool],
     prompt_watch: _PromptWatch | None = None,
     reply_trigger: Trigger = "system",
 ) -> AsyncGenerator[Message]:
@@ -1101,6 +1176,7 @@ async def _track(
                         safe_call(_conclude, interaction, message, False)
             yield message
     except GeneratorExit:
+        run_unfinished[0] = bool(turns) if owned else turn_open
         _record_unfinished(recorder, turns, outer, owned)
         _finish(turns, outer, owned, turn_open, "cancelled", "cancelled")
         closer = getattr(messages, "aclose", None)
@@ -1117,6 +1193,7 @@ async def _track(
         _finish(turns, outer, owned, turn_open, status, error_type)
         raise
     # The stream ended without a result.
+    run_unfinished[0] = bool(turns) if owned else turn_open
     _record_unfinished(recorder, turns, outer, owned)
     _finish(turns, outer, owned, turn_open, "error", "no_result")
 
@@ -1204,6 +1281,8 @@ async def tracked_query(
     transport: Any = None,
     analytics: AnalyticsClient | None = None,
     usage_baseline: Mapping[str, Any] | ResultMessage | None = None,
+    on_usage_snapshot: Callable[[dict[str, Any] | None], Any] | None = None,
+    require_interaction: bool = False,
     **interaction_kwargs: Any,
 ) -> AsyncGenerator[Message]:
     """Drop-in for ``claude_agent_sdk.query()`` that also emits the spec events.
@@ -1219,6 +1298,11 @@ async def tracked_query(
         analytics: RudderStack client.
         usage_baseline: :func:`usage_snapshot` of the session's previous turn, when ``options.resume``
             continues a session. Without it, the turn's tokens are counted from the turn itself.
+        on_usage_snapshot: Called once when the run ends with its latest fresh snapshot, or ``None``
+            on failure or an unfinished turn. Save a value; delete the baseline on ``None``.
+            Callback failures go to ``configure(on_error=...)`` without breaking the stream.
+        require_interaction: Require a current interaction; otherwise warn once and pass through
+            untracked. Defaults to false: without an outer interaction each run opens its own.
         **interaction_kwargs: Options of an interaction it opens, as for
             :func:`~rudderstack.ai.start_interaction` (``user_id``, ``conversation_id``, ``feature``,
             ``input_method``, ``account_id``, ``on_behalf_of``, ``classify``...).
@@ -1246,6 +1330,8 @@ async def tracked_query(
         remembered=resumed,  # a new session has no earlier turns: never read its first result as cumulative
         interaction_kwargs=interaction_kwargs,
         prompt_watch=prompt_watch,
+        on_usage_snapshot=on_usage_snapshot,
+        require_interaction=require_interaction,
     )
     # aclosing: an early `break` by the caller closes the tracker (cancelled) and the CLI stream.
     async with contextlib.aclosing(tracked) as messages:

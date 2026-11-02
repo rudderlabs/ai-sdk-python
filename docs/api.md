@@ -32,6 +32,7 @@ Public names only. Every function and class has a docstring with the details; th
 | `ActionType`, `ResponseStatus`, `PauseReason`, `Surface`, `Trigger` | `Literal` types of `action_type`, `response_status`, `pause_reason`, `surface` and `trigger` |
 | `Limits`, `DEFAULT_LIMITS` | `Limits(max_open_interactions=10000, interaction_ttl_ms=3600000, max_calls_per_interaction=1000, max_map_entries=10000)`: past `max_open_interactions` open or paused interactions new ones run untracked (a paused run keeps its slot until it ends, and resuming it always succeeds); an interaction open past `interaction_ttl_ms` is ended as `incomplete` with `end_reason: ttl_expired` (checked when interactions start); past `max_calls_per_interaction` model and tool calls only add to the totals and breakdowns; each integration map drops its oldest entries past `max_map_entries`. Each is reported as `limit_reached` |
 | `ErrorKind`, `ErrorInfo`, `OnError`, `RudderStackAIError` | what `on_error` receives: `ErrorInfo` is `{"kind", "where"}`; `ErrorKind` is `internal` (an SDK bug or a value it could not handle), `user_callback` (your redact, classifier, evaluator, event-rule or identify function raised), `limit_reached`, `redaction_timeout`, `flush_timeout`, `flush_failed` (a RudderStack client's `flush()` raised; the error is the client's) or `client_outdated`; `RudderStackAIError` is the error passed for a problem without an exception of its own |
+| `classify_error` | `classify_error(error: BaseException) -> str`: the SDK’s recorded interaction `error_type`, including `app_error` for unrecognised application errors; see the table below |
 | `error_type_for_exception`, `status_for_exception` | the spec `error_type` / `response_status` of an exception, for custom integrations |
 | `unwrap` | `unwrap(client)`: the original client of a wrapped one (or the client itself) |
 | `LIBRARY_NAME`, `SPEC_VERSION`, `SYSTEM_ANONYMOUS_ID`, `__version__` | `"rudderstack-ai"`, `"0.4.0"`, `"ai_system"`, the package version |
@@ -54,8 +55,8 @@ Public names only. Every function and class has a docstring with the details; th
 | `rudderstack.ai.openai_agents.rudderstack_mcp_tool_meta` | `rudderstack_mcp_tool_meta(resolver=None)`: an MCP server `tool_meta_resolver` adding to `tools/call` `_meta` inside a tracked run: `com.rudderstack/interaction_id`; `com.rudderstack/trace_id` when the run has a `trace_id`; the active span's `traceparent` only when a `link_trace_id=True` span processor linked that `trace_id` and the span is in that trace. Keys from your own `resolver` (sync or async) win |
 | `rudderstack.ai.openai_agents.register_openai_agents_tracing` | `register_openai_agents_tracing() -> RudderStackAgentsTraceProcessor`: registers (once) the trace processor that records the model calls of agents used as tools; the run helpers call it |
 | `rudderstack.ai.openai_agents.RudderStackAgentsTraceProcessor` | `RudderStackAgentsTraceProcessor()`: that trace processor; needs Agents SDK tracing on (the default) |
-| `rudderstack.ai.claude_agent_sdk.tracked_query` | `tracked_query(*, prompt, options=None, transport=None, analytics=None, usage_baseline=None, **interaction_fields)`: async generator of the SDK's messages |
-| `rudderstack.ai.claude_agent_sdk.tracked_messages` | `tracked_messages(messages, *, analytics=None, prompt_text=None, usage_baseline=None, resumed=False, **interaction_fields)`: async generator of the same messages |
+| `rudderstack.ai.claude_agent_sdk.tracked_query` | `tracked_query(*, prompt, options=None, transport=None, analytics=None, usage_baseline=None, on_usage_snapshot=None, require_interaction=False, **interaction_fields)`: async generator of the SDK's messages |
+| `rudderstack.ai.claude_agent_sdk.tracked_messages` | `tracked_messages(messages, *, analytics=None, prompt_text=None, usage_baseline=None, resumed=False, on_usage_snapshot=None, require_interaction=False, **interaction_fields)`: async generator of the same messages |
 | `rudderstack.ai.claude_agent_sdk.record_claude_result` | `record_claude_result(result, interaction=None, *, calls_by_model=None, primary_model=None, usage_baseline=None, end=True, **interaction_fields) -> dict \| None` |
 | `rudderstack.ai.claude_agent_sdk.usage_snapshot` | `usage_snapshot(result)`: the session's cumulative usage, for the next turn's `usage_baseline` |
 | `rudderstack.ai.mcp.wrap_mcp_server` | `wrap_mcp_server(server, *, analytics=None, identify=None, event_rules=None, request_context=None, client_seen_window=timedelta(hours=24), capture_content=None, capability_requests=False, mcp_events=False)`: an `mcp` 2.x `MCPServer` or low-level `Server`, or an `mcp` 1.x `FastMCP` or low-level `Server`; returns the server. `identify(auth)` (sync or async) returns any of `user_id`, `anonymous_id`, `account_id`, `oauth_client_id`, `token_scopes`, `auth_method`, `country`; `request_context` is `{"intents": [...], "user_sentiment": True}` or `False`; `capability_requests` is `True`, a list of capabilities or `{"capabilities": [...]}`. Raises `TypeError` / `ValueError` for an invalid server or option ([docs/mcp.md](mcp.md#options)) |
@@ -128,3 +129,35 @@ The same IDs and identity continue, without another prompt or task-started event
 Paused answers are unsampled by default. With `sample_rates`, kept events carry `sample_rate`; every segment and JSON restore uses the same draw on `interaction_id`. Configure resumed workers with the same rates.
 
 Snapshots contain metadata, never content or clients. Configure resumed workers separately and serialize approval deliveries per job. See the shared [snapshot contract](../spec/PAUSE-RESUME.md) and [approval-loop example](../examples/approval-loop).
+
+`tracked_query` and `tracked_messages` call `on_usage_snapshot` exactly once at run end:
+save the latest fresh result's snapshot; delete the persisted baseline on `None` (failure,
+cancellation, early end or an unfinished later turn). Callback failures go to `on_error`.
+Without an outer interaction, each run opens its own; `require_interaction=True` instead
+warns once and passes through untracked if none is current. Fully consume tracked streams
+before ending the interaction, or pass an explicit status. Ending an unread provider stream
+records an empty `cancelled` answer; `interaction.bind(stream)` defers the end until consumption.
+
+Custom/extra properties named `prompt_text`, `response_text`, `feedback_text`, `intent_summary`,
+`explanation`, `call_reason` or `capability_detail` are dropped when content capture is off,
+with one warning per name through the SDK's existing warn-once mechanism.
+
+`classify_error` uses the same classifier as recorded interaction errors, follows causes and
+retry wrappers, and distinguishes provider failures from application failures. The shared
+Node/Python case table, [classify-errors-v0.1.json](../spec/fixtures/classify-errors-v0.1.json),
+is covered through the public API in `tests/test_classify_error.py`:
+
+| Error signal | `error_type` |
+| --- | --- |
+| RateLimitError, ThrottlingException, HTTP 429 | `rate_limit` |
+| TimeoutError, HTTP 408/504 | `timeout` |
+| AbortError, cancellation | `cancelled` |
+| AuthenticationError, HTTP 401/403 | `auth_error` |
+| BadRequestError, HTTP 400/422 | `invalid_request` |
+| Context-length code or a context-window overflow message on a bad request | `context_limit` |
+| APIConnectionError | `connection_error` |
+| MaxTurnsExceeded | `max_turns` |
+| LengthFinishReasonError | `length` |
+| ContentFilterFinishReasonError | `content_filter` |
+| HTTP 500 or another unrecognised provider error | `api_error` |
+| Unrecognised application exception | `app_error` |

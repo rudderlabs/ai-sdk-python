@@ -1628,6 +1628,126 @@ async def test_result_provider_is_inferred_from_model_id(analytics, model, provi
     assert p["usage_breakdown"][0]["provider"] == provider
 
 
+def lifecycle_stream(entry_point, frames, **kwargs):
+    if entry_point == "query":
+        return tracked_query(prompt="q", transport=ScriptedCLITransport(frames), user_id="u", **kwargs)
+    from claude_agent_sdk import query
+
+    return tracked_messages(query(prompt="q", transport=ScriptedCLITransport(frames)), user_id="u", **kwargs)
+
+
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
+@pytest.mark.parametrize("is_error", [False, True])
+async def test_usage_snapshot_callback_gets_result_once(analytics, entry_point, is_error):
+    from rudderstack.ai.claude_agent_sdk import usage_snapshot
+
+    snapshots = []
+    frames = [*SCRIPT[:-1], result_frame(is_error=is_error)]
+    out = [m async for m in lifecycle_stream(entry_point, frames, on_usage_snapshot=snapshots.append)]
+    assert snapshots == [usage_snapshot(out[-1])]
+    # It is an independent JSON-serialisable snapshot, as with the existing API.
+    assert json.loads(json.dumps(snapshots[0])) == snapshots[0]
+
+
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
+@pytest.mark.parametrize("ending", ["empty", "early", "close", "throw", "cancel"])
+async def test_usage_snapshot_callback_clears_missing_result(analytics, entry_point, ending):
+    snapshots = []
+    frames = [] if ending == "empty" else SCRIPT[:1]
+    if ending in {"throw", "cancel"}:
+        error = RuntimeError("failed") if ending == "throw" else asyncio.CancelledError()
+
+        async def failing():
+            yield AssistantMessage(content=[], model=MAIN, usage={"input_tokens": 1})
+            raise error
+
+        # tracked_query's real transport failure is tested below; deterministic cancellation uses
+        # the public tracked_messages entry point rather than cancelling the SDK's worker task.
+        stream = tracked_messages(failing(), user_id="u", on_usage_snapshot=snapshots.append)
+        with pytest.raises(type(error)):
+            async for _ in stream:
+                pass
+    else:
+        stream = lifecycle_stream(entry_point, frames, on_usage_snapshot=snapshots.append)
+        if ending == "close":
+            await anext(stream)
+            await stream.aclose()
+        else:
+            async for _ in stream:
+                pass
+    assert snapshots == [None]
+
+
+async def test_query_usage_snapshot_callback_clears_transport_failure(analytics):
+    snapshots = []
+    transport = ScriptedCLITransport(SCRIPT[:1], fail_with=RuntimeError("CLI died"))
+    with pytest.raises(Exception, match="CLI died"):
+        async for _ in tracked_query(prompt="q", transport=transport, on_usage_snapshot=snapshots.append):
+            pass
+    assert snapshots == [None]
+
+
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
+@pytest.mark.parametrize("with_result", [False, True])
+async def test_usage_snapshot_callback_failure_is_reported(analytics, errors, entry_point, with_result):
+    calls = []
+    failure = ValueError("callback failed")
+
+    def callback(snapshot):
+        calls.append(snapshot)
+        raise failure
+
+    frames = SCRIPT if with_result else SCRIPT[:1]
+    out = [m async for m in lifecycle_stream(entry_point, frames, on_usage_snapshot=callback)]
+    assert len(out) == len(frames) and len(calls) == 1
+    assert errors == [(failure, {"kind": "user_callback", "where": "claude_agent_sdk.on_usage_snapshot"})]
+
+
+@pytest.mark.parametrize("unfinished", [False, True])
+async def test_usage_snapshot_callback_multi_turn_uses_latest_fresh_result(analytics, unfinished):
+    from rudderstack.ai.claude_agent_sdk import usage_snapshot
+
+    snapshots = []
+    frames = [
+        *_turn_frames("one", 100, 10, (100, 10, 0.01)),
+        *_turn_frames("two", 200, 20, None if unfinished else (300, 30, 0.03)),
+    ]
+    out = [m async for m in lifecycle_stream("messages", frames, on_usage_snapshot=snapshots.append)]
+    assert snapshots == [None if unfinished else usage_snapshot(out[-1])]
+
+
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
+async def test_require_interaction_passes_through_and_warns_once(analytics, caplog, entry_point):
+    snapshots = []
+    for _ in range(2):
+        out = [
+            m
+            async for m in lifecycle_stream(
+                entry_point, SCRIPT, require_interaction=True, on_usage_snapshot=snapshots.append
+            )
+        ]
+        assert len(out) == len(SCRIPT)
+    assert not analytics.events
+    assert len(snapshots) == 2 and all(s is not None for s in snapshots)
+    assert (
+        sum(
+            "require_interaction leaves it untracked" in r.message and r.levelname == "WARNING"
+            for r in caplog.records
+        )
+        == 1
+    )
+
+
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
+async def test_require_interaction_tracks_inside_outer_interaction(analytics, entry_point):
+    with ai_interaction(user_id="u") as interaction:
+        async for _ in lifecycle_stream(entry_point, SCRIPT, require_interaction=True):
+            pass
+        assert not interaction.ended
+    assert len(analytics.named("ai_response_received")) == 1
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 3
+
+
 async def test_empty_assistant_calls_without_ids_count_on_every_turn(analytics):
     async def stream():
         for total in (1, 2):
@@ -1647,3 +1767,54 @@ async def test_empty_assistant_calls_without_ids_count_on_every_turn(analytics):
     async for _ in tracked_messages(stream(), user_id="u"):
         pass
     assert [e["properties"]["llm_call_count"] for e in analytics.named("ai_response_received")] == [1, 1]
+
+
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
+@pytest.mark.parametrize("explicit_status", [None, "success"])
+async def test_ending_outer_interaction_before_claude_result_is_empty_cancelled(
+    analytics, entry_point, explicit_status
+):
+    with ai_interaction(user_id="u") as interaction:
+        stream = lifecycle_stream(entry_point, SCRIPT)
+        await anext(stream)
+        interaction.end(status=explicit_status)
+        async for _ in stream:
+            pass
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["response_status"] == (explicit_status or "cancelled")
+    assert p.get("total_tokens", 0) == 0 and "response_text" not in p
+
+
+async def test_classify_error_preserves_error_recorded_by_adapter(analytics):
+    from rudderstack.ai import classify_error
+
+    error = RuntimeError("CLI failed")
+    assert classify_error(error) == "app_error"
+
+    async def stream():
+        yield AssistantMessage(content=[], model=MAIN)
+        raise error
+
+    with pytest.raises(RuntimeError) as raised:
+        async for _ in tracked_messages(stream(), user_id="u"):
+            pass
+    assert raised.value is error
+    assert classify_error(error) == "api_error"
+    wrapper = RuntimeError("wrapper")
+    wrapper.__cause__ = error
+    assert classify_error(wrapper) == "api_error"
+
+
+async def test_usage_snapshot_callback_clears_result_followed_by_user_message(analytics):
+    from claude_agent_sdk import UserMessage, query
+
+    snapshots = []
+
+    async def stream():
+        async for message in query(prompt="q", transport=ScriptedCLITransport(SCRIPT)):
+            yield message
+        yield UserMessage(content="next turn")
+
+    async for _ in tracked_messages(stream(), user_id="u", on_usage_snapshot=snapshots.append):
+        pass
+    assert snapshots == [None]
