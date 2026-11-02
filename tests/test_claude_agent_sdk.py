@@ -1756,6 +1756,56 @@ async def test_usage_snapshot_callback_clears_missing_result(analytics, entry_po
     assert snapshots == [None]
 
 
+@pytest.mark.parametrize("require_interaction", [False, True])
+@pytest.mark.parametrize("freshness", ["result", "missing", "later output"])
+@pytest.mark.parametrize("ending", ["break", "return", "iterate"])
+async def test_usage_snapshot_callback_preserves_fresh_result_on_consumer_close_failure(
+    analytics, require_interaction, freshness, ending
+):
+    from rudderstack.ai.claude_agent_sdk import usage_snapshot
+
+    snapshots = []
+    failure = RuntimeError("source close failed")
+    final = _result()
+    reply = AssistantMessage(content=[], model=MAIN)
+    items = [final] if freshness == "result" else [reply] if freshness == "missing" else [final, reply]
+    closed = []
+
+    async def source():
+        try:
+            for item in items:
+                yield item
+        finally:
+            closed.append(True)
+            raise failure
+
+    seen = []
+
+    async def consume():
+        async with contextlib.aclosing(
+            tracked_messages(
+                source(),
+                user_id="u",
+                require_interaction=require_interaction,
+                on_usage_snapshot=snapshots.append,
+            )
+        ) as stream:
+            async for item in stream:
+                seen.append(item)
+                if len(seen) == len(items):
+                    if ending == "break":
+                        break
+                    if ending == "return":
+                        return
+
+    with pytest.raises(RuntimeError) as raised:
+        await consume()
+    assert raised.value is failure
+    assert seen == items
+    assert closed == [True]
+    assert snapshots == [usage_snapshot(final) if freshness == "result" and ending != "iterate" else None]
+
+
 async def test_query_usage_snapshot_callback_clears_transport_failure(analytics):
     snapshots = []
     transport = ScriptedCLITransport(SCRIPT[:1], fail_with=RuntimeError("CLI died"))
