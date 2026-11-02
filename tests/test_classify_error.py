@@ -25,10 +25,12 @@ def exception(fields):
     else:
         error = type(name, (Exception,), {})(fields.get("message", "failure"))
     for key, value in fields.items():
-        if key not in {"name", "message", "cause"}:
+        if key not in {"name", "message", "cause", "lastError"}:
             setattr(error, key, value)
     if "cause" in fields:
         error.__cause__ = exception(fields["cause"])
+    if "lastError" in fields:
+        error.lastError = exception(fields["lastError"])
     return error
 
 
@@ -52,6 +54,17 @@ def test_classify_error_follows_cause():
     error = RuntimeError("retry exhausted")
     error.__cause__ = type("RateLimitError", (Exception,), {})()
     assert classify_error(error) == "rate_limit"
+
+
+@pytest.mark.parametrize("link", ["__cause__", "lastError"])
+@pytest.mark.parametrize("depth", [99, 100])
+def test_classify_error_chain_limit(link, depth):
+    error = type("RateLimitError", (Exception,), {})()
+    for _ in range(depth):
+        wrapper = RuntimeError("retry")
+        setattr(wrapper, link, error)
+        error = wrapper
+    assert classify_error(error) == ("rate_limit" if depth == 99 else "app_error")
 
 
 def test_classify_error_is_public():

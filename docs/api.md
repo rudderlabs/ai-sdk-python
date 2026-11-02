@@ -130,9 +130,12 @@ Paused answers are unsampled by default. With `sample_rates`, kept events carry 
 
 Snapshots contain metadata, never content or clients. Configure resumed workers separately and serialize approval deliveries per job. See the shared [snapshot contract](../spec/PAUSE-RESUME.md) and [approval-loop example](../examples/approval-loop).
 
-`tracked_query` and `tracked_messages` call `on_usage_snapshot` exactly once at run end:
+`tracked_query` and `tracked_messages` call `on_usage_snapshot` exactly once at stream close,
+after unfinished-turn cleanup:
 save the latest fresh result's snapshot; delete the persisted baseline on `None` (failure,
 cancellation, early end or an unfinished later turn). Callback failures go to `on_error`.
+An early `break` needs `contextlib.aclosing` (see the [example in the README](../README.md#claude-agent-sdk))
+or an explicit `await stream.aclose()` for cleanup and the callback to run promptly.
 Without an outer interaction, each run opens its own; `require_interaction=True` instead
 warns once and passes through untracked if none is current. Fully consume tracked streams
 before ending the interaction, or pass an explicit status. Ending an unread provider stream

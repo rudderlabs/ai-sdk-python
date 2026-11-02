@@ -7,6 +7,8 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, Transport
@@ -1570,8 +1572,6 @@ def test_completed_then_unfinished_sessions_keep_both_caches_bounded(monkeypatch
 
 @pytest.mark.parametrize("entry_point", ["query", "messages"])
 async def test_first_turn_title_call_keeps_sdk_cost(analytics, entry_point):
-    from pathlib import Path
-
     frames = json.loads(
         (Path(__file__).parents[1] / "spec/fixtures/claude-title-call-v0.1.json").read_text()
     )["messages"]
@@ -1586,6 +1586,84 @@ async def test_first_turn_title_call_keeps_sdk_cost(analytics, entry_point):
     p = analytics.one("ai_response_received")["properties"]
     assert p["total_cost_usd"] == pytest.approx(0.0048)
     assert p["llm_call_count"] == 1
+
+
+RESTORED_USAGE = json.loads(
+    (Path(__file__).parents[1] / "spec/fixtures/claude-restored-usage-v0.1.json").read_text()
+)
+
+
+@pytest.mark.parametrize("case", RESTORED_USAGE["cases"], ids=lambda case: case["name"])
+async def test_unknown_restored_usage_matches_shared_threshold(analytics, case):
+    for model, price in RESTORED_USAGE["prices"].items():
+        rudderstack.ai.register_price(
+            model,
+            input_per_mtok=price["inputPerMtok"],
+            output_per_mtok=price["outputPerMtok"],
+            cached_input_per_mtok=price["cachedInputPerMtok"],
+        )
+    session_id = str(uuid4())
+    frames = [{**message, "session_id": session_id} for message in case["messages"]]
+    async for _ in lifecycle_stream("messages", frames):
+        pass
+    properties = analytics.one("ai_response_received")["properties"]
+    assert properties["total_cost_usd"] == pytest.approx(case["expected"]["total_cost_usd"])
+    assert properties["llm_call_count"] == case["expected"]["llm_call_count"]
+
+
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
+@pytest.mark.parametrize("early_break", [False, True])
+async def test_snapshot_callback_after_unfinished_cleanup_with_aclosing(analytics, entry_point, early_break):
+    observations = []
+
+    def callback(snapshot):
+        observations.append((snapshot, analytics.one("ai_response_received")["properties"]))
+
+    async with contextlib.aclosing(
+        lifecycle_stream(entry_point, SCRIPT if early_break else SCRIPT[:1], on_usage_snapshot=callback)
+    ) as stream:
+        async for _ in stream:
+            if early_break:
+                break
+        if early_break:
+            assert observations == []
+    assert len(observations) == 1
+    snapshot, properties = observations[0]
+    assert snapshot is None
+    assert properties["response_status"] == ("cancelled" if early_break else "error")
+    assert properties["llm_call_count"] == 1
+
+
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
+async def test_concurrent_tracker_close_keeps_outer_successful(analytics, entry_point):
+    def frames():
+        title = json.loads(
+            (Path(__file__).parents[1] / "spec/fixtures/claude-title-call-v0.1.json").read_text()
+        )
+        session_id = str(uuid4())
+        return [{**message, "session_id": session_id} for message in title["messages"]]
+
+    with ai_interaction(user_id="u"):
+        a = lifecycle_stream(entry_point, frames())
+        b = lifecycle_stream(entry_point, frames())
+        await anext(a)
+        await anext(b)
+        await b.aclose()
+        async for _ in a:
+            pass
+    properties = analytics.one("ai_response_received")["properties"]
+    assert properties["response_status"] == "success"
+    assert properties["llm_call_count"] == 2
+
+
+async def test_require_interaction_warning_rearms_with_classifier_configure(analytics, caplog):
+    for config in ({}, {"capture_content": False}, {"classifier": None}):
+        rudderstack.ai.configure(**config)
+        async for _ in lifecycle_stream("messages", SCRIPT, require_interaction=True):
+            pass
+    warnings = [r for r in caplog.records if r.levelname == "WARNING" and "require_interaction" in r.message]
+    assert len(warnings) == 2
+    assert analytics.events == []
 
 
 @pytest.mark.parametrize("has_id", [False, True])

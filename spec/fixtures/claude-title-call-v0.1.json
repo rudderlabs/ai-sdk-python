@@ -58,5 +58,10 @@
         }
       }
     }
-  ]
+  ],
+  "restored_usage_threshold": {
+    "comparison": ">",
+    "first_call_input_cache_multiplier": 1,
+    "description": "Main-model modelUsage input+cache minus all same-model turn calls must exceed the first main call input+cache; prior history carries another prompt/context, while one small title call fits this allowance."
+  }
 }

@@ -553,6 +553,8 @@ class _Recorder:
             self.seen.add(message_id)
             self.calls[message.model] += 1
             usage = {field: _int(get(message.usage, key)) for key, field in _USAGE_KEYS.items()}
+            if message.usage is None:
+                usage["usage_known"] = False
             self.turn_calls[message_id] = (
                 message.model,
                 message.parent_tool_use_id is None,
@@ -562,6 +564,8 @@ class _Recorder:
         elif message_id and message_id in self.turn_calls:
             # Streamed messages carry the stream-start usage: keep the highest output count seen.
             seen = self.turn_calls[message_id][2]
+            if message.usage is not None and seen.pop("usage_known", None) is False:
+                seen.update({field: _int(get(message.usage, key)) for key, field in _USAGE_KEYS.items()})
             seen["outputTokens"] = max(seen["outputTokens"], _int(get(message.usage, "output_tokens")))
         if message.parent_tool_use_id is not None:
             self.subagents_resolved.add(message.parent_tool_use_id)
@@ -664,6 +668,8 @@ class _Recorder:
             if previous is not None:  # a session already seen here: its last result is the baseline
                 self._load(previous)
                 self.unknown_baseline = False
+            elif not self.standalone and self._looks_restored(model_usage):
+                self.unknown_baseline = True
         if _zeroed(result, model_usage):
             self.unknown_baseline = False  # nothing ran (e.g. an interrupted or empty turn): no call
             # The observed main-loop model still answered the turn.
@@ -685,6 +691,22 @@ class _Recorder:
         self.last_subagent_message.clear()
         self.main_model = None
         _remember(result, interaction.conversation_id)
+
+    def _looks_restored(self, model_usage: Mapping[str, Any]) -> bool:
+        calls = [call for call in self.turn_calls.values() if call[0] == self.main_model]
+        first = next((call for call in calls if call[1]), None)
+        if first is None or any(call[2].get("usage_known") is False for call in calls):
+            return False
+        row = next(
+            (row for alias, row in model_usage.items() if self._api_model(alias) == self.main_model), None
+        )
+        if row is None:
+            return False
+        keys = ("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
+        sent = sum(sum(_number(call[2][key]) for key in keys) for call in calls)
+        allowance = sum(_number(first[2][key]) for key in keys)
+        # Prior history carries another prompt/context; allow one small title call up to first-call input.
+        return sum(_number(get(row, key)) for key in keys) - sent > allowance
 
     def record_unfinished(self, interaction: Interaction) -> None:
         """A turn that ended without a result: the calls its messages showed, with the usage they reported.
@@ -1014,7 +1036,8 @@ def tracked_messages(
         resumed: The stream continues an earlier session and no baseline is known: the main agent's
             tokens come from ``result.usage`` (this turn only), subagents' from their messages, and
             they are priced with registered prices.
-        on_usage_snapshot: Called once with fresh cumulative usage, or ``None`` if no fresh result
+        on_usage_snapshot: Called once at stream close, after unfinished-turn cleanup, with fresh usage,
+            or ``None`` if no fresh result
             finishes the run. Save a value; delete your persisted baseline on ``None``.
             Callback failures go to ``configure(on_error=...)`` and do not interrupt the stream.
         require_interaction: With no current interaction, warn once and pass through untracked.
@@ -1040,7 +1063,7 @@ def tracked_messages(
     )
 
 
-@dataclass
+@dataclass(eq=False)
 class _RunStream:
     interaction: Interaction
     open: bool = True
@@ -1298,7 +1321,8 @@ async def tracked_query(
         analytics: RudderStack client.
         usage_baseline: :func:`usage_snapshot` of the session's previous turn, when ``options.resume``
             continues a session. Without it, the turn's tokens are counted from the turn itself.
-        on_usage_snapshot: Called once when the run ends with its latest fresh snapshot, or ``None``
+        on_usage_snapshot: Called once at stream close, after unfinished-turn cleanup, with its latest
+            fresh snapshot, or ``None``
             on failure or an unfinished turn. Save a value; delete the baseline on ``None``.
             Callback failures go to ``configure(on_error=...)`` without breaking the stream.
         require_interaction: Require a current interaction; otherwise warn once and pass through

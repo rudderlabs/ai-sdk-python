@@ -207,11 +207,21 @@ async for message in tracked_query(
     ...  # fully consume the stream before ending an outer interaction
 ```
 
-`on_usage_snapshot` runs exactly once when the run ends, with the latest fresh result's `usage_snapshot(result)`, or `None` if it failed, was cancelled/stopped before a fresh result, or ended early. A later unfinished turn invalidates an earlier result. Callback exceptions go to `configure(on_error=...)` and never break the stream. `usage_snapshot(result)` remains available for manual persistence. Use `contextlib.aclosing` when you may stop consuming an async stream early, so cleanup and the callback run promptly.
+`on_usage_snapshot` runs exactly once at stream close, after unfinished-turn cleanup, with the latest fresh result's `usage_snapshot(result)`, or `None` if it failed, was cancelled/stopped before a fresh result, or ended early. A later unfinished turn invalidates an earlier result. Callback exceptions go to `configure(on_error=...)` and never break the stream. `usage_snapshot(result)` remains available for manual persistence. Use `contextlib.aclosing` when you may stop consuming an async stream early, so cleanup and the callback run promptly:
+
+```python
+from contextlib import aclosing
+
+async with aclosing(tracked_query(prompt=question, on_usage_snapshot=save_usage, user_id=user_id)) as stream:
+    async for message in stream:
+        if should_stop(message):
+            break
+# Cleanup and save_usage have run before ending an outer interaction.
+```
 
 End an interaction **after the tracked stream is fully consumed**, or pass an explicit status to `interaction.end(status=...)`. Ending while a provider stream is still unread records an empty `cancelled` answer. To return a stream from a handler, use `interaction.bind(stream)` to keep the interaction alive during consumption.
 
-**Resumed and continued sessions.** On `resume` / `continue_conversation`, on later turns of a `ClaudeSDKClient` and on later results of a streaming-input `query()`, the SDK reports usage and cost for the whole session so far. The SDK subtracts the previous result it saw in this process; across processes, store `usage_snapshot()` and pass it as the next turn's `usage_baseline`. For `tracked_messages` of an unknown resumed session, pass `resumed=True`; usage alone cannot distinguish restored history from a fresh turn’s title call. Without a baseline, a resumed turn counts its own tokens and prices them with your registered prices (no cost when none is registered). Turns it opens are classified only with `classify=True`.
+**Resumed and continued sessions.** On `resume` / `continue_conversation`, on later turns of a `ClaudeSDKClient` and on later results of a streaming-input `query()`, the SDK reports usage and cost for the whole session so far. The SDK subtracts the previous result it saw in this process; across processes, store `usage_snapshot()` and pass it as the next turn's `usage_baseline`. For `tracked_messages` of a known resumed session, pass `resumed=True`. Unknown restored history is detected when the main model’s excess input plus cache tokens, after subtracting all same-model calls this turn, exceeds the first main call’s input plus cache tokens; this allows one small title call ([shared threshold cases](spec/fixtures/claude-restored-usage-v0.1.json)). Without a baseline, a resumed turn counts its own tokens and prices them with your registered prices (no cost when none is registered). Turns it opens are classified only with `classify=True`.
 
 **Statuses.** A turn stopped at `max_turns` or `max_budget_usd`, or cut off at `max_tokens`, is `response_status: incomplete`; a tool deferred by a `PreToolUse` hook ends it `paused` (`pause_reason: deferred_tool`). `modelUsage.thinkingTokens` is `reasoning_tokens` when the CLI records it.
 

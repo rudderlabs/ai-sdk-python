@@ -2804,7 +2804,7 @@ class Interaction:
             return None
         props = {
             str(k): v
-            for k, v in outcome["properties"].items()
+            for k, v in _drop_custom_content(outcome["properties"], self.capture_content).items()
             if k not in _TOOL_EVENT_RESERVED or k in {"mcp_server", "result_size_bytes"}
         }
         base = self._base_properties()
@@ -4958,11 +4958,12 @@ def _error_chain(exc: BaseException) -> Iterator[BaseException]:
     """``exc``, then the errors behind it: a retry's last attempt, ``__cause__`` or ``__context__``."""
     seen: set[int] = set()
     current: BaseException | None = exc
-    while current is not None and id(current) not in seen:
+    while current is not None and id(current) not in seen and len(seen) < _MAX_ERRORS_WALKED:
         seen.add(id(current))
         yield current
         current = (
             _last_attempt_error(current)
+            or _last_error(current)
             or current.__cause__
             or (None if current.__suppress_context__ else current.__context__)
         )
@@ -5073,6 +5074,12 @@ def _last_attempt_error(exc: BaseException) -> BaseException | None:
     return error if isinstance(error, BaseException) else None
 
 
+def _last_error(exc: BaseException) -> BaseException | None:
+    """The last provider error carried by a retry wrapper, matching Node's ``lastError``."""
+    error = getattr(exc, "lastError", None)
+    return error if isinstance(error, BaseException) else None
+
+
 def error_type_for_code(code: Any) -> str:
     """A provider error code (e.g. a failed Responses API response's ``error.code``) as an ``error_type``."""
     return "rate_limit" if code in _RATE_LIMIT_CODES else "api_error"
@@ -5134,6 +5141,7 @@ def error_type_for(name: str, status: Any = None, exc: BaseException | None = No
             for x in (
                 "maximum context length",
                 "context window",
+                "context limit",
                 "prompt is too long",
                 "input is too long",
                 "exceeds the maximum number of tokens",

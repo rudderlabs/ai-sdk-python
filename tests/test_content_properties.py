@@ -1,8 +1,11 @@
 """Custom properties cannot bypass the content capture setting; dropped names warn once."""
 
+import json
+from pathlib import Path
+
 import pytest
 
-from rudderstack.ai import ai_interaction, configure, track_action
+from rudderstack.ai import ai_interaction, configure, start_interaction, track_action
 
 CONTENT_FIELDS = [
     "prompt_text",
@@ -54,3 +57,28 @@ def test_content_capture_on_does_not_warn_about_custom_content(analytics, caplog
         interaction.end(response_text="answer", extra_properties={"response_text": "override"})
     assert analytics.one("ai_response_received")["properties"]["response_text"] == "answer"
     assert "custom property" not in caplog.text
+
+
+@pytest.mark.parametrize("name", CONTENT_FIELDS)
+def test_restored_paused_tool_outcome_filters_and_warns(analytics, caplog, name):
+    configure(event_rules={"tools": {"late-tool": {"event": "searched"}}})
+    snapshot = json.loads(
+        (Path(__file__).parents[1] / "spec/fixtures/pause-pending-usage-v0.1.json").read_text()
+    )["snapshot"]
+    snapshot["pending_tools"][0]["rule_outcome"]["properties"] = {name: "private", "label": "kept"}
+    interaction = start_interaction(resume=snapshot, capture_content=False)
+    interaction.end(status="success")
+    properties = analytics.one("searched")["properties"]
+    assert properties["label"] == "kept"
+    assert name not in properties
+    assert any(name in r.message and r.levelname == "WARNING" for r in caplog.records)
+    assert "private" not in caplog.text
+
+
+def test_content_warning_rearms_with_classifier_configure(analytics, caplog):
+    for config in ({}, {"capture_content": False}, {"classifier": None}):
+        configure(**config)
+        with ai_interaction(user_id="u") as interaction:
+            interaction.end(extra_properties={"explanation": "private"})
+    warnings = [r for r in caplog.records if r.levelname == "WARNING" and "custom property" in r.message]
+    assert len(warnings) == 2

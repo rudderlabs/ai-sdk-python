@@ -177,6 +177,106 @@
         }
       },
       "expected": "app_error"
+    },
+    {
+      "name": "unknown provider code",
+      "error": {
+        "code": "provider_specific_failure"
+      },
+      "expected": "api_error"
+    },
+    {
+      "name": "unknown nested provider code",
+      "error": {
+        "error": {
+          "code": "provider_specific_failure"
+        }
+      },
+      "expected": "api_error"
+    },
+    {
+      "name": "unknown body provider code",
+      "error": {
+        "body": {
+          "error": {
+            "code": "provider_specific_failure"
+          }
+        }
+      },
+      "expected": "api_error"
+    },
+    {
+      "name": "body context window",
+      "error": {
+        "status": 400,
+        "body": {
+          "message": "The context window was exceeded"
+        }
+      },
+      "expected": "context_limit"
+    },
+    {
+      "name": "nested body context window",
+      "error": {
+        "status": 400,
+        "body": {
+          "error": {
+            "message": "The context window was exceeded"
+          }
+        }
+      },
+      "expected": "context_limit"
+    },
+    {
+      "name": "body context limit",
+      "error": {
+        "status": 422,
+        "body": {
+          "error": {
+            "message": "The context limit was exceeded"
+          }
+        }
+      },
+      "expected": "context_limit"
+    },
+    {
+      "name": "six-deep cause",
+      "error": {
+        "cause": {
+          "cause": {
+            "cause": {
+              "cause": {
+                "cause": {
+                  "cause": {
+                    "status": 429
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": "rate_limit"
+    },
+    {
+      "name": "six-deep lastError",
+      "error": {
+        "lastError": {
+          "lastError": {
+            "lastError": {
+              "lastError": {
+                "lastError": {
+                  "lastError": {
+                    "status": 429
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": "rate_limit"
     }
-  ]
+  ],
+  "max_chain_errors": 100
 }
