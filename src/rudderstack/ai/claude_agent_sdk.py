@@ -24,7 +24,7 @@ every later result of a streaming-input ``query()``. Each event still carries it
   this process (the most recent 1000 sessions) and subtract it from the session's next result.
 * Across processes, keep :func:`usage_snapshot` of each turn's ``ResultMessage`` with the session and
   pass it as the next turn's ``usage_baseline``.
-* Without any of these, a resumed turn (or one whose usage is visibly the session's) takes its tokens
+* Without any of these, a resumed turn takes its tokens
   from the turn itself and prices them with the registered prices (no cost when none is registered).
 
 A run aborted by the caller is reported as ``cancelled`` only with claude-agent-sdk versions whose
@@ -36,9 +36,12 @@ points to its Usage and Cost API for invoice reconciliation.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import contextvars
 import copy
+import inspect
+import itertools
 import math
 import re
 import threading
@@ -47,6 +50,7 @@ from collections import OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from claude_agent_sdk import AssistantMessage, ResultMessage, query
 from claude_agent_sdk.types import (
@@ -60,6 +64,7 @@ from claude_agent_sdk.types import (
 )
 
 from ._bounded import BoundedDict, BoundedSet, limits
+from ._classify import warn_once
 from ._core import (
     AnalyticsClient,
     Interaction,
@@ -82,6 +87,23 @@ from ._providers import normalize_provider
 __all__ = ["record_claude_result", "tracked_messages", "tracked_query", "usage_snapshot"]
 
 INTEGRATION = "claude-agent-sdk"
+
+# Allocate at stream creation; successful selections must not depend on read/cleanup order.
+_primary_run_order = itertools.count(1)
+_primary_selections: WeakKeyDictionary[Interaction, int] = WeakKeyDictionary()
+
+# Keep fire-and-catch callbacks alive until their futures finish.
+_snapshot_callbacks: set[asyncio.Future[Any]] = set()
+
+
+def _snapshot_callback_done(future: asyncio.Future[Any]) -> None:
+    """Release a finished usage callback and contain its failure."""
+    _snapshot_callbacks.discard(future)
+    try:
+        future.result()
+    except BaseException as exc:
+        report("user_callback", "claude_agent_sdk.on_usage_snapshot", exc)
+
 
 _HTTP_ERRORS = {
     429: "rate_limit",
@@ -106,8 +128,13 @@ def _int(value: Any) -> int:
     return round_half_up(_number(value))
 
 
-def _provider(label: Any) -> str:
-    return (normalize_provider(label) if isinstance(label, str) else label) or "anthropic"
+def _provider(label: Any, model: str | None = None) -> str:
+    if model:
+        if re.match(r"^(?:[a-z0-9-]+\.)*anthropic\.", model.lower()):
+            return "aws.bedrock"
+        if "@" in model:
+            return "gcp.vertex_ai"
+    return (normalize_provider(label) if isinstance(label, str) else None) or "anthropic"
 
 
 _MODEL_SUFFIX_PARTS = tuple(
@@ -457,17 +484,23 @@ class _Recorder:
         resumed: bool = False,
         remembered: bool = False,
         calls_by_model: Mapping[str, int] | None = None,
+        standalone: bool = False,
+        agent_name: str | None = None,
     ) -> None:
+        self.selection: tuple[str, str] | None = None
+        self.primary_selection: tuple[str, str] | None = None
+        self.agent_name = agent_name if isinstance(agent_name, str) and agent_name else None
         self.previous = _previous({})  # model_usage alias -> counters
         self.previous_cost: Any = _FRESH
         # Resumed without a baseline: the next result's cumulative figures include restored turns.
         self.unknown_baseline = resumed and baseline is None
         self.baseline_pending = False  # a baseline not yet checked against a result
-        # Look up the session's last result in this process (and detect cumulative usage) on the first result.
+        # Look up the session's last result in this process on the first result.
         self.remembered = remembered and baseline is None
-        self.standalone = calls_by_model is None  # a result without its message stream
+        self.standalone = standalone or calls_by_model is None  # a result without its message stream
         self.calls = _Counts(calls_by_model or {})
         self.seen: BoundedSet[str] = BoundedSet("claude-agent-sdk.seenMessages")
+        self.empty_calls = 0
         self.main_model: str | None = None
         self.session_id: str | None = None  # the stream's session, from its messages and results
         # Message ID -> (model, main loop, usage, agent name).
@@ -491,6 +524,18 @@ class _Recorder:
         if baseline is not None:
             with guard("claude_agent_sdk.usage_baseline"):  # a bad baseline counts the turn as fresh
                 self._load(baseline)
+
+    def mark_primary(self, interaction: Interaction) -> bool:
+        """Apply this run's last successful main-model selection persistently."""
+        if self.primary_selection is not None:
+            model, provider = self.primary_selection
+            interaction.set_primary_model(model, provider, persistent=True)
+            return True
+        return False
+
+    def _select_primary(self, interaction: Interaction, model: str, provider: str) -> None:
+        self.selection = (model, provider)
+        interaction.set_primary_model(model, provider)
 
     def _load(self, baseline: Any) -> None:
         self.previous = _previous(
@@ -534,14 +579,20 @@ class _Recorder:
             self.task_agents.get(parent_tool_use_id) or _string(get(message, "subagent_type"))
             if parent_tool_use_id
             else None
-        )
+        ) or self.agent_name
         parent_tool = self.tool_names.get(parent_tool_use_id) if parent_tool_use_id else None
         message_id = getattr(message, "message_id", None)
+        if not message_id and not message.content and message.usage is not None:
+            # Empty terminal replies still represent a billed call; there are no blocks to deduplicate.
+            self.empty_calls += 1
+            message_id = f"empty:{self.empty_calls}"
         # One API response can arrive as several AssistantMessages (one per content block).
         if message_id and message_id not in self.seen:
             self.seen.add(message_id)
             self.calls[message.model] += 1
             usage = {field: _int(get(message.usage, key)) for key, field in _USAGE_KEYS.items()}
+            if message.usage is None:
+                usage["usage_known"] = False
             self.turn_calls[message_id] = (
                 message.model,
                 message.parent_tool_use_id is None,
@@ -551,6 +602,8 @@ class _Recorder:
         elif message_id and message_id in self.turn_calls:
             # Streamed messages carry the stream-start usage: keep the highest output count seen.
             seen = self.turn_calls[message_id][2]
+            if message.usage is not None and seen.pop("usage_known", None) is False:
+                seen.update({field: _int(get(message.usage, key)) for key, field in _USAGE_KEYS.items()})
             seen["outputTokens"] = max(seen["outputTokens"], _int(get(message.usage, "output_tokens")))
         if message.parent_tool_use_id is not None:
             self.subagents_resolved.add(message.parent_tool_use_id)
@@ -605,7 +658,7 @@ class _Recorder:
             last[2]["outputTokens"] = max(last[2]["outputTokens"], call["outputTokens"])
             return
         model = self._api_model(resolved_model)
-        agent_name = self.task_agents.get(tool_use_id) or _string(detail.get("agentType"))
+        agent_name = self.task_agents.get(tool_use_id) or _string(detail.get("agentType")) or self.agent_name
         self.turn_calls[f"result:{tool_use_id}"] = (model, False, call, agent_name)
         self.calls[model] += 1
 
@@ -645,6 +698,8 @@ class _Recorder:
 
     def record(self, interaction: Interaction, result: Any, primary_model: str | None = None) -> None:
         """Record one result's calls (this turn's part of it) into ``interaction``."""
+        calls_before = interaction._call_count
+        self.selection = None
         self.session_id = _string(get(result, "session_id")) or self.session_id
         model_usage: dict[str, Any] = dict(get(result, "model_usage") or {})
         if self.remembered:
@@ -653,18 +708,20 @@ class _Recorder:
             if previous is not None:  # a session already seen here: its last result is the baseline
                 self._load(previous)
                 self.unknown_baseline = False
-            elif not self.unknown_baseline and self._looks_cumulative(result, model_usage):
+            elif not self.standalone and self._looks_restored(model_usage):
                 self.unknown_baseline = True
         if _zeroed(result, model_usage):
             self.unknown_baseline = False  # nothing ran (e.g. an interrupted or empty turn): no call
             # The observed main-loop model still answered the turn.
             if main := primary_model or self.main_model:
-                interaction.set_primary_model(main, "anthropic")
+                self._select_primary(interaction, main, _provider(None, main))
         elif self.unknown_baseline:
             self.unknown_baseline = False
             self._record_from_messages(interaction, result, model_usage)
         else:
             self._record_differences(interaction, result, model_usage, primary_model)
+        if _status(result)[0] == "success" and interaction._call_count > calls_before:
+            self.primary_selection = self.selection
         self.previous = _previous({alias: _totals(u) for alias, u in model_usage.items()})
         cost = get(result, "total_cost_usd")
         self.previous_cost = None if cost is None else _number(cost)
@@ -677,6 +734,22 @@ class _Recorder:
         self.main_model = None
         _remember(result, interaction.conversation_id)
 
+    def _looks_restored(self, model_usage: Mapping[str, Any]) -> bool:
+        calls = [call for call in self.turn_calls.values() if call[0] == self.main_model]
+        first = next((call for call in calls if call[1]), None)
+        if first is None or any(call[2].get("usage_known") is False for call in calls):
+            return False
+        row = next(
+            (row for alias, row in model_usage.items() if self._api_model(alias) == self.main_model), None
+        )
+        if row is None:
+            return False
+        keys = ("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
+        sent = sum(sum(_number(call[2][key]) for key in keys) for call in calls)
+        allowance = sum(_number(first[2][key]) for key in keys)
+        # Prior history carries another prompt/context; allow one small title call up to first-call input.
+        return sum(_number(get(row, key)) for key in keys) - sent > allowance
+
     def record_unfinished(self, interaction: Interaction) -> None:
         """A turn that ended without a result: the calls its messages showed, with the usage they reported.
 
@@ -686,7 +759,7 @@ class _Recorder:
         for model, _main, usage, agent_name in self.turn_calls.values():
             cache_read, cache_write = usage["cacheReadInputTokens"], usage["cacheCreationInputTokens"]
             interaction.record_call(
-                provider=_provider(None),
+                provider=_provider(None, model),
                 model=model,
                 input_tokens=usage["inputTokens"] + cache_read + cache_write,
                 output_tokens=usage["outputTokens"],
@@ -696,7 +769,7 @@ class _Recorder:
                 usage_known=any(usage.values()),
             )
         if self.main_model:
-            interaction.set_primary_model(self.main_model, _provider(None))
+            interaction.set_primary_model(self.main_model, _provider(None, self.main_model))
         if self.turn_calls:
             # The session's next result counts these calls too: no earlier result is its baseline any
             # more, so it is recorded from its own messages (as a resumed turn without a baseline).
@@ -706,26 +779,6 @@ class _Recorder:
         self.calls.clear()
         self.turn_calls.clear()
         self.main_model = None
-
-    def _looks_cumulative(self, result: Any, model_usage: Mapping[str, Any]) -> bool:
-        """The main model's row holds more input than this turn's main loop and subagents sent.
-
-        ``result.usage`` covers the turn's main loop; input counts in assistant messages are final.
-        """
-        usage = get(result, "usage")
-        if not usage or not self.turn_calls or self.main_model is None:
-            return False
-        row = next((u for a, u in model_usage.items() if self._api_model(a) == self.main_model), None)
-        if row is None:
-            return False
-        others = sum(
-            sum(v for k, v in observed.items() if k != "outputTokens")
-            for model, main, observed, _agent_name in self.turn_calls.values()
-            if model == self.main_model and not main
-        )
-        totals = _totals(row)
-        restored: float = totals["input"] + totals["cache_read"] + totals["cache_write"]
-        return restored > _input_side(usage) + others
 
     def _includes_baseline(self, result: Any, alias: str, model_usage: Mapping[str, Any]) -> bool:
         """Whether the result carries the baseline: its counter is at least the baseline plus this run.
@@ -750,7 +803,7 @@ class _Recorder:
             if primary_alias and not self._includes_baseline(result, primary_alias, model_usage):
                 self.previous, self.previous_cost = _previous({}), _FRESH
         turns = max(_int(get(result, "num_turns")), 1)
-        if self.standalone and primary_alias:
+        if self.standalone and not self.calls and primary_alias:
             # A standalone result has no per-call detail: num_turns for the main model, 1 for the others.
             self.calls = _Counts({self._api_model(primary_alias, main): turns})
         stop_reason = get(result, "stop_reason")
@@ -812,7 +865,7 @@ class _Recorder:
                     if cost_usd is not None:
                         allocated = round_cost(allocated + cost_usd)
                     interaction.record_call(
-                        provider=_provider(get(usage, "provider")),
+                        provider=_provider(get(usage, "provider"), model),
                         model=model,
                         input_tokens=group.input + group.cache_read + group.cache_write,
                         output_tokens=group.output,
@@ -828,7 +881,7 @@ class _Recorder:
                 continue
             cache_read, cache_write = round_half_up(delta["cache_read"]), round_half_up(delta["cache_write"])
             interaction.record_call(
-                provider=_provider(get(usage, "provider")),
+                provider=_provider(get(usage, "provider"), model),
                 model=model,
                 # the SDK's inputTokens excludes cache reads and writes: normalise to the total
                 input_tokens=round_half_up(delta["input"]) + cache_read + cache_write,
@@ -843,6 +896,7 @@ class _Recorder:
                 # SDK-reported cost wins over registered prices
                 cost_usd=None if delta["cost"] is None else round_cost(delta["cost"]),
                 call_count=self.calls.get(model, 1),
+                agent_name=self.agent_name,
                 finish_reason=stop_reason if alias == primary_alias else None,
                 **(_main_loop_extras(result) if alias == primary_alias else {}),
             )
@@ -859,14 +913,16 @@ class _Recorder:
             cache_read = _int(get(usage, "cache_read_input_tokens"))
             cache_write = _int(get(usage, "cache_creation_input_tokens"))
             interaction.record_call(
-                provider="anthropic",
+                provider=_provider(None, main),
                 model=main,
                 input_tokens=_int(get(usage, "input_tokens")) + cache_read + cache_write,
                 output_tokens=_int(get(usage, "output_tokens")),
                 cached_input_tokens=cache_read,
                 cache_write_tokens=cache_write,
                 cost_usd=cost,
-                call_count=turns,
+                call_count=sum(group.calls for group in groups if group.main)
+                or (self.calls.get(main, turns) if main else turns),
+                agent_name=self.agent_name,
                 finish_reason=stop_reason,
                 usage_known=any(_number(get(usage, key)) for key in _USAGE_KEYS),
                 **_main_loop_extras(result),
@@ -876,7 +932,7 @@ class _Recorder:
             primary_row = next(
                 (u for a, u in model_usage.items() if self._api_model(a, main) == primary), None
             )
-            interaction.set_primary_model(primary, _provider(get(primary_row, "provider")))
+            self._select_primary(interaction, primary, _provider(get(primary_row, "provider"), primary))
 
     def _record_from_messages(
         self, interaction: Interaction, result: Any, model_usage: Mapping[str, Any]
@@ -893,7 +949,7 @@ class _Recorder:
         stop_reason = get(result, "stop_reason")
         for group in sorted(groups, key=lambda g: g is main):
             interaction.record_call(
-                provider=_provider(providers.get(group.model)),
+                provider=_provider(providers.get(group.model), group.model),
                 model=group.model,
                 input_tokens=group.input + group.cache_read + group.cache_write,
                 output_tokens=group.output,
@@ -905,7 +961,7 @@ class _Recorder:
                 **(_main_loop_extras(result) if group is main else {}),
             )
         if primary:
-            interaction.set_primary_model(primary, _provider(providers.get(primary)))
+            self._select_primary(interaction, primary, _provider(providers.get(primary), primary))
 
     def _message_groups(self, result: Any) -> tuple[list[_Group], _Group | None]:
         """This turn's messages by agent, loop and model; the main loop's tokens from ``result.usage``."""
@@ -956,6 +1012,7 @@ def record_claude_result(
     calls_by_model: dict[str, int] | None = None,
     primary_model: str | None = None,
     usage_baseline: Mapping[str, Any] | ResultMessage | None = None,
+    agent_name: str | None = None,
     end: bool = True,
     **interaction_kwargs: Any,
 ) -> dict[str, Any] | None:
@@ -975,6 +1032,7 @@ def record_claude_result(
         primary_model: Model of the main agent. Defaults to the model that cost the most.
         usage_baseline: :func:`usage_snapshot` of the session's previous turn (or that
             ``ResultMessage``). Its usage and cost are subtracted, so the event covers this turn only.
+        agent_name: Default agent name for this run's calls and tools. Claude subagent names take precedence.
         end: End the interaction. An interaction created here always ends.
         **interaction_kwargs: Used when a new interaction is created.
 
@@ -990,7 +1048,13 @@ def record_claude_result(
             )
             owned = True
     interaction.note_integration(INTEGRATION)
-    recorder = _Recorder(baseline=usage_baseline, remembered=True, calls_by_model=calls_by_model)
+    recorder = _Recorder(
+        baseline=usage_baseline,
+        remembered=True,
+        calls_by_model=calls_by_model,
+        standalone=True,
+        agent_name=agent_name,
+    )
     recorder.record(interaction, result, primary_model)
     return _conclude(interaction, result, end or owned)
 
@@ -1002,6 +1066,10 @@ def tracked_messages(
     prompt_text: str | None = None,
     usage_baseline: Mapping[str, Any] | ResultMessage | None = None,
     resumed: bool = False,
+    on_usage_snapshot: Callable[[dict[str, Any] | None], Any] | None = None,
+    require_interaction: bool = False,
+    agent_name: str | None = None,
+    primary: bool = False,
     **interaction_kwargs: Any,
 ) -> AsyncGenerator[Message]:
     """Pass a Claude Agent SDK message stream through unchanged, emitting the spec events.
@@ -1023,6 +1091,18 @@ def tracked_messages(
         resumed: The stream continues an earlier session and no baseline is known: the main agent's
             tokens come from ``result.usage`` (this turn only), subagents' from their messages, and
             they are priced with registered prices.
+        on_usage_snapshot: Called once at stream close, after unfinished-turn cleanup, with the latest
+            fresh snapshot, or ``None`` when the run ends without a result, or its last result is
+            cancelled or empty; an error result that reports usage is still a valid baseline.
+            Accepted prompts without results keep the snapshot stale, as does a run that throws.
+            Save a value; delete your persisted baseline on ``None``.
+            Sync and async callbacks are accepted; async callbacks run without delaying stream close.
+            Failures go to ``configure(on_error=...)`` as ``user_callback`` and do not interrupt the stream.
+        require_interaction: With no current interaction, warn once and pass through untracked.
+            Defaults to false: each run opens its own interaction without an outer one.
+        agent_name: Default agent name for this run's calls and tools. Claude subagent names take precedence.
+        primary: Use this successful run's main model as the interaction's primary model. Default false.
+            The last created marked run with a successful result wins, regardless of completion order.
         **interaction_kwargs: Options of an interaction it opens, as for
             :func:`~rudderstack.ai.start_interaction` (``user_id``, ``conversation_id``, ``feature``,
             ``account_id``, ``classify``...).
@@ -1039,10 +1119,123 @@ def tracked_messages(
         remembered=True,  # a session already seen in this process has a known last result
         interaction_kwargs=interaction_kwargs,
         reply_trigger="user",  # no prompt known here: a turn starting with its reply is still the person's
+        on_usage_snapshot=on_usage_snapshot,
+        require_interaction=require_interaction,
+        agent_name=agent_name,
+        primary=primary,
+        primary_order=next(_primary_run_order) if primary else 0,
     )
 
 
+@dataclass(eq=False)
+class _RunStream:
+    interaction: Interaction
+    open: bool = True
+
+    def finish_cancelled(self) -> None:
+        if self.open:
+            self.interaction.note_outcome("cancelled", "cancelled")
+
+
 async def _track(
+    messages: AsyncIterable[Message],
+    *,
+    on_usage_snapshot: Callable[[dict[str, Any] | None], Any] | None = None,
+    require_interaction: bool = False,
+    agent_name: str | None = None,
+    primary: bool = False,
+    prompt_watch: _PromptWatch | None = None,
+    **kwargs: Any,
+) -> AsyncGenerator[Message]:
+    outer = current_interaction()
+    owned = outer is None or outer.ended
+    unfinished = [False]
+    if require_interaction and owned:
+        warn_once(
+            "claude-agent-sdk.require_interaction",
+            "Claude Agent SDK run has no current interaction; require_interaction leaves it untracked",
+        )
+        stream = messages
+    else:
+        stream = _track_run(
+            messages,
+            run_unfinished=unfinished,
+            agent_name=agent_name,
+            primary=primary,
+            prompt_watch=prompt_watch,
+            **kwargs,
+        )
+    run_stream = _RunStream(outer) if outer is not None and not owned else None
+    if run_stream is not None:
+        safe_call(run_stream.interaction.track_stream, run_stream)
+    snapshot = None
+    failure: BaseException | None = None
+    stream_open = True
+    pending_prompts = 0  # accepted streaming inputs need one result each, in every mode
+
+    def accepted(_sent: _SentPrompt) -> None:
+        nonlocal snapshot, pending_prompts
+        if stream_open:
+            pending_prompts += 1
+            snapshot = None
+            if run_stream is not None:
+                run_stream.open = True
+
+    if prompt_watch is not None:
+        safe_call(prompt_watch.observe, accepted)
+    try:
+        async for message in stream:
+            if isinstance(message, AssistantMessage | StreamEvent | UserMessage):
+                snapshot = None  # a later turn started: the previous result is no longer fresh
+            elif isinstance(message, ResultMessage):
+                pending_prompts = max(0, pending_prompts - 1)
+                snapshot = (
+                    None
+                    if pending_prompts > 0
+                    or _zeroed(message, get(message, "model_usage") or {})
+                    or _status(message)[0] == "cancelled"
+                    else usage_snapshot(message)
+                )
+            if run_stream is not None:
+                if isinstance(message, ResultMessage):
+                    run_stream.open = pending_prompts > 0
+                elif isinstance(message, AssistantMessage | StreamEvent | UserMessage):
+                    run_stream.open = True
+            yield message
+    except GeneratorExit:
+        raise
+    except BaseException as exc:
+        snapshot = None
+        failure = exc
+        raise
+    finally:
+        try:
+            thrower = getattr(stream, "athrow", None)
+            if failure is not None and thrower is not None:
+                # Preserve injected consumer failures so _track_run classifies them as errors.
+                await thrower(failure)
+            else:
+                closer = getattr(stream, "aclose", None)
+                if closer is not None:
+                    await closer()
+        finally:
+            stream_open = False
+            if prompt_watch is not None:
+                prompt_watch.observer = None
+            if run_stream is not None:
+                safe_call(run_stream.interaction.untrack_stream, run_stream)
+            if on_usage_snapshot is not None:
+                try:
+                    returned = on_usage_snapshot(None if unfinished[0] else snapshot)
+                    if inspect.isawaitable(returned):
+                        future = asyncio.ensure_future(returned)
+                        _snapshot_callbacks.add(future)
+                        future.add_done_callback(_snapshot_callback_done)
+                except BaseException as exc:
+                    report("user_callback", "claude_agent_sdk.on_usage_snapshot", exc)
+
+
+async def _track_run(
     messages: AsyncIterable[Message],
     *,
     analytics: AnalyticsClient | None,
@@ -1051,12 +1244,30 @@ async def _track(
     resumed: bool,
     remembered: bool,
     interaction_kwargs: dict[str, Any],
+    run_unfinished: list[bool],
     prompt_watch: _PromptWatch | None = None,
     reply_trigger: Trigger = "system",
+    agent_name: str | None = None,
+    primary: bool = False,
+    primary_order: int = 0,
 ) -> AsyncGenerator[Message]:
     outer = current_interaction()
     owned = outer is None or outer.ended
-    recorder = _Recorder(baseline=usage_baseline, resumed=resumed, remembered=remembered, calls_by_model={})
+    recorder = _Recorder(
+        baseline=usage_baseline,
+        resumed=resumed,
+        remembered=remembered,
+        calls_by_model={},
+        agent_name=agent_name,
+    )
+
+    def mark_primary(interaction: Interaction) -> None:
+        if primary_order < _primary_selections.get(interaction, 0):
+            return
+        # Failed/empty marked runs leave an earlier successful selection in place.
+        if recorder.mark_primary(interaction):
+            _primary_selections[interaction] = primary_order
+
     options = {k: v for k, v in interaction_kwargs.items() if k not in ("emit_prompt", "integration")}
     options.setdefault("classify", False)  # an integration-opened turn is classified only on request
     turns: list[Interaction] = []  # turns started and not yet answered, oldest first
@@ -1079,32 +1290,50 @@ async def _track(
         turns.append(started)
         return started
 
+    run_failed = False
+    turn_open = True  # the current turn has no result yet (one turn per result, in a multi-turn stream)
+    stream_open = True
+    pending_prompts = 0
+    if prompt_watch is not None:
+        # Input can arrive before any reply, including inside an outer interaction.
+        context = contextvars.copy_context()
+
+        def accepted(sent: _SentPrompt) -> None:
+            nonlocal turn_open, pending_prompts
+            if stream_open:
+                pending_prompts += 1
+                turn_open = True
+                if owned:
+                    safe_call(context.run, start, sent)
+
+        safe_call(prompt_watch.listen, accepted)
     if owned:
-        if prompt_watch is not None:
-            # The SDK reads the prompt stream in its own task: start each turn in this context.
-            context = contextvars.copy_context()
-            prompt_watch.listen(lambda sent: safe_call(context.run, start, sent))
-        else:
+        if prompt_watch is None:
             safe_call(start)
     else:
         assert outer is not None
         outer.note_integration(INTEGRATION)
         outer.adopt_analytics(analytics)
         safe_call(outer.resume)  # the query is the work starting again after a pause
-    turn_open = True  # the current turn has no result yet (one turn per result, in a multi-turn stream)
     try:
         async for message in messages:
             interaction = (turns[0] if turns else None) if owned else outer
             # A turn no user message started (a background task's notification) is a system answer.
             if owned and interaction is None and isinstance(message, AssistantMessage | StreamEvent):
                 interaction = safe_call(start, None, reply_trigger)
-            if isinstance(message, AssistantMessage | StreamEvent):
+            if isinstance(message, AssistantMessage | StreamEvent | UserMessage):
                 turn_open = True
+            elif isinstance(message, ResultMessage):
+                pending_prompts = max(0, pending_prompts - 1)
+                turn_open = pending_prompts > 0
             if interaction is not None:
                 safe_call(recorder.observe, interaction, message)
                 if isinstance(message, ResultMessage):
-                    turn_open = False
+                    run_failed = _status(message)[0] != "success"
                     safe_call(recorder.record, interaction, message)
+                    # A successful marked result stays primary even if the stream later fails.
+                    if primary and not run_failed:
+                        safe_call(mark_primary, interaction)
                     if owned:
                         safe_call(_conclude, interaction, message, True)
                         turns.pop(0)
@@ -1113,13 +1342,19 @@ async def _track(
                         safe_call(_conclude, interaction, message, False)
             yield message
     except GeneratorExit:
+        run_unfinished[0] = bool(turns) if owned else turn_open
         _record_unfinished(recorder, turns, outer, owned)
         _finish(turns, outer, owned, turn_open, "cancelled", "cancelled")
         closer = getattr(messages, "aclose", None)
         if closer is not None:
-            await closer()
+            try:
+                await closer()
+            except BaseException:
+                run_failed = True
+                raise
         raise
     except BaseException as exc:
+        run_failed = True
         status, error_type = "error", "api_error"
         with guard("claude_agent_sdk.stream_error"):  # the user's exception is re-raised whatever happens
             status, error_type = status_for_exception(exc), error_type_for_exception(exc)
@@ -1127,8 +1362,19 @@ async def _track(
             mark_recorded(exc)
         _record_unfinished(recorder, turns, outer, owned)
         _finish(turns, outer, owned, turn_open, status, error_type)
+        closer = getattr(messages, "aclose", None)
+        if closer is not None:
+            try:
+                await closer()
+            except BaseException as cleanup_error:
+                report("internal", "claude_agent_sdk.stream_close", cleanup_error)
         raise
+    finally:
+        stream_open = False
+        if primary and not owned and not run_failed and not turn_open and outer is not None:
+            safe_call(mark_primary, outer)
     # The stream ended without a result.
+    run_unfinished[0] = bool(turns) if owned else turn_open
     _record_unfinished(recorder, turns, outer, owned)
     _finish(turns, outer, owned, turn_open, "error", "no_result")
 
@@ -1177,6 +1423,7 @@ class _PromptWatch:
     def __init__(self) -> None:
         self.pending: list[_SentPrompt] = []  # within limits.max_map_entries, oldest dropped
         self.listener: Callable[[_SentPrompt], Any] | None = None
+        self.observer: Callable[[_SentPrompt], Any] | None = None
 
     async def wrap(self, prompt: AsyncIterable[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
         async for message in prompt:
@@ -1187,6 +1434,8 @@ class _PromptWatch:
     def _sent(self, message: Any) -> None:
         content = get(get(message, "message"), "content")
         sent = _SentPrompt(content if isinstance(content, str) else None, time.monotonic(), time.time_ns())
+        if self.observer is not None:
+            self.observer(sent)
         if self.listener is not None:
             self.listener(sent)
         else:
@@ -1201,6 +1450,12 @@ class _PromptWatch:
                     "dropped its oldest",
                 )
 
+    def observe(self, observer: Callable[[_SentPrompt], Any]) -> None:
+        """Watch accepted prompts without draining the queue used to start owned turns."""
+        self.observer = observer
+        for sent in self.pending:
+            observer(sent)
+
     def listen(self, listener: Callable[[_SentPrompt], Any]) -> None:
         """Deliver the prompts sent so far, then each one as it is sent."""
         self.listener = listener
@@ -1209,13 +1464,17 @@ class _PromptWatch:
         self.pending.clear()
 
 
-async def tracked_query(
+def tracked_query(
     *,
     prompt: str | AsyncIterable[dict[str, Any]],
     options: ClaudeAgentOptions | None = None,
     transport: Any = None,
     analytics: AnalyticsClient | None = None,
     usage_baseline: Mapping[str, Any] | ResultMessage | None = None,
+    on_usage_snapshot: Callable[[dict[str, Any] | None], Any] | None = None,
+    require_interaction: bool = False,
+    agent_name: str | None = None,
+    primary: bool = False,
     **interaction_kwargs: Any,
 ) -> AsyncGenerator[Message]:
     """Drop-in for ``claude_agent_sdk.query()`` that also emits the spec events.
@@ -1231,6 +1490,18 @@ async def tracked_query(
         analytics: RudderStack client.
         usage_baseline: :func:`usage_snapshot` of the session's previous turn, when ``options.resume``
             continues a session. Without it, the turn's tokens are counted from the turn itself.
+        on_usage_snapshot: Called once at stream close, after unfinished-turn cleanup, with the latest
+            fresh snapshot, or ``None`` when the run ends without a result, or its last result is
+            cancelled or empty; an error result that reports usage is still a valid baseline.
+            Accepted prompts without results keep the snapshot stale, as does a run that throws.
+            Save a value; delete your persisted baseline on ``None``.
+            Sync and async callbacks are accepted; async callbacks run without delaying stream close.
+            Failures go to ``configure(on_error=...)`` as ``user_callback`` without breaking the stream.
+        require_interaction: Require a current interaction; otherwise warn once and pass through
+            untracked. Defaults to false: without an outer interaction each run opens its own.
+        agent_name: Default agent name for this run's calls and tools. Claude subagent names take precedence.
+        primary: Use this successful run's main model as the interaction's primary model. Default false.
+            The last created marked run with a successful result wins, regardless of completion order.
         **interaction_kwargs: Options of an interaction it opens, as for
             :func:`~rudderstack.ai.start_interaction` (``user_id``, ``conversation_id``, ``feature``,
             ``input_method``, ``account_id``, ``on_behalf_of``, ``classify``...).
@@ -1238,28 +1509,51 @@ async def tracked_query(
     Yields:
         Every message from ``query()``, unchanged.
     """
-    prompt_watch: _PromptWatch | None = None
-    if not isinstance(prompt, str):
-        prompt_watch = _PromptWatch()
-        prompt = prompt_watch.wrap(prompt)
-    stream = query(prompt=prompt, options=options, transport=transport)
-    resume = options.resume if options is not None else None
-    resumed = bool(resume or (options is not None and options.continue_conversation))
-    current = current_context()
-    if resume and not interaction_kwargs.get("conversation_id") and not (current and current.conversation_id):
-        # The resumed session's conversation: the one its turns already used here, else the session ID.
-        interaction_kwargs["conversation_id"] = _conversation_of(resume) or resume
-    tracked = _track(
-        stream,
-        analytics=analytics,
-        prompt_text=prompt if isinstance(prompt, str) else None,
-        usage_baseline=usage_baseline,
-        resumed=resumed,
-        remembered=resumed,  # a new session has no earlier turns: never read its first result as cumulative
-        interaction_kwargs=interaction_kwargs,
-        prompt_watch=prompt_watch,
-    )
-    # aclosing: an early `break` by the caller closes the tracker (cancelled) and the CLI stream.
-    async with contextlib.aclosing(tracked) as messages:
-        async for message in messages:
-            yield message
+    # Order is eager, while SDK input and tracking still start on the first read.
+    primary_order = next(_primary_run_order) if primary else 0
+
+    async def run() -> AsyncGenerator[Message]:
+        query_prompt = prompt
+        prompt_watch: _PromptWatch | None = None
+        if not isinstance(query_prompt, str):
+            prompt_watch = _PromptWatch()
+            query_prompt = prompt_watch.wrap(query_prompt)
+        stream = query(prompt=query_prompt, options=options, transport=transport)
+        resume = options.resume if options is not None else None
+        resumed = bool(resume or (options is not None and options.continue_conversation))
+        current = current_context()
+        if (
+            resume
+            and not interaction_kwargs.get("conversation_id")
+            and not (current and current.conversation_id)
+        ):
+            # The resumed session's conversation: the one its turns already used here, else the session ID.
+            interaction_kwargs["conversation_id"] = _conversation_of(resume) or resume
+        tracked = _track(
+            stream,
+            analytics=analytics,
+            prompt_text=query_prompt if isinstance(query_prompt, str) else None,
+            usage_baseline=usage_baseline,
+            resumed=resumed,
+            # A new session has no earlier turns: never read its first result as cumulative.
+            remembered=resumed,
+            interaction_kwargs=interaction_kwargs,
+            prompt_watch=prompt_watch,
+            on_usage_snapshot=on_usage_snapshot,
+            require_interaction=require_interaction,
+            agent_name=agent_name,
+            primary=primary,
+            primary_order=primary_order,
+        )
+        # aclosing: an early `break` by the caller closes the tracker (cancelled) and the CLI stream.
+        async with contextlib.aclosing(tracked) as messages:
+            try:
+                async for message in messages:
+                    yield message
+            except GeneratorExit:
+                raise
+            except BaseException as exc:
+                await tracked.athrow(exc)
+                raise
+
+    return run()

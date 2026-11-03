@@ -1458,6 +1458,32 @@ _RESERVED_PROPERTIES = frozenset(
     }
 )
 
+_CONTENT_FIELDS = frozenset(
+    {
+        "prompt_text",
+        "response_text",
+        "feedback_text",
+        "intent_summary",
+        "explanation",
+        "call_reason",
+        "capability_detail",
+    }
+)
+
+
+def _drop_custom_content(properties: Mapping[str, Any], capture_content: bool) -> dict[str, Any]:
+    if capture_content:
+        return dict(properties)
+    for name in properties:
+        if name in _CONTENT_FIELDS:
+            _classify.warn_once(
+                f"content_property:{name}",
+                "custom property %s was dropped because content capture is off",
+                name,
+            )
+    return {k: v for k, v in properties.items() if k not in _CONTENT_FIELDS}
+
+
 # Snapshot keys that are interaction fields of the same name, restored by ``resume``.
 _RESUMED_FIELDS = (
     "user_id",
@@ -1837,7 +1863,7 @@ class Interaction:
         self._tool_calls_by_id: dict[str, _ToolCall] = {}
         self._outcome_hint: tuple[ResponseStatus, str | None, int, str | None] | None = None
         self._client_disconnected = False
-        self._primary: tuple[str | None, str | None, int] | None = None
+        self._primary: tuple[str | None, str | None, int, bool] | None = None
         self._pending_prompt: dict[str, Any] | None = None
         self._prompt_time: datetime | None = None
         self._prompt_sent = False
@@ -1971,13 +1997,17 @@ class Interaction:
         self.trace_id = trace_id
 
     @guarded("interaction.set_primary_model")
-    def set_primary_model(self, model: str | None, provider: str | None = None) -> None:
+    def set_primary_model(
+        self, model: str | None, provider: str | None = None, *, persistent: bool = False
+    ) -> None:
         """Override which model produced the answer (default: the last successful call).
 
-        Applies to the calls recorded so far: a later successful call takes over again.
+        Applies to the calls recorded so far; persistent selections survive later calls.
         """
         with self._lock:
-            self._primary = (provider, model, self._call_count)
+            if self._primary is not None and self._primary[3] and not persistent:
+                return
+            self._primary = (provider, model, self._call_count, persistent)
 
     # ---------------------------------------------------------------- reporting API
 
@@ -2756,7 +2786,7 @@ class Interaction:
             "suppressed": False,
             "properties": {
                 str(k): v
-                for k, v in custom.items()
+                for k, v in _drop_custom_content(custom, self.capture_content).items()
                 if k not in _TOOL_EVENT_RESERVED or k in {"mcp_server", "result_size_bytes"}
             },
         }
@@ -2778,7 +2808,7 @@ class Interaction:
             return None
         props = {
             str(k): v
-            for k, v in outcome["properties"].items()
+            for k, v in _drop_custom_content(outcome["properties"], self.capture_content).items()
             if k not in _TOOL_EVENT_RESERVED or k in {"mcp_server", "result_size_bytes"}
         }
         base = self._base_properties()
@@ -3085,7 +3115,11 @@ class Interaction:
         if response_text is None:
             response_text = self._span_response_text
         masked = mask_text(response_text) if response_text is not None and self.capture_content else None
-        extras = {k: v for k, v in (extra_properties or {}).items() if k not in _RESERVED_PROPERTIES}
+        extras = {
+            k: v
+            for k, v in _drop_custom_content(extra_properties or {}, self.capture_content).items()
+            if k not in _RESERVED_PROPERTIES
+        }
         # Redactors may add tools. Drain their events outside the lock, including any added by rules.
         visited: set[int] = set()
         while True:
@@ -3185,12 +3219,17 @@ class Interaction:
         primary = snapshot.get("primary")
         if (
             isinstance(primary, list)
-            and len(primary) == 3
+            and len(primary) in (3, 4)
             and isinstance(primary[2], int)
             and not isinstance(primary[2], bool)
             and 0 <= primary[2] <= self._call_count
         ):
-            self._primary = (_text_or_none(primary[0]), _text_or_none(primary[1]), primary[2])
+            self._primary = (
+                _text_or_none(primary[0]),
+                _text_or_none(primary[1]),
+                primary[2],
+                len(primary) == 4 and primary[3] is True,
+            )
         hint = snapshot.get("outcome_hint")
         if (
             isinstance(hint, list)
@@ -3233,7 +3272,7 @@ class Interaction:
         }
         snapshot.update({k: v for k in _RESUMED_FIELDS if (v := getattr(self, k))})
         if self._primary is not None:
-            snapshot["primary"] = list(self._primary)
+            snapshot["primary"] = list(self._primary if self._primary[3] else self._primary[:3])
         if self._outcome_hint is not None:
             snapshot["outcome_hint"] = list(self._outcome_hint)
         if self._compactions:
@@ -3466,7 +3505,11 @@ class Interaction:
                 computed = self._build_response_properties(
                     status, error_type, response_text, pause_reason, block_reason
                 )
-                extras = {k: v for k, v in (extra_properties or {}).items() if k not in _RESERVED_PROPERTIES}
+                extras = {
+                    k: v
+                    for k, v in _drop_custom_content(extra_properties or {}, self.capture_content).items()
+                    if k not in _RESERVED_PROPERTIES
+                }
                 props = {**extras, **computed}
             except Exception as exc:
                 report("internal", "interaction.end", exc)
@@ -3595,8 +3638,10 @@ class Interaction:
 
         primary: tuple[str | None, str | None] | None = None
         override = self._primary
-        # An explicit primary model applies unless a successful call was recorded after it.
-        if override is not None and (last_ok[1] if last_ok is not None else -1) < override[2]:
+        # A marked run survives later calls and ordinary adapter overrides.
+        if override is not None and (
+            override[3] or (last_ok[1] if last_ok is not None else -1) < override[2]
+        ):
             primary = (override[0], override[1])
         if primary is None and last_ok is not None:
             primary = (last_ok[0].provider, last_ok[0].model)
@@ -4656,7 +4701,7 @@ def track_action(
             active = _interaction_var.get()
             capture = active.capture_content if active is not None else _config.capture_content
             if not capture:
-                details.pop("feedback_text", None)
+                details = _drop_custom_content(details, capture)
             elif isinstance(details.get("feedback_text"), str):
                 masked = mask_text(details["feedback_text"])
                 if masked is None:
@@ -4889,6 +4934,21 @@ def _warn_late_call(interaction_id: str) -> None:
     )
 
 
+def classify_error(error: BaseException) -> str:
+    """Return the ``error_type`` the SDK would record for an exception ending an interaction.
+
+    Provider errors retain their category; otherwise an unrecognised application exception is
+    ``app_error``. Follows causes, retry wrappers and provider signals using the SDK's own rules.
+
+    Args:
+        error: The exception to classify.
+
+    Returns:
+        The recorded error category (for example ``rate_limit``, ``timeout`` or ``app_error``).
+    """
+    return answer_error_type_for_exception(error)
+
+
 def error_type_for_exception(exc: BaseException) -> str:
     """Map an exception to a spec ``error_type`` (same rules as the Node.js package).
 
@@ -4909,11 +4969,12 @@ def _error_chain(exc: BaseException) -> Iterator[BaseException]:
     """``exc``, then the errors behind it: a retry's last attempt, ``__cause__`` or ``__context__``."""
     seen: set[int] = set()
     current: BaseException | None = exc
-    while current is not None and id(current) not in seen:
+    while current is not None and id(current) not in seen and len(seen) < _MAX_ERRORS_WALKED:
         seen.add(id(current))
         yield current
         current = (
             _last_attempt_error(current)
+            or _last_error(current)
             or current.__cause__
             or (None if current.__suppress_context__ else current.__context__)
         )
@@ -4927,7 +4988,7 @@ def _error_type_for_exception(exc: BaseException) -> str:
         status = getattr(current, "status_code", None) or getattr(current, "status", None)
         if not isinstance(status, int):
             code = getattr(current, "code", None)
-            status = code if isinstance(code, int) else status
+            status = code if isinstance(code, int) and _provider_signal(current) else status
         response = getattr(current, "response", None)
         if isinstance(response, dict):
             code = (response.get("Error") or {}).get("Code")
@@ -4993,9 +5054,9 @@ _PROVIDER_ERRORS = (
 
 
 def _provider_signal(exc: BaseException) -> bool:
-    """An integer HTTP status (the error's or its ``response``'s), a provider error code or SDK error."""
+    """HTTP status, provider response shape, known provider code, or SDK error class."""
     response = getattr(exc, "response", None)
-    for holder, names in ((exc, ("status_code", "status", "code")), (response, ("status_code", "status"))):
+    for holder, names in ((exc, ("status_code", "status")), (response, ("status_code", "status"))):
         for name in names:
             value = getattr(holder, name, None)
             if isinstance(value, int) and not isinstance(value, bool):
@@ -5005,8 +5066,26 @@ def _provider_signal(exc: BaseException) -> bool:
         or isinstance((response.get("ResponseMetadata") or {}).get("HTTPStatusCode"), int)
     ):
         return True
-    if _error_code(exc) is not None:
+    # Unknown top-level codes also belong to runtime/system exceptions.
+    code = getattr(exc, "code", None)
+    if isinstance(code, str) and code in _RATE_LIMIT_CODES | {
+        "context_length_exceeded",
+        "context_window_exceeded",
+        "prompt_too_long",
+    }:
         return True
+
+    def field(holder: Any, name: str) -> Any:
+        return holder.get(name) if isinstance(holder, Mapping) else getattr(holder, name, None)
+
+    error = getattr(exc, "error", None)
+    body = getattr(exc, "body", None)
+    for holder in (error, field(error, "error"), field(body, "error")):
+        nested_code = field(holder, "code")
+        if (isinstance(nested_code, str) and nested_code) or (
+            isinstance(nested_code, int) and not isinstance(nested_code, bool)
+        ):
+            return True
     for module_name, class_name in _PROVIDER_ERRORS:
         cls = getattr(sys.modules.get(module_name), class_name, None)
         if isinstance(cls, type) and isinstance(exc, cls):
@@ -5024,6 +5103,12 @@ def _last_attempt_error(exc: BaseException) -> BaseException | None:
     return error if isinstance(error, BaseException) else None
 
 
+def _last_error(exc: BaseException) -> BaseException | None:
+    """The last provider error carried by a retry wrapper, matching Node's ``lastError``."""
+    error = getattr(exc, "lastError", None)
+    return error if isinstance(error, BaseException) else None
+
+
 def error_type_for_code(code: Any) -> str:
     """A provider error code (e.g. a failed Responses API response's ``error.code``) as an ``error_type``."""
     return "rate_limit" if code in _RATE_LIMIT_CODES else "api_error"
@@ -5033,14 +5118,22 @@ _RATE_LIMIT_CODES = frozenset({"insufficient_quota", "rate_limit_exceeded"})
 
 
 def _error_code(exc: BaseException) -> Any:
-    """The provider's error code: ``exc.code``, ``exc.error.code`` or ``exc.body["error"]["code"]``."""
+    """Prefer known provider codes over runtime codes, including codes in the response body."""
+    codes = []
     for holder in (exc, getattr(exc, "error", None), (getattr(exc, "body", None) or {})):
         error = holder.get("error") if isinstance(holder, dict) else None
         for source in (holder, error):
             code = source.get("code") if isinstance(source, dict) else getattr(source, "code", None)
             if isinstance(code, str):
+                codes.append(code)
+    for known in (
+        _RATE_LIMIT_CODES,
+        {"context_length_exceeded", "context_window_exceeded", "prompt_too_long"},
+    ):
+        for code in codes:
+            if code in known:
                 return code
-    return None
+    return codes[0] if codes else None
 
 
 def error_type_for(name: str, status: Any = None, exc: BaseException | None = None) -> str:
@@ -5085,6 +5178,7 @@ def error_type_for(name: str, status: Any = None, exc: BaseException | None = No
             for x in (
                 "maximum context length",
                 "context window",
+                "context limit",
                 "prompt is too long",
                 "input is too long",
                 "exceeds the maximum number of tokens",
