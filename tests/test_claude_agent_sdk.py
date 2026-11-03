@@ -1891,6 +1891,52 @@ async def test_usage_snapshot_callback_preserves_fresh_result_on_consumer_close_
     assert snapshots == [usage_snapshot(final) if freshness == "result" and ending != "iterate" else None]
 
 
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
+@pytest.mark.parametrize("owned", [False, True])
+@pytest.mark.parametrize("ending", ["athrow", "aclose"])
+async def test_consumer_exception_after_assistant_is_error(analytics, entry_point, owned, ending):
+    observations = []
+    failure = RuntimeError("consumer failed")
+
+    def callback(snapshot):
+        observations.append(snapshot)
+
+    with contextlib.nullcontext() if owned else ai_interaction(user_id="u"):
+        stream = lifecycle_stream(entry_point, SCRIPT, on_usage_snapshot=callback)
+        assert isinstance(await anext(stream), AssistantMessage)
+        assert observations == []
+        if ending == "athrow":
+            with pytest.raises(RuntimeError) as raised:
+                await stream.athrow(failure)
+            assert raised.value is failure
+        else:
+            await stream.aclose()
+        await stream.aclose()
+
+    properties = analytics.one("ai_response_received")["properties"]
+    assert (properties["response_status"], properties["error_type"]) == (
+        ("error", "api_error") if ending == "athrow" else ("cancelled", "cancelled")
+    )
+    assert observations == [None]
+
+
+async def test_usage_snapshot_callback_clears_fresh_result_on_injected_exception(analytics):
+    snapshots = []
+    failure = RuntimeError("consumer failed")
+    final = _result()
+
+    async def source():
+        yield final
+
+    stream = tracked_messages(source(), user_id="u", on_usage_snapshot=snapshots.append)
+    assert await anext(stream) is final
+    with pytest.raises(RuntimeError) as raised:
+        await stream.athrow(failure)
+    assert raised.value is failure
+    assert snapshots == [None]
+    assert analytics.one("ai_response_received")["properties"]["response_status"] == "success"
+
+
 async def test_query_usage_snapshot_callback_clears_transport_failure(analytics):
     snapshots = []
     transport = ScriptedCLITransport(SCRIPT[:1], fail_with=RuntimeError("CLI died"))

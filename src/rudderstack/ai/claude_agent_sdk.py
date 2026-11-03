@@ -1169,6 +1169,7 @@ async def _track(
     if run_stream is not None:
         safe_call(run_stream.interaction.track_stream, run_stream)
     snapshot = None
+    failure: BaseException | None = None
     stream_open = True
     pending_prompts = 0  # accepted streaming inputs need one result each, in every mode
 
@@ -1203,14 +1204,20 @@ async def _track(
             yield message
     except GeneratorExit:
         raise
-    except BaseException:
+    except BaseException as exc:
         snapshot = None
+        failure = exc
         raise
     finally:
         try:
-            closer = getattr(stream, "aclose", None)
-            if closer is not None:
-                await closer()
+            thrower = getattr(stream, "athrow", None)
+            if failure is not None and thrower is not None:
+                # Preserve injected consumer failures so _track_run classifies them as errors.
+                await thrower(failure)
+            else:
+                closer = getattr(stream, "aclose", None)
+                if closer is not None:
+                    await closer()
         finally:
             stream_open = False
             if prompt_watch is not None:
@@ -1534,7 +1541,13 @@ def tracked_query(
         )
         # aclosing: an early `break` by the caller closes the tracker (cancelled) and the CLI stream.
         async with contextlib.aclosing(tracked) as messages:
-            async for message in messages:
-                yield message
+            try:
+                async for message in messages:
+                    yield message
+            except GeneratorExit:
+                raise
+            except BaseException as exc:
+                await tracked.athrow(exc)
+                raise
 
     return run()
