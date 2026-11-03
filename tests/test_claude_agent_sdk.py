@@ -6,6 +6,7 @@ The examples' end-to-end tests run the bundled Claude Code CLI against the mock 
 import asyncio
 import contextlib
 import dataclasses
+import gc
 import json
 from pathlib import Path
 from uuid import uuid4
@@ -1744,6 +1745,56 @@ def lifecycle_stream(entry_point, frames, **kwargs):
     from claude_agent_sdk import query
 
     return tracked_messages(query(prompt="q", transport=ScriptedCLITransport(frames)), user_id="u", **kwargs)
+
+
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
+@pytest.mark.parametrize("ending", ["aclose", "athrow", "never iterated"])
+@pytest.mark.parametrize("outer", [False, True])
+async def test_pre_start_closure_has_no_tracking_resources(
+    analytics, monkeypatch, entry_point, ending, outer
+):
+    import rudderstack.ai.claude_agent_sdk as claude
+
+    initialized = []
+
+    def unexpected(*args, **kwargs):
+        initialized.append(True)
+        pytest.fail("tracking or SDK input started before the first read")
+
+    monkeypatch.setattr(claude, "query", unexpected)
+    monkeypatch.setattr(claude, "start_interaction", unexpected)
+    monkeypatch.setattr(claude, "_PromptWatch", unexpected)
+    monkeypatch.setattr(claude, "_RunStream", unexpected)
+    snapshots = []
+
+    async def unread():
+        unexpected()
+        yield
+
+    with ai_interaction(user_id="u") if outer else contextlib.nullcontext():
+        stream = (
+            tracked_query(prompt=unread(), on_usage_snapshot=snapshots.append)
+            if entry_point == "query"
+            else tracked_messages(unread(), on_usage_snapshot=snapshots.append)
+        )
+        if ending == "never iterated":
+            del stream
+            gc.collect()
+        else:
+            if ending == "athrow":
+                failure = RuntimeError("closed before reading")
+                with pytest.raises(RuntimeError) as raised:
+                    await stream.athrow(failure)
+                assert raised.value is failure
+            else:
+                await stream.aclose()
+            await stream.aclose()
+            with pytest.raises(StopAsyncIteration):
+                await anext(stream)
+        # Initialization is lazy: no accepted prompt, owned turn, listener, or baseline write.
+        assert initialized == []
+        assert snapshots == []
+        assert analytics.events == []
 
 
 @pytest.mark.parametrize("entry_point", ["query", "messages"])
