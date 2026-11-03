@@ -294,6 +294,18 @@
       "expected": "api_error"
     },
     {
+      "name": "body provider code overrides native ENOENT",
+      "error": {
+        "code": "ENOENT",
+        "body": {
+          "error": {
+            "code": "rate_limit_exceeded"
+          }
+        }
+      },
+      "expected": "rate_limit"
+    },
+    {
       "name": "native ENOENT",
       "error": {
         "name": "Error",

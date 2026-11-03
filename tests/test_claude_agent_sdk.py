@@ -2400,9 +2400,7 @@ async def test_primary_router_main_summarizer(analytics, entry_point, primary, n
         assert {r["agent_name"] for r in props["usage_breakdown"]} == {"router", "main", "summarizer"}
 
 
-@pytest.mark.parametrize(
-    "mode", ["failed result", "stream error", "error after result", "empty", "zeroed", "unfinished"]
-)
+@pytest.mark.parametrize("mode", ["failed result", "stream error", "empty", "zeroed", "unfinished"])
 async def test_primary_marked_run_fallbacks(analytics, mode):
     from claude_agent_sdk._internal.message_parser import parse_message
 
@@ -2415,14 +2413,12 @@ async def test_primary_marked_run_fallbacks(analytics, mode):
         async def main():
             if mode == "empty":
                 return
-            yield parse_message(assistant("main", "claude-sonnet-4-5", []))
+            yield parse_message(assistant("main", MAIN, []))
             if mode == "stream error":
                 raise RuntimeError("run failed")
             if mode == "unfinished":
                 return
             yield parse_message(final)
-            if mode == "error after result":
-                raise RuntimeError("run failed")
 
         async def consume():
             async for _ in tracked_messages(main(), primary=True, agent_name="main"):
@@ -2436,6 +2432,31 @@ async def test_primary_marked_run_fallbacks(analytics, mode):
         interaction.record_call(model="summarizer", provider="openai")
     props = analytics.one("ai_response_received")["properties"]
     assert props["primary_model"] == "summarizer" and props["primary_provider"] == "openai"
+
+
+@pytest.mark.parametrize("mode", ["stream error", "injected consumer error"])
+async def test_primary_successful_marked_result_survives_later_error(analytics, mode):
+    from claude_agent_sdk._internal.message_parser import parse_message
+
+    failure = RuntimeError("consumer failed")
+    final = parse_message(result_frame(session_id=str(uuid4())))
+    with ai_interaction(user_id="u") as interaction:
+
+        async def main():
+            yield parse_message(assistant("main", MAIN, []))
+            yield final
+            raise failure
+
+        async with contextlib.aclosing(tracked_messages(main(), primary=True, agent_name="main")) as stream:
+            await anext(stream)
+            assert await anext(stream) is final
+            fail = stream.athrow(failure) if mode == "injected consumer error" else anext(stream)
+            with pytest.raises(RuntimeError) as raised:
+                await fail
+            assert raised.value is failure
+        interaction.record_call(model="summarizer", provider="openai")
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["primary_model"] == MAIN and props["primary_provider"] == "anthropic"
 
 
 async def test_primary_consumer_closes_at_successful_result(analytics):

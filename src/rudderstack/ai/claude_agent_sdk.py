@@ -1295,9 +1295,10 @@ async def _track_run(
                     turn_open = False
                     run_failed = run_failed or _status(message)[0] != "success"
                     safe_call(recorder.record, interaction, message)
+                    # A successful marked result stays primary even if the stream later fails.
+                    if primary and not run_failed:
+                        safe_call(recorder.mark_primary, interaction)
                     if owned:
-                        if primary and not run_failed:
-                            safe_call(recorder.mark_primary, interaction)
                         safe_call(_conclude, interaction, message, True)
                         turns.pop(0)
                     else:

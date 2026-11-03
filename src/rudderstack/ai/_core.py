@@ -5118,14 +5118,22 @@ _RATE_LIMIT_CODES = frozenset({"insufficient_quota", "rate_limit_exceeded"})
 
 
 def _error_code(exc: BaseException) -> Any:
-    """The provider's error code: ``exc.code``, ``exc.error.code`` or ``exc.body["error"]["code"]``."""
+    """Prefer known provider codes over runtime codes, including codes in the response body."""
+    codes = []
     for holder in (exc, getattr(exc, "error", None), (getattr(exc, "body", None) or {})):
         error = holder.get("error") if isinstance(holder, dict) else None
         for source in (holder, error):
             code = source.get("code") if isinstance(source, dict) else getattr(source, "code", None)
             if isinstance(code, str):
+                codes.append(code)
+    for known in (
+        _RATE_LIMIT_CODES,
+        {"context_length_exceeded", "context_window_exceeded", "prompt_too_long"},
+    ):
+        for code in codes:
+            if code in known:
                 return code
-    return None
+    return codes[0] if codes else None
 
 
 def error_type_for(name: str, status: Any = None, exc: BaseException | None = None) -> str:
