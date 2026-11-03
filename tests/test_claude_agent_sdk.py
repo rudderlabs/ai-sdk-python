@@ -1920,20 +1920,42 @@ async def test_consumer_exception_after_assistant_is_error(analytics, entry_poin
     assert observations == [None]
 
 
-async def test_usage_snapshot_callback_clears_fresh_result_on_injected_exception(analytics):
+@pytest.mark.parametrize("cleanup_failure", [None, RuntimeError, asyncio.CancelledError])
+async def test_usage_snapshot_callback_clears_fresh_result_on_injected_exception(
+    analytics, errors, cleanup_failure
+):
     snapshots = []
+    closed = []
     failure = RuntimeError("consumer failed")
+    cleanup_error = cleanup_failure("source cleanup failed") if cleanup_failure else None
     final = _result()
 
     async def source():
-        yield final
+        try:
+            yield final
+        finally:
+            closed.append(True)
+            if cleanup_error is not None:
+                raise cleanup_error
 
-    stream = tracked_messages(source(), user_id="u", on_usage_snapshot=snapshots.append)
+    def callback(snapshot):
+        assert closed == [True]
+        snapshots.append(snapshot)
+
+    stream = tracked_messages(source(), user_id="u", on_usage_snapshot=callback)
     assert await anext(stream) is final
     with pytest.raises(RuntimeError) as raised:
         await stream.athrow(failure)
     assert raised.value is failure
+    await stream.aclose()
+    assert closed == [True]
     assert snapshots == [None]
+    expected_errors = (
+        [(cleanup_error, {"kind": "internal", "where": "claude_agent_sdk.stream_close"})]
+        if cleanup_error is not None
+        else []
+    )
+    assert errors == expected_errors
     assert analytics.one("ai_response_received")["properties"]["response_status"] == "success"
 
 

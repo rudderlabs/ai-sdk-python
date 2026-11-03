@@ -1362,6 +1362,12 @@ async def _track_run(
             mark_recorded(exc)
         _record_unfinished(recorder, turns, outer, owned)
         _finish(turns, outer, owned, turn_open, status, error_type)
+        closer = getattr(messages, "aclose", None)
+        if closer is not None:
+            try:
+                await closer()
+            except BaseException as cleanup_error:
+                report("internal", "claude_agent_sdk.stream_close", cleanup_error)
         raise
     finally:
         stream_open = False
