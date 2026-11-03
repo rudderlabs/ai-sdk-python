@@ -132,8 +132,11 @@ Snapshots contain metadata, never content or clients. Configure resumed workers 
 
 `tracked_query` and `tracked_messages` call `on_usage_snapshot` exactly once at stream close,
 after unfinished-turn cleanup:
-save the latest fresh result's snapshot; delete the persisted baseline on `None` (failure,
-a zeroed or cancelled result (even with non-zero usage), early end or an unfinished later turn).
+save the latest fresh result's snapshot; delete the persisted baseline on `None` when the run ends
+without a result, or its last result is cancelled or empty; an error result that reports usage is still
+a valid baseline. A run that throws or has an unfinished later turn also delivers `None`.
+Each accepted streaming-input prompt needs a result: the snapshot stays stale until no accepted
+prompts remain unanswered, even before any user message or assistant output.
 Sync and async callbacks are accepted; async callbacks run without delaying stream close.
 Callback failures go to `on_error` as `user_callback`.
 An early `break` needs `contextlib.aclosing` (see the [example in the README](../README.md#claude-agent-sdk))

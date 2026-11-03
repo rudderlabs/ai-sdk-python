@@ -1747,12 +1747,14 @@ def lifecycle_stream(entry_point, frames, **kwargs):
 
 
 @pytest.mark.parametrize("entry_point", ["query", "messages"])
-@pytest.mark.parametrize("is_error", [False, True])
-async def test_usage_snapshot_callback_gets_result_once(analytics, entry_point, is_error):
+@pytest.mark.parametrize(
+    ("is_error", "api_error_status"), [(False, None), (True, None), (True, 401), (True, 504)]
+)
+async def test_usage_snapshot_callback_gets_result_once(analytics, entry_point, is_error, api_error_status):
     from rudderstack.ai.claude_agent_sdk import usage_snapshot
 
     snapshots = []
-    frames = [*SCRIPT[:-1], result_frame(is_error=is_error)]
+    frames = [*SCRIPT[:-1], result_frame(is_error=is_error, api_error_status=api_error_status)]
     out = [m async for m in lifecycle_stream(entry_point, frames, on_usage_snapshot=snapshots.append)]
     assert snapshots == [usage_snapshot(out[-1])]
     # It is an independent JSON-serialisable snapshot, as with the existing API.
@@ -2539,3 +2541,52 @@ async def test_snapshot_stale_when_second_streaming_prompt_accepted_before_outpu
     else:
         props = analytics.one("ai_response_received")["properties"]
         assert props["response_status"] == ("success" if mode == "new result" else "cancelled")
+
+
+@pytest.mark.parametrize("mode", ["owned", "outer first", "stream first", "untracked"])
+@pytest.mark.parametrize("result_count", [1, 2])
+async def test_queued_streaming_prompts_need_one_result_each(analytics, mode, result_count):
+    from rudderstack.ai.claude_agent_sdk import usage_snapshot
+
+    class QueuedPromptsTransport(MultiTurnTransport):
+        """Accept both inputs before returning any result through the real SDK."""
+
+        async def write(self, data):
+            message = json.loads(data)
+            if message.get("type") != "user":
+                await super().write(data)
+                return
+            self.prompts.append(message["message"]["content"])
+            if len(self.prompts) == 2:
+                for frame in [TURN_A[-1], TURN_B[-1]][:result_count]:
+                    await self.queue.put(frame)
+
+    snapshots = []
+    transport = QueuedPromptsTransport([], end_after_last=False)
+    outer = ai_interaction(user_id="u") if "first" in mode else contextlib.nullcontext()
+    outer.__enter__()
+    stream = tracked_query(
+        prompt=user_messages("first", "second"),
+        transport=transport,
+        user_id="u",
+        require_interaction=mode == "untracked",
+        on_usage_snapshot=snapshots.append,
+    )
+    try:
+        for _ in range(result_count):
+            final = await asyncio.wait_for(anext(stream), timeout=5)
+            assert isinstance(final, ResultMessage)
+        assert transport.prompts == ["first", "second"]
+        if mode == "outer first":
+            outer.__exit__(None, None, None)
+    finally:
+        await stream.aclose()
+        if mode != "outer first":
+            outer.__exit__(None, None, None)
+    assert snapshots == [usage_snapshot(final) if result_count == 2 else None]
+    if mode == "untracked":
+        assert analytics.events == []
+    else:
+        statuses = [e["properties"]["response_status"] for e in analytics.named("ai_response_received")]
+        last_status = "success" if result_count == 2 else "cancelled"
+        assert statuses == (["success", last_status] if mode == "owned" else [last_status])

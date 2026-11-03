@@ -1083,8 +1083,10 @@ def tracked_messages(
         resumed: The stream continues an earlier session and no baseline is known: the main agent's
             tokens come from ``result.usage`` (this turn only), subagents' from their messages, and
             they are priced with registered prices.
-        on_usage_snapshot: Called once at stream close, after unfinished-turn cleanup, with fresh usage,
-            or ``None`` if no fresh result finishes the run, or the result is zeroed or cancelled.
+        on_usage_snapshot: Called once at stream close, after unfinished-turn cleanup, with the latest
+            fresh snapshot, or ``None`` when the run ends without a result, or its last result is
+            cancelled or empty; an error result that reports usage is still a valid baseline.
+            Accepted prompts without results keep the snapshot stale, as does a run that throws.
             Save a value; delete your persisted baseline on ``None``.
             Sync and async callbacks are accepted; async callbacks run without delaying stream close.
             Failures go to ``configure(on_error=...)`` as ``user_callback`` and do not interrupt the stream.
@@ -1158,10 +1160,12 @@ async def _track(
         safe_call(run_stream.interaction.track_stream, run_stream)
     snapshot = None
     stream_open = True
+    pending_prompts = 0  # accepted streaming inputs need one result each, in every mode
 
     def accepted(_sent: _SentPrompt) -> None:
-        nonlocal snapshot
+        nonlocal snapshot, pending_prompts
         if stream_open:
+            pending_prompts += 1
             snapshot = None
             if run_stream is not None:
                 run_stream.open = True
@@ -1173,15 +1177,17 @@ async def _track(
             if isinstance(message, AssistantMessage | StreamEvent | UserMessage):
                 snapshot = None  # a later turn started: the previous result is no longer fresh
             elif isinstance(message, ResultMessage):
+                pending_prompts = max(0, pending_prompts - 1)
                 snapshot = (
                     None
-                    if _zeroed(message, get(message, "model_usage") or {})
+                    if pending_prompts > 0
+                    or _zeroed(message, get(message, "model_usage") or {})
                     or _status(message)[0] == "cancelled"
                     else usage_snapshot(message)
                 )
             if run_stream is not None:
                 if isinstance(message, ResultMessage):
-                    run_stream.open = False
+                    run_stream.open = pending_prompts > 0
                 elif isinstance(message, AssistantMessage | StreamEvent | UserMessage):
                     run_stream.open = True
             yield message
@@ -1261,13 +1267,15 @@ async def _track_run(
     run_failed = False
     turn_open = True  # the current turn has no result yet (one turn per result, in a multi-turn stream)
     stream_open = True
+    pending_prompts = 0
     if prompt_watch is not None:
         # Input can arrive before any reply, including inside an outer interaction.
         context = contextvars.copy_context()
 
         def accepted(sent: _SentPrompt) -> None:
-            nonlocal turn_open
+            nonlocal turn_open, pending_prompts
             if stream_open:
+                pending_prompts += 1
                 turn_open = True
                 if owned:
                     safe_call(context.run, start, sent)
@@ -1289,10 +1297,12 @@ async def _track_run(
                 interaction = safe_call(start, None, reply_trigger)
             if isinstance(message, AssistantMessage | StreamEvent | UserMessage):
                 turn_open = True
+            elif isinstance(message, ResultMessage):
+                pending_prompts = max(0, pending_prompts - 1)
+                turn_open = pending_prompts > 0
             if interaction is not None:
                 safe_call(recorder.observe, interaction, message)
                 if isinstance(message, ResultMessage):
-                    turn_open = False
                     run_failed = run_failed or _status(message)[0] != "success"
                     safe_call(recorder.record, interaction, message)
                     # A successful marked result stays primary even if the stream later fails.
@@ -1448,9 +1458,11 @@ async def tracked_query(
         analytics: RudderStack client.
         usage_baseline: :func:`usage_snapshot` of the session's previous turn, when ``options.resume``
             continues a session. Without it, the turn's tokens are counted from the turn itself.
-        on_usage_snapshot: Called once at stream close, after unfinished-turn cleanup, with its latest
-            fresh snapshot, or ``None`` on failure, a zeroed or cancelled result, or an unfinished turn.
-            Save a value; delete the baseline on ``None``.
+        on_usage_snapshot: Called once at stream close, after unfinished-turn cleanup, with the latest
+            fresh snapshot, or ``None`` when the run ends without a result, or its last result is
+            cancelled or empty; an error result that reports usage is still a valid baseline.
+            Accepted prompts without results keep the snapshot stale, as does a run that throws.
+            Save a value; delete your persisted baseline on ``None``.
             Sync and async callbacks are accepted; async callbacks run without delaying stream close.
             Failures go to ``configure(on_error=...)`` as ``user_callback`` without breaking the stream.
         require_interaction: Require a current interaction; otherwise warn once and pass through
