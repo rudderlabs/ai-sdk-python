@@ -2036,6 +2036,7 @@ async def test_require_interaction_passes_through_and_warns_once(analytics, capl
                 SCRIPT,
                 require_interaction=True,
                 agent_name="ignored",
+                primary=True,
                 on_usage_snapshot=snapshots.append,
             )
         ]
@@ -2335,7 +2336,12 @@ async def test_ignores_agent_name_without_an_interaction_when_require_interactio
         for item in items:
             yield item
 
-    seen = [m async for m in tracked_messages(messages(), require_interaction=True, agent_name="ignored")]
+    seen = [
+        m
+        async for m in tracked_messages(
+            messages(), require_interaction=True, agent_name="ignored", primary=True
+        )
+    ]
     assert seen == items
     assert analytics.names() == []
 
@@ -2355,3 +2361,103 @@ def test_names_every_model_in_a_standalone_result_with_agent_name(analytics):
     record_claude_result(result, user_id="u", agent_name="main")
     rows = analytics.one("ai_response_received")["properties"]["usage_breakdown"]
     assert len(rows) == 2 and all(row["agent_name"] == "main" for row in rows)
+
+
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
+@pytest.mark.parametrize(
+    ("primary", "named", "mark_router", "expected"),
+    [
+        (False, False, False, "claude-haiku-4-5"),
+        (True, False, False, "claude-sonnet-4-5"),
+        (True, True, False, "claude-sonnet-4-5"),
+        (True, True, True, "claude-sonnet-4-5"),
+    ],
+)
+async def test_primary_router_main_summarizer(analytics, entry_point, primary, named, mark_router, expected):
+    with ai_interaction(user_id="u"):
+        for name in ["router", "main", "summarizer"]:
+            model = "claude-sonnet-4-5" if name == "main" else "claude-haiku-4-5"
+            frames = [
+                _with_usage(
+                    {**assistant(name, model, []), "session_id": name}, input_tokens=3, output_tokens=2
+                ),
+                result_frame(
+                    session_id=name,
+                    num_turns=1,
+                    usage={"input_tokens": 3, "output_tokens": 2},
+                    modelUsage={model: row(3, 2, 0.01)},
+                    total_cost_usd=0.01,
+                ),
+            ]
+            kwargs = {"primary": name == "main" or (name == "router" and mark_router)} if primary else {}
+            if named:
+                kwargs["agent_name"] = name
+            async for _ in lifecycle_stream(entry_point, frames, **kwargs):
+                pass
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["primary_model"] == expected and props["primary_provider"] == "anthropic"
+    if named:
+        assert {r["agent_name"] for r in props["usage_breakdown"]} == {"router", "main", "summarizer"}
+
+
+@pytest.mark.parametrize(
+    "mode", ["failed result", "stream error", "error after result", "empty", "zeroed", "unfinished"]
+)
+async def test_primary_marked_run_fallbacks(analytics, mode):
+    from claude_agent_sdk._internal.message_parser import parse_message
+
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_call(model="router", provider="openai")
+        final = result_frame(is_error=mode == "failed result", session_id=str(uuid4()))
+        if mode == "zeroed":
+            final.update(modelUsage={}, usage={}, total_cost_usd=0)
+
+        async def main():
+            if mode == "empty":
+                return
+            yield parse_message(assistant("main", "claude-sonnet-4-5", []))
+            if mode == "stream error":
+                raise RuntimeError("run failed")
+            if mode == "unfinished":
+                return
+            yield parse_message(final)
+            if mode == "error after result":
+                raise RuntimeError("run failed")
+
+        async def consume():
+            async for _ in tracked_messages(main(), primary=True, agent_name="main"):
+                pass
+
+        if "error" in mode:
+            with pytest.raises(RuntimeError, match="run failed"):
+                await consume()
+        else:
+            await consume()
+        interaction.record_call(model="summarizer", provider="openai")
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["primary_model"] == "summarizer" and props["primary_provider"] == "openai"
+
+
+async def test_primary_consumer_closes_at_successful_result(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        async with contextlib.aclosing(lifecycle_stream("messages", SCRIPT, primary=True)) as stream:
+            async for message in stream:
+                if isinstance(message, ResultMessage):
+                    break
+        interaction.record_call(model="summarizer", provider="openai")
+    assert analytics.one("ai_response_received")["properties"]["primary_model"] == MAIN
+
+
+async def test_primary_served_main_model_ahead_of_more_expensive_subagent(analytics):
+    model = "claude-sonnet-4-5-20250929"
+    frames = [
+        assistant("main", model, []),
+        assistant("subagent", MAIN, [], parent="task_1"),
+        result_frame(modelUsage={MAIN: MODEL_USAGE[MAIN], "claude-sonnet-4-5": MODEL_USAGE[SUB]}),
+    ]
+    with ai_interaction(user_id="u") as interaction:
+        async for _ in lifecycle_stream("messages", frames, primary=True, agent_name="main"):
+            pass
+        interaction.record_call(model="summarizer", provider="openai")
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["primary_model"] == model and props["primary_provider"] == "aws.bedrock"

@@ -1863,7 +1863,7 @@ class Interaction:
         self._tool_calls_by_id: dict[str, _ToolCall] = {}
         self._outcome_hint: tuple[ResponseStatus, str | None, int, str | None] | None = None
         self._client_disconnected = False
-        self._primary: tuple[str | None, str | None, int] | None = None
+        self._primary: tuple[str | None, str | None, int, bool] | None = None
         self._pending_prompt: dict[str, Any] | None = None
         self._prompt_time: datetime | None = None
         self._prompt_sent = False
@@ -1997,13 +1997,17 @@ class Interaction:
         self.trace_id = trace_id
 
     @guarded("interaction.set_primary_model")
-    def set_primary_model(self, model: str | None, provider: str | None = None) -> None:
+    def set_primary_model(
+        self, model: str | None, provider: str | None = None, *, persistent: bool = False
+    ) -> None:
         """Override which model produced the answer (default: the last successful call).
 
-        Applies to the calls recorded so far: a later successful call takes over again.
+        Applies to the calls recorded so far; persistent selections survive later calls.
         """
         with self._lock:
-            self._primary = (provider, model, self._call_count)
+            if self._primary is not None and self._primary[3] and not persistent:
+                return
+            self._primary = (provider, model, self._call_count, persistent)
 
     # ---------------------------------------------------------------- reporting API
 
@@ -3215,12 +3219,17 @@ class Interaction:
         primary = snapshot.get("primary")
         if (
             isinstance(primary, list)
-            and len(primary) == 3
+            and len(primary) in (3, 4)
             and isinstance(primary[2], int)
             and not isinstance(primary[2], bool)
             and 0 <= primary[2] <= self._call_count
         ):
-            self._primary = (_text_or_none(primary[0]), _text_or_none(primary[1]), primary[2])
+            self._primary = (
+                _text_or_none(primary[0]),
+                _text_or_none(primary[1]),
+                primary[2],
+                len(primary) == 4 and primary[3] is True,
+            )
         hint = snapshot.get("outcome_hint")
         if (
             isinstance(hint, list)
@@ -3263,7 +3272,7 @@ class Interaction:
         }
         snapshot.update({k: v for k in _RESUMED_FIELDS if (v := getattr(self, k))})
         if self._primary is not None:
-            snapshot["primary"] = list(self._primary)
+            snapshot["primary"] = list(self._primary if self._primary[3] else self._primary[:3])
         if self._outcome_hint is not None:
             snapshot["outcome_hint"] = list(self._outcome_hint)
         if self._compactions:
@@ -3629,8 +3638,10 @@ class Interaction:
 
         primary: tuple[str | None, str | None] | None = None
         override = self._primary
-        # An explicit primary model applies unless a successful call was recorded after it.
-        if override is not None and (last_ok[1] if last_ok is not None else -1) < override[2]:
+        # A marked run survives later calls and ordinary adapter overrides.
+        if override is not None and (
+            override[3] or (last_ok[1] if last_ok is not None else -1) < override[2]
+        ):
             primary = (override[0], override[1])
         if primary is None and last_ok is not None:
             primary = (last_ok[0].provider, last_ok[0].model)
