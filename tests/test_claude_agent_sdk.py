@@ -2472,3 +2472,49 @@ def test_standalone_result_keeps_other_model_usage_with_only_main_call_count(ana
     assert rows[SUB]["input_tokens"] == 1500 and rows[SUB]["output_tokens"] == 100
     assert rows[SUB]["cost_usd"] == 0.003
     assert props["total_cost_usd"] == pytest.approx(0.2415)
+
+
+@pytest.mark.parametrize("mode", ["outer first", "stream first", "untracked", "new result"])
+async def test_snapshot_stale_when_second_streaming_prompt_accepted_before_output(analytics, mode):
+    from rudderstack.ai.claude_agent_sdk import usage_snapshot
+
+    release, accepted = asyncio.Event(), asyncio.Event()
+
+    async def prompts():
+        yield {"type": "user", "message": {"role": "user", "content": "first"}, "parent_tool_use_id": None}
+        await release.wait()
+        yield {"type": "user", "message": {"role": "user", "content": "second"}, "parent_tool_use_id": None}
+        accepted.set()
+
+    snapshots = []
+    transport = MultiTurnTransport([TURN_A, TURN_B if mode == "new result" else []], end_after_last=False)
+    outer = ai_interaction(user_id="u") if mode != "untracked" else contextlib.nullcontext()
+    outer.__enter__()
+    stream = tracked_query(
+        prompt=prompts(), transport=transport, require_interaction=True, on_usage_snapshot=snapshots.append
+    )
+    try:
+        async for message in stream:
+            if isinstance(message, ResultMessage):
+                final = message
+                break
+        release.set()
+        # Accepted by the SDK, before the tracker receives any second-turn output.
+        await asyncio.wait_for(accepted.wait(), timeout=5)
+        if mode == "new result":
+            async for message in stream:
+                if isinstance(message, ResultMessage):
+                    final = message
+                    break
+        if mode == "outer first":
+            outer.__exit__(None, None, None)
+    finally:
+        await stream.aclose()
+        if mode != "outer first":
+            outer.__exit__(None, None, None)
+    assert snapshots == [usage_snapshot(final) if mode == "new result" else None]
+    if mode == "untracked":
+        assert analytics.events == []
+    else:
+        props = analytics.one("ai_response_received")["properties"]
+        assert props["response_status"] == ("success" if mode == "new result" else "cancelled")

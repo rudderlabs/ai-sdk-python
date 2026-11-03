@@ -1132,6 +1132,7 @@ async def _track(
     require_interaction: bool = False,
     agent_name: str | None = None,
     primary: bool = False,
+    prompt_watch: _PromptWatch | None = None,
     **kwargs: Any,
 ) -> AsyncGenerator[Message]:
     outer = current_interaction()
@@ -1145,12 +1146,28 @@ async def _track(
         stream = messages
     else:
         stream = _track_run(
-            messages, run_unfinished=unfinished, agent_name=agent_name, primary=primary, **kwargs
+            messages,
+            run_unfinished=unfinished,
+            agent_name=agent_name,
+            primary=primary,
+            prompt_watch=prompt_watch,
+            **kwargs,
         )
     run_stream = _RunStream(outer) if outer is not None and not owned else None
     if run_stream is not None:
         safe_call(run_stream.interaction.track_stream, run_stream)
     snapshot = None
+    stream_open = True
+
+    def accepted(_sent: _SentPrompt) -> None:
+        nonlocal snapshot
+        if stream_open:
+            snapshot = None
+            if run_stream is not None:
+                run_stream.open = True
+
+    if prompt_watch is not None:
+        safe_call(prompt_watch.observe, accepted)
     try:
         async for message in stream:
             if isinstance(message, AssistantMessage | StreamEvent | UserMessage):
@@ -1179,6 +1196,9 @@ async def _track(
             if closer is not None:
                 await closer()
         finally:
+            stream_open = False
+            if prompt_watch is not None:
+                prompt_watch.observer = None
             if run_stream is not None:
                 safe_call(run_stream.interaction.untrack_stream, run_stream)
             if on_usage_snapshot is not None:
@@ -1238,20 +1258,29 @@ async def _track_run(
         turns.append(started)
         return started
 
+    run_failed = False
+    turn_open = True  # the current turn has no result yet (one turn per result, in a multi-turn stream)
+    stream_open = True
+    if prompt_watch is not None:
+        # Input can arrive before any reply, including inside an outer interaction.
+        context = contextvars.copy_context()
+
+        def accepted(sent: _SentPrompt) -> None:
+            nonlocal turn_open
+            if stream_open:
+                turn_open = True
+                if owned:
+                    safe_call(context.run, start, sent)
+
+        safe_call(prompt_watch.listen, accepted)
     if owned:
-        if prompt_watch is not None:
-            # The SDK reads the prompt stream in its own task: start each turn in this context.
-            context = contextvars.copy_context()
-            prompt_watch.listen(lambda sent: safe_call(context.run, start, sent))
-        else:
+        if prompt_watch is None:
             safe_call(start)
     else:
         assert outer is not None
         outer.note_integration(INTEGRATION)
         outer.adopt_analytics(analytics)
         safe_call(outer.resume)  # the query is the work starting again after a pause
-    run_failed = False
-    turn_open = True  # the current turn has no result yet (one turn per result, in a multi-turn stream)
     try:
         async for message in messages:
             interaction = (turns[0] if turns else None) if owned else outer
@@ -1298,6 +1327,7 @@ async def _track_run(
         _finish(turns, outer, owned, turn_open, status, error_type)
         raise
     finally:
+        stream_open = False
         if primary and not owned and not run_failed and not turn_open and outer is not None:
             safe_call(recorder.mark_primary, outer)
     # The stream ended without a result.
@@ -1350,6 +1380,7 @@ class _PromptWatch:
     def __init__(self) -> None:
         self.pending: list[_SentPrompt] = []  # within limits.max_map_entries, oldest dropped
         self.listener: Callable[[_SentPrompt], Any] | None = None
+        self.observer: Callable[[_SentPrompt], Any] | None = None
 
     async def wrap(self, prompt: AsyncIterable[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
         async for message in prompt:
@@ -1360,6 +1391,8 @@ class _PromptWatch:
     def _sent(self, message: Any) -> None:
         content = get(get(message, "message"), "content")
         sent = _SentPrompt(content if isinstance(content, str) else None, time.monotonic(), time.time_ns())
+        if self.observer is not None:
+            self.observer(sent)
         if self.listener is not None:
             self.listener(sent)
         else:
@@ -1373,6 +1406,12 @@ class _PromptWatch:
                     f"claude-agent-sdk.pendingPrompts reached limits.max_map_entries ({cap}); "
                     "dropped its oldest",
                 )
+
+    def observe(self, observer: Callable[[_SentPrompt], Any]) -> None:
+        """Watch accepted prompts without draining the queue used to start owned turns."""
+        self.observer = observer
+        for sent in self.pending:
+            observer(sent)
 
     def listen(self, listener: Callable[[_SentPrompt], Any]) -> None:
         """Deliver the prompts sent so far, then each one as it is sent."""
