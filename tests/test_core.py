@@ -1353,7 +1353,7 @@ def _app_errors() -> list[Any]:
         ),
         pytest.param(genai_errors.APIError(500, {}), "api_error", id="google-genai"),
         pytest.param(wrapped_cause, "api_error", id="provider-error-as-cause"),
-        pytest.param(named, "api_error", id="provider-error-code"),
+        pytest.param(named, "app_error", id="unknown-code-without-provider-evidence"),
         pytest.param(coded, "rate_limit", id="rate-limit-code"),
         pytest.param(recorded, "api_error", id="recorded-call-error"),
     ]

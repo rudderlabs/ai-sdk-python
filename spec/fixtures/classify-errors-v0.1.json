@@ -181,7 +181,8 @@
     {
       "name": "unknown provider code",
       "error": {
-        "code": "provider_specific_failure"
+        "code": "provider_specific_failure",
+        "name": "APIError"
       },
       "expected": "api_error"
     },
@@ -276,6 +277,80 @@
         }
       },
       "expected": "rate_limit"
+    },
+    {
+      "name": "unknown code without provider evidence",
+      "error": {
+        "code": "provider_specific_failure"
+      },
+      "expected": "app_error"
+    },
+    {
+      "name": "unknown code with HTTP status",
+      "error": {
+        "status": 500,
+        "code": "provider_specific_failure"
+      },
+      "expected": "api_error"
+    },
+    {
+      "name": "native ENOENT",
+      "error": {
+        "name": "Error",
+        "code": "ENOENT",
+        "errno": -2
+      },
+      "expected": "app_error"
+    },
+    {
+      "name": "native ERR_INVALID_ARG_TYPE",
+      "error": {
+        "name": "TypeError",
+        "code": "ERR_INVALID_ARG_TYPE"
+      },
+      "expected": "app_error"
+    },
+    {
+      "name": "OSError with errno",
+      "error": {
+        "name": "OSError",
+        "errno": 5
+      },
+      "expected": "app_error"
+    },
+    {
+      "name": "FileNotFoundError with code and errno",
+      "error": {
+        "name": "FileNotFoundError",
+        "code": "ENOENT",
+        "errno": 2
+      },
+      "expected": "app_error"
+    },
+    {
+      "name": "TypeError with unknown code",
+      "error": {
+        "name": "TypeError",
+        "code": "runtime_failure"
+      },
+      "expected": "app_error"
+    },
+    {
+      "name": "ValueError with unknown code",
+      "error": {
+        "name": "ValueError",
+        "code": "runtime_failure"
+      },
+      "expected": "app_error"
+    },
+    {
+      "name": "RuntimeError with code and errno",
+      "error": {
+        "name": "RuntimeError",
+        "code": "runtime_failure",
+        "errno": 1
+      },
+      "expected": "app_error"
     }
   ],
   "max_chain_errors": 100

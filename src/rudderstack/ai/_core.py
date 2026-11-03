@@ -4988,7 +4988,7 @@ def _error_type_for_exception(exc: BaseException) -> str:
         status = getattr(current, "status_code", None) or getattr(current, "status", None)
         if not isinstance(status, int):
             code = getattr(current, "code", None)
-            status = code if isinstance(code, int) else status
+            status = code if isinstance(code, int) and _provider_signal(current) else status
         response = getattr(current, "response", None)
         if isinstance(response, dict):
             code = (response.get("Error") or {}).get("Code")
@@ -5054,9 +5054,9 @@ _PROVIDER_ERRORS = (
 
 
 def _provider_signal(exc: BaseException) -> bool:
-    """An integer HTTP status (the error's or its ``response``'s), a provider error code or SDK error."""
+    """HTTP status, provider response shape, known provider code, or SDK error class."""
     response = getattr(exc, "response", None)
-    for holder, names in ((exc, ("status_code", "status", "code")), (response, ("status_code", "status"))):
+    for holder, names in ((exc, ("status_code", "status")), (response, ("status_code", "status"))):
         for name in names:
             value = getattr(holder, name, None)
             if isinstance(value, int) and not isinstance(value, bool):
@@ -5066,8 +5066,26 @@ def _provider_signal(exc: BaseException) -> bool:
         or isinstance((response.get("ResponseMetadata") or {}).get("HTTPStatusCode"), int)
     ):
         return True
-    if _error_code(exc) is not None:
+    # Unknown top-level codes also belong to runtime/system exceptions.
+    code = getattr(exc, "code", None)
+    if isinstance(code, str) and code in _RATE_LIMIT_CODES | {
+        "context_length_exceeded",
+        "context_window_exceeded",
+        "prompt_too_long",
+    }:
         return True
+
+    def field(holder: Any, name: str) -> Any:
+        return holder.get(name) if isinstance(holder, Mapping) else getattr(holder, name, None)
+
+    error = getattr(exc, "error", None)
+    body = getattr(exc, "body", None)
+    for holder in (error, field(error, "error"), field(body, "error")):
+        nested_code = field(holder, "code")
+        if (isinstance(nested_code, str) and nested_code) or (
+            isinstance(nested_code, int) and not isinstance(nested_code, bool)
+        ):
+            return True
     for module_name, class_name in _PROVIDER_ERRORS:
         cls = getattr(sys.modules.get(module_name), class_name, None)
         if isinstance(cls, type) and isinstance(exc, cls):

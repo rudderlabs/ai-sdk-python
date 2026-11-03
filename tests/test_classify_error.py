@@ -71,3 +71,23 @@ def test_classify_error_is_public():
     import rudderstack.ai
 
     assert "classify_error" in rudderstack.ai.__all__
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError(5, "I/O error"),
+        FileNotFoundError(2, "missing"),
+        TypeError("invalid argument"),
+        ValueError("bad value"),
+        RuntimeError("failure"),
+    ],
+)
+@pytest.mark.parametrize("code", [None, "ENOENT", "ERR_INVALID_ARG_TYPE", "runtime_failure", 123])
+def test_native_runtime_errors_stay_app_error(analytics, error, code):
+    if code is not None:
+        error.code = code
+    assert classify_error(error) == "app_error"
+    with pytest.raises(type(error)), ai_interaction(user_id="u"):
+        raise error
+    assert analytics.one("ai_response_received")["properties"]["error_type"] == "app_error"
