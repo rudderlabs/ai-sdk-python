@@ -106,6 +106,8 @@ def test_catalog_matches_schemas() -> None:
 
     want: dict[str, Shape] = {}
     want_items: dict[str, Shape] = {}
+    want_required: dict[str, bool] = {}
+    actual_required: dict[str, bool] = {}
     errors: list[str] = []
 
     def check_schema(path: Path) -> None:
@@ -118,6 +120,8 @@ def test_catalog_matches_schemas() -> None:
                 for key, value in part.items():
                     if key == "properties":
                         out.setdefault(key, {}).update(value)
+                    elif key == "required":
+                        out.setdefault(key, []).extend(value)
                     else:
                         out[key] = value
 
@@ -136,6 +140,11 @@ def test_catalog_matches_schemas() -> None:
         def walk(schema: dict[str, Any], refs: list[dict[str, Any]], loc: str) -> None:
             schema = resolve(schema)
             attached = {props[ref["property"].removeprefix("#property:")]["name"]: ref for ref in refs}
+            for name, ref in attached.items():
+                key = f"{loc}.{name}"
+                is_required = name in schema.get("required", [])
+                want_required[key] = want_required.get(key, True) and is_required
+                actual_required[key] = ref.get("required", False)
             for name, raw in schema.get("properties", {}).items():
                 if name not in attached:
                     errors.append(f"{loc}.{name} missing catalog attachment")
@@ -168,6 +177,11 @@ def test_catalog_matches_schemas() -> None:
 
     for filename in ("ai-events-v0.4.schema.json", "ai-client-events-v0.2.schema.json"):
         check_schema(ROOT / "spec" / filename)
+
+    # One catalog attachment serves both schemas, so require only their intersection.
+    for loc, expected in want_required.items():
+        if actual_required[loc] != expected:
+            errors.append(f"{loc} required mismatch: want {expected}, got {actual_required[loc]}")
 
     def compare(loc: str, expected: Shape, prop: dict[str, Any]) -> None:
         base = expand_type(prop.get("type", ""))
