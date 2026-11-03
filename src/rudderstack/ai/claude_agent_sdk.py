@@ -478,6 +478,7 @@ class _Recorder:
         resumed: bool = False,
         remembered: bool = False,
         calls_by_model: Mapping[str, int] | None = None,
+        standalone: bool = False,
         agent_name: str | None = None,
     ) -> None:
         self.selection: tuple[str, str] | None = None
@@ -490,7 +491,7 @@ class _Recorder:
         self.baseline_pending = False  # a baseline not yet checked against a result
         # Look up the session's last result in this process on the first result.
         self.remembered = remembered and baseline is None
-        self.standalone = calls_by_model is None  # a result without its message stream
+        self.standalone = standalone or calls_by_model is None  # a result without its message stream
         self.calls = _Counts(calls_by_model or {})
         self.seen: BoundedSet[str] = BoundedSet("claude-agent-sdk.seenMessages")
         self.empty_calls = 0
@@ -794,7 +795,7 @@ class _Recorder:
             if primary_alias and not self._includes_baseline(result, primary_alias, model_usage):
                 self.previous, self.previous_cost = _previous({}), _FRESH
         turns = max(_int(get(result, "num_turns")), 1)
-        if self.standalone and primary_alias:
+        if self.standalone and not self.calls and primary_alias:
             # A standalone result has no per-call detail: num_turns for the main model, 1 for the others.
             self.calls = _Counts({self._api_model(primary_alias, main): turns})
         stop_reason = get(result, "stop_reason")
@@ -1040,7 +1041,11 @@ def record_claude_result(
             owned = True
     interaction.note_integration(INTEGRATION)
     recorder = _Recorder(
-        baseline=usage_baseline, remembered=True, calls_by_model=calls_by_model, agent_name=agent_name
+        baseline=usage_baseline,
+        remembered=True,
+        calls_by_model=calls_by_model,
+        standalone=True,
+        agent_name=agent_name,
     )
     recorder.record(interaction, result, primary_model)
     return _conclude(interaction, result, end or owned)

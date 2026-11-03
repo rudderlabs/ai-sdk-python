@@ -781,7 +781,7 @@ async def test_task_subagent_inherits_name_from_parent_tool_use_id(analytics):
                     "type": "tool_use",
                     "id": "task_1",
                     "name": "Task",
-                    "input": {"subagent_type": "researcher", "description": "Look up the order"},
+                    "input": {"subagent_type": " researcher ", "description": "Look up the order"},
                 }
             ],
         ),
@@ -2461,3 +2461,14 @@ async def test_primary_served_main_model_ahead_of_more_expensive_subagent(analyt
         interaction.record_call(model="summarizer", provider="openai")
     props = analytics.one("ai_response_received")["properties"]
     assert props["primary_model"] == model and props["primary_provider"] == "aws.bedrock"
+
+
+def test_standalone_result_keeps_other_model_usage_with_only_main_call_count(analytics):
+    from claude_agent_sdk._internal.message_parser import parse_message
+
+    props = record_claude_result(parse_message(result_frame()), user_id="u", calls_by_model={MAIN: 3})
+    rows = {r["model"]: r for r in props["usage_breakdown"]}
+    assert rows[MAIN]["call_count"] == 3 and rows[MAIN]["cost_usd"] == 0.2385
+    assert rows[SUB]["input_tokens"] == 1500 and rows[SUB]["output_tokens"] == 100
+    assert rows[SUB]["cost_usd"] == 0.003
+    assert props["total_cost_usd"] == pytest.approx(0.2415)
