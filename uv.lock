@@ -4502,6 +4502,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pyyaml" },
     { name = "rudder-sdk-python" },
     { name = "ruff" },
     { name = "starlette" },
@@ -4530,6 +4531,7 @@ litellm = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pyyaml" },
     { name = "rudder-sdk-python" },
     { name = "starlette" },
 ]
@@ -4543,6 +4545,7 @@ mcp1 = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pyyaml" },
     { name = "rudder-sdk-python" },
     { name = "starlette" },
 ]
@@ -4559,6 +4562,7 @@ test = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pyyaml" },
     { name = "rudder-sdk-python" },
     { name = "starlette" },
 ]
@@ -4597,6 +4601,7 @@ dev = [
     { name = "pytest", specifier = "==9.1.1" },
     { name = "pytest-asyncio", specifier = "==1.4.0" },
     { name = "pytest-cov", specifier = "==7.1.0" },
+    { name = "pyyaml", specifier = "==6.0.3" },
     { name = "rudder-sdk-python", specifier = "==2.1.9" },
     { name = "ruff", specifier = "==0.16.10" },
     { name = "starlette", specifier = "==1.7.0" },
@@ -4625,6 +4630,7 @@ litellm = [
     { name = "pytest", specifier = "==9.1.1" },
     { name = "pytest-asyncio", specifier = "==1.4.0" },
     { name = "pytest-cov", specifier = "==7.1.0" },
+    { name = "pyyaml", specifier = "==6.0.3" },
     { name = "rudder-sdk-python", specifier = "==2.1.9" },
     { name = "starlette", specifier = "==1.7.0" },
 ]
@@ -4638,6 +4644,7 @@ mcp1 = [
     { name = "pytest", specifier = "==9.1.1" },
     { name = "pytest-asyncio", specifier = "==1.4.0" },
     { name = "pytest-cov", specifier = "==7.1.0" },
+    { name = "pyyaml", specifier = "==6.0.3" },
     { name = "rudder-sdk-python", specifier = "==2.1.9" },
     { name = "starlette", specifier = "==1.7.0" },
 ]
@@ -4654,6 +4661,7 @@ test = [
     { name = "pytest", specifier = "==9.1.1" },
     { name = "pytest-asyncio", specifier = "==1.4.0" },
     { name = "pytest-cov", specifier = "==7.1.0" },
+    { name = "pyyaml", specifier = "==6.0.3" },
     { name = "rudder-sdk-python", specifier = "==2.1.9" },
     { name = "starlette", specifier = "==1.7.0" },
 ]
