@@ -2522,6 +2522,33 @@ async def test_primary_consumer_closes_at_successful_result(analytics):
     assert analytics.one("ai_response_received")["properties"]["primary_model"] == MAIN
 
 
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
+@pytest.mark.parametrize("last", ["cleanup", "result", "first read"])
+async def test_primary_marked_runs_follow_creation_order(analytics, entry_point, last):
+    def run(model):
+        frames = [
+            assistant(model, model, [{"type": "text", "text": model}]),
+            result_frame(modelUsage={model: MODEL_USAGE[MAIN]}),
+        ]
+        return lifecycle_stream(entry_point, frames, primary=True)
+
+    with ai_interaction(user_id="u") as interaction:
+        older = run(MAIN)
+        if last != "first read":
+            await anext(older)
+        if last == "cleanup":
+            await anext(older)
+        newer = run(SUB)
+        async for _ in newer:
+            pass
+        async for _ in older:
+            pass
+        interaction.record_call(model="summarizer", provider="openai")
+    properties = analytics.one("ai_response_received")["properties"]
+    assert properties["primary_model"] == SUB
+    assert properties["primary_provider"] == "anthropic"
+
+
 async def test_primary_served_main_model_ahead_of_more_expensive_subagent(analytics):
     model = "claude-sonnet-4-5-20250929"
     frames = [

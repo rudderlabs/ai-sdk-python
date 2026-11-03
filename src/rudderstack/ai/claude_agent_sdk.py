@@ -41,6 +41,7 @@ import contextlib
 import contextvars
 import copy
 import inspect
+import itertools
 import math
 import re
 import threading
@@ -49,6 +50,7 @@ from collections import OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from claude_agent_sdk import AssistantMessage, ResultMessage, query
 from claude_agent_sdk.types import (
@@ -85,6 +87,10 @@ from ._providers import normalize_provider
 __all__ = ["record_claude_result", "tracked_messages", "tracked_query", "usage_snapshot"]
 
 INTEGRATION = "claude-agent-sdk"
+
+# Allocate at stream creation; successful selections must not depend on read/cleanup order.
+_primary_run_order = itertools.count(1)
+_primary_selections: WeakKeyDictionary[Interaction, int] = WeakKeyDictionary()
 
 # Keep fire-and-catch callbacks alive until their futures finish.
 _snapshot_callbacks: set[asyncio.Future[Any]] = set()
@@ -519,11 +525,13 @@ class _Recorder:
             with guard("claude_agent_sdk.usage_baseline"):  # a bad baseline counts the turn as fresh
                 self._load(baseline)
 
-    def mark_primary(self, interaction: Interaction) -> None:
+    def mark_primary(self, interaction: Interaction) -> bool:
         """Apply this run's last successful main-model selection persistently."""
         if self.primary_selection is not None:
             model, provider = self.primary_selection
             interaction.set_primary_model(model, provider, persistent=True)
+            return True
+        return False
 
     def _select_primary(self, interaction: Interaction, model: str, provider: str) -> None:
         self.selection = (model, provider)
@@ -1094,6 +1102,7 @@ def tracked_messages(
             Defaults to false: each run opens its own interaction without an outer one.
         agent_name: Default agent name for this run's calls and tools. Claude subagent names take precedence.
         primary: Use this successful run's main model as the interaction's primary model. Default false.
+            The last created marked run with a successful result wins, regardless of completion order.
         **interaction_kwargs: Options of an interaction it opens, as for
             :func:`~rudderstack.ai.start_interaction` (``user_id``, ``conversation_id``, ``feature``,
             ``account_id``, ``classify``...).
@@ -1114,6 +1123,7 @@ def tracked_messages(
         require_interaction=require_interaction,
         agent_name=agent_name,
         primary=primary,
+        primary_order=next(_primary_run_order) if primary else 0,
     )
 
 
@@ -1232,6 +1242,7 @@ async def _track_run(
     reply_trigger: Trigger = "system",
     agent_name: str | None = None,
     primary: bool = False,
+    primary_order: int = 0,
 ) -> AsyncGenerator[Message]:
     outer = current_interaction()
     owned = outer is None or outer.ended
@@ -1242,6 +1253,14 @@ async def _track_run(
         calls_by_model={},
         agent_name=agent_name,
     )
+
+    def mark_primary(interaction: Interaction) -> None:
+        if primary_order < _primary_selections.get(interaction, 0):
+            return
+        # Failed/empty marked runs leave an earlier successful selection in place.
+        if recorder.mark_primary(interaction):
+            _primary_selections[interaction] = primary_order
+
     options = {k: v for k, v in interaction_kwargs.items() if k not in ("emit_prompt", "integration")}
     options.setdefault("classify", False)  # an integration-opened turn is classified only on request
     turns: list[Interaction] = []  # turns started and not yet answered, oldest first
@@ -1307,7 +1326,7 @@ async def _track_run(
                     safe_call(recorder.record, interaction, message)
                     # A successful marked result stays primary even if the stream later fails.
                     if primary and not run_failed:
-                        safe_call(recorder.mark_primary, interaction)
+                        safe_call(mark_primary, interaction)
                     if owned:
                         safe_call(_conclude, interaction, message, True)
                         turns.pop(0)
@@ -1340,7 +1359,7 @@ async def _track_run(
     finally:
         stream_open = False
         if primary and not owned and not run_failed and not turn_open and outer is not None:
-            safe_call(recorder.mark_primary, outer)
+            safe_call(mark_primary, outer)
     # The stream ended without a result.
     run_unfinished[0] = bool(turns) if owned else turn_open
     _record_unfinished(recorder, turns, outer, owned)
@@ -1432,7 +1451,7 @@ class _PromptWatch:
         self.pending.clear()
 
 
-async def tracked_query(
+def tracked_query(
     *,
     prompt: str | AsyncIterable[dict[str, Any]],
     options: ClaudeAgentOptions | None = None,
@@ -1469,6 +1488,7 @@ async def tracked_query(
             untracked. Defaults to false: without an outer interaction each run opens its own.
         agent_name: Default agent name for this run's calls and tools. Claude subagent names take precedence.
         primary: Use this successful run's main model as the interaction's primary model. Default false.
+            The last created marked run with a successful result wins, regardless of completion order.
         **interaction_kwargs: Options of an interaction it opens, as for
             :func:`~rudderstack.ai.start_interaction` (``user_id``, ``conversation_id``, ``feature``,
             ``input_method``, ``account_id``, ``on_behalf_of``, ``classify``...).
@@ -1476,32 +1496,45 @@ async def tracked_query(
     Yields:
         Every message from ``query()``, unchanged.
     """
-    prompt_watch: _PromptWatch | None = None
-    if not isinstance(prompt, str):
-        prompt_watch = _PromptWatch()
-        prompt = prompt_watch.wrap(prompt)
-    stream = query(prompt=prompt, options=options, transport=transport)
-    resume = options.resume if options is not None else None
-    resumed = bool(resume or (options is not None and options.continue_conversation))
-    current = current_context()
-    if resume and not interaction_kwargs.get("conversation_id") and not (current and current.conversation_id):
-        # The resumed session's conversation: the one its turns already used here, else the session ID.
-        interaction_kwargs["conversation_id"] = _conversation_of(resume) or resume
-    tracked = _track(
-        stream,
-        analytics=analytics,
-        prompt_text=prompt if isinstance(prompt, str) else None,
-        usage_baseline=usage_baseline,
-        resumed=resumed,
-        remembered=resumed,  # a new session has no earlier turns: never read its first result as cumulative
-        interaction_kwargs=interaction_kwargs,
-        prompt_watch=prompt_watch,
-        on_usage_snapshot=on_usage_snapshot,
-        require_interaction=require_interaction,
-        agent_name=agent_name,
-        primary=primary,
-    )
-    # aclosing: an early `break` by the caller closes the tracker (cancelled) and the CLI stream.
-    async with contextlib.aclosing(tracked) as messages:
-        async for message in messages:
-            yield message
+    # Order is eager, while SDK input and tracking still start on the first read.
+    primary_order = next(_primary_run_order) if primary else 0
+
+    async def run() -> AsyncGenerator[Message]:
+        query_prompt = prompt
+        prompt_watch: _PromptWatch | None = None
+        if not isinstance(query_prompt, str):
+            prompt_watch = _PromptWatch()
+            query_prompt = prompt_watch.wrap(query_prompt)
+        stream = query(prompt=query_prompt, options=options, transport=transport)
+        resume = options.resume if options is not None else None
+        resumed = bool(resume or (options is not None and options.continue_conversation))
+        current = current_context()
+        if (
+            resume
+            and not interaction_kwargs.get("conversation_id")
+            and not (current and current.conversation_id)
+        ):
+            # The resumed session's conversation: the one its turns already used here, else the session ID.
+            interaction_kwargs["conversation_id"] = _conversation_of(resume) or resume
+        tracked = _track(
+            stream,
+            analytics=analytics,
+            prompt_text=query_prompt if isinstance(query_prompt, str) else None,
+            usage_baseline=usage_baseline,
+            resumed=resumed,
+            # A new session has no earlier turns: never read its first result as cumulative.
+            remembered=resumed,
+            interaction_kwargs=interaction_kwargs,
+            prompt_watch=prompt_watch,
+            on_usage_snapshot=on_usage_snapshot,
+            require_interaction=require_interaction,
+            agent_name=agent_name,
+            primary=primary,
+            primary_order=primary_order,
+        )
+        # aclosing: an early `break` by the caller closes the tracker (cancelled) and the CLI stream.
+        async with contextlib.aclosing(tracked) as messages:
+            async for message in messages:
+                yield message
+
+    return run()
