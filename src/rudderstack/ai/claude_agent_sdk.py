@@ -1322,7 +1322,7 @@ async def _track_run(
             if interaction is not None:
                 safe_call(recorder.observe, interaction, message)
                 if isinstance(message, ResultMessage):
-                    run_failed = run_failed or _status(message)[0] != "success"
+                    run_failed = _status(message)[0] != "success"
                     safe_call(recorder.record, interaction, message)
                     # A successful marked result stays primary even if the stream later fails.
                     if primary and not run_failed:

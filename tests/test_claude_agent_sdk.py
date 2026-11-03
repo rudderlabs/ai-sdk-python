@@ -2523,6 +2523,46 @@ async def test_primary_consumer_closes_at_successful_result(analytics):
 
 
 @pytest.mark.parametrize("entry_point", ["query", "messages"])
+async def test_primary_newer_marked_run_requalifies_after_failed_result(analytics, entry_point):
+    def run(model, fails_first=False):
+        session_id = str(uuid4())
+        frames = []
+        if fails_first:
+            frames.extend(
+                [
+                    assistant(f"{model}-failed", model, []),
+                    result_frame(
+                        session_id=session_id,
+                        is_error=True,
+                        modelUsage={model: row(3, 2, 0.01)},
+                        total_cost_usd=0.01,
+                    ),
+                ]
+            )
+        scale = 2 if fails_first else 1
+        frames.extend(
+            [
+                assistant(model, model, []),
+                result_frame(
+                    session_id=session_id,
+                    modelUsage={model: row(3 * scale, 2 * scale, 0.01 * scale)},
+                    total_cost_usd=0.01 * scale,
+                ),
+            ]
+        )
+        return lifecycle_stream(entry_point, frames, primary=True)
+
+    with ai_interaction(user_id="u") as interaction:
+        async for _ in run(MAIN):
+            pass
+        async for _ in run(SUB, fails_first=True):
+            pass
+        interaction.record_call(model="summarizer", provider="openai")
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["primary_model"] == SUB and props["primary_provider"] == "anthropic"
+
+
+@pytest.mark.parametrize("entry_point", ["query", "messages"])
 @pytest.mark.parametrize("last", ["cleanup", "result", "first read"])
 async def test_primary_marked_runs_follow_creation_order(analytics, entry_point, last):
     def run(model):
