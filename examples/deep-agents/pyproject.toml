@@ -8,7 +8,7 @@ dependencies = [
     "deepagents==0.7.23",
     "langchain==1.4.4",
     "langchain-anthropic==1.7.5",
-    "rudder-sdk-python==2.1.9",
+    "rudder-sdk-python==2.2.0",
     "python-dotenv==1.2.4",
     "langchain-google-genai==4.4.0",
 ]

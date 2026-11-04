@@ -80,7 +80,7 @@ test = [
     "coverage==7.16.2",
     "jsonschema==4.26.0",
     "httpx==0.28.1",
-    "rudder-sdk-python==2.1.9",
+    "rudder-sdk-python==2.2.0",
     # Web frameworks the request middleware (rudderstack.ai.middleware) is tested with.
     "starlette==1.7.0",
     "django==6.1.1",
