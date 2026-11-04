@@ -8,6 +8,25 @@
 - SDK-5992: per-event sampling with stable interaction draws and `sample_rate` on kept events; answers remain unsampled by default.
 - SDK-5991: repeated pause/resume segments, JSON snapshot restoration and optional `ai_task_started` for new background runs.
 
+## [0.9.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.8.0...v0.9.0) (2026-11-04)
+
+
+### Features
+
+* add usage lifecycle options and fix Claude adapter usage gaps ([#64](https://github.com/rudderlabs/ai-sdk-python/issues/64)) ([0dcea88](https://github.com/rudderlabs/ai-sdk-python/commit/0dcea8876eaf6c352b01da7d31d4ed69f7367ab1))
+* **catalog:** cover every SDK property and reuse shared properties ([#66](https://github.com/rudderlabs/ai-sdk-python/issues/66)) ([19531ca](https://github.com/rudderlabs/ai-sdk-python/commit/19531ca9ec57cf46f3ae6e233564549e00ae2a73))
+* **mcp:** fill event gaps on stateless servers ([#67](https://github.com/rudderlabs/ai-sdk-python/issues/67)) ([a9ce88c](https://github.com/rudderlabs/ai-sdk-python/commit/a9ce88c597c206c4a08dcde9823b2df3ded2d719))
+
+
+### Bug Fixes
+
+* **deps:** bump the github-actions-version group with 3 updates ([#63](https://github.com/rudderlabs/ai-sdk-python/issues/63)) ([7476684](https://github.com/rudderlabs/ai-sdk-python/commit/7476684d0a3ee59a8faa7144ff45a8df5170fbfa))
+
+
+### Miscellaneous
+
+* **deps:** test against rudder-sdk-python 2.2.0 ([#68](https://github.com/rudderlabs/ai-sdk-python/issues/68)) ([8f90c92](https://github.com/rudderlabs/ai-sdk-python/commit/8f90c92ed533a5cd271a0b32e0e717371b38a3fb))
+
 ## [0.8.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.7.0...v0.8.0) (2026-10-30)
 
 
