@@ -3,8 +3,8 @@
 The 1.x line has no middleware, so each request handler the server looks up runs through
 :class:`_V1Middleware`, which sends the same events with the same options as on 2.x. 1.x serves the
 handshake protocol versions only (2025-06-18 and 2025-11-25 among them), never the stateless 2026-07-28 one.
-Its ``initialize`` never reaches a handler: ``mcp_client_seen`` reads the handshake off the session at the
-first request after it.
+Its ``initialize`` never reaches a handler: stateless runs observe its response through the streams;
+stateful runs read the handshake off the session at the first request after it.
 
 Nothing here imports ``mcp`` until a 1.x server is wrapped, and then through ``_v1``: the type checker
 sees ``mcp`` 2.x, whose modules differ.
@@ -55,6 +55,21 @@ def install(server: Any, lowlevel: Any, options: Mapping[str, Any]) -> None:
         return
     wrapped = _Handlers(handlers, middleware)
     lowlevel.request_handlers = wrapped
+    run = lowlevel.run
+
+    @functools.wraps(run)
+    async def observed_run(read_stream: Any, write_stream: Any, *args: Any, **kwargs: Any) -> Any:
+        current = lowlevel.request_handlers.middleware
+        init = args[0] if args else kwargs.get("initialization_options")
+        current.server_version = current.server_version or _cap(getattr(init, "server_version", None))
+        stateless = kwargs.get("stateless", args[2] if len(args) > 2 else False)
+        if not stateless:
+            return await run(read_stream, write_stream, *args, **kwargs)
+        reader = _InitializeReader(read_stream)
+        writer = _InitializeWriter(write_stream, reader, lowlevel)
+        return await run(reader, writer, *args, **kwargs)
+
+    lowlevel.run = observed_run
     experimental = getattr(lowlevel, "_experimental_handlers", None)
     if experimental is not None and getattr(experimental, "_request_handlers", None) is handlers:
         experimental._request_handlers = wrapped  # it registers its task handlers into the same dict
@@ -88,6 +103,80 @@ class _Context:
     session: Any
     request: Any
     protocol_version: str | None
+
+
+class _Stream:
+    """Delegate the stream API, keeping the server's ownership and lifetime unchanged."""
+
+    def __init__(self, stream: Any) -> None:
+        self.stream = stream
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.stream, name)
+
+    async def __aenter__(self) -> Any:
+        await self.stream.__aenter__()
+        return self
+
+    async def __aexit__(self, *args: Any) -> Any:
+        return await self.stream.__aexit__(*args)
+
+
+class _InitializeReader(_Stream):
+    context: _Context | None = None
+
+    def __aiter__(self) -> _InitializeReader:
+        return self
+
+    async def __anext__(self) -> Any:
+        try:
+            return await self.receive()
+        except _v1("anyio").EndOfStream:
+            raise StopAsyncIteration from None
+
+    async def receive(self) -> Any:
+        message = await self.stream.receive()
+        try:
+            req = getattr(getattr(message, "message", None), "root", None)
+            if req is not None and getattr(req, "method", None) == "initialize":
+                self.context = _Context(
+                    method="initialize",
+                    params=_mapping(req.params),
+                    request_id=req.id,
+                    session=None,
+                    request=getattr(getattr(message, "metadata", None), "request_context", None),
+                    protocol_version=None,
+                )
+        except Exception as exc:
+            report("internal", "mcp.v1.initialize", exc)
+        return message
+
+
+class _InitializeWriter(_Stream):
+    def __init__(self, stream: Any, reader: _InitializeReader, lowlevel: Any) -> None:
+        super().__init__(stream)
+        self.reader = reader
+        self.lowlevel = lowlevel
+
+    async def send(self, message: Any) -> None:
+        await self.stream.send(message)
+        try:
+            ctx = self.reader.context
+            response = message.message.root
+            if ctx is None or getattr(response, "id", None) != ctx.request_id:
+                return
+            self.reader.context = None
+            result = _mapping(getattr(response, "result", None))
+            if "serverInfo" not in result:
+                return
+            middleware = self.lowlevel.request_handlers.middleware
+            req = await middleware._request(ctx)
+            middleware.server_version = middleware.server_version or _cap(
+                _mapping(result.get("serverInfo")).get("version")
+            )
+            middleware._client_seen(req, _cap(result.get("protocolVersion")))
+        except Exception as exc:
+            report("internal", "mcp.v1.initialize", exc)
 
 
 async def _handle(middleware: _V1Middleware, handler: _Handler, req: Any) -> Any:
