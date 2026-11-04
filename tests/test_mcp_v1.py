@@ -522,6 +522,49 @@ async def test_identify_preserves_legacy_defaults(local_analytics, identify):
     assert all(event["properties"]["account_id"] == "tenant" for event in local_analytics.events)
 
 
+@pytest.mark.parametrize(
+    ("meta", "seen"),
+    [
+        (None, False),
+        ({}, False),
+        ({INTERACTION: "resolver-only"}, False),
+        ({rmcp.META_CLIENT_INFO: {}}, True),
+        ({rmcp.META_PROTOCOL_VERSION: "2025-11-25"}, True),
+    ],
+)
+async def test_stateless_client_seen_requires_request_metadata(local_analytics, meta, seen):
+    import httpx
+
+    server = FastMCP("stateless-gating-mcp", stateless_http=True, json_response=True)
+
+    @server.tool()
+    def add(a: int, b: int) -> int:
+        """Add two numbers."""
+        return a + b
+
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        resolve_client=lambda ctx: {"name": "resolved", "version": "3"},
+    )
+    headers = {"accept": "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25"}
+    with serve_http(server.streamable_http_app()) as url:
+        async with httpx.AsyncClient(base_url=url, headers=headers) as http:
+            for index, (method, params) in enumerate(
+                [("tools/list", {}), ("tools/call", {"name": "add", "arguments": {"a": 1, "b": 2}})]
+            ):
+                if meta is not None:
+                    params["_meta"] = meta
+                response = await http.post(
+                    "/mcp", json={"jsonrpc": "2.0", "id": index + 1, "method": method, "params": params}
+                )
+                assert response.status_code == 200 and "error" not in response.json()
+                assert "mcp-session-id" not in response.headers
+                assert len(local_analytics.named("mcp_client_seen")) == int(seen)
+    (call,) = props(local_analytics, "mcp_tool_called")
+    assert (call["client_name"], call["client_version"], call["tool_status"]) == ("resolved", "3", "success")
+
+
 async def test_stateless_initialize_and_per_call_context(local_analytics):
     server = FastMCP("stateless-context-mcp", stateless_http=True, json_response=True)
 
@@ -576,7 +619,6 @@ async def test_stateless_initialize_and_per_call_context(local_analytics):
     assert [e["client_name"] for e in props(local_analytics, "mcp_client_seen")] == [
         "initial",
         "metadata",
-        "resolved",
     ]
     calls = props(local_analytics, "mcp_tool_called")
     assert [e["account_id"] for e in calls] == ["w1", "w2"]

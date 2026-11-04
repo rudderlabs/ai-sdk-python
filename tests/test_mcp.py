@@ -1627,6 +1627,41 @@ async def test_identify_preserves_legacy_defaults(local_analytics, mode, identif
     assert all(event["properties"]["account_id"] == "tenant" for event in local_analytics.events)
 
 
+@pytest.mark.parametrize(
+    ("meta", "seen"),
+    [
+        (None, False),
+        ({}, False),
+        ({INTERACTION: "resolver-only"}, False),
+        ({rmcp.META_CLIENT_INFO: {}}, True),
+        ({rmcp.META_PROTOCOL_VERSION: "2025-11-25"}, True),
+    ],
+)
+async def test_stateless_client_seen_requires_request_metadata(local_analytics, meta, seen):
+    server = build_server()
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        resolve_client=lambda ctx: {"name": "resolved", "version": "3"},
+    )
+    headers = {"accept": "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25"}
+    with serve_http(server.streamable_http_app(stateless_http=True, json_response=True)) as url:
+        async with httpx.AsyncClient(base_url=url, headers=headers) as http:
+            for index, (method, params) in enumerate(
+                [("tools/list", {}), ("tools/call", {"name": "add", "arguments": {"a": 1, "b": 2}})]
+            ):
+                if meta is not None:
+                    params["_meta"] = meta
+                response = await http.post(
+                    "/mcp", json={"jsonrpc": "2.0", "id": index + 1, "method": method, "params": params}
+                )
+                assert response.status_code == 200 and "error" not in response.json()
+                assert "mcp-session-id" not in response.headers
+                assert len(local_analytics.named("mcp_client_seen")) == int(seen)
+    (call,) = props(local_analytics, "mcp_tool_called")
+    assert (call["client_name"], call["client_version"], call["tool_status"]) == ("resolved", "3", "success")
+
+
 async def test_stateless_http_client_info_and_per_call_identity(local_analytics):
     server = build_server()
     contexts = []
@@ -1679,6 +1714,7 @@ async def test_stateless_http_client_info_and_per_call_identity(local_analytics)
     assert len(resolved_contexts) == 2
     assert all(any(ctx is identified for identified in contexts) for ctx in resolved_contexts)
     seen = props(local_analytics, "mcp_client_seen")
+    assert [e["client_name"] for e in seen] == ["initial", "metadata"]
     assert seen[0]["client_name"] == "initial" and seen[0]["client_version"] == "1"
     calls = local_analytics.named("mcp_tool_called")
     assert [e["properties"]["client_name"] for e in calls] == ["metadata", "resolved", "resolved"]

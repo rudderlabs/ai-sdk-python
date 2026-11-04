@@ -650,7 +650,7 @@ class _Middleware:
     """``mcp`` server middleware ``(ctx, call_next)``: observes, never changes an outcome."""
 
     handshake_seen = True
-    """``mcp_client_seen`` at ``initialize``; ``mcp`` 1.x never routes it here: it reports at each request."""
+    """``mcp_client_seen`` at ``initialize``; 1.x reads the handshake from the session instead."""
 
     def __init__(
         self,
@@ -722,11 +722,16 @@ class _Middleware:
             return await call_next(ctx)
         try:
             req = await self._request(ctx)
-            # 2026-07-28: no handshake, client details on every request.
-            stateless = req.method != "initialize" and META_PROTOCOL_VERSION in _mapping(
-                req.params.get("_meta")
+            # Request metadata reports a client only after success, as in Node and Go.
+            meta = _mapping(req.params.get("_meta"))
+            stateless = req.method != "initialize" and (
+                META_PROTOCOL_VERSION in meta or META_CLIENT_INFO in meta
             )
-            if not stateless and not self.handshake_seen:
+            if (
+                not stateless
+                and not self.handshake_seen
+                and getattr(getattr(ctx, "session", None), "client_params", None) is not None
+            ):
                 self._client_seen(req)
         except Exception:
             logger.debug("rudderstack.ai: could not read the MCP request", exc_info=True)
