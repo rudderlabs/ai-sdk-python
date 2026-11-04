@@ -1545,6 +1545,7 @@ def track_mcp_event_subscription(
         "event_name": name,
         "server_name": mw.server_name,
     }
+    _put(props, "server_version", mw.server_version)
     _put(props, "argument_keys", _sorted_names(arguments or ()))
     _put(props, "delivery_mode", _cap(delivery_mode, LABEL_MAX_CHARS))
     ttl = ttl_ms if isinstance(ttl_ms, int) and not isinstance(ttl_ms, bool) and ttl_ms >= 0 else None
@@ -1626,6 +1627,7 @@ def _delivered(server: Any, delivery: Any, result: Any) -> None:
     identity.user_id = _cap(_field(delivery, "user_id")) or identity.user_id
     identity.account_id = _cap(_field(delivery, "account_id")) or identity.account_id
     props: dict[str, Any] = {**ids, "server_name": mw.server_name}
+    _put(props, "server_version", mw.server_version)
     status = _field(result, "http_status")
     status = status if isinstance(status, int) and not isinstance(status, bool) else None
     attempts = _field(result, "attempt_count")

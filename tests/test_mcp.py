@@ -1179,6 +1179,7 @@ def test_subscription_changes_and_expiry(local_analytics):
         "subscription_id": "sub_1",
         "event_name": "destination.delivery_failed",
         "server_name": "workspace-mcp",
+        "server_version": "1.4.0",
         "argument_keys": ["account_id", "destination_id"],
         "delivery_mode": "webhook",
         "ttl_ms": 60_000,
@@ -1188,6 +1189,7 @@ def test_subscription_changes_and_expiry(local_analytics):
         "client_name": "claude-ai",
     }
     expired = next(p for p in changes if p["subscription_action"] == "expired")
+    assert expired["server_version"] == "1.4.0"
     assert "ttl_ms" not in expired
     users = {
         (e["properties"]["subscription_action"], e["properties"]["subscription_id"]): e.get("userId")
@@ -1565,9 +1567,9 @@ async def test_review_declared_mcp_reserved_fallbacks(local_analytics, padding):
 
 @pytest.mark.parametrize("mode", ERAS)
 @pytest.mark.parametrize("version", ["1.4.0", ""])
-async def test_server_version_on_every_request_event(local_analytics, mode, version):
+async def test_server_version_on_every_event(local_analytics, mode, version):
     server = build_server(version=version)
-    wrap_mcp_server(server, analytics=local_analytics.client, capability_requests=True)
+    wrap_mcp_server(server, analytics=local_analytics.client, capability_requests=True, mcp_events=True)
     async with client(server, mode, elicitation_callback=accept) as c:
         await c.call_tool("add", {"a": 1, "b": 2})
         await c.read_resource("config://app")
@@ -1575,6 +1577,12 @@ async def test_server_version_on_every_request_event(local_analytics, mode, vers
         await c.call_tool("create_audience", {})
         await c.list_tools()
         await c.call_tool("request_capability", {"capability": "other"})
+    track_mcp_event_subscription(
+        server, action="created", subscription_id="sub_1", event_name="comment.created"
+    )
+    wrap_mcp_event_sender(server, lambda delivery: {"http_status": 200})(
+        {"subscription_id": "sub_1", "event_name": "comment.created", "event_id": "evt_1"}
+    )
     assert set(local_analytics.names()) == {
         "mcp_client_seen",
         "mcp_tool_called",
@@ -1582,6 +1590,8 @@ async def test_server_version_on_every_request_event(local_analytics, mode, vers
         "mcp_prompt_used",
         "mcp_elicitation_completed",
         "mcp_capability_requested",
+        "mcp_event_subscription_changed",
+        "mcp_event_delivered",
     }
     for event in local_analytics.events:
         assert event["properties"].get("server_version") == (version or None)
@@ -1873,11 +1883,12 @@ async def test_tool_error_classifier_precedence_and_fallback(local_analytics, cl
     assert "private error text" not in str(local_analytics.events)
 
 
-async def test_initialize_response_supplies_unknown_server_version(local_analytics):
+@pytest.mark.parametrize("known_version", ["", "configured-version"])
+async def test_initialize_response_supplies_unknown_server_version(local_analytics, known_version):
     from types import SimpleNamespace
 
-    server = build_server(version="")
-    wrap_mcp_server(server, analytics=local_analytics.client)
+    server = build_server(version=known_version)
+    wrap_mcp_server(server, analytics=local_analytics.client, mcp_events=True)
     ctx = SimpleNamespace(
         method="initialize", params={"clientInfo": {"name": "raw"}}, session=None, request=None, request_id=1
     )
@@ -1886,10 +1897,22 @@ async def test_initialize_response_supplies_unknown_server_version(local_analyti
         return {"serverInfo": {"name": "workspace-mcp", "version": "response-version"}}
 
     await middleware(server)(ctx, call_next)
-    assert local_analytics.one("mcp_client_seen")["properties"]["server_version"] == "response-version"
     async with client(server, "2026-07-28") as c:
         await c.call_tool("add", {"a": 1, "b": 2})
-    assert local_analytics.one("mcp_tool_called")["properties"]["server_version"] == "response-version"
+    track_mcp_event_subscription(
+        server, action="created", subscription_id="sub-1", event_name="comment.created"
+    )
+    wrap_mcp_event_sender(server, lambda delivery: {"http_status": 200})(
+        {"subscription_id": "sub-1", "event_name": "comment.created", "event_id": "event-1"}
+    )
+    assert set(local_analytics.names()) == {
+        "mcp_client_seen",
+        "mcp_tool_called",
+        "mcp_event_subscription_changed",
+        "mcp_event_delivered",
+    }
+    for event in local_analytics.events:
+        assert event["properties"]["server_version"] == (known_version or "response-version")
 
 
 async def test_error_http_status_precedes_schema_invalid_arguments(local_analytics):
