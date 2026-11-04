@@ -5,7 +5,7 @@ description = "rudderstack-ai example: LangGraph Send fan-out, subgraph and inte
 requires-python = ">=3.12"
 dependencies = [
     "rudderstack-ai[langchain]",
-    "rudder-sdk-python==2.1.9",
+    "rudder-sdk-python==2.2.0",
     "langgraph==1.2.14",
     "langgraph-checkpoint-sqlite==3.1.2",
     "langchain-anthropic==1.7.5",

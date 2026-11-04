@@ -6,7 +6,7 @@ requires-python = ">=3.12"
 dependencies = [
     "rudderstack-ai[openai]",
     "django==6.1.1",
-    "rudder-sdk-python==2.1.9",
+    "rudder-sdk-python==2.2.0",
     "python-dotenv==1.2.4",
 ]
 

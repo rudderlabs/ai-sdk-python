@@ -5,7 +5,7 @@ description = "rudderstack-ai example: LangChain traces (OpenInference) sent to 
 requires-python = ">=3.12"
 dependencies = [
     "rudderstack-ai[tracing]",
-    "rudder-sdk-python==2.1.9",
+    "rudder-sdk-python==2.2.0",
     "langchain-core==1.6.9",
     "langchain-openai==1.7.0",
     "openinference-instrumentation==0.1.71",
