@@ -541,6 +541,7 @@ async def test_capability_requests(local_analytics, mode):
     known, other = props(local_analytics, "mcp_capability_requested")
     assert known == {
         "server_name": "workspace-mcp",
+        "server_version": "1.4.0",
         "client_name": "claude-ai",
         "client_version": "0.9.2",
         "protocol_version": known["protocol_version"],
@@ -807,6 +808,7 @@ async def test_declared_tool_events(local_analytics):
         "operand_count": 2,
         "total": 3,
         "server_name": "workspace-mcp",
+        "server_version": "1.4.0",
         "client_name": "claude-ai",
         "client_version": "0.9.2",
         "protocol_version": "2025-11-25",
@@ -1559,3 +1561,275 @@ async def test_review_declared_mcp_reserved_fallbacks(local_analytics, padding):
         assert "mcp_server" not in summed and "result_size_bytes" not in summed
     else:
         assert summed["mcp_server"] == "custom" and summed["result_size_bytes"] == 123
+
+
+@pytest.mark.parametrize("mode", ERAS)
+@pytest.mark.parametrize("version", ["1.4.0", ""])
+async def test_server_version_on_every_request_event(local_analytics, mode, version):
+    server = build_server(version=version)
+    wrap_mcp_server(server, analytics=local_analytics.client, capability_requests=True)
+    async with client(server, mode, elicitation_callback=accept) as c:
+        await c.call_tool("add", {"a": 1, "b": 2})
+        await c.read_resource("config://app")
+        await c.get_prompt("audit_tracking_plan", {"plan": "test"})
+        await c.call_tool("create_audience", {})
+        await c.list_tools()
+        await c.call_tool("request_capability", {"capability": "other"})
+    assert set(local_analytics.names()) == {
+        "mcp_client_seen",
+        "mcp_tool_called",
+        "mcp_resource_read",
+        "mcp_prompt_used",
+        "mcp_elicitation_completed",
+        "mcp_capability_requested",
+    }
+    for event in local_analytics.events:
+        assert event["properties"].get("server_version") == (version or None)
+        if not version:
+            assert "server_version" not in event["properties"]
+
+
+async def test_stateless_http_client_info_and_per_call_identity(local_analytics):
+    server = build_server()
+    contexts = []
+    resolved_contexts = []
+
+    def identify(auth, ctx):
+        assert auth is None
+        contexts.append(ctx)
+        if ctx.method == "tools/call" and ctx.params["name"] == "list_destinations":
+            workspace = ctx.params["arguments"]["workspace_id"]
+            return {"account_id": workspace, "user_id": f"user:{workspace}"}
+        return {}
+
+    def resolve_client(ctx):
+        resolved_contexts.append(ctx)
+        return {"name": "resolved", "version": "3"}
+
+    wrap_mcp_server(
+        server, analytics=local_analytics.client, identify=identify, resolve_client=resolve_client
+    )
+    headers = {"accept": "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25"}
+    with serve_http(server.streamable_http_app(stateless_http=True, json_response=True)) as url:
+        async with httpx.AsyncClient(base_url=url, headers=headers) as http:
+            requests = [
+                (
+                    "initialize",
+                    {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "clientInfo": {"name": "initial", "version": "1"},
+                    },
+                ),
+                (
+                    "tools/call",
+                    {
+                        "name": "list_destinations",
+                        "arguments": {"workspace_id": "w1"},
+                        "_meta": {rmcp.META_CLIENT_INFO: {"name": "metadata", "version": "2"}},
+                    },
+                ),
+                ("tools/call", {"name": "list_destinations", "arguments": {"workspace_id": "w2"}}),
+                ("tools/call", {"name": "add", "arguments": {"a": 1, "b": 2}}),
+            ]
+            for index, (method, params) in enumerate(requests):
+                response = await http.post(
+                    "/mcp", json={"jsonrpc": "2.0", "id": index + 1, "method": method, "params": params}
+                )
+                assert response.status_code == 200 and "error" not in response.json()
+                assert "mcp-session-id" not in response.headers
+    assert len(resolved_contexts) == 2
+    assert all(any(ctx is identified for identified in contexts) for ctx in resolved_contexts)
+    seen = props(local_analytics, "mcp_client_seen")
+    assert seen[0]["client_name"] == "initial" and seen[0]["client_version"] == "1"
+    calls = local_analytics.named("mcp_tool_called")
+    assert [e["properties"]["client_name"] for e in calls] == ["metadata", "resolved", "resolved"]
+    assert [e["properties"].get("account_id") for e in calls] == ["w1", "w2", None]
+    assert [e.get("userId") for e in calls] == ["user:w1", "user:w2", None]
+    assert all("mcp_session_id" not in e["properties"] for e in local_analytics.events)
+    assert all("retry_count" not in e["properties"] for e in calls)
+
+
+@pytest.mark.parametrize("method", ["initialize", "tools/call", "resources/read", "prompts/get", "ping"])
+@pytest.mark.parametrize("source", ["initialize", "meta", "session", "resolver"])
+async def test_client_info_precedence_on_all_request_types(local_analytics, method, source):
+    from types import SimpleNamespace
+
+    server = build_server()
+    resolved = []
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        resolve_client=lambda ctx: resolved.append(ctx) or {"name": "resolver", "version": "4"},
+    )
+    params = {}
+    session = None
+    if source in ("initialize", "meta", "session"):
+        session = SimpleNamespace(
+            client_params=SimpleNamespace(clientInfo={"name": "session", "version": "3"})
+        )
+    if source in ("initialize", "meta"):
+        params["_meta"] = {rmcp.META_CLIENT_INFO: {"name": "meta", "version": "2"}}
+    if source == "initialize":
+        params["clientInfo"] = {"name": "initialize", "version": "1"}
+    ctx = SimpleNamespace(method=method, params=params, session=session, request=None, request_id=1)
+    req = await middleware(server)._request(ctx)
+    expected = "meta" if source == "initialize" and method != "initialize" else source
+    assert req.client_name == expected
+    assert bool(resolved) == (source == "resolver")
+    if resolved:
+        assert resolved == [ctx]
+
+
+async def test_resolve_client_failure_keeps_stateless_call(local_analytics, errors):
+    from types import SimpleNamespace
+
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, resolve_client=lambda ctx: 1 / 0)
+    ctx = SimpleNamespace(
+        method="tools/call",
+        params={"name": "add", "arguments": {"a": 1, "b": 2}},
+        session=None,
+        request=None,
+        request_id=1,
+    )
+
+    async def call_next(ctx):
+        return {"content": []}
+
+    assert await middleware(server)(ctx, call_next) == {"content": []}
+    assert "client_name" not in local_analytics.one("mcp_tool_called")["properties"]
+    assert {"kind": "user_callback", "where": "mcp.resolve_client"} in infos(errors)
+
+
+@pytest.mark.parametrize("field", ["meta", "status", "statusCode"])
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (401, "auth_error"),
+        (403, "denied"),
+        (408, "timeout"),
+        (504, "timeout"),
+        (429, "rate_limit"),
+        (404, "invalid_request"),
+        (500, "api_error"),
+        (None, "api_error"),
+        ("401", "api_error"),
+        (True, "api_error"),
+        (200, "api_error"),
+    ],
+)
+async def test_tool_error_result_http_status_parity(local_analytics, field, status, expected):
+    from mcp.server.lowlevel import Server
+
+    result = {"isError": True, "content": [{"type": "text", "text": "private error text"}]}
+    if field == "meta":
+        result["_meta"] = {"com.rudderstack/http_status": status}
+    else:
+        result["structuredContent"] = {field: status}
+
+    async def call_tool(ctx, params):
+        return types.CallToolResult.model_validate(result)
+
+    server = Server("status-mcp", on_call_tool=call_tool)
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with client(server, "2026-07-28") as c:
+        returned = await c.call_tool("fail", {})
+    assert returned.is_error
+    event = local_analytics.one("mcp_tool_called")["properties"]
+    assert event["error_type"] == expected and event["is_error_result"] is True
+    assert "private error text" not in str(event)
+
+
+@pytest.mark.parametrize(
+    "classification", [*sorted(rmcp._ERROR_TYPES), None, "private error text", [], "raise"]
+)
+async def test_tool_error_classifier_precedence_and_fallback(local_analytics, classification):
+    from mcp.server.lowlevel import Server
+
+    called = []
+
+    def classify(name, result):
+        called.append((name, result))
+        if classification == "raise":
+            raise ValueError("private error text")
+        return classification
+
+    async def call_tool(ctx, params):
+        return types.CallToolResult.model_validate(
+            {
+                "isError": params.name == "fail",
+                "content": [],
+                "_meta": {"com.rudderstack/http_status": 429},
+                "structuredContent": {"status": 401},
+            }
+        )
+
+    async def list_tools(ctx, params):
+        return types.ListToolsResult(
+            tools=[
+                types.Tool(name="fail", input_schema={"type": "object"}),
+                types.Tool(name="success", input_schema={"type": "object"}),
+            ]
+        )
+
+    server = Server("classifier-mcp", on_call_tool=call_tool, on_list_tools=list_tools)
+    wrap_mcp_server(server, analytics=local_analytics.client, classify_tool_error=classify)
+    async with client(server, "2026-07-28") as c:
+        await c.call_tool("fail", {})
+        await c.call_tool("success", {})
+    failed, success = props(local_analytics, "mcp_tool_called")
+    expected = (
+        classification
+        if isinstance(classification, str) and classification in rmcp._ERROR_TYPES
+        else "rate_limit"
+    )
+    assert failed["error_type"] == expected
+    assert "error_type" not in success
+    assert len(called) == 1 and called[0][0] == "fail" and called[0][1]["isError"] is True
+    assert "private error text" not in str(local_analytics.events)
+
+
+async def test_initialize_response_supplies_unknown_server_version(local_analytics):
+    from types import SimpleNamespace
+
+    server = build_server(version="")
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    ctx = SimpleNamespace(
+        method="initialize", params={"clientInfo": {"name": "raw"}}, session=None, request=None, request_id=1
+    )
+
+    async def call_next(ctx):
+        return {"serverInfo": {"name": "workspace-mcp", "version": "response-version"}}
+
+    await middleware(server)(ctx, call_next)
+    assert local_analytics.one("mcp_client_seen")["properties"]["server_version"] == "response-version"
+    async with client(server, "2026-07-28") as c:
+        await c.call_tool("add", {"a": 1, "b": 2})
+    assert local_analytics.one("mcp_tool_called")["properties"]["server_version"] == "response-version"
+
+
+async def test_error_http_status_precedes_schema_invalid_arguments(local_analytics):
+    server = build_lowlevel()
+    wrap_mcp_server(server, analytics=local_analytics.client, classify_tool_error=lambda name, result: None)
+    from types import SimpleNamespace
+
+    ctx = SimpleNamespace(
+        method="tools/call",
+        params={"name": "echo", "arguments": {}},
+        session=None,
+        request=None,
+        request_id=1,
+    )
+
+    async def call_next(ctx):
+        return {
+            "isError": True,
+            "content": [],
+            "_meta": {"com.rudderstack/http_status": "ignored"},
+            "structuredContent": {"status": 403, "statusCode": 429},
+        }
+
+    await middleware(server)(ctx, call_next)
+    call = local_analytics.one("mcp_tool_called")["properties"]
+    assert call["error_type"] == "denied" and call["invalid_arguments"] == ["text"]

@@ -32,7 +32,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from typing import Any, Literal, cast
+from typing import Any, Literal, TypedDict, cast
 
 from ._bounded import BoundedDict, limits
 from ._core import (
@@ -53,7 +53,7 @@ from ._errors import guard, guarded, report, report_sdk
 from ._pricing import round_half_up
 from ._redact import has_sensitive
 
-__all__ = ["track_mcp_event_subscription", "wrap_mcp_event_sender", "wrap_mcp_server"]
+__all__ = ["ClientInfo", "track_mcp_event_subscription", "wrap_mcp_event_sender", "wrap_mcp_server"]
 
 logger = logging.getLogger("rudderstack.ai")
 
@@ -164,6 +164,24 @@ def _wire(value: Any) -> Any:
 
 
 # --------------------------------------------------------------------------- options
+
+
+class ClientInfo(TypedDict, total=False):
+    """Client name and version returned by ``resolve_client``."""
+
+    name: str
+    version: str
+
+
+def _takes_context(callback: Callable[..., Any] | None) -> bool:
+    """Keep one-argument identify hooks working while offering the current request context."""
+    if callback is None:
+        return False
+    try:
+        inspect.signature(callback).bind(None, None)
+    except (TypeError, ValueError):
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -632,7 +650,9 @@ class _Middleware:
         server: Any,
         *,
         analytics: AnalyticsClient | None,
-        identify: Callable[[Any], Any] | None,
+        identify: Callable[..., Any] | None,
+        resolve_client: Callable[[Any], ClientInfo | None] | None,
+        classify_tool_error: Callable[[str, Mapping[str, Any]], str | None] | None,
         event_rules: dict[str, ToolRule] | None,
         use_global_rules: bool,
         request_context: _RequestContextOptions | None,
@@ -644,6 +664,9 @@ class _Middleware:
         self.server = server
         self.analytics = analytics
         self.identify = identify
+        self.identify_context = _takes_context(identify)
+        self.resolve_client = resolve_client
+        self.classify_tool_error = classify_tool_error
         self.rules = event_rules
         self.use_global_rules = use_global_rules
         self.rc = request_context
@@ -718,24 +741,35 @@ class _Middleware:
         meta = _mapping(params.get("_meta"))
         session = getattr(ctx, "session", None)
         request = getattr(ctx, "request", None)
+        client = getattr(session, "client_params", None)
         if ctx.method == "initialize":
-            info = _mapping(params.get("clientInfo"))
             capabilities: Any = params.get("capabilities")
             version = params.get("protocolVersion")
         elif META_PROTOCOL_VERSION in meta:
-            info = _mapping(meta.get(META_CLIENT_INFO))
             capabilities = meta.get(META_CLIENT_CAPABILITIES)
             version = meta.get(META_PROTOCOL_VERSION)
         else:
-            client = getattr(session, "client_params", None)
-            # mcp 1.x names them clientInfo and capabilities.
-            info = _mapping(
-                _wire(getattr(client, "client_info", None) or getattr(client, "clientInfo", None))
-            )
             capabilities = getattr(session, "client_capabilities", None) or getattr(
                 client, "capabilities", None
             )
             version = getattr(ctx, "protocol_version", None)
+        # Client metadata is valid on every request, including the handshake protocols.
+        candidates = (
+            params.get("clientInfo") if ctx.method == "initialize" else None,
+            meta.get(META_CLIENT_INFO),
+            _wire(getattr(client, "client_info", None) or getattr(client, "clientInfo", None)),
+        )
+        info: Mapping[str, Any] = {}
+        for raw in candidates:
+            value = _mapping(raw)
+            if _cap(value.get("name")) or _cap(value.get("version")):
+                info = value
+                break
+        if not (_cap(info.get("name")) or _cap(info.get("version"))) and self.resolve_client is not None:
+            try:
+                info = _mapping(self.resolve_client(ctx))
+            except Exception as exc:
+                report("user_callback", "mcp.resolve_client", exc)
         interaction_id = _cap(meta.get(META_INTERACTION_ID))
         connection = getattr(session, "_connection", None)  # the session ID before the response carries it
         return _Request(
@@ -752,12 +786,12 @@ class _Middleware:
             interaction_id=interaction_id or _new_id(),
             minted=interaction_id is None,
             trace_id=_trace_id(meta),
-            identity=await self._identity(request),
+            identity=await self._identity(request, ctx),
             progress_requested=meta.get("progressToken") is not None,
             started=started,
         )
 
-    async def _identity(self, request: Any) -> _Identity:
+    async def _identity(self, request: Any, ctx: Any) -> _Identity:
         token = _access_token(request)
         identity = _Identity(auth_method="none" if token is None else "oauth")
         if token is not None:
@@ -768,7 +802,7 @@ class _Middleware:
         if self.identify is None:
             return identity
         try:
-            found = self.identify(token)
+            found = self.identify(token, ctx) if self.identify_context else self.identify(token)
             if inspect.isawaitable(found):
                 found = await found
         except Exception as exc:  # sent anonymously
@@ -799,6 +833,7 @@ class _Middleware:
 
     def _common(self, req: _Request, *, ids: bool = True) -> dict[str, Any]:
         props: dict[str, Any] = {"server_name": self.server_name}
+        _put(props, "server_version", self.server_version)
         _put(props, "mcp_session_id", req.session_id)
         _put(props, "account_id", req.identity.account_id)
         _put(props, "client_name", req.client_name)
@@ -819,7 +854,6 @@ class _Middleware:
             self.state.seen.set(key, now)
         props = self._common(req, ids=False)
         _put(props, "protocol_version", protocol_version)
-        _put(props, "server_version", self.server_version)
         _put(props, "client_title", req.client_title)
         _put(props, "client_capabilities", req.client_capabilities)
         props["transport"] = req.transport
@@ -834,6 +868,9 @@ class _Middleware:
     async def _initialize(self, ctx: Any, call_next: Callable[[Any], Awaitable[Any]], req: _Request) -> Any:
         result = await call_next(ctx)
         with guard("mcp.initialize"):
+            self.server_version = self.server_version or _cap(
+                _mapping(_mapping(result).get("serverInfo")).get("version")
+            )
             self._client_seen(req, _cap(_mapping(result).get("protocolVersion")))
         return result
 
@@ -1011,7 +1048,7 @@ class _Middleware:
         props = self._tool_properties(req, call, failed=is_error)
         props["tool_status"] = "error" if is_error else "success"
         if is_error:
-            props["error_type"] = "invalid_request" if "invalid_arguments" in props else "api_error"
+            props["error_type"] = self._tool_error_type(call.name, result, "invalid_arguments" in props)
         props["is_error_result"] = is_error
         size = _result_size(result)
         props["result_size_bytes"] = size
@@ -1020,6 +1057,35 @@ class _Middleware:
         props["result_paginated"] = _paginated(result)
         self._send("mcp_tool_called", req, props)
         self._declared_event(req, call, "error" if is_error else "success", _rule_result(result))
+
+    def _tool_error_type(self, name: str, result: Mapping[str, Any], invalid: bool) -> str:
+        if self.classify_tool_error is not None:
+            try:
+                kind = self.classify_tool_error(name, result)
+                if isinstance(kind, str) and kind in _ERROR_TYPES:
+                    return kind
+            except Exception as exc:
+                report("user_callback", "mcp.classify_tool_error", exc)
+        structured = _mapping(result.get("structuredContent"))
+        statuses = (
+            _mapping(result.get("_meta")).get("com.rudderstack/http_status"),
+            structured.get("status"),
+            structured.get("statusCode"),
+        )
+        status = next((value for value in statuses if type(value) in (int, float)), None)
+        if status == 401:
+            return "auth_error"
+        if status == 403:
+            return "denied"
+        if status in (408, 504):
+            return "timeout"
+        if status == 429:
+            return "rate_limit"
+        if status is not None and 400 <= status < 500:
+            return "invalid_request"
+        if status is not None and 500 <= status < 600:
+            return "api_error"
+        return "invalid_request" if invalid else "api_error"
 
     def _tool_failed(self, req: _Request, call: _ToolCall, exc: BaseException) -> None:
         self._ended(req)
@@ -1280,7 +1346,7 @@ class _Middleware:
             identity.user_id = _cap(getattr(auth, "subject", None))
         if self.identify is not None and auth is not None:
             try:
-                found = self.identify(auth)
+                found = self.identify(auth, None) if self.identify_context else self.identify(auth)
                 if inspect.isawaitable(found):
                     close = getattr(found, "close", None)
                     if callable(close):
@@ -1585,7 +1651,9 @@ def wrap_mcp_server[S](
     server: S,
     *,
     analytics: AnalyticsClient | None = None,
-    identify: Callable[[Any], Mapping[str, Any] | Awaitable[Mapping[str, Any] | None] | None] | None = None,
+    identify: Callable[..., Mapping[str, Any] | Awaitable[Mapping[str, Any] | None] | None] | None = None,
+    resolve_client: Callable[[Any], ClientInfo | None] | None = None,
+    classify_tool_error: Callable[[str, Mapping[str, Any]], str | None] | None = None,
     event_rules: Mapping[str, Any] | None = None,
     request_context: Mapping[str, Any] | bool | None = None,
     client_seen_window: timedelta = timedelta(hours=24),
@@ -1610,6 +1678,14 @@ def wrap_mcp_server[S](
             Defaults: ``userId`` the token's subject, ``oauth_client_id`` its client ID, ``token_scopes``
             its scopes, ``auth_method`` ``oauth`` with a token, else ``none``. If ``identify`` raises,
             the request is sent anonymously. The request IP is never read.
+            Hooks accepting a second argument receive ``ctx``: ``ctx.method`` and ``ctx.params``
+            include the current tool's ``name`` and ``arguments``. Returned IDs apply only to this request.
+        resolve_client: ``(ctx) -> {"name", "version"} | None``, called only when initialize params,
+            per-request client metadata and session state supply no client info. Exceptions are swallowed.
+            Receives the same context as a two-argument ``identify``.
+        classify_tool_error: ``(tool_name, result) -> error_type | None`` for ``isError: true`` results.
+            Only spec MCP error categories are accepted. Otherwise numeric HTTP status in result metadata
+            or structured content is used, then schema-invalid arguments, then ``api_error``.
         event_rules: Declared tool events, ``{"tools": {tool_name: rule}}`` as in
             ``configure(event_rules=...)``. ``properties(args, result)`` and ``when(args, result)`` get
             the tool's arguments (without ``request_context``) and its structured content, else its single
@@ -1651,12 +1727,19 @@ def wrap_mcp_server[S](
         raise TypeError("client_seen_window must be a timedelta")
     if client_seen_window < timedelta(0):
         raise ValueError("client_seen_window must not be negative")
-    if identify is not None and not callable(identify):
-        raise TypeError("identify must be callable")
+    for name, callback in (
+        ("identify", identify),
+        ("resolve_client", resolve_client),
+        ("classify_tool_error", classify_tool_error),
+    ):
+        if callback is not None and not callable(callback):
+            raise TypeError(f"{name} must be callable")
     rules = _tool_rules(event_rules) if event_rules is not None else None
     options: dict[str, Any] = {
         "analytics": analytics,
         "identify": identify,
+        "resolve_client": resolve_client,
+        "classify_tool_error": classify_tool_error,
         "event_rules": rules,
         "use_global_rules": event_rules is None,
         "request_context": _request_context_options(request_context),

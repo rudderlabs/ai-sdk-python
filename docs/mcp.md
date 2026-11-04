@@ -65,6 +65,8 @@ Wrapping a server again replaces its options and keeps its state. Tracking never
 | Option | Default | What it does |
 | --- | --- | --- |
 | `analytics` | the `configure(analytics=...)` client | Your RudderStack client. Without one, events are dropped with a one-time warning. |
+| `resolve_client` | none | Optional `(ctx) -> ClientInfo \| None` fallback for client name/version. |
+| `classify_tool_error` | none | Optional `(tool_name, result) -> error_type \| None` for tool error results. |
 | `identify` | none: the token's identity ([Identity](#identity)) | `(auth) -> {"user_id", "anonymous_id", "account_id", "oauth_client_id", "token_scopes", "auth_method", "country"}` (any subset, sync or async), called once per request. `auth` is the request's verified `mcp.server.auth.provider.AccessToken`, or `None` (stdio, no auth). Not callable: `TypeError`. |
 | `event_rules` | the `configure(event_rules=...)` rules | [Declared tool events](#declared-tool-events), `{"tools": {tool_name: rule}}`. Names starting with `ai_` or `mcp_` raise `ValueError`. |
 | `request_context` | on | `{"intents": [...], "user_sentiment": True}` for the injected [`request_context`](#agent-reported-context) argument (no `intents`, no `intent`); `False` turns it off. Unknown keys: `ValueError`. |
@@ -86,7 +88,7 @@ Wrapping a server again replaces its options and keeps its state. Tracking never
 
 ## Events
 
-Every event is a track call with `context.wrapperLibrary.integration: "mcp"`, the `userId` / `anonymousId` from `identify` (`anonymousId: ai_system` when it returns neither) and `server_name`. The events of a request also carry, when known, `account_id`, `mcp_session_id`, `client_name`, `client_version`, `protocol_version`, `interaction_id` and `trace_id`; `mcp_client_seen` carries no `interaction_id` or `trace_id`, and the MCP Events events only `account_id` and what you pass. Schemas: [`spec/ai-events-v0.4.schema.json`](../spec/ai-events-v0.4.schema.json).
+Every event is a track call with `context.wrapperLibrary.integration: "mcp"`, the `userId` / `anonymousId` from `identify` (`anonymousId: ai_system` when it returns neither) and `server_name`. The events of a request also carry, when known, `server_version`, `account_id`, `mcp_session_id`, `client_name`, `client_version`, `protocol_version`, `interaction_id` and `trace_id`; `mcp_client_seen` carries no `interaction_id` or `trace_id`, and the MCP Events events only `account_id` and what you pass. Schemas: [`spec/ai-events-v0.4.schema.json`](../spec/ai-events-v0.4.schema.json).
 
 | Event | When | Main properties |
 | --- | --- | --- |
@@ -102,7 +104,7 @@ Every event is a track call with `context.wrapperLibrary.integration: "mcp"`, th
 
 How the `mcp_tool_called` signals are derived:
 
-- **`tool_status` and `error_type`**: a result with `isError: true` is `error` with `is_error_result: true` (`MCPServer` turns a raised tool error into one); its `error_type` is `invalid_request` when arguments failed the schema, else `api_error`. An MCP error maps by JSON-RPC code: parse error, invalid request, method not found, invalid params, header mismatch (-32020), missing client capability (-32021) and unsupported protocol version (-32022) are `invalid_request`; request timeout (-32001) `timeout`; connection closed (-32000) `connection_error`; URL elicitation required (-32042) `auth_error`; others `api_error`. A cancelled call (`notifications/cancelled`) is `cancelled`, with `time_to_cancel_ms` (how long it ran) instead of `duration_ms`.
+- **`tool_status` and `error_type`**: a result with `isError: true` is `error` with `is_error_result: true` (`MCPServer` turns a raised tool error into one); its `error_type` first uses `classify_tool_error(tool_name, result)` if it returns a spec MCP category (`rate_limit`, `timeout`, `cancelled`, `denied`, `auth_error`, `invalid_request`, `connection_error`, `api_error`). Invalid returns and exceptions are ignored. Next, a numeric HTTP status from `result._meta["com.rudderstack/http_status"]`, then `structuredContent.status` or `structuredContent.statusCode`, maps 401 to `auth_error`, 403 to `denied`, 408/504 to `timeout`, 429 to `rate_limit`, other 4xx to `invalid_request`, and 5xx to `api_error`. Without a mapped status, schema-invalid arguments yield `invalid_request`, else `api_error`. Error text is never sent. An MCP error maps by JSON-RPC code: parse error, invalid request, method not found, invalid params, header mismatch (-32020), missing client capability (-32021) and unsupported protocol version (-32022) are `invalid_request`; request timeout (-32001) `timeout`; connection closed (-32000) `connection_error`; URL elicitation required (-32042) `auth_error`; others `api_error`. A cancelled call (`notifications/cancelled`) is `cancelled`, with `time_to_cancel_ms` (how long it ran) instead of `duration_ms`.
 - **`argument_keys`**: argument names, never values.
 - **`invalid_arguments`**: on a failed call, the names of the arguments that fail the tool's input schema (missing, wrong shape, unexpected with `additionalProperties: false`). The schema comes from the server's own tool listing, read when first needed.
 - **`call_index`, `ms_since_previous_call` and `retry_count`**: counted per `mcp_session_id`, else per caller-sent `interaction_id`. `call_index` starts at 0; `ms_since_previous_call` is the gap since the previous call in the scope ended; `retry_count` counts earlier calls of the same tool with the same arguments (a SHA-256 hash of their canonical JSON). Without either scope (a minted `interaction_id`) the three are left out.
@@ -115,7 +117,7 @@ How the `mcp_tool_called` signals are derived:
 | --- | --- | --- |
 | Client name, version, features | The `initialize` request | Each request's `_meta`: `io.modelcontextprotocol/clientInfo`, `io.modelcontextprotocol/clientCapabilities` |
 | `protocol_version` | Negotiated in `initialize` (`mcp` 1.x stateless HTTP: the `Mcp-Protocol-Version` header) | `io.modelcontextprotocol/protocolVersion` of each request |
-| `mcp_client_seen` | At `initialize` (`mcp` 1.x: at the first request after it, read off the session) | After the first request in the window that succeeds; a failed request sends none |
+| `mcp_client_seen` | At `initialize` (`mcp` 1.x: stateless HTTP at initialize; stateful at the first request after it, read off the session) | After the first request in the window that succeeds; a failed request sends none |
 | `mcp_session_id` | The `Mcp-Session-Id` (Streamable HTTP) | Absent |
 | Elicitation | The server's `elicitation/create`, timed from request to answer | A result with `resultType: "input_required"` carrying an elicitation in `inputRequests`, answered by the client's retry with `inputResponses` (matched by method, tool or resource or prompt name, input key and `requestState`) |
 
@@ -126,6 +128,10 @@ On the handshake versions, elicitation is observed when sent through the request
 ## Identity
 
 `identify(auth)` receives the verified access token (`None` over stdio or without auth) and returns the user and workspace: `user_id` should be the OAuth subject and `account_id` the workspace. Defaults: `user_id` from `auth.subject`, `oauth_client_id` from `auth.client_id`, `token_scopes` from `auth.scopes`, `auth_method` `oauth` with a token, else `none`; returned keys win. The token itself and the client's IP address are never sent; return a coarse `country` if you derive one. Returned strings are trimmed and capped at 256 characters, `token_scopes` at 100 names of 64 characters. An async `identify` is awaited: the request's events wait for it. If it raises, the request is sent anonymously (`anonymousId: ai_system`, no token user, OAuth client or scopes). `track_mcp_event_subscription` and `wrap_mcp_event_sender` use only a synchronous result; pass `user_id` and `account_id` to them otherwise.
+
+A hook may accept a second argument: `identify(auth, ctx)`. The current request is available as `ctx.method` and `ctx.params`; a tool call has `ctx.params["name"]` and `ctx.params["arguments"]`. Use a workspace argument to return `account_id`. Returned `user_id` and `account_id` apply only to that request's events. Existing `identify(auth)` hooks keep working; experimental MCP Events helpers pass `None` as `ctx`.
+
+Client info uses `initialize`'s `params.clientInfo` first, even without a session, then `_meta["io.modelcontextprotocol/clientInfo"]` on every request type, then session state. Only when all supply no name or version does `resolve_client(ctx)` run; it returns `ClientInfo` (`{"name": ..., "version": ...}`) or `None`. Its context is the same as `identify`'s second argument, and exceptions are swallowed. Every wrapper request event carries `server_version` when known from the server or its initialize response; unknown versions are omitted.
 
 ## Joining the calling agent
 

@@ -29,9 +29,9 @@ def confirm_audience() -> Elicit[Confirm]:
     return Elicit("Create this audience?", Confirm)
 
 
-def build_server(name: str = "workspace-mcp") -> MCPServer:
+def build_server(name: str = "workspace-mcp", *, version: str = "1.4.0") -> MCPServer:
     """Tools, a static and a templated resource and a prompt, as a customer server would have."""
-    server = MCPServer(name, version="1.4.0")
+    server = MCPServer(name, version=version)
 
     @server.tool()
     def add(a: int, b: int) -> int:

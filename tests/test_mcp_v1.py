@@ -178,6 +178,7 @@ async def test_client_seen_and_tool_calls(local_analytics):
     seen = local_analytics.one("mcp_client_seen")
     assert seen["properties"] == {
         "server_name": "workspace-mcp",
+        "server_version": "1.30.0",
         "client_name": "claude-ai",
         "client_title": "Claude",
         "client_version": "0.9.2",
@@ -501,3 +502,105 @@ async def test_the_servers_own_error_wins_over_a_middleware_failure(local_analyt
         with pytest.raises(McpError, match="Unknown resource"):
             await c.read_resource("nowhere://x")  # type: ignore[arg-type]
     assert errors == [{"kind": "internal", "where": "mcp.v1.handle"}]
+
+
+async def test_stateless_initialize_and_per_call_context(local_analytics):
+    server = FastMCP("stateless-context-mcp", stateless_http=True, json_response=True)
+
+    @server.tool()
+    def workspace(workspace_id: str) -> str:
+        return workspace_id
+
+    resolved = []
+
+    def identify(auth, ctx):
+        if ctx.method == "tools/call":
+            return {"account_id": ctx.params["arguments"]["workspace_id"]}
+        return {}
+
+    def resolve_client(ctx):
+        resolved.append(ctx)
+        return {"name": "resolved", "version": "3"}
+
+    wrap_mcp_server(
+        server, analytics=local_analytics.client, identify=identify, resolve_client=resolve_client
+    )
+    import httpx
+
+    headers = {"accept": "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25"}
+    with serve_http(server.streamable_http_app()) as url:
+        async with httpx.AsyncClient(base_url=url, headers=headers) as http:
+            requests = [
+                (
+                    "initialize",
+                    {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "clientInfo": {"name": "initial", "version": "1"},
+                    },
+                ),
+                (
+                    "tools/call",
+                    {
+                        "name": "workspace",
+                        "arguments": {"workspace_id": "w1"},
+                        "_meta": {rmcp.META_CLIENT_INFO: {"name": "metadata", "version": "2"}},
+                    },
+                ),
+                ("tools/call", {"name": "workspace", "arguments": {"workspace_id": "w2"}}),
+            ]
+            for index, (method, params) in enumerate(requests):
+                response = await http.post(
+                    "/mcp", json={"jsonrpc": "2.0", "id": index + 1, "method": method, "params": params}
+                )
+                assert response.status_code == 200 and "error" not in response.json()
+                assert "mcp-session-id" not in response.headers
+    assert [e["client_name"] for e in props(local_analytics, "mcp_client_seen")] == [
+        "initial",
+        "metadata",
+        "resolved",
+    ]
+    calls = props(local_analytics, "mcp_tool_called")
+    assert [e["account_id"] for e in calls] == ["w1", "w2"]
+    assert [e["client_name"] for e in calls] == ["metadata", "resolved"]
+    assert len(resolved) == 1 and resolved[0].params["name"] == "workspace"
+    assert all("mcp_session_id" not in e for e in calls)
+
+
+async def test_tool_error_status_mapping_and_classifier(local_analytics):
+    server = FastMCP("error-status-mcp")
+
+    @server.tool()
+    def fail(status: int | None) -> types.CallToolResult:
+        return types.CallToolResult(
+            isError=True,
+            content=[types.TextContent(type="text", text="private")],
+            _meta={"com.rudderstack/http_status": status},
+        )
+
+    classified = []
+
+    def classify(name, result):
+        classified.append(name)
+        return "cancelled" if result["_meta"]["com.rudderstack/http_status"] == 499 else None
+
+    wrap_mcp_server(server, analytics=local_analytics.client, classify_tool_error=classify)
+    cases = [
+        (401, "auth_error"),
+        (403, "denied"),
+        (408, "timeout"),
+        (504, "timeout"),
+        (429, "rate_limit"),
+        (404, "invalid_request"),
+        (500, "api_error"),
+        (None, "api_error"),
+        (499, "cancelled"),
+    ]
+    async with connect(server) as c:
+        for status, _ in cases:
+            result = await c.call_tool("fail", {"status": status})
+            assert result.isError
+    calls = props(local_analytics, "mcp_tool_called")
+    assert [e["error_type"] for e in calls] == [expected for _, expected in cases]
+    assert classified == ["fail"] * len(cases)
+    assert "private" not in str(calls)
