@@ -504,6 +504,24 @@ async def test_the_servers_own_error_wins_over_a_middleware_failure(local_analyt
     assert errors == [{"kind": "internal", "where": "mcp.v1.handle"}]
 
 
+@pytest.mark.parametrize(
+    "identify",
+    [
+        lambda auth, account_id="tenant": {"account_id": account_id},
+        lambda auth, ctx="tenant": {"account_id": ctx},
+        lambda auth, *args: {"account_id": "tenant" if not args else "overwritten"},
+    ],
+)
+async def test_identify_preserves_legacy_defaults(local_analytics, identify):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, identify=identify)
+    async with connect(server) as c:
+        result = await c.call_tool("add", {"a": 1, "b": 2})
+    assert not result.isError
+    assert local_analytics.events
+    assert all(event["properties"]["account_id"] == "tenant" for event in local_analytics.events)
+
+
 async def test_stateless_initialize_and_per_call_context(local_analytics):
     server = FastMCP("stateless-context-mcp", stateless_http=True, json_response=True)
 

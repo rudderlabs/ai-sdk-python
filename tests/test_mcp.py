@@ -1589,6 +1589,44 @@ async def test_server_version_on_every_request_event(local_analytics, mode, vers
             assert "server_version" not in event["properties"]
 
 
+@pytest.mark.parametrize(
+    ("callback", "expected"),
+    [
+        (lambda auth, ctx: None, True),
+        (lambda auth, ctx, /: None, True),
+        (lambda auth, account_id="tenant": None, False),
+        (lambda auth, ctx="tenant": None, False),
+        (lambda auth, *ctx: None, False),
+        (lambda ctx, account_id="tenant": None, False),
+        (lambda auth, context: None, False),
+        (lambda auth, *, ctx: None, False),
+        (lambda auth: None, False),
+        (None, False),
+    ],
+)
+def test_identify_context_requires_explicit_required_second_ctx(callback, expected):
+    assert rmcp._takes_context(callback) is expected
+
+
+@pytest.mark.parametrize("mode", ERAS)
+@pytest.mark.parametrize(
+    "identify",
+    [
+        lambda auth, account_id="tenant": {"account_id": account_id},
+        lambda auth, ctx="tenant": {"account_id": ctx},
+        lambda auth, *args: {"account_id": "tenant" if not args else "overwritten"},
+    ],
+)
+async def test_identify_preserves_legacy_defaults(local_analytics, mode, identify):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, identify=identify)
+    async with client(server, mode) as c:
+        result = await c.call_tool("add", {"a": 1, "b": 2})
+    assert not result.is_error
+    assert local_analytics.events
+    assert all(event["properties"]["account_id"] == "tenant" for event in local_analytics.events)
+
+
 async def test_stateless_http_client_info_and_per_call_identity(local_analytics):
     server = build_server()
     contexts = []
@@ -1742,9 +1780,23 @@ async def test_tool_error_result_http_status_parity(local_analytics, field, stat
 
 
 @pytest.mark.parametrize(
-    "classification", [*sorted(rmcp._ERROR_TYPES), None, "private error text", [], "raise"]
+    ("classification", "expected"),
+    [
+        ("rate_limit", "rate_limit"),
+        ("timeout", "timeout"),
+        ("cancelled", "cancelled"),
+        ("denied", "denied"),
+        ("auth_error", "auth_error"),
+        ("invalid_request", "invalid_request"),
+        ("connection_error", "connection_error"),
+        ("api_error", "api_error"),
+        (None, "rate_limit"),
+        ("private error text", "rate_limit"),
+        ([], "rate_limit"),
+        ("raise", "rate_limit"),
+    ],
 )
-async def test_tool_error_classifier_precedence_and_fallback(local_analytics, classification):
+async def test_tool_error_classifier_precedence_and_fallback(local_analytics, classification, expected):
     from mcp.server.lowlevel import Server
 
     called = []
@@ -1779,11 +1831,6 @@ async def test_tool_error_classifier_precedence_and_fallback(local_analytics, cl
         await c.call_tool("fail", {})
         await c.call_tool("success", {})
     failed, success = props(local_analytics, "mcp_tool_called")
-    expected = (
-        classification
-        if isinstance(classification, str) and classification in rmcp._ERROR_TYPES
-        else "rate_limit"
-    )
     assert failed["error_type"] == expected
     assert "error_type" not in success
     assert len(called) == 1 and called[0][0] == "fail" and called[0][1]["isError"] is True

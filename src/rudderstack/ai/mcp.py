@@ -174,14 +174,21 @@ class ClientInfo(TypedDict, total=False):
 
 
 def _takes_context(callback: Callable[..., Any] | None) -> bool:
-    """Keep one-argument identify hooks working while offering the current request context."""
+    """Pass context only to hooks with an explicit, required second ``ctx`` parameter."""
     if callback is None:
         return False
     try:
-        inspect.signature(callback).bind(None, None)
+        signature = inspect.signature(callback)
+        signature.bind(None, None)
     except (TypeError, ValueError):
         return False
-    return True
+    parameters = list(signature.parameters.values())
+    return (
+        len(parameters) >= 2
+        and parameters[1].name == "ctx"
+        and parameters[1].default is inspect.Parameter.empty
+        and parameters[1].kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    )
 
 
 @dataclass(frozen=True)
@@ -1678,7 +1685,8 @@ def wrap_mcp_server[S](
             Defaults: ``userId`` the token's subject, ``oauth_client_id`` its client ID, ``token_scopes``
             its scopes, ``auth_method`` ``oauth`` with a token, else ``none``. If ``identify`` raises,
             the request is sent anonymously. The request IP is never read.
-            Hooks accepting a second argument receive ``ctx``: ``ctx.method`` and ``ctx.params``
+            Hooks with an explicit second parameter named ``ctx`` without a default receive context:
+            ``ctx.method`` and ``ctx.params``
             include the current tool's ``name`` and ``arguments``. Returned IDs apply only to this request.
         resolve_client: ``(ctx) -> {"name", "version"} | None``, called only when initialize params,
             per-request client metadata and session state supply no client info. Exceptions are swallowed.
