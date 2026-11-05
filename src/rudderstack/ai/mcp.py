@@ -201,9 +201,9 @@ _RC_KEYS = frozenset({"intents", "user_sentiment"})
 
 
 def _request_context_options(value: Mapping[str, Any] | bool | None) -> _RequestContextOptions | None:
-    if value is False:
+    if value is None or value is False:
         return None
-    if value is None or value is True:
+    if value is True:
         return _RequestContextOptions(None, True)
     if not isinstance(value, Mapping):
         raise TypeError("request_context takes a mapping, True, False or None")
@@ -1004,7 +1004,7 @@ class _Middleware:
         args = dict(_mapping(req.params.get("arguments")))
         context: Mapping[str, Any] | None = None
         defines_context = REQUEST_CONTEXT in _mapping(_mapping(schema).get("properties"))
-        if not defines_context and REQUEST_CONTEXT in args:
+        if self.rc is not None and not defines_context and REQUEST_CONTEXT in args:
             raw = args.pop(REQUEST_CONTEXT)
             context = raw if isinstance(raw, Mapping) else None
             ctx = replace(ctx, params={**req.params, "arguments": args})
@@ -1703,13 +1703,16 @@ def wrap_mcp_server[S](
             or structured content is used, then schema-invalid arguments, then ``api_error``.
         event_rules: Declared tool events, ``{"tools": {tool_name: rule}}`` as in
             ``configure(event_rules=...)``. ``properties(args, result)`` and ``when(args, result)`` get
-            the tool's arguments (without ``request_context``) and its structured content, else its single
-            text block parsed as JSON (``None`` after a protocol error). Defaults to the configured rules.
+            the tool's arguments (without injected ``request_context``) and its structured content, else
+            its single text block parsed as JSON (``None`` after a protocol error). Defaults to the
+            configured rules.
             Names starting with ``ai_`` or ``mcp_`` are reserved.
-        request_context: The optional ``request_context`` argument added to each tool's input schema and
-            stripped before the tool runs: ``{"intents": [...], "user_sentiment": True}``. ``intent`` is
-            offered only with ``intents`` (plus ``other``); ``call_reason`` only with content capture. A
-            tool with its own ``request_context`` argument is left alone. ``False`` turns it off.
+        request_context: Off by default (``None`` or ``False``). ``True`` or an options mapping (including
+            ``{}``) enables the optional ``request_context`` argument added to each tool's input schema
+            and stripped before the tool runs: ``{"intents": [...], "user_sentiment": True}``. ``intent``
+            is offered only with ``intents`` (plus ``other``); ``call_reason`` only with content capture.
+            When off, schemas and arguments are unchanged. A tool with its own ``request_context``
+            argument is always left alone.
         client_seen_window: ``mcp_client_seen`` fires once per client name, OAuth client and user in
             this window. Like the call counters, kept in memory per server name, per process: servers
             wrapped under one name share it, so give each distinct server a unique name. Each replica
