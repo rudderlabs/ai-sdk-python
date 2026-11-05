@@ -2846,6 +2846,7 @@ class Interaction:
             if _property_name(k) not in _TOOL_EVENT_RESERVED or k in {"mcp_server", "result_size_bytes"}
         }
         base = self._base_properties()
+        props = {k: v for k, v in props.items() if k in base or _property_name(k) not in base}
         # SDK overrides are no longer custom properties and must survive size trimming.
         custom_keys = [key for key in props if key not in base]
         props.update(base)

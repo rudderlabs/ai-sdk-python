@@ -533,9 +533,11 @@ class _Recorder:
     def _provider(self, label: Any, model: str | None = None) -> str:
         """Provider hints and usage observed in this run win over its query environment."""
         if isinstance(label, str) and label:
-            return _provider(label, model)
+            self.seen_provider = _provider(label, model)
+            return self.seen_provider
         if model and (re.match(r"^(?:[a-z0-9-]+\.)*anthropic\.", model.lower()) or "@" in model):
-            return _provider(None, model)
+            self.seen_provider = _provider(None, model)
+            return self.seen_provider
         known = self.model_providers.get(_canonical_model_base(model)) if model else None
         if known or self.seen_provider:
             return known or self.seen_provider or "anthropic"
@@ -749,20 +751,12 @@ class _Recorder:
         _remember(result, interaction.conversation_id)
 
     def _looks_restored(self, model_usage: Mapping[str, Any]) -> bool:
-        calls = [
-            call
-            for call in self.turn_calls.values()
-            if canonical_model(call[0]) == canonical_model(self.main_model)
-        ]
+        calls = [call for call in self.turn_calls.values() if call[0] == self.main_model]
         first = next((call for call in calls if call[1]), None)
         if first is None or any(call[2].get("usage_known") is False for call in calls):
             return False
         row = next(
-            (
-                row
-                for alias, row in model_usage.items()
-                if canonical_model(self._api_model(alias)) == canonical_model(self.main_model)
-            ),
+            (row for alias, row in model_usage.items() if self._api_model(alias) == self.main_model),
             None,
         )
         if row is None:
@@ -803,23 +797,12 @@ class _Recorder:
         self.turn_calls.clear()
         self.main_model = None
 
-    def _baseline_for(self, alias: str, model_usage: Mapping[str, Any]) -> dict[str, Any] | None:
-        """Match raw counters first; allow an alias change only for an unambiguous single row."""
-        before = self.previous.get(alias)
-        if before is not None:
-            return before
-        current = [a for a in model_usage if _model_ids_match(a, alias)]
-        previous = [a for a in self.previous if _model_ids_match(a, alias)]
-        if len(current) == len(previous) == 1:
-            return self.previous[previous[0]]
-        return None
-
     def _includes_baseline(self, result: Any, alias: str, model_usage: Mapping[str, Any]) -> bool:
         """Whether the result carries the baseline: its counter is at least the baseline plus this run.
 
         SDK versions that do not restore usage on resume report the run alone. Unknown counts as yes.
         """
-        before, now = self._baseline_for(alias, model_usage), model_usage.get(alias)
+        before, now = self.previous.get(alias), model_usage.get(alias)
         if before is None or now is None:
             return True
         return _tokens(_totals(now)) >= _tokens(before) + _usage_tokens(get(result, "usage"))
@@ -868,7 +851,7 @@ class _Recorder:
             if alias != primary_alias and self._is_internal_row(alias, main):
                 continue
             model = self._api_model(alias, main)
-            now, before = _totals(usage), self._baseline_for(alias, model_usage)
+            now, before = _totals(usage), self.previous.get(alias)
             # A counter that went down means the session was reset (e.g. /clear): start over.
             reset = (
                 before is None
@@ -916,8 +899,8 @@ class _Recorder:
                     if cost_usd is not None:
                         allocated = round_cost(allocated + cost_usd)
                     interaction.record_call(
-                        provider=self._provider(get(usage, "provider"), model),
-                        model=model,
+                        provider=self._provider(get(usage, "provider"), group.model),
+                        model=group.model,
                         input_tokens=group.input + group.cache_read + group.cache_write,
                         output_tokens=group.output,
                         reasoning_tokens=None if thinking is None else min(thinking[index], group.output),
@@ -1617,7 +1600,7 @@ def tracked_query(
             agent_name=agent_name,
             primary=primary,
             primary_order=primary_order,
-            env=options.env if options is not None and options.env else None,
+            env=options.env if options is not None else None,
         )
         # aclosing: an early `break` by the caller closes the tracker (cancelled) and the CLI stream.
         async with contextlib.aclosing(tracked) as messages:

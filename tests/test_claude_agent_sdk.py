@@ -2780,3 +2780,145 @@ async def test_queued_streaming_prompts_need_one_result_each(analytics, mode, re
         statuses = [e["properties"]["response_status"] for e in analytics.named("ai_response_received")]
         last_status = "success" if result_count == 2 else "cancelled"
         assert statuses == (["success", last_status] if mode == "owned" else [last_status])
+
+
+async def test_restored_history_is_detected_against_the_matching_raw_row(analytics):
+    older, newer = "claude-haiku-4-5-20251001", "claude-haiku-4-5-20251002"
+    frames = [
+        _with_usage(assistant("older", older, []), input_tokens=100, output_tokens=10),
+        _with_usage(assistant("newer", newer, []), input_tokens=100, output_tokens=10),
+        result_frame(
+            session_id=str(uuid4()),
+            num_turns=2,
+            usage={"input_tokens": 200, "output_tokens": 20},
+            modelUsage={older: row(100, 10, 0.01), newer: row(250, 25, 0.025)},
+            total_cost_usd=0.035,
+        ),
+    ]
+    async for _ in lifecycle_stream("messages", frames):
+        pass
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["total_input_tokens"], props["total_output_tokens"], props["llm_call_count"]) == (
+        200,
+        20,
+        2,
+    )
+
+
+@pytest.mark.parametrize("reported_cost", [None, 0.02])
+@pytest.mark.parametrize("raw_rows", [False, True])
+async def test_alias_prices_and_credits_each_deployed_raw_id_with_its_usage(
+    analytics, reported_cost, raw_rows
+):
+    older, newer, alias = "claude-haiku-4-5-20251001", "claude-haiku-4-5-20251002", "claude-haiku-4-5"
+    credited = []
+    for model, rate in [(older, 1), (newer, 5)]:
+        rudderstack.ai.register_price(model, input_per_mtok=rate, output_per_mtok=rate)
+
+    def credits(call):
+        credited.append((call.model, call.input_tokens, call.output_tokens, call.call_count))
+        return {older: 1, newer: 3}[call.model]
+
+    rudderstack.ai.configure(emit_llm_calls=True, credits=credits)
+    usage = (
+        {older: row(300, 60, None), newer: row(100, 20, None)}
+        if raw_rows
+        else {alias: row(400, 80, reported_cost)}
+    )
+    frames = [
+        _with_usage(assistant("older", older, []), input_tokens=300, output_tokens=60),
+        _with_usage(assistant("newer", newer, []), input_tokens=100, output_tokens=20),
+        result_frame(
+            num_turns=2,
+            usage={"input_tokens": 400, "output_tokens": 80},
+            modelUsage=usage,
+            total_cost_usd=reported_cost,
+        ),
+    ]
+    await run_turn(frames)
+    props = analytics.one("ai_response_received")["properties"]
+    assert sorted(credited) == [(older, 300, 60, 1), (newer, 100, 20, 1)]
+    assert props["total_credits"] == 4
+    assert props["total_cost_usd"] == pytest.approx(0.00096 if raw_rows or reported_cost is None else 0.02)
+    assert props["llm_call_count"] == 2
+    assert len(props["usage_breakdown"]) == 1
+    calls = analytics.named("ai_llm_response_received")
+    assert len(calls) == 2 and all(c["properties"]["model"] == alias for c in calls)
+
+
+@pytest.mark.parametrize(
+    ("cloud_model", "provider"),
+    [
+        ("us.anthropic.claude-haiku-4-5-20251001-v1:0", "aws.bedrock"),
+        ("claude-haiku-4-5@20251001", "gcp.vertex_ai"),
+    ],
+)
+async def test_inferred_provider_survives_short_alias_and_unfinished_turn(
+    analytics, monkeypatch, cloud_model, provider
+):
+    monkeypatch.delenv("CLAUDE_CODE_USE_BEDROCK", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_USE_VERTEX", raising=False)
+    alias = "claude-haiku-4-5"
+    frames = [
+        _with_usage(assistant("cloud", cloud_model, []), input_tokens=100, output_tokens=10),
+        result_frame(
+            modelUsage={alias: row(100, 10, 0.01)}, usage={"input_tokens": 100, "output_tokens": 10}
+        ),
+        _with_usage(assistant("short", alias, []), input_tokens=50, output_tokens=5),
+    ]
+    async for _ in lifecycle_stream("messages", frames):
+        pass
+    responses = analytics.named("ai_response_received")
+    assert len(responses) == 2
+    for response, tokens in zip(responses, [100, 50], strict=True):
+        props = response["properties"]
+        assert props["primary_provider"] == provider
+        assert [(r["provider"], r["input_tokens"]) for r in props["usage_breakdown"]] == [(provider, tokens)]
+
+
+@pytest.mark.parametrize("flag", ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"])
+@pytest.mark.parametrize("explicit_env", [False, True])
+async def test_query_empty_env_does_not_use_process_provider_flags(
+    analytics, monkeypatch, flag, explicit_env
+):
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    monkeypatch.delenv("CLAUDE_CODE_USE_BEDROCK", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_USE_VERTEX", raising=False)
+    monkeypatch.setenv(flag, "1")
+    options = ClaudeAgentOptions(env={}) if explicit_env else None
+    async for _ in tracked_query(
+        prompt="q",
+        transport=ScriptedCLITransport(
+            [_with_usage(assistant("short", "claude-haiku-4-5", []), input_tokens=10, output_tokens=1)]
+        ),
+        options=options,
+        user_id="u",
+    ):
+        pass
+    props = analytics.one("ai_response_received")["properties"]
+    expected = "anthropic" if explicit_env else "aws.bedrock" if flag.endswith("BEDROCK") else "gcp.vertex_ai"
+    assert props["primary_provider"] == expected
+    assert props["usage_breakdown"][0]["provider"] == expected
+
+
+@pytest.mark.parametrize("baseline_key", ["claude-haiku-4-5", "claude-haiku-4-5-20251001"])
+def test_baseline_subtraction_requires_identical_raw_keys(analytics, baseline_key):
+    from claude_agent_sdk._internal.message_parser import parse_message
+
+    raw = "claude-haiku-4-5-20251001"
+    record_claude_result(
+        parse_message(
+            result_frame(
+                modelUsage={raw: row(30, 3, 0.03)},
+                usage={"input_tokens": 20, "output_tokens": 2},
+                total_cost_usd=0.03,
+            )
+        ),
+        usage_baseline={"model_usage": {baseline_key: row(10, 1, 0.01)}, "total_cost_usd": 0.01},
+        user_id="u",
+    )
+    props = analytics.one("ai_response_received")["properties"]
+    same_key = baseline_key == raw
+    assert props["total_cost_usd"] == pytest.approx(0.02 if same_key else 0.03)
+    assert props["total_input_tokens"] == (20 if same_key else 30)

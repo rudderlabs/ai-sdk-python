@@ -138,6 +138,21 @@ def test_unresolved_calls_fire_at_the_end_as_unknown(analytics):
     assert events[0]["anonymousId"] == "ai_system"
 
 
+@pytest.mark.parametrize("sdk_version", [None, "v1"])
+@pytest.mark.parametrize("alias", ["AgentVersion", "agentVersion", "agent-version", "AGENT_VERSION"])
+@pytest.mark.parametrize("deferred", [False, True])
+def test_optional_sdk_field_aliases_are_dropped_when_sdk_sets_field(analytics, sdk_version, alias, deferred):
+    rules({"search": {"event": "searched", "properties": lambda a, r: {alias: "custom", "plan": "pro"}}})
+    with ai_interaction(user_id="u", agent_version=sdk_version) as interaction:
+        interaction.record_tool_call(tool_call_ids=["t1"], tool_names=["search"])
+        if not deferred:
+            interaction.record_tool_result("t1", error=False)
+    props = analytics.one("searched")["properties"]
+    assert (props.get(alias) == "custom") == (sdk_version is None)
+    assert props.get("agent_version") == sdk_version
+    assert props["plan"] == "pro"
+
+
 def test_error_status(analytics):
     rules({"refund": "refund_attempted"})
     with ai_interaction() as interaction:

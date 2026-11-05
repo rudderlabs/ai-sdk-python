@@ -296,7 +296,8 @@ async def test_agent_groups_equivalent_raw_ids_without_losing_calls_or_pricing(a
     props = analytics.one("ai_response_received")["properties"]
     assert props["primary_model"] == "claude-opus-5"
     assert (props["llm_call_count"], props["total_input_tokens"], props["total_cost_usd"]) == (2, 30, 0.02)
-    assert len(props["usage_breakdown"]) == 1
+    assert {row["provider"] for row in props["usage_breakdown"]} == {"aws.bedrock", "gcp.vertex_ai"}
+    assert len(props["usage_breakdown"]) == 2
 
 
 def test_agent_call_counts_keep_each_raw_pricing_id():
@@ -317,7 +318,7 @@ def test_agent_call_counts_keep_each_raw_pricing_id():
     assert not counts and not counts.models
 
 
-def test_agent_cumulative_baseline_matches_canonical_model(analytics):
+def test_agent_cumulative_baseline_does_not_match_renamed_raw_model(analytics):
     from rudderstack.ai.claude_agent_sdk import record_claude_result
 
     old = "us.anthropic.claude-opus-5-20260101-v1:0"
@@ -337,7 +338,7 @@ def test_agent_cumulative_baseline_matches_canonical_model(analytics):
         props["total_input_tokens"],
         props["total_output_tokens"],
         props["total_cost_usd"],
-    ) == ("claude-opus-5", 20, 5, 0.02)
+    ) == ("claude-opus-5", 30, 10, 0.03)
 
 
 @pytest.mark.parametrize("baseline_has_both", [False, True])
