@@ -8,6 +8,17 @@
 - SDK-5992: per-event sampling with stable interaction draws and `sample_rate` on kept events; answers remain unsampled by default.
 - SDK-5991: repeated pause/resume segments, JSON snapshot restoration and optional `ai_task_started` for new background runs.
 
+## [0.11.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.10.0...v0.11.0) (2026-11-05)
+
+
+### ⚠ BREAKING CHANGES
+
+* fixes from the production audit of AI events ([#73](https://github.com/rudderlabs/ai-sdk-python/issues/73))
+
+### Bug Fixes
+
+* fixes from the production audit of AI events ([#73](https://github.com/rudderlabs/ai-sdk-python/issues/73)) ([21aba67](https://github.com/rudderlabs/ai-sdk-python/commit/21aba67cde031d48696a2063dee492254292ddc2))
+
 ## [0.10.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.9.0...v0.10.0) (2026-11-05)
 
 
