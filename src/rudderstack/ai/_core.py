@@ -18,6 +18,7 @@ import inspect
 import json
 import logging
 import math
+import re
 import sys
 import threading
 import time
@@ -47,7 +48,7 @@ from ._pricing import (
     set_azure_deployment_models,
     validate_azure_deployment_models,
 )
-from ._providers import normalize_service_tier, routed_model, router_vendor
+from ._providers import canonical_model, normalize_service_tier, routed_model, router_vendor
 from ._redact import mask_builtin
 from ._sample import sample, sample_rates_of
 from ._version import __version__
@@ -307,6 +308,9 @@ def configure(
             ``None`` or ``{}`` clears it. :func:`clear_prices` leaves it in place.
         capture_content: Send prompt, response and feedback text. Off by default.
         emit_llm_calls: Also send one ``ai_llm_response_received`` per model call. Off by default.
+            Retained, timed span or unknown-usage reports wait for a twin or End/Pause, so the
+            event includes merged usage and cost. Later call events wait behind them to keep
+            call order; otherwise known wrapper reports emit immediately.
         emit_task_started: Also send ``ai_task_started`` when an :func:`ai_task` run starts (never when
             it resumes), so runs still in flight or abandoned show up. Off by default.
         tool_breakdown: Add ``tool_breakdown`` (calls, errors and durations per agent, MCP server,
@@ -1176,6 +1180,7 @@ class _Call:
     cost_usd: float | None
     finish_reason: str | None
     error_type: str | None
+    raw_model: str | None = None  # deployed ID of the authoritative usage, before event canonicalization
     response_id: str | None = None
     cache_write_1h_tokens: int = 0
     service_tier: str | None = None
@@ -1187,6 +1192,8 @@ class _Call:
     ended_ns: int = 0
     matched: bool = False
     usage_known: bool = True
+    call_event_pending: bool = False
+    report_sequence: int = -1
     credits: float | None = None
     call_purpose: str | None = None
     fallback_used: bool | None = None
@@ -1198,6 +1205,7 @@ class _Call:
     def merge_twin(self, later: _Call) -> None:
         """Absorb the same call reported by the other source (a wrapper and a span)."""
         self.matched = True
+        self.call_count = max(self.call_count, later.call_count)
         adapter = self if later.from_span else later
         if adapter is later and later.usage_known and later.error_type is None:
             self._take_usage(later, self.cost_usd if later.cost_usd is None else later.cost_usd)
@@ -1205,13 +1213,17 @@ class _Call:
             self._take_usage(later, later.cost_usd)
         if self.cost_usd is None and self.error_type is None:
             self.cost_usd = later.cost_usd
+        # Provider classification may change; missing or less specific finish reasons cannot erase a cap.
+        self.error_type, self.error_count = later.error_type, later.error_count
+        if later.finish_reason and self.finish_reason not in {"length", "max_tokens"}:
+            self.finish_reason = later.finish_reason
+        if self.error_type == "cancelled":
+            self.cost_usd = self.credits = None
         self.model = self.model or later.model
         self.service_tier = self.service_tier or later.service_tier
         self.requested_model = self.requested_model or later.requested_model
         self.agent_name = self.agent_name or later.agent_name
         self.response_id = self.response_id or later.response_id
-        self.finish_reason = self.finish_reason or later.finish_reason
-        self.error_count = max(self.error_count, later.error_count)
         if self.credits is None and self.error_type is None and not self.usage_known:
             self.credits = later.credits
         for name in (
@@ -1225,6 +1237,7 @@ class _Call:
                 setattr(self, name, getattr(later, name))
 
     def _take_usage(self, other: _Call, cost_usd: float | None) -> None:
+        self.raw_model = other.raw_model or other.model
         self.input_tokens, self.output_tokens = other.input_tokens, other.output_tokens
         self.reasoning_tokens = other.reasoning_tokens
         self.cached_input_tokens = other.cached_input_tokens
@@ -1242,6 +1255,7 @@ class _Call:
             or self.matched
             or (self.provider or "") != (later.provider or "")
             or (self.response_id and later.response_id)
+            or (self.agent_name and later.agent_name and self.agent_name != later.agent_name)
             or not _same_model(self.model, later.model)
             or self.started_ns > later.ended_ns + _TWIN_SLACK_NS
             or later.started_ns > self.ended_ns + _TWIN_SLACK_NS
@@ -1302,7 +1316,9 @@ def _same_model(a: str | None, b: str | None) -> bool:
     """Model names of one call: equal, or one extends the other (``gpt-4o-2024-08-06``)."""
     if not a or not b:
         return True
-    x, y = a.lower(), b.lower()
+    x, y = (canonical_model(a) or a).lower(), (canonical_model(b) or b).lower()
+    if "claude" in x or "claude" in y:
+        return x == y
     return x.startswith(y) or y.startswith(x)
 
 
@@ -1330,6 +1346,7 @@ class _ToolCall:
 _PENDING_CALL_FIELDS = (
     ("provider", "provider", "s"),
     ("model", "model", "s"),
+    ("raw_model", "raw_model", "s"),
     ("requested_model", "requested_model", "s"),
     ("agent_name", "agent_name", "s"),
     ("call_count", "call_count", "i"),
@@ -1351,6 +1368,7 @@ _PENDING_CALL_FIELDS = (
     ("started_ns", "started_ns", "i"),
     ("ended_ns", "ended_ns", "i"),
     ("matched", "matched", "b"),
+    ("call_event_pending", "call_event_pending", "b"),
     ("usage_known", "usage_known", "pb"),
     ("credits", "credits", "pf"),
     ("call_purpose", "call_purpose", "s"),
@@ -1471,17 +1489,24 @@ _CONTENT_FIELDS = frozenset(
 )
 
 
+def _property_name(name: str) -> str:
+    """Warehouse-style snake case for content and SDK-owned property checks."""
+    value = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", str(name))
+    value = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", value)
+    return re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
+
+
 def _drop_custom_content(properties: Mapping[str, Any], capture_content: bool) -> dict[str, Any]:
     if capture_content:
         return dict(properties)
     for name in properties:
-        if name in _CONTENT_FIELDS:
+        if _property_name(name) in _CONTENT_FIELDS:
             _classify.warn_once(
                 f"content_property:{name}",
                 "custom property %s was dropped because content capture is off",
                 name,
             )
-    return {k: v for k, v in properties.items() if k not in _CONTENT_FIELDS}
+    return {k: v for k, v in properties.items() if _property_name(k) not in _CONTENT_FIELDS}
 
 
 # Snapshot keys that are interaction fields of the same name, restored by ``resume``.
@@ -1853,6 +1878,7 @@ class Interaction:
         self._span_response_text: str | None = None
         self._calls: list[_Call] = []  # at most max_calls_per_interaction, then folded into _overflow
         self._overflow: dict[tuple[str | None, ...], _Call] = {}
+        self._pending_overflow: dict[tuple[str | None, ...], _Call] = {}
         self._call_count = 0  # every call recorded, stored or folded
         self._last_call: _Call | None = None
         self._last_ok: tuple[_Call, int] | None = None  # the last successful call and its sequence number
@@ -2140,7 +2166,7 @@ class Interaction:
             server_tool_calls: Provider-hosted tool calls billed per call, by kind: ``{"web_search": 2}``.
 
         Returns:
-            ``False`` when the call was already reported or the interaction has ended.
+            ``True`` for a new call or an accepted twin merge; ``False`` for a replay or ended interaction.
         """
         self.note_integration(integration)
 
@@ -2177,7 +2203,7 @@ class Interaction:
             byok=byok,
             first_token_ns=first_token_ns,
         )
-        if not recorded:  # merged or rejected: no callback follows
+        if not recorded:  # rejected reports may still supply answer text
             with self._lock:
                 publish()
         return recorded
@@ -2219,7 +2245,7 @@ class Interaction:
             publish=publish,
             **call,
         )
-        if not recorded:  # merged or rejected: nothing was published, and no callback follows
+        if not recorded:  # rejected reports may still supply span text or first-token timing
             with self._lock:
                 publish()
         return recorded
@@ -2343,57 +2369,10 @@ class Interaction:
             byok = byok if isinstance(byok, bool) else details.get("byok")
             first_token_ns = first_token_ns if first_token_ns is not None else details.get("first_token_ns")
             credits = None if error_type == "cancelled" else credits_of(credits)
-            if credits is None and _config.credits and error_type is None and usage_known:
-                self._lock.release()
-                try:
-                    raw_credits = _config.credits(
-                        CreditCall(
-                            provider=provider,
-                            model=model,
-                            input_tokens=input_tokens,
-                            output_tokens=output_tokens,
-                            reasoning_tokens=reasoning_tokens,
-                            cached_input_tokens=cached_input_tokens,
-                            cache_write_tokens=cache_write_tokens,
-                            service_tier=tier,
-                            cost_usd=cost_usd,
-                            call_count=call_count,
-                            agent_name=agent_name,
-                            call_purpose=call_purpose,
-                            fallback_used=fallback_used,
-                            byok=byok,
-                        )
-                    )
-                    credits = credits_of(raw_credits)
-                    if raw_credits is not None and credits is None:
-                        raise ValueError("credits hook must return a finite nonnegative amount or None")
-                except Exception as exc:
-                    report("user_callback", "credits", exc)
-                finally:
-                    self._lock.acquire()
-                if self.ended:
-                    return False
-                if key is not None and key in self._seen_response_ids:
-                    # The other source may have reported the call while the hook ran unlocked.
-                    duplicate = next(
-                        (
-                            seen
-                            for seen in self._calls
-                            if (seen.provider or "", seen.response_id) == key
-                            and seen.from_span != from_span
-                            and not seen.matched
-                        ),
-                        None,
-                    )
-                    if duplicate is None:
-                        if agent_name:
-                            for seen in self._calls:
-                                if (seen.provider or "", seen.response_id) == key and seen.agent_name is None:
-                                    seen.agent_name = agent_name
-                        return False
             call = _Call(
                 provider=provider,
-                model=model,
+                model=canonical_model(model),
+                raw_model=model,
                 requested_model=requested_model,
                 agent_name=agent_name,
                 call_count=call_count,
@@ -2429,33 +2408,183 @@ class Interaction:
             # The same call reported by a wrapper and by a span without a shared response ID: the other
             # source's unmatched call of the same provider and a compatible model whose window overlaps
             # (closest window first).
+            cap = _limits().max_calls_per_interaction
+            if duplicate is None:
+                twins = [(d, c) for c in self._calls if (d := c.twin_distance(call)) is not None]
+                if twins:
+                    duplicate = min(twins, key=lambda t: t[0])[1]
+            reported_call_count = call_count
+            if duplicate is not None:
+                call_count = call.call_count = max(call.call_count, duplicate.call_count)
+            credit_source = (
+                duplicate
+                if duplicate is not None
+                and from_span
+                and duplicate.usage_known
+                and duplicate.call_count < call_count
+                else call
+            )
+            if (
+                credits is None
+                and _config.credits
+                and error_type is None
+                and (usage_known or credit_source is not call)
+            ):
+                segment_calls = self._calls
+                self._lock.release()
+                try:
+                    raw_credits = _config.credits(
+                        CreditCall(
+                            provider=credit_source.provider,
+                            model=credit_source.raw_model or credit_source.model,
+                            input_tokens=credit_source.input_tokens,
+                            output_tokens=credit_source.output_tokens,
+                            reasoning_tokens=credit_source.reasoning_tokens,
+                            cached_input_tokens=credit_source.cached_input_tokens,
+                            cache_write_tokens=credit_source.cache_write_tokens,
+                            service_tier=credit_source.service_tier,
+                            cost_usd=credit_source.cost_usd,
+                            call_count=call_count,
+                            agent_name=agent_name,
+                            call_purpose=call_purpose,
+                            fallback_used=fallback_used,
+                            byok=byok,
+                        )
+                    )
+                    credits = credits_of(raw_credits)
+                    if raw_credits is not None and credits is None:
+                        raise ValueError("credits hook must return a finite nonnegative amount or None")
+                except Exception as exc:
+                    report("user_callback", "credits", exc)
+                finally:
+                    self._lock.acquire()
+                if self.ended:
+                    return False
+                # Another thread can pause while the hook waits, detaching the selected twin.
+                # Compare identities: an equal call in a new segment is still a different report.
+                if duplicate is not None and (
+                    segment_calls is not self._calls or not any(seen is duplicate for seen in self._calls)
+                ):
+                    duplicate = None
+                    credit_source = call
+                    call_count = call.call_count = reported_call_count
+                if (
+                    key is not None
+                    and key in self._seen_response_ids
+                    and (
+                        segment_calls is self._calls
+                        or any((seen.provider or "", seen.response_id) == key for seen in self._calls)
+                    )
+                ):
+                    # The other source may have reported the call while the hook ran unlocked.
+                    duplicate = next(
+                        (
+                            seen
+                            for seen in self._calls
+                            if (seen.provider or "", seen.response_id) == key
+                            and seen.from_span != from_span
+                            and not seen.matched
+                        ),
+                        None,
+                    )
+                    if duplicate is None:
+                        if agent_name:
+                            for seen in self._calls:
+                                if (seen.provider or "", seen.response_id) == key and seen.agent_name is None:
+                                    seen.agent_name = agent_name
+                        return False
+            call.credits = credits
+            if credit_source is not call:
+                credit_source.credits = credits
+            # A reentrant credits hook may have added the counterpart while the lock was released.
+            if duplicate is None:
+                twins = [(d, c) for c in self._calls if (d := c.twin_distance(call)) is not None]
+                if twins:
+                    duplicate = min(twins, key=lambda t: t[0])[1]
             if duplicate is not None:
                 duplicate.merge_twin(call)
-                return False
-            twins = [(d, c) for c in self._calls if (d := c.twin_distance(call)) is not None]
-            if twins:
-                min(twins, key=lambda t: t[0])[1].merge_twin(call)
-                return False
-            # Only a new call resumes; a counterpart merged above adds nothing.
-            self._resume_span(started) if from_span else self.resume()
-            cap = _limits().max_calls_per_interaction
-            if key is not None and len(self._seen_response_ids) < cap:
-                self._seen_response_ids.add(key)
-            seq = self._call_count
-            self._call_count += 1
-            self._last_call = call
-            if call.error_type is None:
-                self._last_ok = (call, seq)
-            if len(self._calls) < cap:
-                self._calls.append(call)
+                # Merging does not advance the sequence that invalidates a generic app hint.
+                hint = self._outcome_hint
+                if (
+                    hint is not None
+                    and duplicate is self._last_call
+                    and hint[1] == "app_error"
+                    and (duplicate.error_type or _FINISH_OUTCOMES.get(duplicate.finish_reason or ""))
+                ):
+                    self._outcome_hint = None
+                self._note_call_outcome(duplicate, merged=True)
+                if duplicate.response_id and len(self._seen_response_ids) < cap:
+                    self._seen_response_ids.add((duplicate.provider or "", duplicate.response_id))
             else:
-                self._fold(call, cap)
+                # Only a new call resumes; a counterpart merged above adds nothing.
+                self._resume_span(started) if from_span else self.resume()
+                if key is not None and len(self._seen_response_ids) < cap:
+                    self._seen_response_ids.add(key)
+                self._call_count += 1
+                call.report_sequence = self._call_count - 1
+                self._note_call_outcome(call)
+                if len(self._calls) < cap:
+                    self._calls.append(call)
+                else:
+                    self._fold(call, cap)
+                    if _config.emit_llm_calls:
+                        overflow_key = _breakdown_key(call)
+                        pending = self._pending_overflow.get(overflow_key)
+                        if pending is None:
+                            self._pending_overflow[overflow_key] = replace(
+                                call,
+                                matched=True,
+                                fold=_Fold(
+                                    call.error_type is None,
+                                    call.error_type is None and call.cost_usd is None,
+                                    bool(call.server_tool_call_count and call.server_tool_cost_usd is None),
+                                    call.error_type is None and call.credits is None,
+                                ),
+                            )
+                        else:
+                            _fold_call(pending, call)
+                call.call_event_pending = _config.emit_llm_calls
             if publish is not None:  # before any callback below can pause or end
                 publish()
-        if _config.emit_llm_calls:
-            self._emit_llm_call(call, response_id)
+        self._emit_pending_calls(ready_only=True)
         self._report_cap()
         return True
+
+    def _note_call_outcome(self, call: _Call, *, merged: bool = False) -> None:
+        """Reconcile outcomes in first-report order, without promoting an older twin (lock held)."""
+        if not merged:
+            self._last_call = call
+        if call.error_type is None:
+            if self._last_ok is None or call.report_sequence >= self._last_ok[1]:
+                self._last_ok = (call, call.report_sequence)
+        elif self._last_ok is not None and self._last_ok[0] is call:
+            self._last_ok = None
+            for prior in reversed(self._calls):
+                if prior is not call and prior.error_type is None:
+                    self._last_ok = (prior, prior.report_sequence)
+                    break
+
+    def _emit_pending_calls(self, *, ready_only: bool = False) -> None:
+        """Emit each retained call once, preserving order and running delivery outside the lock."""
+        while True:
+            with self._lock:
+                call = next((c for c in self._calls if c.call_event_pending), None)
+                if call is None:
+                    if not self._pending_overflow:
+                        return
+                    key = next(iter(self._pending_overflow))
+                    call = self._pending_overflow.pop(key)
+                if (
+                    ready_only
+                    and not call.matched
+                    and (call.from_span or not call.usage_known)
+                    and call.started_ns
+                    and call.ended_ns
+                    and call.latency_ms is not None
+                ):
+                    return
+                call.call_event_pending = False
+            self._emit_llm_call(call, call.response_id)
 
     def _fold(self, call: _Call, cap: int) -> None:
         """A call past ``max_calls_per_interaction``: only its totals are kept, in its breakdown group."""
@@ -2511,7 +2640,7 @@ class Interaction:
         props.update(
             {
                 "provider": call.provider,
-                "model": call.model,
+                "model": canonical_model(call.model),
                 "input_tokens": call.input_tokens,
                 "output_tokens": call.output_tokens,
                 "total_tokens": call.input_tokens + call.output_tokens,
@@ -2550,11 +2679,35 @@ class Interaction:
         Used by adapters that run inside a caller's interaction (e.g. a failed Claude Agent SDK
         run). It sets the status of :meth:`end` unless a call is recorded afterwards, so the
         last step still decides. ``pause_reason`` says what a ``paused`` run waits for.
+        A generic ``error`` / ``app_error`` marker preserves the latest provider failure's
+        status and error type. More specific error markers and non-error statuses still override it.
 
         Deprecated: internal (adapters only), removed in 1.0.
         """
         with self._lock:
+            if status == "error" and error_type == "app_error" and self._classified_failure() is not None:
+                return
             self._outcome_hint = (status, error_type, self._call_count, pause_reason)
+
+    def _classified_failure(self) -> tuple[str, str] | None:
+        """Latest unresolved failure, without letting stale hints override later calls."""
+        hint = self._outcome_hint
+        if hint is not None and hint[2] == self._call_count:
+            if hint[0] != "success" and hint[1] not in (
+                None,
+                "app_error",
+            ):
+                return hint[0], hint[1]
+            return None
+        last = self._last_call
+        finished = _FINISH_OUTCOMES.get(last.finish_reason or "") if last is not None else None
+        kind = last.error_type if last is not None else None
+        if kind is None and finished is not None:
+            kind = finished[1]
+        if kind not in (None, "app_error"):
+            status = kind if kind in {"timeout", "cancelled"} else "error"
+            return ("incomplete" if kind in _CAP_ERRORS else status), kind
+        return None
 
     @guarded("interaction.note_client_disconnected")
     def note_client_disconnected(self) -> None:
@@ -2787,7 +2940,7 @@ class Interaction:
             "properties": {
                 str(k): v
                 for k, v in _drop_custom_content(custom, self.capture_content).items()
-                if k not in _TOOL_EVENT_RESERVED or k in {"mcp_server", "result_size_bytes"}
+                if _property_name(k) not in _TOOL_EVENT_RESERVED or k in {"mcp_server", "result_size_bytes"}
             },
         }
         if call.has_result:
@@ -2809,9 +2962,10 @@ class Interaction:
         props = {
             str(k): v
             for k, v in _drop_custom_content(outcome["properties"], self.capture_content).items()
-            if k not in _TOOL_EVENT_RESERVED or k in {"mcp_server", "result_size_bytes"}
+            if _property_name(k) not in _TOOL_EVENT_RESERVED or k in {"mcp_server", "result_size_bytes"}
         }
         base = self._base_properties()
+        props = {k: v for k, v in props.items() if k in base or _property_name(k) not in base}
         # SDK overrides are no longer custom properties and must survive size trimming.
         custom_keys = [key for key in props if key not in base]
         props.update(base)
@@ -3118,20 +3272,23 @@ class Interaction:
         extras = {
             k: v
             for k, v in _drop_custom_content(extra_properties or {}, self.capture_content).items()
-            if k not in _RESERVED_PROPERTIES
+            if _property_name(k) not in _RESERVED_PROPERTIES
         }
         # Redactors may add tools. Drain their events outside the lock, including any added by rules.
         visited: set[int] = set()
         while True:
+            self._emit_pending_calls()
             with self._lock:
                 unfired = [c for c in self._tool_calls if not c.fired and id(c) not in visited]
                 if not unfired:
                     computed = self._build_response_properties("paused", None, None, reason, final=False)
+                    extras = {k: v for k, v in extras.items() if _property_name(k) not in computed}
                     self._paused_properties = {**extras, **computed}
                     if masked is not None:
                         self._paused_properties["response_text"] = masked
                     self._paused_at = time.time()
                     self._calls, self._overflow, self._call_count = [], {}, 0
+                    self._pending_overflow = {}
                     self._last_call = self._last_ok = self._outcome_hint = self._primary = None
                     self._tool_overflow = {}
                     self._tool_calls, self._tool_calls_by_id = [], {}
@@ -3195,12 +3352,14 @@ class Interaction:
             if not isinstance(p, Mapping):
                 continue
             restored = _restore_pending_record(p, _PENDING_CALL_FIELDS)
+            restored["raw_model"] = restored["raw_model"] or restored["model"]
             # Older snapshots have no matching window and must not match an unrelated span.
             if "matched" not in p:
                 restored["matched"] = True
             if restored["usage_known"] is None:
                 restored["usage_known"] = True
             call = _Call(**restored)
+            call.report_sequence = self._call_count
             if p.get("unpriced") is True:
                 call.cost_usd = call.error_type = None
             if p.get("fees_unknown") is True:
@@ -3346,7 +3505,9 @@ class Interaction:
                 a last call cut off at the output-token limit (``finish_reason`` ``length``) is
                 ``incomplete``. ``paused``: the run waits for something outside it (see
                 ``pause_reason``). ``incomplete``: it stopped at a cap; ``error_type`` names it.
-            error_type: Error category for a non-success status.
+            error_type: Error category for a non-success status. A generic ``error`` / ``app_error``
+                marker preserves the latest unresolved provider classification. More specific errors
+                and non-error app statuses still override it.
             response_text: The answer. Sent only with content capture on.
             trace_id: Shortcut for :meth:`set_trace_id`.
             extra_properties: Custom properties added to the event. SDK-owned names (``response_status``,
@@ -3495,6 +3656,7 @@ class Interaction:
         if response_text is None:
             response_text = self._span_response_text  # only ever set with tracing product_events
         self.flush_prompt()
+        self._emit_pending_calls()
         with self._lock:
             unfired = [c for c in self._tool_calls if not c.fired]
         for call in unfired:  # results never reported: sent with tool_status unknown
@@ -3508,7 +3670,7 @@ class Interaction:
                 extras = {
                     k: v
                     for k, v in _drop_custom_content(extra_properties or {}, self.capture_content).items()
-                    if k not in _RESERVED_PROPERTIES
+                    if _property_name(k) not in _RESERVED_PROPERTIES and _property_name(k) not in computed
                 }
                 props = {**extras, **computed}
             except Exception as exc:
@@ -3596,6 +3758,11 @@ class Interaction:
             last, last_ok = self._last_call, self._last_ok
             recorded = self._call_count
         hint = self._outcome_hint
+        if status == "error" and error_type == "app_error":
+            with self._lock:
+                failure = self._classified_failure()
+            if failure is not None:
+                status, error_type = failure
         if self._end_reason is not None:  # the SDK closed an open interaction: the answer never finished
             status = "incomplete"
         if status is None and hint is not None and hint[2] == recorded:
@@ -3649,7 +3816,7 @@ class Interaction:
             primary = (last.provider, last.model)
         if primary is not None:
             if primary[1]:
-                props["primary_model"] = primary[1]
+                props["primary_model"] = canonical_model(primary[1])
             if primary[0]:
                 props["primary_provider"] = primary[0]
 
@@ -3727,7 +3894,14 @@ def _credited_total(calls: list[_Call]) -> float | None:
 
 def _breakdown_key(c: _Call) -> tuple[str | None, ...]:
     """A call's ``usage_breakdown`` group."""
-    return (c.agent_name, c.call_purpose, c.provider, c.model, c.requested_model, c.service_tier)
+    return (
+        c.agent_name,
+        c.call_purpose,
+        c.provider,
+        canonical_model(c.model),
+        c.requested_model,
+        c.service_tier,
+    )
 
 
 def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:
@@ -3741,7 +3915,7 @@ def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:
                 "agent_name": c.agent_name,
                 "call_purpose": c.call_purpose,
                 "provider": c.provider,
-                "model": c.model,
+                "model": canonical_model(c.model),
                 "requested_model": c.requested_model,
                 "call_count": 0,
                 "input_tokens": 0,

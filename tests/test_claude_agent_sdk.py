@@ -20,6 +20,8 @@ from rudderstack.ai.claude_agent_sdk import record_claude_result, tracked_messag
 
 MAIN = "claude-opus-4-1-20250805"
 SUB = "claude-haiku-4-5-20251001"
+MAIN_MODEL = "claude-opus-4-1"
+SUB_MODEL = "claude-haiku-4-5"
 
 MODEL_USAGE = {
     MAIN: {
@@ -146,17 +148,17 @@ async def test_tracked_query_is_a_drop_in_for_query(analytics):
     prompt = analytics.one("ai_user_prompt_created")
     p = analytics.one("ai_response_received")["properties"]
     assert prompt["properties"]["intent"] == "refund_request" and p["feature"] == "support_agent"
-    assert p["primary_model"] == MAIN  # main agent, not the subagent
+    assert p["primary_model"] == MAIN_MODEL  # main agent, not the subagent
     assert p["total_cost_usd"] == pytest.approx(0.2415)  # SDK-reported cost, no prices registered
     assert p["llm_call_count"] == 3  # m1, m3 (main) + m2 (sub): distinct message IDs
     assert p["tool_call_count"] == 2
     assert p["total_input_tokens"] == (2000 + 10000 + 1000) + 1500  # uncached + cache read + cache write
     assert p["total_cached_input_tokens"] == 10000
     assert p["finish_reason"] == "end_turn" and "time_to_first_token_ms" in p
-    assert {e["model"]: e["call_count"] for e in p["usage_breakdown"]} == {MAIN: 2, SUB: 1}
+    assert {e["model"]: e["call_count"] for e in p["usage_breakdown"]} == {MAIN_MODEL: 2, SUB_MODEL: 1}
     assert {e["model"]: e["provider"] for e in p["usage_breakdown"]} == {
-        MAIN: "anthropic",
-        SUB: "aws.bedrock",
+        MAIN_MODEL: "anthropic",
+        SUB_MODEL: "aws.bedrock",
     }
     assert analytics.integrations() == ["claude-agent-sdk"] * 2
 
@@ -170,7 +172,7 @@ async def test_empty_model_usage_counts_main_loop_calls_across_models(analytics)
     await run_turn(script)
     p = analytics.one("ai_response_received")["properties"]
     assert p["llm_call_count"] == 2
-    assert p["primary_model"] == MAIN
+    assert p["primary_model"] == MAIN_MODEL
 
 
 async def test_empty_model_usage_deduplicates_main_loop_message_ids(analytics):
@@ -201,7 +203,7 @@ async def test_model_usage_thinking_tokens_are_reasoning_tokens_only_when_record
     p = analytics.one("ai_response_received")["properties"]
     assert p["total_reasoning_tokens"] == 300  # the subagent's model records none: no field, never 0
     entries = {e["model"]: e for e in p["usage_breakdown"]}
-    assert entries[MAIN]["reasoning_tokens"] == 300 and "reasoning_tokens" not in entries[SUB]
+    assert entries[MAIN_MODEL]["reasoning_tokens"] == 300 and "reasoning_tokens" not in entries[SUB_MODEL]
 
 
 async def test_model_usage_aliases_map_to_the_dated_api_model(analytics):
@@ -227,9 +229,11 @@ async def test_model_usage_aliases_map_to_the_dated_api_model(analytics):
     async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
         pass
     p = analytics.one("ai_response_received")["properties"]
-    assert p["primary_model"] == dated
+    assert p["primary_model"] == "claude-haiku-4-5"
     calls = {e["model"]: e["call_count"] for e in p["usage_breakdown"]}
-    assert calls == {dated: 2}  # model_usage-only CLI bookkeeping calls are not customer LLM calls
+    assert calls == {
+        "claude-haiku-4-5": 2
+    }  # model_usage-only CLI bookkeeping calls are not customer LLM calls
     assert p["total_input_tokens"] == 10 and p["total_output_tokens"] == 5
     assert p["total_cost_usd"] == pytest.approx(0.02)
 
@@ -254,11 +258,11 @@ async def test_provider_form_model_usage_matches_observed_assistant_model(analyt
     async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
         pass
     p = analytics.one("ai_response_received")["properties"]
-    assert p["primary_model"] == provider_model and p["primary_provider"] == "aws.bedrock"
+    assert p["primary_model"] == "claude-haiku-4-5" and p["primary_provider"] == "aws.bedrock"
     assert p["usage_breakdown"] == [
         {
             "provider": "aws.bedrock",
-            "model": provider_model,
+            "model": "claude-haiku-4-5",
             "call_count": 1,
             "input_tokens": 10,
             "output_tokens": 5,
@@ -277,7 +281,7 @@ async def test_primary_provider_follows_the_main_models_usage_entry(analytics):
     async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
         pass
     p = analytics.one("ai_response_received")["properties"]
-    assert p["primary_model"] == MAIN and p["primary_provider"] == "aws.bedrock"
+    assert p["primary_model"] == MAIN_MODEL and p["primary_provider"] == "aws.bedrock"
 
 
 async def test_server_tool_use_blocks_are_counted(analytics):
@@ -481,7 +485,7 @@ def test_record_result_standalone_error(analytics):
     record_claude_result(message, user_id="u", feature="agent")
     p = analytics.one("ai_response_received")["properties"]
     assert p["response_status"] == "incomplete" and p["error_type"] == "max_turns"
-    assert p["primary_model"] == MAIN  # highest-cost model fallback
+    assert p["primary_model"] == MAIN_MODEL  # highest-cost model fallback
     assert analytics.integrations() == ["claude-agent-sdk"]
 
 
@@ -524,7 +528,7 @@ def test_standalone_result_counts_calls_from_num_turns(analytics):
         e["model"]: e["call_count"]
         for e in analytics.one("ai_response_received")["properties"]["usage_breakdown"]
     }
-    assert calls == {MAIN: 4, SUB: 1}  # the most expensive model gets num_turns
+    assert calls == {MAIN_MODEL: 4, SUB_MODEL: 1}  # the most expensive model gets num_turns
 
 
 # Two turns of one real session (claude-agent-sdk 0.2.165, CLI-reported shapes). Turn 2 ran with
@@ -619,8 +623,8 @@ async def test_resumed_turn_without_baseline_reports_only_this_turns_tokens(anal
     assert p["total_input_tokens"] == TURN2_ALONE["input"]
     assert p["total_output_tokens"] == TURN2_ALONE["output"]  # the result's usage, not the stream-start count
     assert p["total_cached_input_tokens"] == TURN2_ALONE["cached"]
-    assert p["llm_call_count"] == 1 and p["primary_model"] == HAIKU_DATED
-    assert [e["model"] for e in p["usage_breakdown"]] == [HAIKU_DATED]  # restored internal row dropped
+    assert p["llm_call_count"] == 1 and p["primary_model"] == "claude-haiku-4-5"
+    assert [e["model"] for e in p["usage_breakdown"]] == ["claude-haiku-4-5"]  # restored internal row dropped
     assert "total_cost_usd" not in p  # the SDK's cost is the session's: never reported as the turn's
 
 
@@ -651,7 +655,7 @@ async def test_resumed_turn_counts_subagent_tokens_from_its_messages(analytics):
     assert rows[poet]["input_tokens"] == 2 + 3797 and rows[poet]["call_count"] == 1
     assert rows[poet]["output_tokens"] == 9  # the highest count seen for the message
     assert rows[poet]["provider"] == "aws.bedrock"  # from the session's usage row
-    assert rows[HAIKU_DATED]["input_tokens"] == TURN2_ALONE["input"]
+    assert rows["claude-haiku-4-5"]["input_tokens"] == TURN2_ALONE["input"]
 
 
 async def test_usage_baseline_subtracts_the_previous_turns_snapshot(analytics):
@@ -669,7 +673,7 @@ async def test_usage_baseline_subtracts_the_previous_turns_snapshot(analytics):
     assert turn2["total_input_tokens"] == TURN2_ALONE["input"]
     assert turn2["total_output_tokens"] == TURN2_ALONE["output"]
     assert turn2["total_cost_usd"] == pytest.approx(TURN2_ALONE["cost"])
-    assert [e["model"] for e in turn2["usage_breakdown"]] == [HAIKU_DATED]
+    assert [e["model"] for e in turn2["usage_breakdown"]] == ["claude-haiku-4-5"]
 
 
 def test_record_result_with_baseline_also_accepts_a_result_message(analytics):
@@ -731,8 +735,8 @@ async def test_resumed_turn_counts_other_main_loop_models_from_their_messages(an
     await run_turn(turn_script(TURN2, subagent=[fallback]), options=ClaudeAgentOptions(resume="sess_1"))
     p = analytics.one("ai_response_received")["properties"]
     rows = {e["model"]: e for e in p["usage_breakdown"]}
-    assert rows["claude-sonnet-5-5"]["input_tokens"] == 7 and p["primary_model"] == HAIKU_DATED
-    assert rows[HAIKU_DATED]["output_tokens"] == TURN2_ALONE["output"]
+    assert rows["claude-sonnet-5-5"]["input_tokens"] == 7 and p["primary_model"] == "claude-haiku-4-5"
+    assert rows["claude-haiku-4-5"]["output_tokens"] == TURN2_ALONE["output"]
 
 
 def tool_results(*results, parent=None):
@@ -800,8 +804,8 @@ async def test_task_subagent_inherits_name_from_parent_tool_use_id(analytics):
         pass
     props = analytics.one("ai_response_received")["properties"]
     rows = {e["model"]: e for e in props["usage_breakdown"]}
-    assert rows[SUB]["agent_name"] == "researcher"
-    assert rows[SUB]["call_count"] == 1
+    assert rows[SUB_MODEL]["agent_name"] == "researcher"
+    assert rows[SUB_MODEL]["call_count"] == 1
     tools = {e["tool_name"]: e for e in props["tool_breakdown"]}
     assert tools["lookup_order"]["agent_name"] == "researcher"
     assert tools["lookup_order"]["parent_tool"] == "Task"  # the launching tool, as named
@@ -1474,7 +1478,7 @@ async def test_a_run_ending_without_a_result_keeps_the_usage_its_messages_report
     assert (p["total_input_tokens"], p["total_output_tokens"]) == (100 + 1000 + 30 + 200, 47)
     assert (p["total_cached_input_tokens"], p["total_cache_write_tokens"]) == (1000, 200)
     calls = {c["properties"]["model"]: c["properties"] for c in analytics.named("ai_llm_response_received")}
-    assert calls[MAIN]["output_tokens"] == 40 and calls[SUB]["input_tokens"] == 230
+    assert calls[MAIN_MODEL]["output_tokens"] == 40 and calls[SUB_MODEL]["input_tokens"] == 230
 
 
 async def test_a_run_failing_inside_a_caller_interaction_keeps_its_usage(analytics):
@@ -2577,7 +2581,7 @@ async def test_primary_successful_marked_result_survives_later_error(analytics, 
             assert raised.value is failure
         interaction.record_call(model="summarizer", provider="openai")
     props = analytics.one("ai_response_received")["properties"]
-    assert props["primary_model"] == MAIN and props["primary_provider"] == "anthropic"
+    assert props["primary_model"] == MAIN_MODEL and props["primary_provider"] == "anthropic"
 
 
 async def test_primary_consumer_closes_at_successful_result(analytics):
@@ -2587,7 +2591,7 @@ async def test_primary_consumer_closes_at_successful_result(analytics):
                 if isinstance(message, ResultMessage):
                     break
         interaction.record_call(model="summarizer", provider="openai")
-    assert analytics.one("ai_response_received")["properties"]["primary_model"] == MAIN
+    assert analytics.one("ai_response_received")["properties"]["primary_model"] == MAIN_MODEL
 
 
 @pytest.mark.parametrize("entry_point", ["query", "messages"])
@@ -2627,7 +2631,7 @@ async def test_primary_newer_marked_run_requalifies_after_failed_result(analytic
             pass
         interaction.record_call(model="summarizer", provider="openai")
     props = analytics.one("ai_response_received")["properties"]
-    assert props["primary_model"] == SUB and props["primary_provider"] == "anthropic"
+    assert props["primary_model"] == SUB_MODEL and props["primary_provider"] == "anthropic"
 
 
 @pytest.mark.parametrize("entry_point", ["query", "messages"])
@@ -2653,7 +2657,7 @@ async def test_primary_marked_runs_follow_creation_order(analytics, entry_point,
             pass
         interaction.record_call(model="summarizer", provider="openai")
     properties = analytics.one("ai_response_received")["properties"]
-    assert properties["primary_model"] == SUB
+    assert properties["primary_model"] == SUB_MODEL
     assert properties["primary_provider"] == "anthropic"
 
 
@@ -2669,7 +2673,7 @@ async def test_primary_served_main_model_ahead_of_more_expensive_subagent(analyt
             pass
         interaction.record_call(model="summarizer", provider="openai")
     props = analytics.one("ai_response_received")["properties"]
-    assert props["primary_model"] == model and props["primary_provider"] == "aws.bedrock"
+    assert props["primary_model"] == "claude-sonnet-4-5" and props["primary_provider"] == "aws.bedrock"
 
 
 def test_standalone_result_keeps_other_model_usage_with_only_main_call_count(analytics):
@@ -2677,9 +2681,9 @@ def test_standalone_result_keeps_other_model_usage_with_only_main_call_count(ana
 
     props = record_claude_result(parse_message(result_frame()), user_id="u", calls_by_model={MAIN: 3})
     rows = {r["model"]: r for r in props["usage_breakdown"]}
-    assert rows[MAIN]["call_count"] == 3 and rows[MAIN]["cost_usd"] == 0.2385
-    assert rows[SUB]["input_tokens"] == 1500 and rows[SUB]["output_tokens"] == 100
-    assert rows[SUB]["cost_usd"] == 0.003
+    assert rows[MAIN_MODEL]["call_count"] == 3 and rows[MAIN_MODEL]["cost_usd"] == 0.2385
+    assert rows[SUB_MODEL]["input_tokens"] == 1500 and rows[SUB_MODEL]["output_tokens"] == 100
+    assert rows[SUB_MODEL]["cost_usd"] == 0.003
     assert props["total_cost_usd"] == pytest.approx(0.2415)
 
 
@@ -2776,3 +2780,294 @@ async def test_queued_streaming_prompts_need_one_result_each(analytics, mode, re
         statuses = [e["properties"]["response_status"] for e in analytics.named("ai_response_received")]
         last_status = "success" if result_count == 2 else "cancelled"
         assert statuses == (["success", last_status] if mode == "owned" else [last_status])
+
+
+async def test_restored_history_is_detected_against_the_matching_raw_row(analytics):
+    older, newer = "claude-haiku-4-5-20251001", "claude-haiku-4-5-20251002"
+    frames = [
+        _with_usage(assistant("older", older, []), input_tokens=100, output_tokens=10),
+        _with_usage(assistant("newer", newer, []), input_tokens=100, output_tokens=10),
+        result_frame(
+            session_id=str(uuid4()),
+            num_turns=2,
+            usage={"input_tokens": 200, "output_tokens": 20},
+            modelUsage={older: row(100, 10, 0.01), newer: row(250, 25, 0.025)},
+            total_cost_usd=0.035,
+        ),
+    ]
+    async for _ in lifecycle_stream("messages", frames):
+        pass
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["total_input_tokens"], props["total_output_tokens"], props["llm_call_count"]) == (
+        200,
+        20,
+        2,
+    )
+
+
+@pytest.mark.parametrize("older_delta", [0, 5])
+@pytest.mark.parametrize("current_alias", [False, True])
+def test_primary_row_prefers_current_deployed_id(analytics, older_delta, current_alias):
+    from claude_agent_sdk._internal.message_parser import parse_message
+
+    from rudderstack.ai.claude_agent_sdk import _Recorder
+
+    older, newer = "claude-haiku-4-5-20251001", "claude-haiku-4-5-20251002"
+    current = "claude-haiku-4-5" if current_alias else newer
+    rudderstack.ai.configure(emit_llm_calls=True)
+    with ai_interaction(user_id="u") as interaction:
+        recorder = _Recorder(resumed=False, remembered=False, env={})
+        recorder.observe(interaction, parse_message(assistant("older", older, [])))
+        recorder.observe(interaction, parse_message(assistant("newer", newer, [])))
+        recorder.record(
+            interaction,
+            parse_message(
+                result_frame(
+                    modelUsage={older: row(older_delta, 0, 0), current: row(7, 2, 0.01)},
+                    usage={"input_tokens": 7 + older_delta, "output_tokens": 2, "service_tier": "standard"},
+                    stop_reason="end_turn",
+                    total_cost_usd=0.01,
+                )
+            ),
+        )
+    calls = [e["properties"] for e in analytics.named("ai_llm_response_received")]
+    primary = next(c for c in calls if c["input_tokens"] == 7)
+    assert primary["finish_reason"] == "end_turn"
+    assert primary["service_tier"] == "standard"
+    assert all("finish_reason" not in c and "service_tier" not in c for c in calls if c is not primary)
+
+
+@pytest.mark.parametrize("reported_cost", [None, 0.02])
+@pytest.mark.parametrize("raw_rows", [False, True])
+async def test_alias_prices_and_credits_each_deployed_raw_id_with_its_usage(
+    analytics, reported_cost, raw_rows
+):
+    older, newer, alias = "claude-haiku-4-5-20251001", "claude-haiku-4-5-20251002", "claude-haiku-4-5"
+    credited = []
+    for model, rate in [(older, 1), (newer, 5)]:
+        rudderstack.ai.register_price(model, input_per_mtok=rate, output_per_mtok=rate)
+
+    def credits(call):
+        credited.append((call.model, call.input_tokens, call.output_tokens, call.call_count))
+        return {older: 1, newer: 3}[call.model]
+
+    rudderstack.ai.configure(emit_llm_calls=True, credits=credits)
+    usage = (
+        {older: row(300, 60, None), newer: row(100, 20, None)}
+        if raw_rows
+        else {alias: row(400, 80, reported_cost)}
+    )
+    frames = [
+        _with_usage(assistant("older", older, []), input_tokens=300, output_tokens=60),
+        _with_usage(assistant("newer", newer, []), input_tokens=100, output_tokens=20),
+        result_frame(
+            num_turns=2,
+            usage={"input_tokens": 400, "output_tokens": 80},
+            modelUsage=usage,
+            total_cost_usd=reported_cost,
+        ),
+    ]
+    await run_turn(frames)
+    props = analytics.one("ai_response_received")["properties"]
+    assert sorted(credited) == [(older, 300, 60, 1), (newer, 100, 20, 1)]
+    assert props["total_credits"] == 4
+    assert props["total_cost_usd"] == pytest.approx(0.00096 if raw_rows or reported_cost is None else 0.02)
+    assert props["llm_call_count"] == 2
+    assert len(props["usage_breakdown"]) == 1
+    calls = analytics.named("ai_llm_response_received")
+    assert len(calls) == 2 and all(c["properties"]["model"] == alias for c in calls)
+
+
+@pytest.mark.parametrize(
+    ("alias", "deployed", "emitted"),
+    [
+        ("claude-sonnet-4-5-latest", "claude-sonnet-4-5-20250929", "claude-sonnet-4-5"),
+        ("claude-3-5-sonnet", "claude-3-5-sonnet-v2@20241022", "claude-3-5-sonnet-v2"),
+    ],
+)
+async def test_usage_alias_matches_before_canonicalising_emitted_values(analytics, alias, deployed, emitted):
+    credited = []
+
+    def credits(call):
+        credited.append(call)
+        return 2
+
+    rudderstack.ai.configure(emit_llm_calls=True, credits=credits)
+    rudderstack.ai.register_price(deployed, input_per_mtok=3, output_per_mtok=15)
+    frames = [
+        *[
+            _with_usage(assistant(message_id, deployed, []), input_tokens=30, output_tokens=10)
+            for message_id in ["first", "second"]
+        ],
+        result_frame(
+            usage={"input_tokens": 60, "output_tokens": 20},
+            modelUsage={alias: row(60, 20, None)},
+            total_cost_usd=None,
+        ),
+    ]
+    await run_turn(frames)
+    assert len(credited) == 1
+    call = credited[0]
+    assert (call.model, call.call_count, call.input_tokens, call.output_tokens) == (deployed, 2, 60, 20)
+    assert call.cost_usd == pytest.approx(0.00048)
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["primary_model"] == emitted
+    assert (props["llm_call_count"], props["total_input_tokens"], props["total_output_tokens"]) == (2, 60, 20)
+    assert props["total_cost_usd"] == pytest.approx(0.00048)
+    assert props["total_credits"] == 2
+    assert [(r["model"], r["call_count"]) for r in props["usage_breakdown"]] == [(emitted, 2)]
+    assert analytics.one("ai_llm_response_received")["properties"]["model"] == emitted
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_turn_extras_are_conserved_across_deployed_ids(analytics, resumed, reverse):
+    from claude_agent_sdk._internal.message_parser import parse_message
+
+    from rudderstack.ai.claude_agent_sdk import _Recorder
+
+    older, newer = "claude-sonnet-4-5-20250929", "claude-sonnet-4-5-20251001"
+    credited = []
+
+    def credits(call):
+        credited.append(call)
+        return 1
+
+    rudderstack.ai.configure(emit_llm_calls=True, credits=credits)
+    for model in [older, newer]:
+        rudderstack.ai.register_price(
+            model,
+            input_per_mtok=1,
+            output_per_mtok=2,
+            cache_write_per_mtok=5,
+            cache_write_1h_per_mtok=10,
+            server_tool_per_call={"web_search": 0.01, "web_fetch": 0.02},
+        )
+    final = result_frame(
+        usage={
+            "input_tokens": 30,
+            "output_tokens": 6,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 10,
+            "cache_creation": {"ephemeral_1h_input_tokens": 8},
+            "server_tool_use": {"web_search_requests": 2, "web_fetch_requests": 1},
+            "service_tier": "standard",
+        },
+        modelUsage={"claude-sonnet-4-5-latest": {**row(30, 6, None), "cacheCreationInputTokens": 10}},
+        total_cost_usd=None,
+    )
+    messages = [(older, 10, 2, 3), (newer, 20, 4, 7)]
+    with ai_interaction(user_id="u") as interaction:
+        recorder = _Recorder(resumed=resumed, remembered=False, env={})
+        for model, inp, out, write in reversed(messages) if reverse else messages:
+            recorder.observe(
+                interaction,
+                parse_message(
+                    _with_usage(
+                        assistant(model, model, []),
+                        input_tokens=inp,
+                        output_tokens=out,
+                        cache_creation_input_tokens=write,
+                    )
+                ),
+            )
+        recorder.record(interaction, parse_message(final))
+    assert len(credited) == 2
+    costs = {call.model: call.cost_usd for call in credited}
+    assert costs == pytest.approx({older: 0.000039, newer: 0.040093})
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["llm_call_count"], props["total_input_tokens"], props["total_output_tokens"]) == (2, 40, 6)
+    assert props["total_cost_usd"] == pytest.approx(0.040132)
+    assert len(props["usage_breakdown"]) == 1
+    usage = props["usage_breakdown"][0]
+    assert usage["model"] == "claude-sonnet-4-5"
+    assert (usage["cache_write_tokens"], usage["cache_write_1h_tokens"], usage["server_tool_call_count"]) == (
+        10,
+        8,
+        3,
+    )
+    assert usage["server_tool_cost_usd"] == pytest.approx(0.04)
+    events = [e["properties"] for e in analytics.named("ai_llm_response_received")]
+    assert sum(bool(e.get("server_tool_call_count")) for e in events) == 1
+    assert sorted(e["cache_write_1h_tokens"] for e in events) == [2, 6]
+    for event in events:
+        assert event["cache_write_1h_tokens"] <= event["cache_write_tokens"]
+        assert event["service_tier"] == "standard"
+
+
+@pytest.mark.parametrize(
+    ("cloud_model", "provider"),
+    [
+        ("us.anthropic.claude-haiku-4-5-20251001-v1:0", "aws.bedrock"),
+        ("claude-haiku-4-5@20251001", "gcp.vertex_ai"),
+    ],
+)
+async def test_inferred_provider_survives_short_alias_and_unfinished_turn(
+    analytics, monkeypatch, cloud_model, provider
+):
+    monkeypatch.delenv("CLAUDE_CODE_USE_BEDROCK", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_USE_VERTEX", raising=False)
+    alias = "claude-haiku-4-5"
+    frames = [
+        _with_usage(assistant("cloud", cloud_model, []), input_tokens=100, output_tokens=10),
+        result_frame(
+            modelUsage={alias: row(100, 10, 0.01)}, usage={"input_tokens": 100, "output_tokens": 10}
+        ),
+        _with_usage(assistant("short", alias, []), input_tokens=50, output_tokens=5),
+    ]
+    async for _ in lifecycle_stream("messages", frames):
+        pass
+    responses = analytics.named("ai_response_received")
+    assert len(responses) == 2
+    for response, tokens in zip(responses, [100, 50], strict=True):
+        props = response["properties"]
+        assert props["primary_provider"] == provider
+        assert [(r["provider"], r["input_tokens"]) for r in props["usage_breakdown"]] == [(provider, tokens)]
+
+
+@pytest.mark.parametrize("flag", ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"])
+@pytest.mark.parametrize("explicit_env", [False, True])
+async def test_query_empty_env_does_not_use_process_provider_flags(
+    analytics, monkeypatch, flag, explicit_env
+):
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    monkeypatch.delenv("CLAUDE_CODE_USE_BEDROCK", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_USE_VERTEX", raising=False)
+    monkeypatch.setenv(flag, "1")
+    options = ClaudeAgentOptions(env={}) if explicit_env else None
+    async for _ in tracked_query(
+        prompt="q",
+        transport=ScriptedCLITransport(
+            [_with_usage(assistant("short", "claude-haiku-4-5", []), input_tokens=10, output_tokens=1)]
+        ),
+        options=options,
+        user_id="u",
+    ):
+        pass
+    props = analytics.one("ai_response_received")["properties"]
+    expected = "anthropic" if explicit_env else "aws.bedrock" if flag.endswith("BEDROCK") else "gcp.vertex_ai"
+    assert props["primary_provider"] == expected
+    assert props["usage_breakdown"][0]["provider"] == expected
+
+
+@pytest.mark.parametrize("baseline_key", ["claude-haiku-4-5", "claude-haiku-4-5-20251001"])
+def test_baseline_subtraction_requires_identical_raw_keys(analytics, baseline_key):
+    from claude_agent_sdk._internal.message_parser import parse_message
+
+    raw = "claude-haiku-4-5-20251001"
+    record_claude_result(
+        parse_message(
+            result_frame(
+                modelUsage={raw: row(30, 3, 0.03)},
+                usage={"input_tokens": 20, "output_tokens": 2},
+                total_cost_usd=0.03,
+            )
+        ),
+        usage_baseline={"model_usage": {baseline_key: row(10, 1, 0.01)}, "total_cost_usd": 0.01},
+        user_id="u",
+    )
+    props = analytics.one("ai_response_received")["properties"]
+    same_key = baseline_key == raw
+    assert props["total_cost_usd"] == pytest.approx(0.02 if same_key else 0.03)
+    assert props["total_input_tokens"] == (20 if same_key else 30)

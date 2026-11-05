@@ -127,7 +127,7 @@ def test_converse_normalises_usage_and_prices_cache_tokens(analytics):
     assert (call["input_tokens"], call["cached_input_tokens"], call["output_tokens"]) == (45, 10, 8)
     assert call["cost_usd"] == 0.00023175  # (30*3 + 10*0.3 + 5*3.75 + 8*15) / 1e6
     assert call["finish_reason"] == "tool_calls" and call["response_id"] == "req-1"
-    assert call["provider"] == "aws.bedrock" and call["model"] == MODEL
+    assert call["provider"] == "aws.bedrock" and call["model"] == "claude-sonnet-4-5"
     props = analytics.one("ai_response_received")["properties"]
     assert props["total_input_tokens"] == 45 and props["total_cost_usd"] == 0.00023175
     assert props["tool_call_count"] == 1
@@ -135,12 +135,12 @@ def test_converse_normalises_usage_and_prices_cache_tokens(analytics):
     assert_conforms(analytics.events[-1])
 
 
-def test_model_is_the_requested_model_id(analytics):
+def test_model_is_the_canonical_requested_model_id(analytics):
     rudderstack.ai.configure(emit_llm_calls=True)
     client = wrap_bedrock(FakeBedrock({**converse_response(), "modelId": "other-model"}))
     with ai_interaction(user_id="u"):
         client.converse(modelId=MODEL, messages=USER)
-    assert llm_call(analytics)["model"] == MODEL
+    assert llm_call(analytics)["model"] == "claude-sonnet-4-5"
 
 
 @pytest.mark.parametrize(
@@ -347,7 +347,7 @@ def test_calls_outside_an_interaction_use_the_adapter_client(local_analytics):
     client = wrap_bedrock(FakeBedrock(), analytics=local_analytics.client)
     client.converse(modelId=MODEL, messages=USER)
     props = local_analytics.one("ai_response_received")["properties"]
-    assert props["primary_provider"] == "aws.bedrock" and props["primary_model"] == MODEL
+    assert props["primary_provider"] == "aws.bedrock" and props["primary_model"] == "claude-sonnet-4-5"
     assert local_analytics.integrations() == ["bedrock"]
 
 

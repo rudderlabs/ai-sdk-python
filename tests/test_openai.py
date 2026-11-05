@@ -526,12 +526,12 @@ def test_openrouter_reported_cost_and_requested_model_win_over_registered_price(
         client.chat.completions.create(model="openai/gpt-4o", messages=[])
     p = analytics.one("ai_response_received")["properties"]
     assert p["primary_provider"] == "anthropic"  # the vendor that served it, not the router
-    assert p["primary_model"] == "anthropic/claude-3.5-sonnet"
+    assert p["primary_model"] == "claude-3.5-sonnet"
     assert p["total_cost_usd"] == 0.0123
     assert p["usage_breakdown"] == [
         {
             "provider": "anthropic",
-            "model": "anthropic/claude-3.5-sonnet",
+            "model": "claude-3.5-sonnet",
             "requested_model": "openai/gpt-4o",
             "call_count": 1,
             "input_tokens": 1200,

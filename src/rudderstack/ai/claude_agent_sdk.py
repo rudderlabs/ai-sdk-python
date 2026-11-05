@@ -43,6 +43,7 @@ import copy
 import inspect
 import itertools
 import math
+import os
 import re
 import threading
 import time
@@ -164,13 +165,12 @@ def _canonical_model_base(model: str) -> str:
     """A Claude family name with provider prefixes and deploy/version suffixes removed."""
     value = _canonical_model_id(model)
     while True:
+        stripped = value
         for pattern in _MODEL_SUFFIX_PARTS:
-            stripped = pattern.sub("", value)
-            if stripped != value:
-                value = stripped
-                break
-        else:
+            stripped = pattern.sub("", stripped)
+        if stripped == value:
             return value
+        value = stripped
 
 
 def _model_ids_match(a: str, b: str) -> bool:
@@ -295,7 +295,6 @@ _USAGE_KEYS = {
     "cache_read_input_tokens": "cacheReadInputTokens",
     "cache_creation_input_tokens": "cacheCreationInputTokens",
 }
-_TOKEN_FIELDS = tuple(_USAGE_KEYS.values())
 
 
 def usage_snapshot(result: ResultMessage | Any) -> dict[str, Any]:
@@ -324,18 +323,28 @@ class _Counts(BoundedDict[str, int]):
 
     def __init__(self, initial: Mapping[str, int]) -> None:
         super().__init__("claude-agent-sdk.callsByModel")
+        self.models: BoundedDict[str, str] = BoundedDict("claude-agent-sdk.rawModels")
         for model, n in initial.items():
-            self[model] = n
+            self.add(model, n)
+
+    def add(self, model: str, count: int = 1) -> None:
+        """Count each deployed ID separately for pricing and credit hooks."""
+        self.models[model] = model
+        self[model] += count
+
+    def clear(self) -> None:
+        super().clear()
+        self.models.clear()
 
     def __missing__(self, key: str) -> int:
         return 0
 
 
 def _previous(rows: Mapping[str, dict[str, Any]]) -> BoundedDict[str, dict[str, Any]]:
-    """The previous result's counters per ``model_usage`` alias, bounded."""
+    """The previous result's counters per raw usage alias, bounded."""
     out: BoundedDict[str, dict[str, Any]] = BoundedDict("claude-agent-sdk.previous")
     for alias, row in rows.items():
-        out[alias] = row
+        out[alias] = dict(row)
     return out
 
 
@@ -454,6 +463,23 @@ def _main_loop_extras(result: Any) -> dict[str, Any]:
     }
 
 
+def _allocate_main_loop_extras(groups: list[_Group], result: Any) -> dict[int, dict[str, Any]]:
+    """Conserve additive turn extras across deployed main-loop IDs before pricing."""
+    # Largest weighted usage owns server-tool counts; the oldest ID breaks ties.
+    ordered = sorted(groups, key=lambda g: (-_price_weight(g), _recency(g.model)))
+    extras = _main_loop_extras(result)
+    writes = [g.cache_write for g in ordered]
+    one_hour = _allocate(min(extras["cache_write_1h_tokens"], sum(writes)), writes, writes)
+    return {
+        id(group): {
+            "service_tier": extras["service_tier"],
+            "server_tool_calls": extras["server_tool_calls"] if index == 0 else None,
+            "cache_write_1h_tokens": one_hour[index],
+        }
+        for index, group in enumerate(ordered)
+    }
+
+
 _FRESH: Any = object()  # no earlier cost known to subtract: the result's total is this run's
 
 
@@ -486,9 +512,13 @@ class _Recorder:
         calls_by_model: Mapping[str, int] | None = None,
         standalone: bool = False,
         agent_name: str | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> None:
         self.selection: tuple[str, str] | None = None
         self.primary_selection: tuple[str, str] | None = None
+        self.env = dict(os.environ if env is None else env)
+        self.seen_provider: str | None = None
+        self.model_providers: BoundedDict[str, str] = BoundedDict("claude-agent-sdk.modelProviders")
         self.agent_name = agent_name if isinstance(agent_name, str) and agent_name else None
         self.previous = _previous({})  # model_usage alias -> counters
         self.previous_cost: Any = _FRESH
@@ -536,6 +566,23 @@ class _Recorder:
     def _select_primary(self, interaction: Interaction, model: str, provider: str) -> None:
         self.selection = (model, provider)
         interaction.set_primary_model(model, provider)
+
+    def _provider(self, label: Any, model: str | None = None) -> str:
+        """Provider hints and usage observed in this run win over its query environment."""
+        if isinstance(label, str) and label:
+            self.seen_provider = _provider(label, model)
+            return self.seen_provider
+        if model and (re.match(r"^(?:[a-z0-9-]+\.)*anthropic\.", model.lower()) or "@" in model):
+            self.seen_provider = _provider(None, model)
+            return self.seen_provider
+        known = self.model_providers.get(_canonical_model_base(model)) if model else None
+        if known or self.seen_provider:
+            return known or self.seen_provider or "anthropic"
+        if self.env.get("CLAUDE_CODE_USE_BEDROCK") == "1":
+            return "aws.bedrock"
+        if self.env.get("CLAUDE_CODE_USE_VERTEX") == "1":
+            return "gcp.vertex_ai"
+        return "anthropic"
 
     def _load(self, baseline: Any) -> None:
         self.previous = _previous(
@@ -589,7 +636,7 @@ class _Recorder:
         # One API response can arrive as several AssistantMessages (one per content block).
         if message_id and message_id not in self.seen:
             self.seen.add(message_id)
-            self.calls[message.model] += 1
+            self.calls.add(message.model)
             usage = {field: _int(get(message.usage, key)) for key, field in _USAGE_KEYS.items()}
             if message.usage is None:
                 usage["usage_known"] = False
@@ -660,7 +707,7 @@ class _Recorder:
         model = self._api_model(resolved_model)
         agent_name = self.task_agents.get(tool_use_id) or _string(detail.get("agentType")) or self.agent_name
         self.turn_calls[f"result:{tool_use_id}"] = (model, False, call, agent_name)
-        self.calls[model] += 1
+        self.calls.add(model)
 
     def _tool_result(self, interaction: Interaction, block: ToolResultBlock) -> None:
         started = self.tool_started.pop(block.tool_use_id, None)
@@ -678,7 +725,7 @@ class _Recorder:
 
     def _api_model(self, alias: str, primary_model: str | None = None) -> str:
         """The CLI keys model_usage by alias (``claude-haiku-4-5``): report the API's model ID instead."""
-        seen = set(self.calls) | {m for m in (self.main_model, primary_model) if m}
+        seen = set(self.calls.models.values()) | {m for m in (self.main_model, primary_model) if m}
         return _api_model_id(alias, seen)
 
     def _is_internal_row(self, alias: str, primary_model: str | None = None) -> bool:
@@ -691,7 +738,7 @@ class _Recorder:
             return False
         if any(launch not in self.subagents_resolved for launch in self.subagent_launches):
             return False
-        seen = set(self.calls) | {m for m in (self.main_model, primary_model) if m}
+        seen = set(self.calls.models.values()) | {m for m in (self.main_model, primary_model) if m}
         if _matching_model_id(alias, seen) is not None:
             return False
         return not any(_model_ids_match(alias, model) for model in self.subagent_models)
@@ -701,7 +748,13 @@ class _Recorder:
         calls_before = interaction._call_count
         self.selection = None
         self.session_id = _string(get(result, "session_id")) or self.session_id
-        model_usage: dict[str, Any] = dict(get(result, "model_usage") or {})
+        model_usage = get(result, "model_usage") or {}
+        for model, usage in model_usage.items():
+            label = get(usage, "provider")
+            if label or re.match(r"^(?:[a-z0-9-]+\.)*anthropic\.", model.lower()) or "@" in model:
+                provider = _provider(label, model)
+                self.model_providers[_canonical_model_base(model)] = provider
+                self.seen_provider = provider
         if self.remembered:
             self.remembered = False
             previous = _previous_result(get(result, "session_id"))
@@ -714,7 +767,7 @@ class _Recorder:
             self.unknown_baseline = False  # nothing ran (e.g. an interrupted or empty turn): no call
             # The observed main-loop model still answered the turn.
             if main := primary_model or self.main_model:
-                self._select_primary(interaction, main, _provider(None, main))
+                self._select_primary(interaction, main, self._provider(None, main))
         elif self.unknown_baseline:
             self.unknown_baseline = False
             self._record_from_messages(interaction, result, model_usage)
@@ -740,7 +793,8 @@ class _Recorder:
         if first is None or any(call[2].get("usage_known") is False for call in calls):
             return False
         row = next(
-            (row for alias, row in model_usage.items() if self._api_model(alias) == self.main_model), None
+            (row for alias, row in model_usage.items() if self._api_model(alias) == self.main_model),
+            None,
         )
         if row is None:
             return False
@@ -759,7 +813,7 @@ class _Recorder:
         for model, _main, usage, agent_name in self.turn_calls.values():
             cache_read, cache_write = usage["cacheReadInputTokens"], usage["cacheCreationInputTokens"]
             interaction.record_call(
-                provider=_provider(None, model),
+                provider=self._provider(None, model),
                 model=model,
                 input_tokens=usage["inputTokens"] + cache_read + cache_write,
                 output_tokens=usage["outputTokens"],
@@ -769,7 +823,7 @@ class _Recorder:
                 usage_known=any(usage.values()),
             )
         if self.main_model:
-            interaction.set_primary_model(self.main_model, _provider(None, self.main_model))
+            interaction.set_primary_model(self.main_model, self._provider(None, self.main_model))
         if self.turn_calls:
             # The session's next result counts these calls too: no earlier result is its baseline any
             # more, so it is recorded from its own messages (as a resumed turn without a baseline).
@@ -796,7 +850,14 @@ class _Recorder:
         main = primary_model or self.main_model
         top = max(model_usage, key=lambda a: _number(get(model_usage[a], "costUSD")), default=None)
         primary_alias = (
-            next((a for a in model_usage if self._api_model(a, main) == main), top) if main else top
+            (main if main in model_usage else None)
+            or next((a for a in model_usage if self._api_model(a, main) == main), None)
+            or next(
+                (a for a in model_usage if _model_ids_match(self._api_model(a, main), main)),
+                top,
+            )
+            if main
+            else top
         )
         if self.baseline_pending:
             self.baseline_pending = False
@@ -808,11 +869,19 @@ class _Recorder:
             self.calls = _Counts({self._api_model(primary_alias, main): turns})
         stop_reason = get(result, "stop_reason")
         groups, _ = self._message_groups(result)
-        observed_by_model: dict[str, list[_Group]] = {}
+        models = sorted(model_usage.items(), key=lambda kv: kv[0] == primary_alias)
+        observed_by_alias: dict[str, list[_Group]] = {}
         for group in groups:
-            observed_by_model.setdefault(group.model, []).append(group)
+            # An alias can cover several deployed IDs; assign each observed call to just one row.
+            alias = next((a for a, _ in models if a == group.model), None)
+            if alias is None:
+                alias = next((a for a, _ in models if self._api_model(a, main) == group.model), None)
+            if alias is None:
+                alias = next((a for a, _ in models if _model_ids_match(a, group.model)), None)
+            if alias is not None:
+                observed_by_alias.setdefault(alias, []).append(group)
         # The main model's call is recorded last and carries the result's stop reason.
-        for alias, usage in sorted(model_usage.items(), key=lambda kv: kv[0] == primary_alias):
+        for alias, usage in models:
             # The primary row is never dropped, whatever its alias looks like.
             if alias != primary_alias and self._is_internal_row(alias, main):
                 continue
@@ -840,9 +909,12 @@ class _Recorder:
                 )
             if not (_tokens(delta) or delta["cost"]):
                 continue  # restored from the transcript: no call this turn
-            observed = observed_by_model.get(model)
+            observed = observed_by_alias.get(alias)
             if observed:
                 ordered = sorted(_split_model_totals(observed, delta), key=lambda g: g.main)
+                extras = _allocate_main_loop_extras(
+                    [g for g in ordered if g.main] if alias == primary_alias else [], result
+                )
                 weights = [_price_weight(g) for g in ordered]
                 total_weight = sum(weights)
                 # The model's thinking tokens follow each group's output tokens.
@@ -865,8 +937,8 @@ class _Recorder:
                     if cost_usd is not None:
                         allocated = round_cost(allocated + cost_usd)
                     interaction.record_call(
-                        provider=_provider(get(usage, "provider"), model),
-                        model=model,
+                        provider=self._provider(get(usage, "provider"), group.model),
+                        model=group.model,
                         input_tokens=group.input + group.cache_read + group.cache_write,
                         output_tokens=group.output,
                         reasoning_tokens=None if thinking is None else min(thinking[index], group.output),
@@ -876,12 +948,12 @@ class _Recorder:
                         call_count=group.calls,
                         agent_name=group.agent_name,
                         finish_reason=stop_reason if group.main and alias == primary_alias else None,
-                        **(_main_loop_extras(result) if group.main and alias == primary_alias else {}),
+                        **extras.get(id(group), {}),
                     )
                 continue
             cache_read, cache_write = round_half_up(delta["cache_read"]), round_half_up(delta["cache_write"])
             interaction.record_call(
-                provider=_provider(get(usage, "provider"), model),
+                provider=self._provider(get(usage, "provider"), model),
                 model=model,
                 # the SDK's inputTokens excludes cache reads and writes: normalise to the total
                 input_tokens=round_half_up(delta["input"]) + cache_read + cache_write,
@@ -913,7 +985,7 @@ class _Recorder:
             cache_read = _int(get(usage, "cache_read_input_tokens"))
             cache_write = _int(get(usage, "cache_creation_input_tokens"))
             interaction.record_call(
-                provider=_provider(None, main),
+                provider=self._provider(None, main),
                 model=main,
                 input_tokens=_int(get(usage, "input_tokens")) + cache_read + cache_write,
                 output_tokens=_int(get(usage, "output_tokens")),
@@ -932,7 +1004,7 @@ class _Recorder:
             primary_row = next(
                 (u for a, u in model_usage.items() if self._api_model(a, main) == primary), None
             )
-            self._select_primary(interaction, primary, _provider(get(primary_row, "provider"), primary))
+            self._select_primary(interaction, primary, self._provider(get(primary_row, "provider"), primary))
 
     def _record_from_messages(
         self, interaction: Interaction, result: Any, model_usage: Mapping[str, Any]
@@ -945,11 +1017,14 @@ class _Recorder:
         """
         primary = self.main_model
         groups, main = self._message_groups(result)
-        providers = {self._api_model(a): get(u, "provider") for a, u in model_usage.items()}
+        extras = _allocate_main_loop_extras([g for g in groups if g.main], result)
+        providers = {
+            _canonical_model_base(self._api_model(a)): get(u, "provider") for a, u in model_usage.items()
+        }
         stop_reason = get(result, "stop_reason")
         for group in sorted(groups, key=lambda g: g is main):
             interaction.record_call(
-                provider=_provider(providers.get(group.model), group.model),
+                provider=self._provider(providers.get(_canonical_model_base(group.model)), group.model),
                 model=group.model,
                 input_tokens=group.input + group.cache_read + group.cache_write,
                 output_tokens=group.output,
@@ -958,15 +1033,18 @@ class _Recorder:
                 call_count=group.calls,
                 agent_name=group.agent_name,
                 finish_reason=stop_reason if group is main else None,
-                **(_main_loop_extras(result) if group is main else {}),
+                **extras.get(id(group), {}),
             )
         if primary:
-            self._select_primary(interaction, primary, _provider(providers.get(primary), primary))
+            self._select_primary(
+                interaction, primary, self._provider(providers.get(_canonical_model_base(primary)), primary)
+            )
 
     def _message_groups(self, result: Any) -> tuple[list[_Group], _Group | None]:
         """This turn's messages by agent, loop and model; the main loop's tokens from ``result.usage``."""
         groups: dict[tuple[str, bool, str], _Group] = {}
         for model, main, usage, agent_name in self.turn_calls.values():
+            # Price and credit deployed IDs before Interaction groups emitted canonical names.
             key = (agent_name or "", main, model)
             group = groups.get(key)
             if group is None:
@@ -976,15 +1054,28 @@ class _Recorder:
             group.cache_read += usage["cacheReadInputTokens"]
             group.cache_write += usage["cacheCreationInputTokens"]
             group.calls += 1
-        main_group = next((g for g in groups.values() if g.main and g.model == self.main_model), None)
+        main_groups = [
+            g for g in groups.values() if g.main and _model_ids_match(g.model, self.main_model or "")
+        ]
+        main_group = next((g for g in main_groups if g.model == self.main_model), None)
         usage = get(result, "usage")
         if main_group is not None and usage:
             # result.usage covers every main-loop call of the turn with final output counts
-            main_group.input = _int(get(usage, "input_tokens"))
-            main_group.output = _int(get(usage, "output_tokens"))
-            main_group.cache_read = _int(get(usage, "cache_read_input_tokens"))
-            main_group.cache_write = _int(get(usage, "cache_creation_input_tokens"))
-            main_group.exact = True
+            allocated = _split_model_totals(
+                main_groups,
+                {
+                    "input": _int(get(usage, "input_tokens")),
+                    "output": _int(get(usage, "output_tokens")),
+                    "cache_read": _int(get(usage, "cache_read_input_tokens")),
+                    "cache_write": _int(get(usage, "cache_creation_input_tokens")),
+                },
+            )
+            for group, allocation in zip(main_groups, allocated, strict=True):
+                group.input = allocation.input
+                group.output = allocation.output
+                group.cache_read = allocation.cache_read
+                group.cache_write = allocation.cache_write
+                group.exact = True
         return list(groups.values()), main_group
 
 
@@ -1250,6 +1341,7 @@ async def _track_run(
     agent_name: str | None = None,
     primary: bool = False,
     primary_order: int = 0,
+    env: Mapping[str, str] | None = None,
 ) -> AsyncGenerator[Message]:
     outer = current_interaction()
     owned = outer is None or outer.ended
@@ -1259,6 +1351,7 @@ async def _track_run(
         remembered=remembered,
         calls_by_model={},
         agent_name=agent_name,
+        env=env,
     )
 
     def mark_primary(interaction: Interaction) -> None:
@@ -1544,6 +1637,7 @@ def tracked_query(
             agent_name=agent_name,
             primary=primary,
             primary_order=primary_order,
+            env=options.env if options is not None else None,
         )
         # aclosing: an early `break` by the caller closes the tracker (cancelled) and the CLI stream.
         async with contextlib.aclosing(tracked) as messages:

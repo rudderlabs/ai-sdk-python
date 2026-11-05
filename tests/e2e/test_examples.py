@@ -311,7 +311,7 @@ def check_bedrock_answer(answer: dict[str, Any]) -> None:
     assert answer["llm_call_count"] == 2 and answer["tool_call_count"] == 1
     assert [(t["tool_name"], t["call_count"]) for t in answer["tool_breakdown"]] == [("get_weather", 1)]
     assert answer["primary_provider"] == "aws.bedrock"
-    assert answer["primary_model"] == "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+    assert answer["primary_model"] == "claude-sonnet-4-5"
     assert answer["finish_reason"] == "stop"
     assert answer["total_input_tokens"] == 2556 and answer["total_output_tokens"] == 72
     assert answer["total_cached_input_tokens"] == 1024 and answer["total_tokens"] == 2628

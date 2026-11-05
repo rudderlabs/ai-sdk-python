@@ -73,7 +73,7 @@ def test_round3_same_response_wrapper_enriches_span_without_counting(analytics):
             usage_known=False,
             credits=9,
         )
-        assert not interaction.record_call(
+        assert interaction.record_call(
             provider="openai",
             model="m",
             response_id="r",
@@ -117,10 +117,10 @@ def test_wrapper_usage_wins_over_span_with_same_response_id(analytics, span_firs
     with ai_interaction(user_id="u") as interaction:
         if span_first:
             interaction.record_span_call(**ids, **span)
-            assert not interaction.record_call(**ids, **wrapper)
+            assert interaction.record_call(**ids, **wrapper)
         else:
             interaction.record_call(**ids, **wrapper)
-            assert not interaction.record_span_call(**ids, **span)
+            assert interaction.record_span_call(**ids, **span)
     props = analytics.one("ai_response_received")["properties"]
     assert props["llm_call_count"] == 1
     assert (props["total_input_tokens"], props["total_output_tokens"]) == (5, 1)
@@ -137,7 +137,7 @@ def test_span_reported_during_the_credits_hook_is_enriched_by_the_wrapper(analyt
 
     configure(analytics=analytics, credits=price)
     with ai_interaction(user_id="u") as interaction:
-        assert not interaction.record_call(
+        assert interaction.record_call(
             provider="openai", model="m", response_id="r", input_tokens=5, call_purpose="answer"
         )
     props = analytics.one("ai_response_received")["properties"]
@@ -366,7 +366,7 @@ def test_credit_hook_reentrant_twin_counts_once_with_authoritative_usage(analyti
     configure(analytics=analytics, emit_llm_calls=True, credits=price)
     with ai_interaction(user_id="u") as interaction:
         outer = interaction.record_span_call if from_span else interaction.record_call
-        assert not outer(
+        assert outer(
             provider="openai",
             model="m",
             started_ns=100,
