@@ -23,6 +23,83 @@ def last(analytics: Any) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("from_span", [False, True])
+@pytest.mark.parametrize("with_twin", [False, True])
+def test_pending_call_event_survives_json_restore(analytics, monkeypatch, from_span, with_twin):
+    configure(emit_llm_calls=True)
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    send = interaction._send
+    window = {"started_ns": 1_000_000_000, "ended_ns": 1_100_000_000}
+    call = {"provider": "openai", "model": "m", "input_tokens": 5, "output_tokens": 2}
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if event == "ai_response_received":
+            interaction._record(**call, **window, from_span=from_span, usage_known=from_span)
+
+    monkeypatch.setattr(interaction, "_send", deliver)
+    snapshot = json.loads(json.dumps(interaction.pause()))
+    monkeypatch.setattr(interaction, "_send", send)
+    restored = start_interaction(resume=snapshot)
+    restored.resume()
+    if with_twin:
+        assert restored._record(**call, **window, from_span=not from_span)
+    restored.end()
+    assert last(analytics)["llm_call_count"] == 1
+    assert last(analytics)["total_tokens"] == 7
+    assert len(analytics.named("ai_llm_response_received")) == 1
+
+
+@pytest.mark.parametrize("callback", ["when", "properties"])
+@pytest.mark.parametrize("from_span", [False, True])
+def test_pause_drains_call_events_recorded_by_tool_rules(analytics, callback, from_span):
+    def record_from_rule(_tool, _context):
+        interaction._record(
+            provider="openai",
+            model="m",
+            input_tokens=5,
+            output_tokens=2,
+            started_ns=1_000_000_000,
+            ended_ns=1_100_000_000,
+            from_span=from_span,
+            usage_known=from_span,
+        )
+        return True if callback == "when" else {"ok": True}
+
+    configure(
+        emit_llm_calls=True,
+        event_rules={"tools": {"lookup": {"event": "lookup_done", callback: record_from_rule}}},
+    )
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_tool_call(tool_names=["lookup"])
+    interaction.pause()
+    assert last(analytics)["llm_call_count"] == 1
+    assert last(analytics)["total_tokens"] == 7
+    assert len(analytics.named("ai_llm_response_received")) == 1
+
+
+@pytest.mark.parametrize("span_first", [False, True])
+def test_overlapping_reports_from_different_agents_remain_separate(analytics, span_first):
+    configure(emit_llm_calls=True)
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    for agent, from_span in [("a", span_first), ("b", not span_first)]:
+        assert interaction._record(
+            provider="openai",
+            model="m",
+            agent_name=agent,
+            input_tokens=5,
+            output_tokens=2,
+            started_ns=1_000_000_000,
+            ended_ns=1_100_000_000,
+            from_span=from_span,
+        )
+    interaction.end()
+    assert last(analytics)["llm_call_count"] == 2
+    assert last(analytics)["total_tokens"] == 14
+    assert {c["agent_name"] for c in last(analytics)["usage_breakdown"]} == {"a", "b"}
+    assert len(analytics.named("ai_llm_response_received")) == 2
+
+
+@pytest.mark.parametrize("from_span", [False, True])
 @pytest.mark.parametrize("matched", [False, True])
 @pytest.mark.parametrize("usage_known", [False, True])
 def test_json_pending_calls_preserve_span_deduplication(

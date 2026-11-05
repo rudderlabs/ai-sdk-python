@@ -850,7 +850,9 @@ class _Recorder:
         main = primary_model or self.main_model
         top = max(model_usage, key=lambda a: _number(get(model_usage[a], "costUSD")), default=None)
         primary_alias = (
-            next(
+            (main if main in model_usage else None)
+            or next((a for a in model_usage if self._api_model(a, main) == main), None)
+            or next(
                 (a for a in model_usage if _model_ids_match(self._api_model(a, main), main)),
                 top,
             )

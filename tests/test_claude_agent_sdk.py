@@ -2805,6 +2805,38 @@ async def test_restored_history_is_detected_against_the_matching_raw_row(analyti
     )
 
 
+@pytest.mark.parametrize("older_delta", [0, 5])
+@pytest.mark.parametrize("current_alias", [False, True])
+def test_primary_row_prefers_current_deployed_id(analytics, older_delta, current_alias):
+    from claude_agent_sdk._internal.message_parser import parse_message
+
+    from rudderstack.ai.claude_agent_sdk import _Recorder
+
+    older, newer = "claude-haiku-4-5-20251001", "claude-haiku-4-5-20251002"
+    current = "claude-haiku-4-5" if current_alias else newer
+    rudderstack.ai.configure(emit_llm_calls=True)
+    with ai_interaction(user_id="u") as interaction:
+        recorder = _Recorder(resumed=False, remembered=False, env={})
+        recorder.observe(interaction, parse_message(assistant("older", older, [])))
+        recorder.observe(interaction, parse_message(assistant("newer", newer, [])))
+        recorder.record(
+            interaction,
+            parse_message(
+                result_frame(
+                    modelUsage={older: row(older_delta, 0, 0), current: row(7, 2, 0.01)},
+                    usage={"input_tokens": 7 + older_delta, "output_tokens": 2, "service_tier": "standard"},
+                    stop_reason="end_turn",
+                    total_cost_usd=0.01,
+                )
+            ),
+        )
+    calls = [e["properties"] for e in analytics.named("ai_llm_response_received")]
+    primary = next(c for c in calls if c["input_tokens"] == 7)
+    assert primary["finish_reason"] == "end_turn"
+    assert primary["service_tier"] == "standard"
+    assert all("finish_reason" not in c and "service_tier" not in c for c in calls if c is not primary)
+
+
 @pytest.mark.parametrize("reported_cost", [None, 0.02])
 @pytest.mark.parametrize("raw_rows", [False, True])
 async def test_alias_prices_and_credits_each_deployed_raw_id_with_its_usage(

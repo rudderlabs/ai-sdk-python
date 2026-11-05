@@ -1253,6 +1253,7 @@ class _Call:
             or self.matched
             or (self.provider or "") != (later.provider or "")
             or (self.response_id and later.response_id)
+            or (self.agent_name and later.agent_name and self.agent_name != later.agent_name)
             or not _same_model(self.model, later.model)
             or self.started_ns > later.ended_ns + _TWIN_SLACK_NS
             or later.started_ns > self.ended_ns + _TWIN_SLACK_NS
@@ -1364,6 +1365,7 @@ _PENDING_CALL_FIELDS = (
     ("started_ns", "started_ns", "i"),
     ("ended_ns", "ended_ns", "i"),
     ("matched", "matched", "b"),
+    ("call_event_pending", "call_event_pending", "b"),
     ("usage_known", "usage_known", "pb"),
     ("credits", "credits", "pf"),
     ("call_purpose", "call_purpose", "s"),
@@ -3252,9 +3254,9 @@ class Interaction:
             if _property_name(k) not in _RESERVED_PROPERTIES
         }
         # Redactors may add tools. Drain their events outside the lock, including any added by rules.
-        self._emit_pending_calls()
         visited: set[int] = set()
         while True:
+            self._emit_pending_calls()
             with self._lock:
                 unfired = [c for c in self._tool_calls if not c.fired and id(c) not in visited]
                 if not unfired:
