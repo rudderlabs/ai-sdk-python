@@ -1,0 +1,182 @@
+"""Twin-report regressions shared with Go's call_matching_test.go."""
+
+import pytest
+
+from rudderstack.ai import ai_interaction, configure
+
+
+def report(interaction, *, span=False, **fields):
+    return interaction._record(
+        **{
+            "provider": "openai",
+            "model": "gpt-4.1",
+            "from_span": span,
+            "started_ns": 100_000_000,
+            "ended_ns": 110_000_000,
+            **fields,
+        }
+    )
+
+
+@pytest.mark.parametrize("span_first", [False, True])
+@pytest.mark.parametrize("span_known", [False, True])
+def test_call_matching_wrapper_usage_wins_in_both_orders(analytics, span_first, span_known):
+    configure(emit_llm_calls=True)
+    with ai_interaction(user_id="u") as interaction:
+
+        def span():
+            report(interaction, span=True, usage_known=span_known, input_tokens=10, output_tokens=5)
+
+        def wrapper():
+            report(interaction, input_tokens=1000, output_tokens=500, cost_usd=0.004, credits=7)
+
+        if span_first:
+            span()
+            assert not analytics.named("ai_llm_response_received")
+            wrapper()
+        else:
+            wrapper()
+            assert len(analytics.named("ai_llm_response_received")) == 1
+            span()
+        assert len(analytics.named("ai_llm_response_received")) == 1
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["llm_call_count"], props["total_input_tokens"], props["total_output_tokens"]) == (
+        1,
+        1000,
+        500,
+    )
+    assert (props["total_cost_usd"], props["total_credits"]) == (0.004, 7)
+    event = analytics.one("ai_llm_response_received")["properties"]
+    assert (event["input_tokens"], event["output_tokens"], event["cost_usd"], event["credits"]) == (
+        1000,
+        500,
+        0.004,
+        7,
+    )
+
+
+@pytest.mark.parametrize("app_error", [False, True])
+@pytest.mark.parametrize(
+    ("first_error", "later_error", "finish", "status", "error_type"),
+    [
+        ("api_error", "timeout", None, "timeout", "timeout"),
+        ("timeout", "rate_limit", None, "error", "rate_limit"),
+        ("timeout", None, "stop", "success", None),
+        (None, "timeout", None, "timeout", "timeout"),
+        ("timeout", None, "length", "incomplete", "length"),
+    ],
+)
+def test_call_matching_latest_outcome_wins(
+    analytics, first_error, later_error, finish, status, error_type, app_error
+):
+    with ai_interaction(user_id="u") as interaction:
+        report(interaction, span=True, error_type=first_error)
+        assert not report(interaction, error_type=later_error, finish_reason=finish)
+        assert interaction._last_call.error_type == later_error
+        assert (interaction._last_ok is not None) == (later_error is None)
+        if app_error:
+            interaction.end(status="error", error_type="app_error")
+    if app_error and error_type is None:
+        status, error_type = "error", "app_error"
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["llm_call_count"] == 1
+    assert (props["response_status"], props.get("error_type")) == (status, error_type)
+
+
+def test_call_matching_registers_merged_response_id(analytics):
+    configure(emit_llm_calls=True)
+    with ai_interaction(user_id="u") as interaction:
+        report(interaction, span=True, usage_known=False, input_tokens=10)
+        for _ in range(2):
+            assert not report(
+                interaction, response_id="response-1", input_tokens=1000, cost_usd=0.004, credits=7
+            )
+    props = analytics.one("ai_response_received")["properties"]
+    assert (
+        props["llm_call_count"],
+        props["total_input_tokens"],
+        props["total_cost_usd"],
+        props["total_credits"],
+    ) == (1, 1000, 0.004, 7)
+    assert analytics.one("ai_llm_response_received")["properties"]["response_id"] == "response-1"
+
+
+@pytest.mark.parametrize("finish", [False, True])
+def test_call_matching_specific_hint_supersedes_generic_app_error(analytics, finish):
+    with ai_interaction(user_id="u") as interaction:
+        report(interaction, span=True)
+        interaction.note_outcome("error", "app_error")
+        report(
+            interaction, error_type=None if finish else "timeout", finish_reason="length" if finish else None
+        )
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["response_status"], props["error_type"]) == (
+        ("incomplete", "length") if finish else ("timeout", "timeout")
+    )
+
+
+@pytest.mark.parametrize("pause", [False, True])
+@pytest.mark.parametrize("span", [False, True])
+def test_call_matching_unmatched_events_flush_at_segment_end(analytics, pause, span):
+    configure(emit_llm_calls=True)
+    with ai_interaction(user_id="u") as interaction:
+        report(interaction, span=span, usage_known=False, input_tokens=10, cost_usd=0.004)
+        # A later known wrapper waits behind the provisional call.
+        report(
+            interaction, started_ns=200_000_000, ended_ns=210_000_000, response_id="second", input_tokens=20
+        )
+        assert not analytics.named("ai_llm_response_received")
+        if pause:
+            assert interaction.pause() is not None
+        else:
+            interaction.end()
+        assert [e["properties"]["input_tokens"] for e in analytics.named("ai_llm_response_received")] == [
+            10,
+            20,
+        ]
+        assert analytics.named("ai_llm_response_received")[0]["properties"]["cost_usd"] == 0.004
+        interaction.end()
+    assert len(analytics.named("ai_llm_response_received")) == 2
+
+
+@pytest.mark.parametrize("folded", [False, True])
+def test_call_matching_unknown_reports_without_retained_timing_emit_immediately(analytics, folded):
+    configure(emit_llm_calls=True, limits={"max_calls_per_interaction": 1})
+    with ai_interaction(user_id="u") as interaction:
+        if folded:
+            interaction.record_call(provider="openai", model="gpt-4.1", response_id="first")
+        report(
+            interaction,
+            usage_known=False,
+            started_ns=100_000_000 if folded else None,
+            ended_ns=110_000_000 if folded else None,
+            input_tokens=10,
+        )
+        assert analytics.named("ai_llm_response_received")[-1]["properties"]["input_tokens"] == 10
+    assert len(analytics.named("ai_llm_response_received")) == (2 if folded else 1)
+
+
+def test_call_matching_ready_events_wait_for_the_earliest_twin(analytics):
+    configure(emit_llm_calls=True)
+    with ai_interaction(user_id="u") as interaction:
+        report(interaction, span=True, usage_known=False, input_tokens=1)
+        report(interaction, span=True, started_ns=200_000_000, ended_ns=210_000_000, input_tokens=2)
+        report(interaction, started_ns=200_000_000, ended_ns=210_000_000, input_tokens=20)
+        assert not analytics.named("ai_llm_response_received")
+        report(interaction, input_tokens=10)
+        assert [e["properties"]["input_tokens"] for e in analytics.named("ai_llm_response_received")] == [
+            10,
+            20,
+        ]
+    assert len(analytics.named("ai_llm_response_received")) == 2
+
+
+def test_call_matching_failed_twin_restores_prior_success(analytics):
+    with ai_interaction(user_id="u") as interaction:
+        report(interaction, model="earlier", started_ns=10_000_000, ended_ns=20_000_000)
+        prior = interaction._last_call
+        report(interaction, span=True)
+        report(interaction, error_type="timeout")
+        assert interaction._last_ok == (prior, 0)
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["response_status"], props["primary_model"]) == ("timeout", "earlier")

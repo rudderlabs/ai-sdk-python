@@ -308,6 +308,9 @@ def configure(
             ``None`` or ``{}`` clears it. :func:`clear_prices` leaves it in place.
         capture_content: Send prompt, response and feedback text. Off by default.
         emit_llm_calls: Also send one ``ai_llm_response_received`` per model call. Off by default.
+            Retained, timed span or unknown-usage reports wait for a twin or End/Pause, so the
+            event includes merged usage and cost. Later call events wait behind them to keep
+            call order; otherwise known wrapper reports emit immediately.
         emit_task_started: Also send ``ai_task_started`` when an :func:`ai_task` run starts (never when
             it resumes), so runs still in flight or abandoned show up. Off by default.
         tool_breakdown: Add ``tool_breakdown`` (calls, errors and durations per agent, MCP server,
@@ -1188,6 +1191,7 @@ class _Call:
     ended_ns: int = 0
     matched: bool = False
     usage_known: bool = True
+    call_event_pending: bool = False
     credits: float | None = None
     call_purpose: str | None = None
     fallback_used: bool | None = None
@@ -1206,13 +1210,19 @@ class _Call:
             self._take_usage(later, later.cost_usd)
         if self.cost_usd is None and self.error_type is None:
             self.cost_usd = later.cost_usd
+        # The latest provider/finish-reason classification supersedes the earlier hint.
+        self.error_type, self.error_count, self.finish_reason = (
+            later.error_type,
+            later.error_count,
+            later.finish_reason,
+        )
+        if self.error_type == "cancelled":
+            self.cost_usd = self.credits = None
         self.model = self.model or later.model
         self.service_tier = self.service_tier or later.service_tier
         self.requested_model = self.requested_model or later.requested_model
         self.agent_name = self.agent_name or later.agent_name
         self.response_id = self.response_id or later.response_id
-        self.finish_reason = self.finish_reason or later.finish_reason
-        self.error_count = max(self.error_count, later.error_count)
         if self.credits is None and self.error_type is None and not self.usage_known:
             self.credits = later.credits
         for name in (
@@ -2187,7 +2197,7 @@ class Interaction:
             byok=byok,
             first_token_ns=first_token_ns,
         )
-        if not recorded:  # merged or rejected: no callback follows
+        if not recorded:  # rejected reports may still supply answer text
             with self._lock:
                 publish()
         return recorded
@@ -2229,7 +2239,7 @@ class Interaction:
             publish=publish,
             **call,
         )
-        if not recorded:  # merged or rejected: nothing was published, and no callback follows
+        if not recorded:  # rejected reports may still supply span text or first-token timing
             with self._lock:
                 publish()
         return recorded
@@ -2439,33 +2449,85 @@ class Interaction:
             # The same call reported by a wrapper and by a span without a shared response ID: the other
             # source's unmatched call of the same provider and a compatible model whose window overlaps
             # (closest window first).
+            cap = _limits().max_calls_per_interaction
+            if duplicate is None:
+                twins = [(d, c) for c in self._calls if (d := c.twin_distance(call)) is not None]
+                if twins:
+                    duplicate = min(twins, key=lambda t: t[0])[1]
             if duplicate is not None:
                 duplicate.merge_twin(call)
-                return False
-            twins = [(d, c) for c in self._calls if (d := c.twin_distance(call)) is not None]
-            if twins:
-                min(twins, key=lambda t: t[0])[1].merge_twin(call)
-                return False
-            # Only a new call resumes; a counterpart merged above adds nothing.
-            self._resume_span(started) if from_span else self.resume()
-            cap = _limits().max_calls_per_interaction
-            if key is not None and len(self._seen_response_ids) < cap:
-                self._seen_response_ids.add(key)
-            seq = self._call_count
-            self._call_count += 1
-            self._last_call = call
-            if call.error_type is None:
-                self._last_ok = (call, seq)
-            if len(self._calls) < cap:
-                self._calls.append(call)
+                # Merging does not advance the sequence that invalidates a generic app hint.
+                hint = self._outcome_hint
+                if (
+                    hint is not None
+                    and hint[1] == "app_error"
+                    and (duplicate.error_type or _FINISH_OUTCOMES.get(duplicate.finish_reason or ""))
+                ):
+                    self._outcome_hint = None
+                self._note_call_outcome(duplicate)
+                if duplicate.response_id and len(self._seen_response_ids) < cap:
+                    self._seen_response_ids.add((duplicate.provider or "", duplicate.response_id))
             else:
-                self._fold(call, cap)
+                # Only a new call resumes; a counterpart merged above adds nothing.
+                self._resume_span(started) if from_span else self.resume()
+                if key is not None and len(self._seen_response_ids) < cap:
+                    self._seen_response_ids.add(key)
+                self._call_count += 1
+                self._note_call_outcome(call)
+                if len(self._calls) < cap:
+                    self._calls.append(call)
+                else:
+                    self._fold(call, cap)
+                call.call_event_pending = _config.emit_llm_calls
             if publish is not None:  # before any callback below can pause or end
                 publish()
-        if _config.emit_llm_calls:
-            self._emit_llm_call(call, response_id)
+        if (
+            duplicate is None
+            and call.call_event_pending
+            and not any(call is retained for retained in self._calls)
+        ):
+            # Folded reports cannot retain a twin, so their event emits immediately (as in Go).
+            call.call_event_pending = False
+            self._emit_llm_call(call, call.response_id)
+        else:
+            self._emit_pending_calls(ready_only=True)
         self._report_cap()
-        return True
+        return duplicate is None
+
+    def _note_call_outcome(self, call: _Call) -> None:
+        """A merged report is the latest provider hint, without counting another call (lock held)."""
+        self._last_call = call
+        if call.error_type is None:
+            self._last_ok = (call, self._call_count - 1)
+        elif self._last_ok is not None and self._last_ok[0] is call:
+            self._last_ok = None
+            for n in range(len(self._calls) - 1, -1, -1):
+                prior = self._calls[n]
+                if prior is not call and prior.error_type is None:
+                    self._last_ok = (prior, self._call_count - len(self._calls) + n)
+                    break
+        if call.error_type is not None and self._last_ok is not None:
+            # A failure reported after a success remains unresolved, even for an older twin.
+            self._last_ok = (self._last_ok[0], min(self._last_ok[1], self._call_count - 2))
+
+    def _emit_pending_calls(self, *, ready_only: bool = False) -> None:
+        """Emit each retained call once, preserving order and running delivery outside the lock."""
+        while True:
+            with self._lock:
+                call = next((c for c in self._calls if c.call_event_pending), None)
+                if call is None:
+                    return
+                if (
+                    ready_only
+                    and not call.matched
+                    and (call.from_span or not call.usage_known)
+                    and call.started_ns
+                    and call.ended_ns
+                    and call.latency_ms is not None
+                ):
+                    return
+                call.call_event_pending = False
+            self._emit_llm_call(call, call.response_id)
 
     def _fold(self, call: _Call, cap: int) -> None:
         """A call past ``max_calls_per_interaction``: only its totals are kept, in its breakdown group."""
@@ -3156,6 +3218,7 @@ class Interaction:
             if _property_name(k) not in _RESERVED_PROPERTIES
         }
         # Redactors may add tools. Drain their events outside the lock, including any added by rules.
+        self._emit_pending_calls()
         visited: set[int] = set()
         while True:
             with self._lock:
@@ -3533,6 +3596,7 @@ class Interaction:
         if response_text is None:
             response_text = self._span_response_text  # only ever set with tracing product_events
         self.flush_prompt()
+        self._emit_pending_calls()
         with self._lock:
             unfired = [c for c in self._tool_calls if not c.fired]
         for call in unfired:  # results never reported: sent with tool_status unknown
