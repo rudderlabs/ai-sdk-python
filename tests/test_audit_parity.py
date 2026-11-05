@@ -34,7 +34,6 @@ CLAUDE_IDS = [
 def test_canonical_models_are_idempotent_and_emitted_everywhere(analytics, raw, expected):
     assert canonical_model(raw) == expected
     assert canonical_model(expected) == expected
-    assert _model_ids_match(raw, expected)
     configure(emit_llm_calls=True)
     with ai_interaction(user_id="u") as interaction:
         interaction.record_call(provider="anthropic", model=raw, cost_usd=0.02)
@@ -96,7 +95,24 @@ def test_families_and_aliases_stay_distinct_in_groups(analytics):
     rows = analytics.one("ai_response_received")["properties"]["usage_breakdown"]
     assert [row["model"] for row in rows] == models
     assert not _model_ids_match(models[0], models[1])
-    assert not _model_ids_match(models[2], models[3])
+    # Usage aliases match independently of the strict emitted grouping above.
+    assert _model_ids_match(models[2], models[3])
+
+
+@pytest.mark.parametrize(
+    ("alias", "observed", "matches"),
+    [
+        ("claude-sonnet-4-5-latest", "claude-sonnet-4-5-20250929", True),
+        ("claude-3-5-sonnet", "claude-3-5-sonnet-v2@20241022", True),
+        ("claude-opus-5", "claude-opus-5-2026-01-01-v1.2-latest", True),
+        ("claude-opus-5", "us.anthropic.claude-opus-5-123-v2:0", True),
+        ("claude-opus-5", "projects/p/models/CLAUDE-OPUS-5-1234", True),
+        ("claude-opus-5", "ANTHROPIC.US.CLAUDE-OPUS-5:2", False),
+        ("claude-opus-5", "claude-opus-5-preview", False),
+    ],
+)
+def test_usage_alias_matching_is_independent_of_emitted_canonicalisation(alias, observed, matches):
+    assert _model_ids_match(alias, observed) is matches
 
 
 @pytest.mark.parametrize("provider", ["aws.bedrock", "openrouter"])

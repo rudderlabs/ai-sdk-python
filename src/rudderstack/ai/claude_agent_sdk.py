@@ -83,7 +83,7 @@ from ._core import (
 from ._errors import guard, guarded, report, report_sdk
 from ._intercept import get, tool_result_value
 from ._pricing import round_cost, round_half_up
-from ._providers import canonical_model, normalize_provider
+from ._providers import normalize_provider
 
 __all__ = ["record_claude_result", "tracked_messages", "tracked_query", "usage_snapshot"]
 
@@ -138,6 +138,19 @@ def _provider(label: Any, model: str | None = None) -> str:
     return (normalize_provider(label) if isinstance(label, str) else None) or "anthropic"
 
 
+_MODEL_SUFFIX_PARTS = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"[:@][0-9a-z._-]+$",
+        r"-[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+        r"-[0-9]{8}$",
+        r"-[0-9]{3,4}$",
+        r"-v[0-9]+(?:\.[0-9]+)*$",
+        r"-latest$",
+    )
+)
+
+
 def _canonical_model_id(model: str) -> str:
     """Provider-neutral model ID used only to match SDK usage aliases to observed calls."""
     value = model.lower()
@@ -150,7 +163,14 @@ def _canonical_model_id(model: str) -> str:
 
 def _canonical_model_base(model: str) -> str:
     """A Claude family name with provider prefixes and deploy/version suffixes removed."""
-    return canonical_model(model) or model
+    value = _canonical_model_id(model)
+    while True:
+        stripped = value
+        for pattern in _MODEL_SUFFIX_PARTS:
+            stripped = pattern.sub("", stripped)
+        if stripped == value:
+            return value
+        value = stripped
 
 
 def _model_ids_match(a: str, b: str) -> bool:
@@ -440,6 +460,23 @@ def _main_loop_extras(result: Any) -> dict[str, Any]:
         "service_tier": "fast" if get(usage, "speed") == "fast" else get(usage, "service_tier"),
         "server_tool_calls": calls or None,
         "cache_write_1h_tokens": _int(get(get(usage, "cache_creation"), "ephemeral_1h_input_tokens")),
+    }
+
+
+def _allocate_main_loop_extras(groups: list[_Group], result: Any) -> dict[int, dict[str, Any]]:
+    """Conserve additive turn extras across deployed main-loop IDs before pricing."""
+    # Largest weighted usage owns server-tool counts; the oldest ID breaks ties.
+    ordered = sorted(groups, key=lambda g: (-_price_weight(g), _recency(g.model)))
+    extras = _main_loop_extras(result)
+    writes = [g.cache_write for g in ordered]
+    one_hour = _allocate(min(extras["cache_write_1h_tokens"], sum(writes)), writes, writes)
+    return {
+        id(group): {
+            "service_tier": extras["service_tier"],
+            "server_tool_calls": extras["server_tool_calls"] if index == 0 else None,
+            "cache_write_1h_tokens": one_hour[index],
+        }
+        for index, group in enumerate(ordered)
     }
 
 
@@ -814,11 +851,7 @@ class _Recorder:
         top = max(model_usage, key=lambda a: _number(get(model_usage[a], "costUSD")), default=None)
         primary_alias = (
             next(
-                (
-                    a
-                    for a in model_usage
-                    if canonical_model(self._api_model(a, main)) == canonical_model(main)
-                ),
+                (a for a in model_usage if _model_ids_match(self._api_model(a, main), main)),
                 top,
             )
             if main
@@ -877,6 +910,9 @@ class _Recorder:
             observed = observed_by_alias.get(alias)
             if observed:
                 ordered = sorted(_split_model_totals(observed, delta), key=lambda g: g.main)
+                extras = _allocate_main_loop_extras(
+                    [g for g in ordered if g.main] if alias == primary_alias else [], result
+                )
                 weights = [_price_weight(g) for g in ordered]
                 total_weight = sum(weights)
                 # The model's thinking tokens follow each group's output tokens.
@@ -910,7 +946,7 @@ class _Recorder:
                         call_count=group.calls,
                         agent_name=group.agent_name,
                         finish_reason=stop_reason if group.main and alias == primary_alias else None,
-                        **(_main_loop_extras(result) if group.main and alias == primary_alias else {}),
+                        **extras.get(id(group), {}),
                     )
                 continue
             cache_read, cache_write = round_half_up(delta["cache_read"]), round_half_up(delta["cache_write"])
@@ -979,6 +1015,7 @@ class _Recorder:
         """
         primary = self.main_model
         groups, main = self._message_groups(result)
+        extras = _allocate_main_loop_extras([g for g in groups if g.main], result)
         providers = {
             _canonical_model_base(self._api_model(a)): get(u, "provider") for a, u in model_usage.items()
         }
@@ -994,7 +1031,7 @@ class _Recorder:
                 call_count=group.calls,
                 agent_name=group.agent_name,
                 finish_reason=stop_reason if group is main else None,
-                **(_main_loop_extras(result) if group is main else {}),
+                **extras.get(id(group), {}),
             )
         if primary:
             self._select_primary(
@@ -1016,9 +1053,7 @@ class _Recorder:
             group.cache_write += usage["cacheCreationInputTokens"]
             group.calls += 1
         main_groups = [
-            g
-            for g in groups.values()
-            if g.main and canonical_model(g.model) == canonical_model(self.main_model)
+            g for g in groups.values() if g.main and _model_ids_match(g.model, self.main_model or "")
         ]
         main_group = next((g for g in main_groups if g.model == self.main_model), None)
         usage = get(result, "usage")

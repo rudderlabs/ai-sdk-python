@@ -2847,6 +2847,123 @@ async def test_alias_prices_and_credits_each_deployed_raw_id_with_its_usage(
 
 
 @pytest.mark.parametrize(
+    ("alias", "deployed", "emitted"),
+    [
+        ("claude-sonnet-4-5-latest", "claude-sonnet-4-5-20250929", "claude-sonnet-4-5"),
+        ("claude-3-5-sonnet", "claude-3-5-sonnet-v2@20241022", "claude-3-5-sonnet-v2"),
+    ],
+)
+async def test_usage_alias_matches_before_canonicalising_emitted_values(analytics, alias, deployed, emitted):
+    credited = []
+
+    def credits(call):
+        credited.append(call)
+        return 2
+
+    rudderstack.ai.configure(emit_llm_calls=True, credits=credits)
+    rudderstack.ai.register_price(deployed, input_per_mtok=3, output_per_mtok=15)
+    frames = [
+        *[
+            _with_usage(assistant(message_id, deployed, []), input_tokens=30, output_tokens=10)
+            for message_id in ["first", "second"]
+        ],
+        result_frame(
+            usage={"input_tokens": 60, "output_tokens": 20},
+            modelUsage={alias: row(60, 20, None)},
+            total_cost_usd=None,
+        ),
+    ]
+    await run_turn(frames)
+    assert len(credited) == 1
+    call = credited[0]
+    assert (call.model, call.call_count, call.input_tokens, call.output_tokens) == (deployed, 2, 60, 20)
+    assert call.cost_usd == pytest.approx(0.00048)
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["primary_model"] == emitted
+    assert (props["llm_call_count"], props["total_input_tokens"], props["total_output_tokens"]) == (2, 60, 20)
+    assert props["total_cost_usd"] == pytest.approx(0.00048)
+    assert props["total_credits"] == 2
+    assert [(r["model"], r["call_count"]) for r in props["usage_breakdown"]] == [(emitted, 2)]
+    assert analytics.one("ai_llm_response_received")["properties"]["model"] == emitted
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_turn_extras_are_conserved_across_deployed_ids(analytics, resumed, reverse):
+    from claude_agent_sdk._internal.message_parser import parse_message
+
+    from rudderstack.ai.claude_agent_sdk import _Recorder
+
+    older, newer = "claude-sonnet-4-5-20250929", "claude-sonnet-4-5-20251001"
+    credited = []
+
+    def credits(call):
+        credited.append(call)
+        return 1
+
+    rudderstack.ai.configure(emit_llm_calls=True, credits=credits)
+    for model in [older, newer]:
+        rudderstack.ai.register_price(
+            model,
+            input_per_mtok=1,
+            output_per_mtok=2,
+            cache_write_per_mtok=5,
+            cache_write_1h_per_mtok=10,
+            server_tool_per_call={"web_search": 0.01, "web_fetch": 0.02},
+        )
+    final = result_frame(
+        usage={
+            "input_tokens": 30,
+            "output_tokens": 6,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 10,
+            "cache_creation": {"ephemeral_1h_input_tokens": 8},
+            "server_tool_use": {"web_search_requests": 2, "web_fetch_requests": 1},
+            "service_tier": "standard",
+        },
+        modelUsage={"claude-sonnet-4-5-latest": {**row(30, 6, None), "cacheCreationInputTokens": 10}},
+        total_cost_usd=None,
+    )
+    messages = [(older, 10, 2, 3), (newer, 20, 4, 7)]
+    with ai_interaction(user_id="u") as interaction:
+        recorder = _Recorder(resumed=resumed, remembered=False, env={})
+        for model, inp, out, write in reversed(messages) if reverse else messages:
+            recorder.observe(
+                interaction,
+                parse_message(
+                    _with_usage(
+                        assistant(model, model, []),
+                        input_tokens=inp,
+                        output_tokens=out,
+                        cache_creation_input_tokens=write,
+                    )
+                ),
+            )
+        recorder.record(interaction, parse_message(final))
+    assert len(credited) == 2
+    costs = {call.model: call.cost_usd for call in credited}
+    assert costs == pytest.approx({older: 0.000039, newer: 0.040093})
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["llm_call_count"], props["total_input_tokens"], props["total_output_tokens"]) == (2, 40, 6)
+    assert props["total_cost_usd"] == pytest.approx(0.040132)
+    assert len(props["usage_breakdown"]) == 1
+    usage = props["usage_breakdown"][0]
+    assert usage["model"] == "claude-sonnet-4-5"
+    assert (usage["cache_write_tokens"], usage["cache_write_1h_tokens"], usage["server_tool_call_count"]) == (
+        10,
+        8,
+        3,
+    )
+    assert usage["server_tool_cost_usd"] == pytest.approx(0.04)
+    events = [e["properties"] for e in analytics.named("ai_llm_response_received")]
+    assert sum(bool(e.get("server_tool_call_count")) for e in events) == 1
+    assert sorted(e["cache_write_1h_tokens"] for e in events) == [2, 6]
+    for event in events:
+        assert event["cache_write_1h_tokens"] <= event["cache_write_tokens"]
+        assert event["service_tier"] == "standard"
+
+
+@pytest.mark.parametrize(
     ("cloud_model", "provider"),
     [
         ("us.anthropic.claude-haiku-4-5-20251001-v1:0", "aws.bedrock"),
