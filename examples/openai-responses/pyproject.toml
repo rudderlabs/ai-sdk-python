@@ -5,7 +5,7 @@ description = "rudderstack-ai example: OpenAI Responses API with a streamed tool
 requires-python = ">=3.12"
 dependencies = [
     "rudderstack-ai[openai]",
-    "rudder-sdk-python==2.2.0",
+    "rudder-sdk-python==2.2.1",
     "python-dotenv==1.2.4",
 ]
 
