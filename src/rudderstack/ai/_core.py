@@ -1180,6 +1180,7 @@ class _Call:
     cost_usd: float | None
     finish_reason: str | None
     error_type: str | None
+    raw_model: str | None = None  # deployed ID of the authoritative usage, before event canonicalization
     response_id: str | None = None
     cache_write_1h_tokens: int = 0
     service_tier: str | None = None
@@ -1236,6 +1237,7 @@ class _Call:
                 setattr(self, name, getattr(later, name))
 
     def _take_usage(self, other: _Call, cost_usd: float | None) -> None:
+        self.raw_model = other.raw_model or other.model
         self.input_tokens, self.output_tokens = other.input_tokens, other.output_tokens
         self.reasoning_tokens = other.reasoning_tokens
         self.cached_input_tokens = other.cached_input_tokens
@@ -1344,6 +1346,7 @@ class _ToolCall:
 _PENDING_CALL_FIELDS = (
     ("provider", "provider", "s"),
     ("model", "model", "s"),
+    ("raw_model", "raw_model", "s"),
     ("requested_model", "requested_model", "s"),
     ("agent_name", "agent_name", "s"),
     ("call_count", "call_count", "i"),
@@ -2369,6 +2372,7 @@ class Interaction:
             call = _Call(
                 provider=provider,
                 model=canonical_model(model),
+                raw_model=model,
                 requested_model=requested_model,
                 agent_name=agent_name,
                 call_count=call_count,
@@ -2431,8 +2435,8 @@ class Interaction:
                 try:
                     raw_credits = _config.credits(
                         CreditCall(
-                            provider=provider,
-                            model=model,
+                            provider=credit_source.provider,
+                            model=credit_source.raw_model or credit_source.model,
                             input_tokens=credit_source.input_tokens,
                             output_tokens=credit_source.output_tokens,
                             reasoning_tokens=credit_source.reasoning_tokens,
@@ -3348,6 +3352,7 @@ class Interaction:
             if not isinstance(p, Mapping):
                 continue
             restored = _restore_pending_record(p, _PENDING_CALL_FIELDS)
+            restored["raw_model"] = restored["raw_model"] or restored["model"]
             # Older snapshots have no matching window and must not match an unrelated span.
             if "matched" not in p:
                 restored["matched"] = True

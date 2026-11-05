@@ -1,10 +1,11 @@
 """Twin-report regressions shared with Go's call_matching_test.go."""
 
+import json
 import threading
 
 import pytest
 
-from rudderstack.ai import ai_interaction, configure
+from rudderstack.ai import ai_interaction, configure, register_price, start_interaction
 
 
 def report(interaction, *, span=False, **fields):
@@ -276,6 +277,99 @@ def test_merged_wrapper_records_tools(analytics, monkeypatch):
     assert props["tool_breakdown"][0]["call_count"] == 1
     assert len(analytics.named("lookup_done")) == 1
     assert accepted == [True]
+
+
+@pytest.mark.parametrize("span_first", [False, True])
+@pytest.mark.parametrize("response_id", [None, "deployed-aggregate"])
+def test_merged_usage_uses_deployed_wrapper_model(analytics, span_first, response_id):
+    model = "us.anthropic.claude-opus-5-20261101-v1:0"
+    register_price(model, input_per_mtok=2, output_per_mtok=4)
+    register_price("claude-opus-5", input_per_mtok=20, output_per_mtok=40)
+    configure(emit_llm_calls=True, credits=lambda call: 7 * call.call_count if call.model == model else 0)
+    with ai_interaction(user_id="u") as interaction:
+        for span in [span_first, not span_first]:
+            report(
+                interaction,
+                span=span,
+                provider="aws.bedrock",
+                model="claude-opus-5" if span else model,
+                response_id=response_id,
+                call_count=3 if span else 1,
+                input_tokens=10 if span else 300,
+                output_tokens=0 if span else 30,
+            )
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["primary_model"] == "claude-opus-5"
+    assert props["llm_call_count"] == 3
+    assert (props["total_input_tokens"], props["total_output_tokens"]) == (300, 30)
+    assert props["total_cost_usd"] == pytest.approx(0.00072)
+    assert props["total_credits"] == 21
+    usage = props["usage_breakdown"][0]
+    assert (usage["model"], usage["call_count"], usage["credits"]) == ("claude-opus-5", 3, 21)
+    assert usage["cost_usd"] == pytest.approx(0.00072)
+    event = analytics.one("ai_llm_response_received")["properties"]
+    assert event["model"] == "claude-opus-5"
+    assert event["cost_usd"] == pytest.approx(0.00072)
+
+
+@pytest.mark.parametrize("span_first", [False, True])
+def test_merged_wrapper_credits_survive_metadata_enrichment(analytics, span_first):
+    model = "us.anthropic.claude-opus-5-20261101-v1:0"
+    configure(credits=lambda call: 7 * call.call_count if call.model == model else 0)
+    with ai_interaction(user_id="u") as interaction:
+        for span in [span_first, not span_first]:
+            report(
+                interaction,
+                span=span,
+                provider="aws.bedrock",
+                model="claude-opus-5" if span else model,
+                response_id="enriched-aggregate",
+                call_count=3 if span else 1,
+                input_tokens=10 if span else 300,
+            )
+        report(
+            interaction,
+            span=True,
+            provider="aws.bedrock",
+            model="claude-opus-5",
+            response_id="enriched-aggregate",
+            call_count=3,
+            input_tokens=10,
+            call_purpose="answer",
+        )
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["primary_model"] == "claude-opus-5"
+    assert props["llm_call_count"] == 3
+    assert props["total_credits"] == 21
+
+
+def test_pending_wrapper_keeps_deployed_model_after_json_restore(analytics, monkeypatch):
+    model = "us.anthropic.claude-opus-5-20261101-v1:0"
+    register_price(model, input_per_mtok=2, output_per_mtok=4)
+    register_price("claude-opus-5", input_per_mtok=20, output_per_mtok=40)
+    configure(credits=lambda call: 7 * call.call_count if call.model == model else 0)
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    send = interaction._send
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if event == "ai_response_received":
+            report(interaction, provider="aws.bedrock", model=model, input_tokens=300, output_tokens=30)
+
+    monkeypatch.setattr(interaction, "_send", deliver)
+    snapshot = json.loads(json.dumps(interaction.pause()))
+    monkeypatch.setattr(interaction, "_send", send)
+    restored = start_interaction(resume=snapshot)
+    for segment in (interaction, restored):
+        report(segment, span=True, provider="aws.bedrock", model="claude-opus-5", call_count=3)
+        segment.end()
+    segments = [event["properties"] for event in analytics.named("ai_response_received")][1:]
+    assert len(segments) == 2
+    for props in segments:
+        assert props["primary_model"] == "claude-opus-5"
+        assert props["llm_call_count"] == 3
+        assert props["total_credits"] == 21
+        assert props["total_cost_usd"] == pytest.approx(0.00072)
 
 
 @pytest.mark.parametrize(("span_count", "wrapper_count"), [(1, 3), (3, 1), (2, 3)])
