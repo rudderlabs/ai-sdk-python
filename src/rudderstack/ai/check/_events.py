@@ -329,12 +329,13 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
                 problems.append(f"{where}: server_name {props.get('server_name')!r} not in {opts.mcp_server}")
             argument_keys = props.get("argument_keys")
             if isinstance(argument_keys, list) and "request_context" in argument_keys:
-                # A tool declaring its own request_context gets it untouched; the SDK reads nothing from it.
+                # With injection off, or a native request_context argument, the SDK reads nothing from it.
                 if REQUEST_CONTEXT_FIELDS & props.keys():
                     problems.append(f"{where}: request_context reached the tool (argument_keys)")
                 else:
                     notes.append(
-                        f"{where}: request_context in argument_keys (fine if the tool declares its own)"
+                        f"{where}: request_context in argument_keys "
+                        "(fine if tool declares it or request_context is off)"
                     )
             server = props.get("server_name")
             allowed = (

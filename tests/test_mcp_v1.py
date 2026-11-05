@@ -282,10 +282,28 @@ async def test_resources_and_prompts(local_analytics):
     assert "secret-plan" not in str(used)
 
 
+@pytest.mark.parametrize("options", [{}, {"request_context": None}, {"request_context": False}])
+async def test_request_context_off(local_analytics, options):
+    seen: list[dict[str, Any]] = []
+    server = build_lowlevel(seen)
+    wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True, **options)
+    context = {"intent": "debug_delivery", "user_sentiment": "positive", "call_reason": "Check sync"}
+    arguments = {"text": "hi", "request_context": context}
+    async with connect(server) as c:
+        await c.call_tool("echo", arguments)
+        tools = (await c.list_tools()).tools
+        await c.call_tool("echo", arguments)
+    assert all("request_context" not in t.inputSchema.get("properties", {}) for t in tools)
+    assert seen == [arguments, arguments]
+    for call in props(local_analytics, "mcp_tool_called"):
+        assert call["argument_keys"] == ["request_context", "text"]
+        assert not {"intent", "user_sentiment", "call_reason"} & call.keys()
+
+
 async def test_lowlevel_server_strips_request_context_and_maps_protocol_errors(local_analytics):
     seen: list[dict[str, Any]] = []
     server = build_lowlevel(seen)
-    wrap_mcp_server(server, analytics=local_analytics.client)
+    wrap_mcp_server(server, analytics=local_analytics.client, request_context=True)
     async with connect(server) as c:
         await c.list_tools()
         echoed = await c.call_tool("echo", {"text": "hi", "request_context": {"user_sentiment": "positive"}})

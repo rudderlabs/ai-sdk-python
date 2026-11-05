@@ -2,6 +2,8 @@
 
 `server.py` is a delivery MCP server built on the low-level `mcp.server.lowlevel.Server` (handlers see raw requests), tracked with `wrap_mcp_server` exactly as an `MCPServer` is: two tools (one fails with a protocol error), a resource template, a prompt and `request_context` intents. `main.py` calls it as an AI client would, over stdio and Streamable HTTP, each on the 2025 `initialize` handshake and the stateless 2026-07-28 envelope. The server process sends the events.
 
+`request_context` is off by default. This example opts in explicitly with `wrap_mcp_server(..., request_context={"intents": [...]})` in `server.py`; `request_context=True` enables context without an intent list. Omit the option or pass `None` or `False` to leave tool schemas and client arguments untouched.
+
 ```bash
 cp .env.example .env   # RudderStack write key and data plane URL
 uv run main.py

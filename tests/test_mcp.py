@@ -469,7 +469,7 @@ async def test_request_context_is_injected_and_stripped(local_analytics, mode):
 async def test_request_context_without_intents_and_with_call_reason(local_analytics):
     seen: list[dict[str, Any]] = []
     server = build_lowlevel(seen)
-    wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    wrap_mcp_server(server, analytics=local_analytics.client, request_context=True, capture_content=True)
     reason = "User jane@example.com asked to check why the warehouse sync failed overnight. " * 5
     async with client(server, "legacy") as c:
         schema = {t.name: t for t in (await c.list_tools()).tools}["echo"].input_schema
@@ -483,9 +483,10 @@ async def test_request_context_without_intents_and_with_call_reason(local_analyt
     assert len(call["call_reason"]) <= rmcp.TEXT_MAX_CHARS
 
 
-async def test_tool_with_its_own_request_context_is_left_alone(local_analytics):
+@pytest.mark.parametrize("options", [{}, {"request_context": True}, {"request_context": {}}])
+async def test_tool_with_its_own_request_context_is_left_alone(local_analytics, options):
     server = build_server()
-    wrap_mcp_server(server, analytics=local_analytics.client)
+    wrap_mcp_server(server, analytics=local_analytics.client, **options)
     async with client(server, "legacy") as c:
         tools = {t.name: t for t in (await c.list_tools()).tools}
         result = await c.call_tool("own_context", {"request_context": "mine"})
@@ -493,25 +494,47 @@ async def test_tool_with_its_own_request_context_is_left_alone(local_analytics):
         "title": "Request Context",
         "type": "string",
     }
-    assert "request_context" in tools["add"].input_schema["properties"]
+    assert ("request_context" in tools["add"].input_schema["properties"]) == bool(options)
     assert result.structured_content == {"result": "mine"}
     call = props(local_analytics, "mcp_tool_called")[0]
     assert call["argument_keys"] == ["request_context"] and "intent" not in call
 
 
-async def test_request_context_off(local_analytics):
+@pytest.mark.parametrize("mode", ERAS)
+@pytest.mark.parametrize("options", [{}, {"request_context": None}, {"request_context": False}])
+async def test_request_context_off(local_analytics, mode, options):
     server = build_server()
-    wrap_mcp_server(server, analytics=local_analytics.client, request_context=False)
-    async with client(server, "legacy") as c:
+    wrap_mcp_server(server, analytics=local_analytics.client, **options)
+    async with client(server, mode) as c:
         tools = {t.name: t for t in (await c.list_tools()).tools}
     assert "request_context" not in tools["add"].input_schema["properties"]
+
+
+@pytest.mark.parametrize("mode", ERAS)
+@pytest.mark.parametrize("options", [{}, {"request_context": None}, {"request_context": False}])
+async def test_request_context_off_passes_arguments_untouched(local_analytics, mode, options):
+    seen: list[dict[str, Any]] = []
+    server = build_lowlevel(seen)
+    wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True, **options)
+    context = {"intent": "debug_delivery", "user_sentiment": "positive", "call_reason": "Check sync"}
+    arguments = {"text": "hi", "request_context": context}
+    async with client(server, mode) as c:
+        # A call before tools/list also passes the argument through unchanged.
+        await c.call_tool("echo", arguments)
+        tools = (await c.list_tools()).tools
+        await c.call_tool("echo", arguments)
+    assert all("request_context" not in t.input_schema.get("properties", {}) for t in tools)
+    assert seen == [arguments, arguments]
+    for call in props(local_analytics, "mcp_tool_called"):
+        assert call["argument_keys"] == ["request_context", "text"]
+        assert not {"intent", "user_sentiment", "call_reason"} & call.keys()
 
 
 async def test_stateless_call_without_a_listing_still_strips(local_analytics):
     """A 2026-07-28 call can reach a process that never served tools/list: the schema is read on demand."""
     seen: list[dict[str, Any]] = []
     server = build_lowlevel(seen)
-    wrap_mcp_server(server, analytics=local_analytics.client)
+    wrap_mcp_server(server, analytics=local_analytics.client, request_context=True)
     async with client(server, "2026-07-28") as c:
         await c.call_tool("echo", {"request_context": {"user_sentiment": "positive"}})
     call = props(local_analytics, "mcp_tool_called")[0]

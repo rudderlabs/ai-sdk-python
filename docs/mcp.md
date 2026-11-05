@@ -69,7 +69,7 @@ Wrapping a server again replaces its options and keeps its state. Tracking never
 | `classify_tool_error` | none | Optional `(tool_name, result) -> error_type \| None` for tool error results. |
 | `identify` | none: the token's identity ([Identity](#identity)) | `(auth) -> {"user_id", "anonymous_id", "account_id", "oauth_client_id", "token_scopes", "auth_method", "country"}` (any subset, sync or async), called once per request. `auth` is the request's verified `mcp.server.auth.provider.AccessToken`, or `None` (stdio, no auth). Not callable: `TypeError`. |
 | `event_rules` | the `configure(event_rules=...)` rules | [Declared tool events](#declared-tool-events), `{"tools": {tool_name: rule}}`. Names starting with `ai_` or `mcp_` raise `ValueError`. |
-| `request_context` | on | `{"intents": [...], "user_sentiment": True}` for the injected [`request_context`](#agent-reported-context) argument (no `intents`, no `intent`); `False` turns it off. Unknown keys: `ValueError`. |
+| `request_context` | off (`None`) | `True` or an options dict (including `{}`) enables the injected [`request_context`](#agent-reported-context) argument; e.g. `{"intents": [...], "user_sentiment": True}` (no `intents`, no `intent`). `False`, `None` or omitted leaves schemas and arguments unchanged. Unknown keys: `ValueError`. |
 | `client_seen_window` | `timedelta(hours=24)` | Window in which a server name reports a (client, OAuth client, user) once by `mcp_client_seen`. `timedelta(0)` reports every session. Not a `timedelta`: `TypeError`; negative: `ValueError`. |
 | `capture_content` | `configure(capture_content=...)` | Sends `call_reason` and `capability_detail`, masked and capped at 200 characters. |
 | `capability_requests` | off | `{"capabilities": ["bulk_export", ...]}`, the list itself, or `True` adds the [`request_capability`](#unmet-demand-request_capability) tool; `other` is always added. |
@@ -152,7 +152,7 @@ By default (no `trace_id` set, no `link_trace_id`) neither trace key is sent, so
 
 ## Agent-reported context
 
-The server never sees the user's prompt. To learn why a tool was called, the integration adds one optional `request_context` object to each tool's input schema in `tools/list`, removes it from the arguments before the tool runs, and records it on `mcp_tool_called`:
+The server never sees the user's prompt. Agent-reported context is **off by default**: omit `request_context`, or pass `None` or `False`, to leave tool schemas and client arguments untouched. Opt in with `wrap_mcp_server(server, request_context=True)` or an options dict such as `request_context={"intents": ["debug_delivery"], "user_sentiment": True}`; `{}` also enables it. When enabled, the integration adds one optional `request_context` object to each tool's input schema in `tools/list`, removes it from the arguments before the tool runs, and records it on `mcp_tool_called`:
 
 - `intent`: from `request_context={"intents": [...]}` (plus `other`); a value not in the list is sent as `other`. Without a list, `intent` is not offered. Avoid sensitive categories: the label alone can reveal them.
 - `user_sentiment`: `negative`, `neutral` or `positive`. `{"user_sentiment": False}` drops it.
@@ -162,7 +162,7 @@ A tool that already has a `request_context` argument keeps its own and receives 
 
 ## Declared tool events
 
-`event_rules` takes the same rules as [chat declared tool events](events.md#declared-tool-events): an event name, or `{"event", "properties": fn(args, result), "when": fn(args, result)}`. `args` are the call's arguments without `request_context`; `result` is the tool's `structuredContent`, else its single text block parsed as JSON (else that text), `None` after a protocol error. The event carries `tool_name`, `tool_status`, the common MCP fields and the rule's properties (which cannot override the integration's own).
+`event_rules` takes the same rules as [chat declared tool events](events.md#declared-tool-events): an event name, or `{"event", "properties": fn(args, result), "when": fn(args, result)}`. `args` are the call's arguments with injected `request_context` removed when enabled; when off, or when the tool declares its own argument, they stay unchanged; `result` is the tool's `structuredContent`, else its single text block parsed as JSON (else that text), `None` after a protocol error. The event carries `tool_name`, `tool_status`, the common MCP fields and the rule's properties (which cannot override the integration's own).
 
 `when()` returning false or raising sends nothing; `properties()` raising sends the event without its output. The event's properties have a 30,000-byte budget (serialized JSON, UTF-8), as every event does: when `properties()` output takes it over, the event is sent without that output and a warning is logged once.
 
