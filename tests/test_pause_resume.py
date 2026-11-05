@@ -38,7 +38,7 @@ def test_json_pending_calls_preserve_span_deduplication(
         if event == "ai_response_received":
             interaction._record(**call, **window, from_span=from_span, usage_known=usage_known)
             if matched:
-                assert not interaction._record(**call, **window, from_span=not from_span)
+                assert interaction._record(**call, **window, from_span=not from_span)
 
     monkeypatch.setattr(interaction, "_send", deliver)
     snapshot = json.loads(json.dumps(interaction.pause()))
@@ -49,7 +49,7 @@ def test_json_pending_calls_preserve_span_deduplication(
         segment.resume()
         results.append(segment._record(**call, **window, from_span=not from_span))
         segment.end()
-    assert results == [matched, matched]
+    assert results == [True, True]
     segments = [e["properties"] for e in analytics.named("ai_response_received")][1:]
     assert [p["llm_call_count"] for p in segments] == [1 + matched, 1 + matched]
     assert [p["total_tokens"] for p in segments] == [7 * (1 + matched), 7 * (1 + matched)]
@@ -1173,7 +1173,7 @@ def test_counterpart_of_usage_accepted_during_pause_delivery_does_not_resume(ana
     monkeypatch.setattr(interaction, "_send", delivering)
     interaction.pause()
     assert interaction.paused
-    assert not interaction.record_span_call(
+    assert interaction.record_span_call(
         provider="openai", model="m", response_id="late", started_ns=100, ended_ns=200
     )
     assert interaction.paused

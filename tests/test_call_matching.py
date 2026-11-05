@@ -71,7 +71,7 @@ def test_call_matching_latest_outcome_wins(
 ):
     with ai_interaction(user_id="u") as interaction:
         report(interaction, span=True, error_type=first_error)
-        assert not report(interaction, error_type=later_error, finish_reason=finish)
+        assert report(interaction, error_type=later_error, finish_reason=finish)
         assert interaction._last_call.error_type == later_error
         assert (interaction._last_ok is not None) == (later_error is None)
         if app_error:
@@ -87,10 +87,10 @@ def test_call_matching_registers_merged_response_id(analytics):
     configure(emit_llm_calls=True)
     with ai_interaction(user_id="u") as interaction:
         report(interaction, span=True, usage_known=False, input_tokens=10)
-        for _ in range(2):
-            assert not report(
+        for replay in [False, True]:
+            assert report(
                 interaction, response_id="response-1", input_tokens=1000, cost_usd=0.004, credits=7
-            )
+            ) is (not replay)
     props = analytics.one("ai_response_received")["properties"]
     assert (
         props["llm_call_count"],
@@ -180,3 +180,105 @@ def test_call_matching_failed_twin_restores_prior_success(analytics):
         assert interaction._last_ok == (prior, 0)
     props = analytics.one("ai_response_received")["properties"]
     assert (props["response_status"], props["primary_model"]) == ("timeout", "earlier")
+
+
+@pytest.mark.parametrize("app_error", [False, True])
+def test_merge_outcome_follows_report_order(analytics, app_error):
+    with ai_interaction(user_id="u") as interaction:
+        report(interaction, finish_reason="stop")
+        report(interaction, started_ns=200_000_000, ended_ns=210_000_000, error_type="timeout")
+        report(interaction, span=True, finish_reason="stop")
+        if app_error:
+            interaction.end(status="error", error_type="app_error")
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["response_status"], props.get("error_type")) == ("timeout", "timeout")
+    assert props["llm_call_count"] == 2
+
+
+def test_merged_wrapper_records_tools(analytics, monkeypatch):
+    from rudderstack.ai.anthropic import _record_message
+
+    configure(tool_breakdown=True, event_rules={"tools": {"lookup": "lookup_done"}})
+    accepted = []
+    with ai_interaction(user_id="u") as interaction:
+        report(interaction, span=True, provider="anthropic", model="claude-opus-5")
+        original = interaction.record_call
+
+        def record(**fields):
+            result = original(**fields, ended_ns=110_000_000)
+            accepted.append(result)
+            return result
+
+        monkeypatch.setattr(interaction, "record_call", record)
+        _record_message("anthropic")(
+            interaction,
+            {
+                "id": "message-1",
+                "model": "claude-opus-5",
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+                "content": [{"type": "tool_use", "id": "tool-1", "name": "lookup", "input": {}}],
+            },
+            "claude-opus-5",
+            100_000_000,
+        )
+        interaction.record_tool_result("tool-1", duration_ms=1)
+        interaction.record_tool_result("tool-1", duration_ms=1)
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["llm_call_count"] == props["tool_call_count"] == 1
+    assert props["tool_breakdown"][0]["call_count"] == 1
+    assert len(analytics.named("lookup_done")) == 1
+    assert accepted == [True]
+
+
+@pytest.mark.parametrize(("span_count", "wrapper_count"), [(1, 3), (3, 1), (2, 3)])
+@pytest.mark.parametrize("span_first", [False, True])
+def test_merge_keeps_aggregate_call_count(analytics, span_count, wrapper_count, span_first):
+    configure(credits=lambda call: call.call_count)
+    with ai_interaction(user_id="u") as interaction:
+        for span in [span_first, not span_first]:
+            report(
+                interaction,
+                span=span,
+                call_count=span_count if span else wrapper_count,
+                input_tokens=30,
+                output_tokens=15,
+            )
+    props = analytics.one("ai_response_received")["properties"]
+    count = max(span_count, wrapper_count)
+    assert props["llm_call_count"] == props["usage_breakdown"][0]["call_count"] == count
+    assert props["total_credits"] == props["usage_breakdown"][0]["credits"] == count
+    assert (props["total_input_tokens"], props["total_output_tokens"]) == (30, 15)
+
+
+@pytest.mark.parametrize("known", ["max_tokens", "length", "content_filter"])
+@pytest.mark.parametrize("later", [None, "", "stop"])
+@pytest.mark.parametrize("span_first", [False, True])
+def test_merge_keeps_known_finish_reason(analytics, known, later, span_first):
+    with ai_interaction(user_id="u") as interaction:
+        report(interaction, span=span_first, finish_reason=known)
+        report(interaction, span=not span_first, finish_reason=later)
+    props = analytics.one("ai_response_received")["properties"]
+    expected = later if later and known == "content_filter" else known
+    assert props["finish_reason"] == expected
+    if expected in {"length", "max_tokens"}:
+        assert (props["response_status"], props["error_type"]) == ("incomplete", "length")
+
+
+@pytest.mark.parametrize("flush", ["merge", "end", "pause"])
+def test_overflow_waits_for_pending_calls(analytics, flush):
+    configure(emit_llm_calls=True, limits={"max_calls_per_interaction": 1})
+    with ai_interaction(user_id="u") as interaction:
+        report(interaction, span=True, input_tokens=1)
+        for tokens in [2, 3]:
+            report(interaction, started_ns=200_000_000, ended_ns=210_000_000, input_tokens=tokens)
+        assert not analytics.named("ai_llm_response_received")
+        if flush == "merge":
+            report(interaction, input_tokens=10)
+        elif flush == "pause":
+            interaction.pause()
+        else:
+            interaction.end()
+        events = [e["properties"] for e in analytics.named("ai_llm_response_received")]
+        assert [e["input_tokens"] for e in events] == [10 if flush == "merge" else 1, 5]
+        interaction.end()
+    assert len(analytics.named("ai_llm_response_received")) == 2

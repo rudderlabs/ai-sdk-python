@@ -1153,7 +1153,7 @@ def adapter_call(interaction, start_ms, end_ms, **fields):
 def test_twins_need_compatible_models(analytics):
     with ai_interaction(user_id="u") as interaction:
         adapter_call(interaction, 1000, 2000)
-        assert not span_call(interaction, 1000, 2000)  # gpt-4o-2024-08-06 extends gpt-4o: the same call
+        assert span_call(interaction, 1000, 2000)  # gpt-4o-2024-08-06 extends gpt-4o: the same call
         adapter_call(interaction, 3000, 4000, model="gpt-4o")
         assert span_call(interaction, 3000, 4000, model="o3")  # another model: another call
     assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 3
@@ -1162,7 +1162,7 @@ def test_twins_need_compatible_models(analytics):
 def test_twins_match_with_one_millisecond_slack(analytics):
     with ai_interaction(user_id="u") as interaction:
         adapter_call(interaction, 1000, 2000)
-        assert not span_call(interaction, 2001, 2500)  # starts 1 ms after the adapter's call ended
+        assert span_call(interaction, 2001, 2500)  # starts 1 ms after the adapter's call ended
         adapter_call(interaction, 5000, 6000)
         assert span_call(interaction, 6002, 6500)
 
