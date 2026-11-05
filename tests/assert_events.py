@@ -12,6 +12,8 @@ from cassettes import expected_interactions, provider_facts
 SCHEMA = pathlib.Path(__file__).resolve().parents[1] / "spec" / "ai-events-v0.4.schema.json"
 # The identity every example forwards.
 IDENTITY = {"user_id": "user_42", "anonymous_id": "3f2b8c1e-7a4d-4e9b-b6c5-0d1e2f3a4b5c"}
+# Recorded provider IDs stay raw; emitted event expectations use the canonical family name.
+EXPECTED_MODELS = {"claude-haiku-4-5-20251001": "claude-haiku-4-5"}
 # Usage totals checked only while the schema defines them, with their breakdown row and usage keys.
 OPTIONAL_TOTALS = {
     "total_reasoning_tokens": ("reasoning_tokens", "reasoning"),
@@ -73,7 +75,8 @@ def assert_ai_events(
         ("model", "primary_model"),
     ):
         if key in expected:
-            _check(field, props.get(field), expected[key])
+            value = EXPECTED_MODELS.get(expected[key], expected[key]) if key == "model" else expected[key]
+            _check(field, props.get(field), value)
     if "finish_reason" in expected:
         _check("finish_reason", _finish(props.get("finish_reason")), _finish(expected["finish_reason"]))
     if "llm_call_count" in expected:

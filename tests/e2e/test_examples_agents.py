@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 from test_examples import EXAMPLES, ROOT, events_for, example_env, run_script
 
-from assert_events import IDENTITY, assert_ai_events, assert_cassette_runs
+from assert_events import EXPECTED_MODELS, IDENTITY, assert_ai_events, assert_cassette_runs
 from cassettes import RecordingProxy, expected_interactions, provider_facts, read_cassette, replay_cassette
 from conftest import conformance_errors
 from mock_server import MockServer
@@ -164,7 +164,7 @@ def _deep_agents_check(events: list[dict[str, Any]], cassette: dict[str, Any]) -
             "cost_usd": row["cost_usd"],
         } == {
             "provider": own[0]["provider"],
-            "model": own[-1]["fact"]["model"],
+            "model": EXPECTED_MODELS.get(own[-1]["fact"]["model"], own[-1]["fact"]["model"]),
             "call_count": len(own),
             "input_tokens": total["input"],
             "output_tokens": total["output"],
