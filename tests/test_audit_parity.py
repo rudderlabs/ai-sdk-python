@@ -299,15 +299,20 @@ async def test_agent_groups_equivalent_raw_ids_without_losing_calls_or_pricing(a
     assert len(props["usage_breakdown"]) == 1
 
 
-def test_agent_call_counts_use_canonical_keys_and_retain_raw_pricing_id():
+def test_agent_call_counts_keep_each_raw_pricing_id():
     from rudderstack.ai.claude_agent_sdk import _Counts
 
     counts = _Counts({"us.anthropic.claude-opus-5-v1:0": 1, "Claude-Opus-5": 2})
     counts.add("claude-opus-5@20260101")
-    assert dict(counts) == {"claude-opus-5": 4}
-    assert counts.models["claude-opus-5"] == "claude-opus-5@20260101"
+    assert dict(counts) == {
+        "us.anthropic.claude-opus-5-v1:0": 1,
+        "Claude-Opus-5": 2,
+        "claude-opus-5@20260101": 1,
+    }
+    assert dict(counts.models) == {model: model for model in counts}
     counts.add("claude-opus-5-20250101")
-    assert counts.models["claude-opus-5"] == "claude-opus-5@20260101"
+    assert counts["claude-opus-5-20250101"] == 1
+    assert counts["claude-opus-5@20260101"] == 1
     counts.clear()
     assert not counts and not counts.models
 
@@ -335,7 +340,45 @@ def test_agent_cumulative_baseline_matches_canonical_model(analytics):
     ) == ("claude-opus-5", 20, 5, 0.02)
 
 
-def test_agent_duplicate_result_aliases_coalesce_before_counting(analytics):
+@pytest.mark.parametrize("baseline_has_both", [False, True])
+def test_agent_raw_rows_subtract_their_own_baselines(analytics, baseline_has_both):
+    from rudderstack.ai.claude_agent_sdk import record_claude_result
+
+    old = "claude-sonnet-4-5-20250929"
+    new = "claude-sonnet-4-5-20251001"
+    previous = {old: {"inputTokens": 10, "outputTokens": 5, "costUSD": 0.01}}
+    if baseline_has_both:
+        previous[new] = {"inputTokens": 20, "outputTokens": 5, "costUSD": 0.02}
+    credited_models = []
+
+    def credits(call):
+        credited_models.append(call.model)
+        return call.call_count
+
+    configure(emit_llm_calls=True, credits=credits)
+    props = record_claude_result(
+        {
+            "model_usage": {
+                old: {"inputTokens": 30, "outputTokens": 10, "costUSD": 0.03},
+                new: {"inputTokens": 50, "outputTokens": 15, "costUSD": 0.05},
+            },
+            "total_cost_usd": 0.08,
+            "usage": {"input_tokens": 20, "output_tokens": 5},
+        },
+        usage_baseline={"model_usage": previous},
+        calls_by_model={old: 1, new: 1},
+        user_id="u",
+    )
+    assert props["total_input_tokens"] == (50 if baseline_has_both else 70)
+    assert props["total_output_tokens"] == (15 if baseline_has_both else 20)
+    assert props["total_cost_usd"] == pytest.approx(0.05 if baseline_has_both else 0.07)
+    assert props["llm_call_count"] == props["total_credits"] == 2
+    assert len(props["usage_breakdown"]) == 1
+    assert sorted(credited_models) == sorted([old, new])
+    assert len(analytics.named("ai_llm_response_received")) == 2
+
+
+def test_agent_raw_result_rows_group_canonically_after_counting(analytics):
     from rudderstack.ai.claude_agent_sdk import record_claude_result
 
     props = record_claude_result(
@@ -357,6 +400,7 @@ def test_agent_duplicate_result_aliases_coalesce_before_counting(analytics):
         user_id="u",
     )
     assert len(props["usage_breakdown"]) == 1
+    assert props["llm_call_count"] == 2
     assert (props["total_input_tokens"], props["total_output_tokens"], props["total_cost_usd"]) == (
         30,
         10,

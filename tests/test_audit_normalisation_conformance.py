@@ -4,10 +4,12 @@ import json
 from pathlib import Path
 
 import pytest
+from claude_agent_sdk._internal.message_parser import parse_message
 
 from rudderstack.ai import ai_interaction, configure, register_price, track_action
 from rudderstack.ai._core import _property_name
 from rudderstack.ai._providers import canonical_model
+from rudderstack.ai.claude_agent_sdk import tracked_messages
 
 FIXTURE = json.loads(
     (Path(__file__).resolve().parents[1] / "spec/fixtures/audit-normalisation-v0.1.json").read_text()
@@ -61,7 +63,9 @@ def test_canonical_models(analytics, case):
     assert analytics.one("ai_llm_response_received")["properties"]["model"] == expected
 
 
-@pytest.mark.parametrize("case", FIXTURE["calls"], ids=lambda case: case["name"])
+@pytest.mark.parametrize(
+    "case", [case for case in FIXTURE["calls"] if not case.get("adapter")], ids=lambda case: case["name"]
+)
 def test_calls(analytics, case):
     inputs, expected = case["input"], case["expected"]
     for model, price in inputs.get("prices", {}).items():
@@ -88,6 +92,45 @@ def test_calls(analytics, case):
     assert [
         {"model": row.get("model"), "call_count": row["call_count"]} for row in properties["usage_breakdown"]
     ] == expected["groups"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [case for case in FIXTURE["calls"] if case.get("adapter") == "claude-agent-sdk"],
+    ids=lambda case: case["name"],
+)
+async def test_claude_agent_sdk_calls(analytics, case):
+    inputs, expected = case["input"], case["expected"]
+    credited_models = []
+    for model, price in inputs.get("prices", {}).items():
+        register_price(model, **price)
+
+    def credits(call):
+        credited_models.append(call.model)
+        per_call = inputs.get("credits", {}).get(call.model)
+        return None if per_call is None else per_call * call.call_count
+
+    configure(emit_llm_calls=True, credits=credits)
+
+    async def messages():
+        for message in inputs["messages"]:
+            yield parse_message(message)
+
+    with ai_interaction(user_id="u"):
+        async for _ in tracked_messages(messages(), resumed=inputs["resumed"]):
+            pass
+    properties = analytics.one("ai_response_received")["properties"]
+    for key, value in expected.items():
+        if key not in {"call_events", "groups"}:
+            wanted = pytest.approx(value) if isinstance(value, float) else value
+            assert properties[key] == wanted, key
+    calls = analytics.named("ai_llm_response_received")
+    assert len(calls) == expected["call_events"]
+    assert sorted(credited_models) == sorted(inputs["credits"])
+    assert [
+        {"model": row.get("model"), "call_count": row["call_count"]} for row in properties["usage_breakdown"]
+    ] == expected["groups"]
+    assert all(event["properties"]["model"] == expected["primary_model"] for event in calls)
 
 
 @pytest.mark.parametrize("case", FIXTURE["statuses"], ids=lambda case: case["name"])

@@ -275,7 +275,6 @@ _USAGE_KEYS = {
     "cache_read_input_tokens": "cacheReadInputTokens",
     "cache_creation_input_tokens": "cacheCreationInputTokens",
 }
-_TOKEN_FIELDS = tuple(_USAGE_KEYS.values())
 
 
 def usage_snapshot(result: ResultMessage | Any) -> dict[str, Any]:
@@ -309,10 +308,9 @@ class _Counts(BoundedDict[str, int]):
             self.add(model, n)
 
     def add(self, model: str, count: int = 1) -> None:
-        """Count by canonical family while retaining the raw ID for pricing."""
-        key = _canonical_model_base(model)
-        self.models[key] = max(model, self.models.get(key, model), key=_recency)
-        self[key] += count
+        """Count each deployed ID separately for pricing and credit hooks."""
+        self.models[model] = model
+        self[model] += count
 
     def clear(self) -> None:
         super().clear()
@@ -323,40 +321,11 @@ class _Counts(BoundedDict[str, int]):
 
 
 def _previous(rows: Mapping[str, dict[str, Any]]) -> BoundedDict[str, dict[str, Any]]:
-    """The previous result's counters per canonical model, bounded."""
+    """The previous result's counters per raw usage alias, bounded."""
     out: BoundedDict[str, dict[str, Any]] = BoundedDict("claude-agent-sdk.previous")
     for alias, row in rows.items():
-        key = _canonical_model_base(alias)
-        previous = out.get(key)
-        out[key] = (
-            dict(row)
-            if previous is None
-            else {
-                field: None if value is None or previous[field] is None else value + previous[field]
-                for field, value in row.items()
-            }
-        )
+        out[alias] = dict(row)
     return out
-
-
-def _coalesced_model_usage(rows: Mapping[str, Any]) -> dict[str, Any]:
-    """Group equivalent result aliases while keeping a raw ID for routing and pricing."""
-    groups: dict[str, tuple[str, Any]] = {}
-    for alias, row in rows.items():
-        key = _canonical_model_base(alias)
-        if key not in groups:
-            groups[key] = (alias, row)
-            continue
-        raw, previous = groups[key]
-        merged: dict[str, Any] = {
-            field: _number(get(previous, field)) + _number(get(row, field)) for field in _TOKEN_FIELDS
-        }
-        for field in ("costUSD", "thinkingTokens"):
-            a, b = get(previous, field), get(row, field)
-            merged[field] = None if a is None or b is None else _number(a) + _number(b)
-        merged["provider"] = get(row, "provider") or get(previous, "provider")
-        groups[key] = (max(raw, alias, key=_recency), merged)
-    return dict(groups.values())
 
 
 # The last result of each session seen in this process, so a session's next result counts its turn alone.
@@ -740,7 +709,7 @@ class _Recorder:
         calls_before = interaction._call_count
         self.selection = None
         self.session_id = _string(get(result, "session_id")) or self.session_id
-        model_usage = _coalesced_model_usage(get(result, "model_usage") or {})
+        model_usage = get(result, "model_usage") or {}
         for model, usage in model_usage.items():
             label = get(usage, "provider")
             if label or re.match(r"^(?:[a-z0-9-]+\.)*anthropic\.", model.lower()) or "@" in model:
@@ -834,12 +803,23 @@ class _Recorder:
         self.turn_calls.clear()
         self.main_model = None
 
+    def _baseline_for(self, alias: str, model_usage: Mapping[str, Any]) -> dict[str, Any] | None:
+        """Match raw counters first; allow an alias change only for an unambiguous single row."""
+        before = self.previous.get(alias)
+        if before is not None:
+            return before
+        current = [a for a in model_usage if _model_ids_match(a, alias)]
+        previous = [a for a in self.previous if _model_ids_match(a, alias)]
+        if len(current) == len(previous) == 1:
+            return self.previous[previous[0]]
+        return None
+
     def _includes_baseline(self, result: Any, alias: str, model_usage: Mapping[str, Any]) -> bool:
         """Whether the result carries the baseline: its counter is at least the baseline plus this run.
 
         SDK versions that do not restore usage on resume report the run alone. Unknown counts as yes.
         """
-        before, now = self.previous.get(_canonical_model_base(alias)), model_usage.get(alias)
+        before, now = self._baseline_for(alias, model_usage), model_usage.get(alias)
         if before is None or now is None:
             return True
         return _tokens(_totals(now)) >= _tokens(before) + _usage_tokens(get(result, "usage"))
@@ -871,16 +851,24 @@ class _Recorder:
             self.calls = _Counts({self._api_model(primary_alias, main): turns})
         stop_reason = get(result, "stop_reason")
         groups, _ = self._message_groups(result)
-        observed_by_model: dict[str, list[_Group]] = {}
+        models = sorted(model_usage.items(), key=lambda kv: kv[0] == primary_alias)
+        observed_by_alias: dict[str, list[_Group]] = {}
         for group in groups:
-            observed_by_model.setdefault(_canonical_model_base(group.model), []).append(group)
+            # An alias can cover several deployed IDs; assign each observed call to just one row.
+            alias = next((a for a, _ in models if a == group.model), None)
+            if alias is None:
+                alias = next((a for a, _ in models if self._api_model(a, main) == group.model), None)
+            if alias is None:
+                alias = next((a for a, _ in models if _model_ids_match(a, group.model)), None)
+            if alias is not None:
+                observed_by_alias.setdefault(alias, []).append(group)
         # The main model's call is recorded last and carries the result's stop reason.
-        for alias, usage in sorted(model_usage.items(), key=lambda kv: kv[0] == primary_alias):
+        for alias, usage in models:
             # The primary row is never dropped, whatever its alias looks like.
             if alias != primary_alias and self._is_internal_row(alias, main):
                 continue
             model = self._api_model(alias, main)
-            now, before = _totals(usage), self.previous.get(_canonical_model_base(alias))
+            now, before = _totals(usage), self._baseline_for(alias, model_usage)
             # A counter that went down means the session was reset (e.g. /clear): start over.
             reset = (
                 before is None
@@ -903,7 +891,7 @@ class _Recorder:
                 )
             if not (_tokens(delta) or delta["cost"]):
                 continue  # restored from the transcript: no call this turn
-            observed = observed_by_model.get(_canonical_model_base(model))
+            observed = observed_by_alias.get(alias)
             if observed:
                 ordered = sorted(_split_model_totals(observed, delta), key=lambda g: g.main)
                 weights = [_price_weight(g) for g in ordered]
@@ -958,7 +946,7 @@ class _Recorder:
                 cache_write_tokens=cache_write,
                 # SDK-reported cost wins over registered prices
                 cost_usd=None if delta["cost"] is None else round_cost(delta["cost"]),
-                call_count=self.calls.get(_canonical_model_base(model), 1),
+                call_count=self.calls.get(model, 1),
                 agent_name=self.agent_name,
                 finish_reason=stop_reason if alias == primary_alias else None,
                 **(_main_loop_extras(result) if alias == primary_alias else {}),
@@ -984,7 +972,7 @@ class _Recorder:
                 cache_write_tokens=cache_write,
                 cost_usd=cost,
                 call_count=sum(group.calls for group in groups if group.main)
-                or (self.calls.get(_canonical_model_base(main), turns) if main else turns),
+                or (self.calls.get(main, turns) if main else turns),
                 agent_name=self.agent_name,
                 finish_reason=stop_reason,
                 usage_known=any(_number(get(usage, key)) for key in _USAGE_KEYS),
@@ -1034,7 +1022,8 @@ class _Recorder:
         """This turn's messages by agent, loop and model; the main loop's tokens from ``result.usage``."""
         groups: dict[tuple[str, bool, str], _Group] = {}
         for model, main, usage, agent_name in self.turn_calls.values():
-            key = (agent_name or "", main, _canonical_model_base(model))
+            # Price and credit deployed IDs before Interaction groups emitted canonical names.
+            key = (agent_name or "", main, model)
             group = groups.get(key)
             if group is None:
                 group = groups[key] = _Group(model, main, agent_name)
@@ -1043,22 +1032,30 @@ class _Recorder:
             group.cache_read += usage["cacheReadInputTokens"]
             group.cache_write += usage["cacheCreationInputTokens"]
             group.calls += 1
-        main_group = next(
-            (
-                g
-                for g in groups.values()
-                if g.main and canonical_model(g.model) == canonical_model(self.main_model)
-            ),
-            None,
-        )
+        main_groups = [
+            g
+            for g in groups.values()
+            if g.main and canonical_model(g.model) == canonical_model(self.main_model)
+        ]
+        main_group = next((g for g in main_groups if g.model == self.main_model), None)
         usage = get(result, "usage")
         if main_group is not None and usage:
             # result.usage covers every main-loop call of the turn with final output counts
-            main_group.input = _int(get(usage, "input_tokens"))
-            main_group.output = _int(get(usage, "output_tokens"))
-            main_group.cache_read = _int(get(usage, "cache_read_input_tokens"))
-            main_group.cache_write = _int(get(usage, "cache_creation_input_tokens"))
-            main_group.exact = True
+            allocated = _split_model_totals(
+                main_groups,
+                {
+                    "input": _int(get(usage, "input_tokens")),
+                    "output": _int(get(usage, "output_tokens")),
+                    "cache_read": _int(get(usage, "cache_read_input_tokens")),
+                    "cache_write": _int(get(usage, "cache_creation_input_tokens")),
+                },
+            )
+            for group, allocation in zip(main_groups, allocated, strict=True):
+                group.input = allocation.input
+                group.output = allocation.output
+                group.cache_read = allocation.cache_read
+                group.cache_write = allocation.cache_write
+                group.exact = True
         return list(groups.values()), main_group
 
 
