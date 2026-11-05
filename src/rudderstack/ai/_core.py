@@ -1304,6 +1304,8 @@ def _same_model(a: str | None, b: str | None) -> bool:
     if not a or not b:
         return True
     x, y = (canonical_model(a) or a).lower(), (canonical_model(b) or b).lower()
+    if "claude" in x or "claude" in y:
+        return x == y
     return x.startswith(y) or y.startswith(x)
 
 
@@ -3159,6 +3161,7 @@ class Interaction:
                 unfired = [c for c in self._tool_calls if not c.fired and id(c) not in visited]
                 if not unfired:
                     computed = self._build_response_properties("paused", None, None, reason, final=False)
+                    extras = {k: v for k, v in extras.items() if _property_name(k) not in computed}
                     self._paused_properties = {**extras, **computed}
                     if masked is not None:
                         self._paused_properties["response_text"] = masked
@@ -3542,7 +3545,7 @@ class Interaction:
                 extras = {
                     k: v
                     for k, v in _drop_custom_content(extra_properties or {}, self.capture_content).items()
-                    if _property_name(k) not in _RESERVED_PROPERTIES
+                    if _property_name(k) not in _RESERVED_PROPERTIES and _property_name(k) not in computed
                 }
                 props = {**extras, **computed}
             except Exception as exc:
