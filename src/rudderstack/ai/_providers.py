@@ -11,20 +11,26 @@ import math
 import re
 from typing import Any
 
-from ._pricing import _VERSION_SUFFIX
+from ._pricing import _BEDROCK_PROFILE_PREFIXES, _VERSION_SUFFIX
 
 
 def canonical_model(model: str | None) -> str | None:
     """Claude family ID for events; keep other providers' model names unchanged."""
     if model is None:
         return None
-    value = model.rsplit("/", 1)[-1].lower()
-    value = re.sub(r"^(?:[a-z0-9-]+\.)*anthropic\.", "", value)
-    if not value.startswith("claude-"):
-        return model
-    value = re.sub(r"@[^@]+$", "", value)
-    value = re.sub(r"-v\d+(?:\.\d+)*(?::\d+)?$", "", value)
-    return re.sub(r"-(?:\d{8}|\d{4}-\d{2}-\d{2})$", "", value)
+    value = model.rsplit("/", 1)[-1]
+    while True:
+        previous = value
+        for prefix in _BEDROCK_PROFILE_PREFIXES:
+            if value.lower().startswith(prefix):
+                value = value[len(prefix) :]
+                break
+        value = re.sub(r"^anthropic\.", "", value, flags=re.IGNORECASE)
+        value = re.sub(r"(?:-v[0-9]+:[0-9]+|:[0-9]+)$", "", value, flags=re.IGNORECASE)
+        value = re.sub(r"@[0-9a-z._-]+$", "", value, flags=re.IGNORECASE)
+        value = re.sub(r"-[0-9]{8}$", "", value)
+        if value == previous:
+            return value.lower() if "claude" in value.lower() else model
 
 
 PROVIDER_ALIASES: dict[str, str] = {

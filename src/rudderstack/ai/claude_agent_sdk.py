@@ -83,7 +83,7 @@ from ._core import (
 from ._errors import guard, guarded, report, report_sdk
 from ._intercept import get, tool_result_value
 from ._pricing import round_cost, round_half_up
-from ._providers import normalize_provider
+from ._providers import canonical_model, normalize_provider
 
 __all__ = ["record_claude_result", "tracked_messages", "tracked_query", "usage_snapshot"]
 
@@ -138,19 +138,6 @@ def _provider(label: Any, model: str | None = None) -> str:
     return (normalize_provider(label) if isinstance(label, str) else None) or "anthropic"
 
 
-_MODEL_SUFFIX_PARTS = tuple(
-    re.compile(pattern)
-    for pattern in (
-        r"[:@][0-9a-z._-]+$",
-        r"-[0-9]{4}-[0-9]{2}-[0-9]{2}$",
-        r"-[0-9]{8}$",
-        r"-[0-9]{3,4}$",
-        r"-v[0-9]+(?:\.[0-9]+)*$",
-        r"-latest$",
-    )
-)
-
-
 def _canonical_model_id(model: str) -> str:
     """Provider-neutral model ID used only to match SDK usage aliases to observed calls."""
     value = model.lower()
@@ -163,15 +150,7 @@ def _canonical_model_id(model: str) -> str:
 
 def _canonical_model_base(model: str) -> str:
     """A Claude family name with provider prefixes and deploy/version suffixes removed."""
-    value = _canonical_model_id(model)
-    while True:
-        for pattern in _MODEL_SUFFIX_PARTS:
-            stripped = pattern.sub("", value)
-            if stripped != value:
-                value = stripped
-                break
-        else:
-            return value
+    return canonical_model(model) or model
 
 
 def _model_ids_match(a: str, b: str) -> bool:
@@ -325,19 +304,59 @@ class _Counts(BoundedDict[str, int]):
 
     def __init__(self, initial: Mapping[str, int]) -> None:
         super().__init__("claude-agent-sdk.callsByModel")
+        self.models: BoundedDict[str, str] = BoundedDict("claude-agent-sdk.rawModels")
         for model, n in initial.items():
-            self[model] = n
+            self.add(model, n)
+
+    def add(self, model: str, count: int = 1) -> None:
+        """Count by canonical family while retaining the raw ID for pricing."""
+        key = _canonical_model_base(model)
+        self.models[key] = max(model, self.models.get(key, model), key=_recency)
+        self[key] += count
+
+    def clear(self) -> None:
+        super().clear()
+        self.models.clear()
 
     def __missing__(self, key: str) -> int:
         return 0
 
 
 def _previous(rows: Mapping[str, dict[str, Any]]) -> BoundedDict[str, dict[str, Any]]:
-    """The previous result's counters per ``model_usage`` alias, bounded."""
+    """The previous result's counters per canonical model, bounded."""
     out: BoundedDict[str, dict[str, Any]] = BoundedDict("claude-agent-sdk.previous")
     for alias, row in rows.items():
-        out[alias] = row
+        key = _canonical_model_base(alias)
+        previous = out.get(key)
+        out[key] = (
+            dict(row)
+            if previous is None
+            else {
+                field: None if value is None or previous[field] is None else value + previous[field]
+                for field, value in row.items()
+            }
+        )
     return out
+
+
+def _coalesced_model_usage(rows: Mapping[str, Any]) -> dict[str, Any]:
+    """Group equivalent result aliases while keeping a raw ID for routing and pricing."""
+    groups: dict[str, tuple[str, Any]] = {}
+    for alias, row in rows.items():
+        key = _canonical_model_base(alias)
+        if key not in groups:
+            groups[key] = (alias, row)
+            continue
+        raw, previous = groups[key]
+        merged: dict[str, Any] = {
+            field: _number(get(previous, field)) + _number(get(row, field)) for field in _TOKEN_FIELDS
+        }
+        for field in ("costUSD", "thinkingTokens"):
+            a, b = get(previous, field), get(row, field)
+            merged[field] = None if a is None or b is None else _number(a) + _number(b)
+        merged["provider"] = get(row, "provider") or get(previous, "provider")
+        groups[key] = (max(raw, alias, key=_recency), merged)
+    return dict(groups.values())
 
 
 # The last result of each session seen in this process, so a session's next result counts its turn alone.
@@ -609,7 +628,7 @@ class _Recorder:
         # One API response can arrive as several AssistantMessages (one per content block).
         if message_id and message_id not in self.seen:
             self.seen.add(message_id)
-            self.calls[message.model] += 1
+            self.calls.add(message.model)
             usage = {field: _int(get(message.usage, key)) for key, field in _USAGE_KEYS.items()}
             if message.usage is None:
                 usage["usage_known"] = False
@@ -680,7 +699,7 @@ class _Recorder:
         model = self._api_model(resolved_model)
         agent_name = self.task_agents.get(tool_use_id) or _string(detail.get("agentType")) or self.agent_name
         self.turn_calls[f"result:{tool_use_id}"] = (model, False, call, agent_name)
-        self.calls[model] += 1
+        self.calls.add(model)
 
     def _tool_result(self, interaction: Interaction, block: ToolResultBlock) -> None:
         started = self.tool_started.pop(block.tool_use_id, None)
@@ -698,7 +717,7 @@ class _Recorder:
 
     def _api_model(self, alias: str, primary_model: str | None = None) -> str:
         """The CLI keys model_usage by alias (``claude-haiku-4-5``): report the API's model ID instead."""
-        seen = set(self.calls) | {m for m in (self.main_model, primary_model) if m}
+        seen = set(self.calls.models.values()) | {m for m in (self.main_model, primary_model) if m}
         return _api_model_id(alias, seen)
 
     def _is_internal_row(self, alias: str, primary_model: str | None = None) -> bool:
@@ -711,7 +730,7 @@ class _Recorder:
             return False
         if any(launch not in self.subagents_resolved for launch in self.subagent_launches):
             return False
-        seen = set(self.calls) | {m for m in (self.main_model, primary_model) if m}
+        seen = set(self.calls.models.values()) | {m for m in (self.main_model, primary_model) if m}
         if _matching_model_id(alias, seen) is not None:
             return False
         return not any(_model_ids_match(alias, model) for model in self.subagent_models)
@@ -721,7 +740,7 @@ class _Recorder:
         calls_before = interaction._call_count
         self.selection = None
         self.session_id = _string(get(result, "session_id")) or self.session_id
-        model_usage: dict[str, Any] = dict(get(result, "model_usage") or {})
+        model_usage = _coalesced_model_usage(get(result, "model_usage") or {})
         for model, usage in model_usage.items():
             label = get(usage, "provider")
             if label or re.match(r"^(?:[a-z0-9-]+\.)*anthropic\.", model.lower()) or "@" in model:
@@ -761,12 +780,21 @@ class _Recorder:
         _remember(result, interaction.conversation_id)
 
     def _looks_restored(self, model_usage: Mapping[str, Any]) -> bool:
-        calls = [call for call in self.turn_calls.values() if call[0] == self.main_model]
+        calls = [
+            call
+            for call in self.turn_calls.values()
+            if canonical_model(call[0]) == canonical_model(self.main_model)
+        ]
         first = next((call for call in calls if call[1]), None)
         if first is None or any(call[2].get("usage_known") is False for call in calls):
             return False
         row = next(
-            (row for alias, row in model_usage.items() if self._api_model(alias) == self.main_model), None
+            (
+                row
+                for alias, row in model_usage.items()
+                if canonical_model(self._api_model(alias)) == canonical_model(self.main_model)
+            ),
+            None,
         )
         if row is None:
             return False
@@ -811,7 +839,7 @@ class _Recorder:
 
         SDK versions that do not restore usage on resume report the run alone. Unknown counts as yes.
         """
-        before, now = self.previous.get(alias), model_usage.get(alias)
+        before, now = self.previous.get(_canonical_model_base(alias)), model_usage.get(alias)
         if before is None or now is None:
             return True
         return _tokens(_totals(now)) >= _tokens(before) + _usage_tokens(get(result, "usage"))
@@ -822,7 +850,16 @@ class _Recorder:
         main = primary_model or self.main_model
         top = max(model_usage, key=lambda a: _number(get(model_usage[a], "costUSD")), default=None)
         primary_alias = (
-            next((a for a in model_usage if self._api_model(a, main) == main), top) if main else top
+            next(
+                (
+                    a
+                    for a in model_usage
+                    if canonical_model(self._api_model(a, main)) == canonical_model(main)
+                ),
+                top,
+            )
+            if main
+            else top
         )
         if self.baseline_pending:
             self.baseline_pending = False
@@ -836,14 +873,14 @@ class _Recorder:
         groups, _ = self._message_groups(result)
         observed_by_model: dict[str, list[_Group]] = {}
         for group in groups:
-            observed_by_model.setdefault(group.model, []).append(group)
+            observed_by_model.setdefault(_canonical_model_base(group.model), []).append(group)
         # The main model's call is recorded last and carries the result's stop reason.
         for alias, usage in sorted(model_usage.items(), key=lambda kv: kv[0] == primary_alias):
             # The primary row is never dropped, whatever its alias looks like.
             if alias != primary_alias and self._is_internal_row(alias, main):
                 continue
             model = self._api_model(alias, main)
-            now, before = _totals(usage), self.previous.get(alias)
+            now, before = _totals(usage), self.previous.get(_canonical_model_base(alias))
             # A counter that went down means the session was reset (e.g. /clear): start over.
             reset = (
                 before is None
@@ -866,7 +903,7 @@ class _Recorder:
                 )
             if not (_tokens(delta) or delta["cost"]):
                 continue  # restored from the transcript: no call this turn
-            observed = observed_by_model.get(model)
+            observed = observed_by_model.get(_canonical_model_base(model))
             if observed:
                 ordered = sorted(_split_model_totals(observed, delta), key=lambda g: g.main)
                 weights = [_price_weight(g) for g in ordered]
@@ -921,7 +958,7 @@ class _Recorder:
                 cache_write_tokens=cache_write,
                 # SDK-reported cost wins over registered prices
                 cost_usd=None if delta["cost"] is None else round_cost(delta["cost"]),
-                call_count=self.calls.get(model, 1),
+                call_count=self.calls.get(_canonical_model_base(model), 1),
                 agent_name=self.agent_name,
                 finish_reason=stop_reason if alias == primary_alias else None,
                 **(_main_loop_extras(result) if alias == primary_alias else {}),
@@ -947,7 +984,7 @@ class _Recorder:
                 cache_write_tokens=cache_write,
                 cost_usd=cost,
                 call_count=sum(group.calls for group in groups if group.main)
-                or (self.calls.get(main, turns) if main else turns),
+                or (self.calls.get(_canonical_model_base(main), turns) if main else turns),
                 agent_name=self.agent_name,
                 finish_reason=stop_reason,
                 usage_known=any(_number(get(usage, key)) for key in _USAGE_KEYS),
@@ -971,11 +1008,13 @@ class _Recorder:
         """
         primary = self.main_model
         groups, main = self._message_groups(result)
-        providers = {self._api_model(a): get(u, "provider") for a, u in model_usage.items()}
+        providers = {
+            _canonical_model_base(self._api_model(a)): get(u, "provider") for a, u in model_usage.items()
+        }
         stop_reason = get(result, "stop_reason")
         for group in sorted(groups, key=lambda g: g is main):
             interaction.record_call(
-                provider=self._provider(providers.get(group.model), group.model),
+                provider=self._provider(providers.get(_canonical_model_base(group.model)), group.model),
                 model=group.model,
                 input_tokens=group.input + group.cache_read + group.cache_write,
                 output_tokens=group.output,
@@ -987,13 +1026,15 @@ class _Recorder:
                 **(_main_loop_extras(result) if group is main else {}),
             )
         if primary:
-            self._select_primary(interaction, primary, self._provider(providers.get(primary), primary))
+            self._select_primary(
+                interaction, primary, self._provider(providers.get(_canonical_model_base(primary)), primary)
+            )
 
     def _message_groups(self, result: Any) -> tuple[list[_Group], _Group | None]:
         """This turn's messages by agent, loop and model; the main loop's tokens from ``result.usage``."""
         groups: dict[tuple[str, bool, str], _Group] = {}
         for model, main, usage, agent_name in self.turn_calls.values():
-            key = (agent_name or "", main, model)
+            key = (agent_name or "", main, _canonical_model_base(model))
             group = groups.get(key)
             if group is None:
                 group = groups[key] = _Group(model, main, agent_name)
@@ -1002,7 +1043,14 @@ class _Recorder:
             group.cache_read += usage["cacheReadInputTokens"]
             group.cache_write += usage["cacheCreationInputTokens"]
             group.calls += 1
-        main_group = next((g for g in groups.values() if g.main and g.model == self.main_model), None)
+        main_group = next(
+            (
+                g
+                for g in groups.values()
+                if g.main and canonical_model(g.model) == canonical_model(self.main_model)
+            ),
+            None,
+        )
         usage = get(result, "usage")
         if main_group is not None and usage:
             # result.usage covers every main-loop call of the turn with final output counts

@@ -1303,7 +1303,7 @@ def _same_model(a: str | None, b: str | None) -> bool:
     """Model names of one call: equal, or one extends the other (``gpt-4o-2024-08-06``)."""
     if not a or not b:
         return True
-    x, y = a.lower(), b.lower()
+    x, y = (canonical_model(a) or a).lower(), (canonical_model(b) or b).lower()
     return x.startswith(y) or y.startswith(x)
 
 
@@ -1476,7 +1476,7 @@ def _property_name(name: str) -> str:
     """Warehouse-style snake case for content and SDK-owned property checks."""
     value = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", str(name))
     value = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", value)
-    return re.sub(r"[-\s]+", "_", value).lower()
+    return re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
 
 
 def _drop_custom_content(properties: Mapping[str, Any], capture_content: bool) -> dict[str, Any]:
@@ -2401,7 +2401,7 @@ class Interaction:
                         return False
             call = _Call(
                 provider=provider,
-                model=model,
+                model=canonical_model(model),
                 requested_model=requested_model,
                 agent_name=agent_name,
                 call_count=call_count,
@@ -2572,15 +2572,18 @@ class Interaction:
         """Latest unresolved failure, without letting stale hints override later calls."""
         hint = self._outcome_hint
         if hint is not None and hint[2] == self._call_count:
-            if hint[0] in {"error", "timeout", "cancelled", "incomplete"} and hint[1] not in (
+            if hint[0] != "success" and hint[1] not in (
                 None,
                 "app_error",
             ):
                 return hint[0], hint[1]
             return None
         last = self._last_call
-        if last is not None and last.error_type not in (None, "app_error"):
-            kind = last.error_type
+        finished = _FINISH_OUTCOMES.get(last.finish_reason or "") if last is not None else None
+        kind = last.error_type if last is not None else None
+        if kind is None and finished is not None:
+            kind = finished[1]
+        if kind not in (None, "app_error"):
             status = kind if kind in {"timeout", "cancelled"} else "error"
             return ("incomplete" if kind in _CAP_ERRORS else status), kind
         return None
@@ -3763,7 +3766,14 @@ def _credited_total(calls: list[_Call]) -> float | None:
 
 def _breakdown_key(c: _Call) -> tuple[str | None, ...]:
     """A call's ``usage_breakdown`` group."""
-    return (c.agent_name, c.call_purpose, c.provider, c.model, c.requested_model, c.service_tier)
+    return (
+        c.agent_name,
+        c.call_purpose,
+        c.provider,
+        canonical_model(c.model),
+        c.requested_model,
+        c.service_tier,
+    )
 
 
 def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:

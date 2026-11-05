@@ -28,6 +28,12 @@ def variants(name):
             "".join(word.title() for word in words),
             "-".join(words),
             " ".join(words),
+            "--".join(words),
+            "  ".join(words),
+            ".".join(words),
+            "_-.  _".join(words),
+            "__" + name + "__",
+            "__" + "-".join(word.title() for word in words) + "__",
         }
     )
 
@@ -120,6 +126,11 @@ def test_content_name_variants_follow_capture_setting(name, capture):
         "primaryModel",
         "primary-model",
         "primary model",
+        "primary--model",
+        "primary  model",
+        "primary.model",
+        "__primary_model__",
+        "_-Primary-._Model-_",
         "RESPONSE_STATUS",
         "responseStatus",
         "usageBreakdown",
@@ -144,3 +155,44 @@ def test_reserved_property_variants_cannot_shadow_sdk_fields(analytics, name, pa
     if path != "tool":
         props = analytics.one("ai_response_received")["properties"]
         assert props["promptLength"] == 5 and props["cardKinds"] == ["summary"]
+
+
+@pytest.mark.parametrize(
+    ("original", "expected"),
+    [
+        ("promptText", "prompt_text"),
+        ("PromptText", "prompt_text"),
+        ("HTTPStatus", "http_status"),
+        ("HTTP2Status", "http2_status"),
+        ("prompt--text", "prompt_text"),
+        ("prompt  text", "prompt_text"),
+        ("Prompt-Text", "prompt_text"),
+        ("__prompt_text__", "prompt_text"),
+        ("primary--model", "primary_model"),
+        ("...", ""),
+    ],
+)
+def test_warehouse_property_names(original, expected):
+    from rudderstack.ai._core import _property_name
+
+    assert _property_name(original) == expected
+
+
+def test_unrelated_properties_keep_original_names(analytics, caplog):
+    safe = {"promptLength": 5, "promptSource": "user", "responseTimeMs": 7, "cardKinds": ["summary"]}
+    with ai_interaction(user_id="u") as interaction:
+        interaction.end(extra_properties=safe)
+    props = analytics.one("ai_response_received")["properties"]
+    assert {key: props[key] for key in safe} == safe
+    assert "custom property" not in caplog.text
+
+
+def test_content_warnings_are_per_original_key(analytics, caplog):
+    names = ["prompt--text", "prompt  text", "Prompt-Text", "__prompt_text__"]
+    for _ in range(2):
+        with ai_interaction(user_id="u") as interaction:
+            interaction.end(extra_properties=dict.fromkeys(names, "private"))
+    warnings = [r.message for r in caplog.records if "custom property" in r.message]
+    assert warnings == [
+        f"rudderstack.ai: custom property {name} was dropped because content capture is off" for name in names
+    ]
