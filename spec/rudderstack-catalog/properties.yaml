@@ -165,7 +165,7 @@ spec:
     - id: response_status
       name: response_status
       type: string
-      description: Final status of the answer. The client subset omits incomplete.
+      description: Final status of the answer.
       config:
         enum: [success, error, timeout, cancelled, paused, incomplete, blocked]
     - id: block_reason

@@ -81,7 +81,7 @@ def test_a_chat_span_becomes_the_answer(analytics: Recorder, tracer: Tracer) -> 
         span(tracer, "chat claude-haiku-4-5", CHAT)
     props = answer(analytics)
     assert props["interaction_id"] == interaction.id
-    assert props["primary_model"] == "claude-haiku-4-5-20251001"
+    assert props["primary_model"] == "claude-haiku-4-5"
     assert props["primary_provider"] == "anthropic"
     assert props["llm_call_count"] == 1
     assert (props["total_input_tokens"], props["total_output_tokens"]) == (120, 30)
@@ -272,7 +272,7 @@ def test_emit_llm_calls_sends_one_event_per_span(analytics: Recorder, tracer: Tr
         span(tracer, "chat", {**CHAT, "gen_ai.response.id": "msg_2"})
     calls = [e["properties"] for e in analytics.named("ai_llm_response_received")]
     assert [c["response_id"] for c in calls] == ["msg_1", "msg_2"]
-    assert calls[0]["model"] == "claude-haiku-4-5-20251001"
+    assert calls[0]["model"] == "claude-haiku-4-5"
     assert calls[0]["cached_input_tokens"] == 100
     assert {integration for _, integration in product(analytics)} == {"tracing"}
 
@@ -440,7 +440,7 @@ def test_real_openllmetry_spans_with_and_without_the_wrapper(server: MockServer,
     assert spans_only["total_cached_input_tokens"] == wrapped["total_cached_input_tokens"] == 40
     assert (spans_only["primary_provider"], spans_only["primary_model"]) == (
         "anthropic",
-        "claude-haiku-4-5-20251001",
+        "claude-haiku-4-5",
     )
     assert (wrapped["llm_call_count"], wrapped["total_tokens"]) == (1, 53)
     assert [e["properties"]["response_id"] for e in analytics.named("ai_llm_response_received")] == [

@@ -43,6 +43,7 @@ import copy
 import inspect
 import itertools
 import math
+import os
 import re
 import threading
 import time
@@ -486,9 +487,13 @@ class _Recorder:
         calls_by_model: Mapping[str, int] | None = None,
         standalone: bool = False,
         agent_name: str | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> None:
         self.selection: tuple[str, str] | None = None
         self.primary_selection: tuple[str, str] | None = None
+        self.env = dict(os.environ if env is None else env)
+        self.seen_provider: str | None = None
+        self.model_providers: BoundedDict[str, str] = BoundedDict("claude-agent-sdk.modelProviders")
         self.agent_name = agent_name if isinstance(agent_name, str) and agent_name else None
         self.previous = _previous({})  # model_usage alias -> counters
         self.previous_cost: Any = _FRESH
@@ -536,6 +541,21 @@ class _Recorder:
     def _select_primary(self, interaction: Interaction, model: str, provider: str) -> None:
         self.selection = (model, provider)
         interaction.set_primary_model(model, provider)
+
+    def _provider(self, label: Any, model: str | None = None) -> str:
+        """Provider hints and usage observed in this run win over its query environment."""
+        if isinstance(label, str) and label:
+            return _provider(label, model)
+        if model and (re.match(r"^(?:[a-z0-9-]+\.)*anthropic\.", model.lower()) or "@" in model):
+            return _provider(None, model)
+        known = self.model_providers.get(_canonical_model_base(model)) if model else None
+        if known or self.seen_provider:
+            return known or self.seen_provider or "anthropic"
+        if self.env.get("CLAUDE_CODE_USE_BEDROCK") == "1":
+            return "aws.bedrock"
+        if self.env.get("CLAUDE_CODE_USE_VERTEX") == "1":
+            return "gcp.vertex_ai"
+        return "anthropic"
 
     def _load(self, baseline: Any) -> None:
         self.previous = _previous(
@@ -702,6 +722,12 @@ class _Recorder:
         self.selection = None
         self.session_id = _string(get(result, "session_id")) or self.session_id
         model_usage: dict[str, Any] = dict(get(result, "model_usage") or {})
+        for model, usage in model_usage.items():
+            label = get(usage, "provider")
+            if label or re.match(r"^(?:[a-z0-9-]+\.)*anthropic\.", model.lower()) or "@" in model:
+                provider = _provider(label, model)
+                self.model_providers[_canonical_model_base(model)] = provider
+                self.seen_provider = provider
         if self.remembered:
             self.remembered = False
             previous = _previous_result(get(result, "session_id"))
@@ -714,7 +740,7 @@ class _Recorder:
             self.unknown_baseline = False  # nothing ran (e.g. an interrupted or empty turn): no call
             # The observed main-loop model still answered the turn.
             if main := primary_model or self.main_model:
-                self._select_primary(interaction, main, _provider(None, main))
+                self._select_primary(interaction, main, self._provider(None, main))
         elif self.unknown_baseline:
             self.unknown_baseline = False
             self._record_from_messages(interaction, result, model_usage)
@@ -759,7 +785,7 @@ class _Recorder:
         for model, _main, usage, agent_name in self.turn_calls.values():
             cache_read, cache_write = usage["cacheReadInputTokens"], usage["cacheCreationInputTokens"]
             interaction.record_call(
-                provider=_provider(None, model),
+                provider=self._provider(None, model),
                 model=model,
                 input_tokens=usage["inputTokens"] + cache_read + cache_write,
                 output_tokens=usage["outputTokens"],
@@ -769,7 +795,7 @@ class _Recorder:
                 usage_known=any(usage.values()),
             )
         if self.main_model:
-            interaction.set_primary_model(self.main_model, _provider(None, self.main_model))
+            interaction.set_primary_model(self.main_model, self._provider(None, self.main_model))
         if self.turn_calls:
             # The session's next result counts these calls too: no earlier result is its baseline any
             # more, so it is recorded from its own messages (as a resumed turn without a baseline).
@@ -865,7 +891,7 @@ class _Recorder:
                     if cost_usd is not None:
                         allocated = round_cost(allocated + cost_usd)
                     interaction.record_call(
-                        provider=_provider(get(usage, "provider"), model),
+                        provider=self._provider(get(usage, "provider"), model),
                         model=model,
                         input_tokens=group.input + group.cache_read + group.cache_write,
                         output_tokens=group.output,
@@ -881,7 +907,7 @@ class _Recorder:
                 continue
             cache_read, cache_write = round_half_up(delta["cache_read"]), round_half_up(delta["cache_write"])
             interaction.record_call(
-                provider=_provider(get(usage, "provider"), model),
+                provider=self._provider(get(usage, "provider"), model),
                 model=model,
                 # the SDK's inputTokens excludes cache reads and writes: normalise to the total
                 input_tokens=round_half_up(delta["input"]) + cache_read + cache_write,
@@ -913,7 +939,7 @@ class _Recorder:
             cache_read = _int(get(usage, "cache_read_input_tokens"))
             cache_write = _int(get(usage, "cache_creation_input_tokens"))
             interaction.record_call(
-                provider=_provider(None, main),
+                provider=self._provider(None, main),
                 model=main,
                 input_tokens=_int(get(usage, "input_tokens")) + cache_read + cache_write,
                 output_tokens=_int(get(usage, "output_tokens")),
@@ -932,7 +958,7 @@ class _Recorder:
             primary_row = next(
                 (u for a, u in model_usage.items() if self._api_model(a, main) == primary), None
             )
-            self._select_primary(interaction, primary, _provider(get(primary_row, "provider"), primary))
+            self._select_primary(interaction, primary, self._provider(get(primary_row, "provider"), primary))
 
     def _record_from_messages(
         self, interaction: Interaction, result: Any, model_usage: Mapping[str, Any]
@@ -949,7 +975,7 @@ class _Recorder:
         stop_reason = get(result, "stop_reason")
         for group in sorted(groups, key=lambda g: g is main):
             interaction.record_call(
-                provider=_provider(providers.get(group.model), group.model),
+                provider=self._provider(providers.get(group.model), group.model),
                 model=group.model,
                 input_tokens=group.input + group.cache_read + group.cache_write,
                 output_tokens=group.output,
@@ -961,7 +987,7 @@ class _Recorder:
                 **(_main_loop_extras(result) if group is main else {}),
             )
         if primary:
-            self._select_primary(interaction, primary, _provider(providers.get(primary), primary))
+            self._select_primary(interaction, primary, self._provider(providers.get(primary), primary))
 
     def _message_groups(self, result: Any) -> tuple[list[_Group], _Group | None]:
         """This turn's messages by agent, loop and model; the main loop's tokens from ``result.usage``."""
@@ -1250,6 +1276,7 @@ async def _track_run(
     agent_name: str | None = None,
     primary: bool = False,
     primary_order: int = 0,
+    env: Mapping[str, str] | None = None,
 ) -> AsyncGenerator[Message]:
     outer = current_interaction()
     owned = outer is None or outer.ended
@@ -1259,6 +1286,7 @@ async def _track_run(
         remembered=remembered,
         calls_by_model={},
         agent_name=agent_name,
+        env=env,
     )
 
     def mark_primary(interaction: Interaction) -> None:
@@ -1544,6 +1572,7 @@ def tracked_query(
             agent_name=agent_name,
             primary=primary,
             primary_order=primary_order,
+            env=options.env if options is not None and options.env else None,
         )
         # aclosing: an early `break` by the caller closes the tracker (cancelled) and the CLI stream.
         async with contextlib.aclosing(tracked) as messages:

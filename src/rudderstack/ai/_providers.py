@@ -13,6 +13,20 @@ from typing import Any
 
 from ._pricing import _VERSION_SUFFIX
 
+
+def canonical_model(model: str | None) -> str | None:
+    """Claude family ID for events; keep other providers' model names unchanged."""
+    if model is None:
+        return None
+    value = model.rsplit("/", 1)[-1].lower()
+    value = re.sub(r"^(?:[a-z0-9-]+\.)*anthropic\.", "", value)
+    if not value.startswith("claude-"):
+        return model
+    value = re.sub(r"@[^@]+$", "", value)
+    value = re.sub(r"-v\d+(?:\.\d+)*(?::\d+)?$", "", value)
+    return re.sub(r"-(?:\d{8}|\d{4}-\d{2}-\d{2})$", "", value)
+
+
 PROVIDER_ALIASES: dict[str, str] = {
     "amazon_bedrock": "aws.bedrock",
     "amazon-bedrock": "aws.bedrock",

@@ -189,6 +189,8 @@ Pass `agent_name` to `tracked_query` or `tracked_messages` to label a run, for e
 
 Pass `primary=True` to `tracked_query` or `tracked_messages` to use that run's main model (the served model of its main-loop calls) for `primary_model` and `primary_provider`. For router (haiku) → main (sonnet, primary) → summarizer (haiku), the primary model stays sonnet. The option works with `agent_name`; if several runs are marked, the last started marked run with a successful result wins, regardless of result or cleanup order. It defaults to `False`, preserving the last-successful-call rule. A marked run that records no successful call leaves that rule in place; a successful result stays primary even if a later consumer or stream error occurs. An untracked stream ignores it.
 
+Claude model names in events use the family name: `us.anthropic.claude-haiku-4-5-20251001-v1:0` and `claude-haiku-4-5@20251001` both become `claude-haiku-4-5`; pricing still uses the deployed ID. Provider hints and providers observed in the run win over environment fallback. Without either, short Claude model names use `CLAUDE_CODE_USE_BEDROCK=1` or `CLAUDE_CODE_USE_VERTEX=1` from the query options environment, falling back to `os.environ` when no environment is supplied.
+
 ```python
 from claude_agent_sdk import ClaudeAgentOptions
 from rudderstack.ai.claude_agent_sdk import tracked_query
@@ -443,7 +445,7 @@ Every `usage_breakdown` entry has `cache_write_tokens` (summed in `total_cache_w
 
 **Sent by default:** IDs (`userId`, `anonymousId`, `conversation_id`, `interaction_id`), the fields you set (`feature`, `intent`, `outcome`, run fields), models, providers, token counts, cost, latency, status, error categories, tool names and counts. **Never sent:** prompt, answer and feedback text (unless content capture is on), tool arguments and results, request headers, any cookie other than the three above, traits or emails.
 
-**Content capture.** `configure(capture_content=True)` adds `prompt_text`, `response_text` and `action_details.feedback_text`; `ai_interaction(capture_content=True)` turns it on for one interaction. `prompt_text` comes from `ai_interaction(prompt_text=...)` or the `tracked_query` prompt; `response_text` from `interaction.end(response_text=...)` or the Claude Agent SDK result. Treat captured text as personal data.
+**Content capture.** `configure(capture_content=True)` adds `prompt_text`, `response_text` and `action_details.feedback_text`; `ai_interaction(capture_content=True)` turns it on for one interaction. `prompt_text` comes from `ai_interaction(prompt_text=...)` or the `tracked_query` prompt; `response_text` from `interaction.end(response_text=...)` or the Claude Agent SDK result. Treat captured text as personal data. With capture off, content-named custom properties are dropped regardless of camelCase, PascalCase, hyphens, spaces or casing; unrelated properties such as `promptLength` are kept. SDK-owned names are reserved under the same normalization even with capture on.
 
 **Masking** is on by default for all captured text, the classifier's `intent_summary` and captured span content:
 

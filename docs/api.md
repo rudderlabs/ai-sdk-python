@@ -169,3 +169,5 @@ is covered through the public API in `tests/test_classify_error.py`:
 | ContentFilterFinishReasonError | `content_filter` |
 | HTTP 500 or another unrecognised provider error | `api_error` |
 | Unrecognised application exception | `app_error` |
+
+A generic `status="error", error_type="app_error"` passed to `Interaction.end` or `note_outcome` preserves the latest unresolved provider classification (for example, `timeout` / `timeout` or `error` / `rate_limit`). More specific error markers and non-error statuses retain their override behavior; a later successful call clears the earlier failure. Custom SDK-owned property names are reserved regardless of casing, camelCase, PascalCase, hyphens or spaces.

@@ -18,6 +18,7 @@ import inspect
 import json
 import logging
 import math
+import re
 import sys
 import threading
 import time
@@ -47,7 +48,7 @@ from ._pricing import (
     set_azure_deployment_models,
     validate_azure_deployment_models,
 )
-from ._providers import normalize_service_tier, routed_model, router_vendor
+from ._providers import canonical_model, normalize_service_tier, routed_model, router_vendor
 from ._redact import mask_builtin
 from ._sample import sample, sample_rates_of
 from ._version import __version__
@@ -1471,17 +1472,24 @@ _CONTENT_FIELDS = frozenset(
 )
 
 
+def _property_name(name: str) -> str:
+    """Warehouse-style snake case for content and SDK-owned property checks."""
+    value = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", str(name))
+    value = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", value)
+    return re.sub(r"[-\s]+", "_", value).lower()
+
+
 def _drop_custom_content(properties: Mapping[str, Any], capture_content: bool) -> dict[str, Any]:
     if capture_content:
         return dict(properties)
     for name in properties:
-        if name in _CONTENT_FIELDS:
+        if _property_name(name) in _CONTENT_FIELDS:
             _classify.warn_once(
                 f"content_property:{name}",
                 "custom property %s was dropped because content capture is off",
                 name,
             )
-    return {k: v for k, v in properties.items() if k not in _CONTENT_FIELDS}
+    return {k: v for k, v in properties.items() if _property_name(k) not in _CONTENT_FIELDS}
 
 
 # Snapshot keys that are interaction fields of the same name, restored by ``resume``.
@@ -2511,7 +2519,7 @@ class Interaction:
         props.update(
             {
                 "provider": call.provider,
-                "model": call.model,
+                "model": canonical_model(call.model),
                 "input_tokens": call.input_tokens,
                 "output_tokens": call.output_tokens,
                 "total_tokens": call.input_tokens + call.output_tokens,
@@ -2550,11 +2558,32 @@ class Interaction:
         Used by adapters that run inside a caller's interaction (e.g. a failed Claude Agent SDK
         run). It sets the status of :meth:`end` unless a call is recorded afterwards, so the
         last step still decides. ``pause_reason`` says what a ``paused`` run waits for.
+        A generic ``error`` / ``app_error`` marker preserves the latest provider failure's
+        status and error type. More specific error markers and non-error statuses still override it.
 
         Deprecated: internal (adapters only), removed in 1.0.
         """
         with self._lock:
+            if status == "error" and error_type == "app_error" and self._classified_failure() is not None:
+                return
             self._outcome_hint = (status, error_type, self._call_count, pause_reason)
+
+    def _classified_failure(self) -> tuple[str, str] | None:
+        """Latest unresolved failure, without letting stale hints override later calls."""
+        hint = self._outcome_hint
+        if hint is not None and hint[2] == self._call_count:
+            if hint[0] in {"error", "timeout", "cancelled", "incomplete"} and hint[1] not in (
+                None,
+                "app_error",
+            ):
+                return hint[0], hint[1]
+            return None
+        last = self._last_call
+        if last is not None and last.error_type not in (None, "app_error"):
+            kind = last.error_type
+            status = kind if kind in {"timeout", "cancelled"} else "error"
+            return ("incomplete" if kind in _CAP_ERRORS else status), kind
+        return None
 
     @guarded("interaction.note_client_disconnected")
     def note_client_disconnected(self) -> None:
@@ -2787,7 +2816,7 @@ class Interaction:
             "properties": {
                 str(k): v
                 for k, v in _drop_custom_content(custom, self.capture_content).items()
-                if k not in _TOOL_EVENT_RESERVED or k in {"mcp_server", "result_size_bytes"}
+                if _property_name(k) not in _TOOL_EVENT_RESERVED or k in {"mcp_server", "result_size_bytes"}
             },
         }
         if call.has_result:
@@ -2809,7 +2838,7 @@ class Interaction:
         props = {
             str(k): v
             for k, v in _drop_custom_content(outcome["properties"], self.capture_content).items()
-            if k not in _TOOL_EVENT_RESERVED or k in {"mcp_server", "result_size_bytes"}
+            if _property_name(k) not in _TOOL_EVENT_RESERVED or k in {"mcp_server", "result_size_bytes"}
         }
         base = self._base_properties()
         # SDK overrides are no longer custom properties and must survive size trimming.
@@ -3118,7 +3147,7 @@ class Interaction:
         extras = {
             k: v
             for k, v in _drop_custom_content(extra_properties or {}, self.capture_content).items()
-            if k not in _RESERVED_PROPERTIES
+            if _property_name(k) not in _RESERVED_PROPERTIES
         }
         # Redactors may add tools. Drain their events outside the lock, including any added by rules.
         visited: set[int] = set()
@@ -3346,7 +3375,9 @@ class Interaction:
                 a last call cut off at the output-token limit (``finish_reason`` ``length``) is
                 ``incomplete``. ``paused``: the run waits for something outside it (see
                 ``pause_reason``). ``incomplete``: it stopped at a cap; ``error_type`` names it.
-            error_type: Error category for a non-success status.
+            error_type: Error category for a non-success status. A generic ``error`` / ``app_error``
+                marker preserves the latest unresolved provider classification. More specific errors
+                and non-error app statuses still override it.
             response_text: The answer. Sent only with content capture on.
             trace_id: Shortcut for :meth:`set_trace_id`.
             extra_properties: Custom properties added to the event. SDK-owned names (``response_status``,
@@ -3508,7 +3539,7 @@ class Interaction:
                 extras = {
                     k: v
                     for k, v in _drop_custom_content(extra_properties or {}, self.capture_content).items()
-                    if k not in _RESERVED_PROPERTIES
+                    if _property_name(k) not in _RESERVED_PROPERTIES
                 }
                 props = {**extras, **computed}
             except Exception as exc:
@@ -3596,6 +3627,11 @@ class Interaction:
             last, last_ok = self._last_call, self._last_ok
             recorded = self._call_count
         hint = self._outcome_hint
+        if status == "error" and error_type == "app_error":
+            with self._lock:
+                failure = self._classified_failure()
+            if failure is not None:
+                status, error_type = failure
         if self._end_reason is not None:  # the SDK closed an open interaction: the answer never finished
             status = "incomplete"
         if status is None and hint is not None and hint[2] == recorded:
@@ -3649,7 +3685,7 @@ class Interaction:
             primary = (last.provider, last.model)
         if primary is not None:
             if primary[1]:
-                props["primary_model"] = primary[1]
+                props["primary_model"] = canonical_model(primary[1])
             if primary[0]:
                 props["primary_provider"] = primary[0]
 
@@ -3741,7 +3777,7 @@ def _breakdown(calls: list[_Call]) -> list[dict[str, Any]]:
                 "agent_name": c.agent_name,
                 "call_purpose": c.call_purpose,
                 "provider": c.provider,
-                "model": c.model,
+                "model": canonical_model(c.model),
                 "requested_model": c.requested_model,
                 "call_count": 0,
                 "input_tokens": 0,

@@ -7,7 +7,7 @@ import pytest
 
 from rudderstack.ai import ai_interaction, configure, start_interaction, track_action
 
-CONTENT_FIELDS = [
+CONTENT_NAMES = [
     "prompt_text",
     "response_text",
     "feedback_text",
@@ -16,6 +16,23 @@ CONTENT_FIELDS = [
     "call_reason",
     "capability_detail",
 ]
+
+
+def variants(name):
+    words = name.split("_")
+    return sorted(
+        {
+            name,
+            name.upper(),
+            words[0] + "".join(word.title() for word in words[1:]),
+            "".join(word.title() for word in words),
+            "-".join(words),
+            " ".join(words),
+        }
+    )
+
+
+CONTENT_FIELDS = [variant for name in CONTENT_NAMES for variant in variants(name)]
 
 
 @pytest.mark.parametrize("name", CONTENT_FIELDS)
@@ -82,3 +99,48 @@ def test_content_warning_rearms_with_classifier_configure(analytics, caplog):
             interaction.end(extra_properties={"explanation": "private"})
     warnings = [r for r in caplog.records if r.levelname == "WARNING" and "custom property" in r.message]
     assert len(warnings) == 2
+
+
+@pytest.mark.parametrize("name", CONTENT_FIELDS)
+@pytest.mark.parametrize("capture", [False, True])
+def test_content_name_variants_follow_capture_setting(name, capture):
+    from rudderstack.ai._core import _drop_custom_content
+
+    props = {name: "private", "promptLength": 5, "cardKinds": ["summary"]}
+    filtered = _drop_custom_content(props, capture)
+    assert (name in filtered) is capture
+    assert filtered["promptLength"] == 5
+    assert filtered["cardKinds"] == ["summary"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "PrimaryModel",
+        "primaryModel",
+        "primary-model",
+        "primary model",
+        "RESPONSE_STATUS",
+        "responseStatus",
+        "usageBreakdown",
+        "InteractionID",
+    ],
+)
+@pytest.mark.parametrize("path", ["end", "pause", "tool"])
+@pytest.mark.parametrize("capture", [False, True])
+def test_reserved_property_variants_cannot_shadow_sdk_fields(analytics, name, path, capture):
+    configure(
+        event_rules={"tools": {"save": {"event": "saved", "properties": lambda args, result: {name: "fake"}}}}
+    )
+    with ai_interaction(user_id="u", capture_content=capture) as interaction:
+        if path == "end":
+            interaction.end(extra_properties={name: "fake", "promptLength": 5, "cardKinds": ["summary"]})
+        elif path == "pause":
+            interaction.pause(extra_properties={name: "fake", "promptLength": 5, "cardKinds": ["summary"]})
+        else:
+            interaction.record_tool_call(tool_call_ids=["t"], tool_names=["save"])
+            interaction.record_tool_result("t", result="ok")
+    assert all(name not in event["properties"] for event in analytics.events)
+    if path != "tool":
+        props = analytics.one("ai_response_received")["properties"]
+        assert props["promptLength"] == 5 and props["cardKinds"] == ["summary"]

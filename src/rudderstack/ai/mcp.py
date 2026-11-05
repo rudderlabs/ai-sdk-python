@@ -41,7 +41,9 @@ from ._core import (
     Integration,
     ToolRule,
     _config,
+    _drop_custom_content,
     _emit,
+    _property_name,
     _tool_rules,
     error_type_for_exception,
     fit_tool_event_properties,
@@ -1176,8 +1178,8 @@ class _Middleware:
                 report("user_callback", "event_rules.properties", exc)
         props = {
             str(k): v
-            for k, v in custom.items()
-            if k not in _MCP_RESERVED or k in {"mcp_server", "result_size_bytes"}
+            for k, v in _drop_custom_content(custom, self.capture_content).items()
+            if _property_name(k) not in _MCP_RESERVED or k in {"mcp_server", "result_size_bytes"}
         }
         custom_keys = list(props)
         props.update(self._common(req))

@@ -1962,3 +1962,36 @@ async def test_error_http_status_precedes_schema_invalid_arguments(local_analyti
     await middleware(server)(ctx, call_next)
     call = local_analytics.one("mcp_tool_called")["properties"]
     assert call["error_type"] == "denied" and call["invalid_arguments"] == ["text"]
+
+
+@pytest.mark.parametrize("capture", [False, True])
+async def test_declared_mcp_properties_normalize_reserved_and_content_names(local_analytics, capture):
+    server = build_server()
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        capture_content=capture,
+        event_rules={
+            "tools": {
+                "add": {
+                    "event": "sum_computed",
+                    "properties": lambda a, r: {
+                        "ServerName": "shadow",
+                        "tool-status": "shadow",
+                        "InteractionID": "shadow",
+                        "feedbackText": "private",
+                        "Explanation": "private",
+                        "promptLength": 7,
+                        "cardKinds": ["summary"],
+                    },
+                }
+            }
+        },
+    )
+    async with client(server, "legacy") as c:
+        await c.call_tool("add", {"a": 1, "b": 2})
+    (summed,) = props(local_analytics, "sum_computed")
+    assert not {"ServerName", "tool-status", "InteractionID"} & summed.keys()
+    assert ("feedbackText" in summed) is capture
+    assert ("Explanation" in summed) is capture
+    assert summed["promptLength"] == 7 and summed["cardKinds"] == ["summary"]

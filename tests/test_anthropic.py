@@ -187,7 +187,7 @@ def test_a_stream_sends_requested_model_only_when_another_model_served_it(
         for _ in client.messages.create(model=requested, max_tokens=100, messages=[], stream=True):
             pass
     (entry,) = analytics.one("ai_response_received")["properties"]["usage_breakdown"]
-    assert (entry["model"], entry.get("requested_model")) == ("claude-haiku-4-5-20251001", sent)
+    assert (entry["model"], entry.get("requested_model")) == ("claude-haiku-4-5", sent)
 
 
 def test_streamed_tool_use_is_counted(analytics, client, messages):
@@ -209,8 +209,8 @@ async def test_async_client(analytics, async_client, messages):
     p = analytics.one("ai_response_received")["properties"]
     assert p["llm_call_count"] == 2
     assert {e["model"] for e in p["usage_breakdown"]} == {
-        "claude-sonnet-4-5-20250929",
-        "claude-haiku-4-5-20251001",
+        "claude-sonnet-4-5",
+        "claude-haiku-4-5",
     }
 
 

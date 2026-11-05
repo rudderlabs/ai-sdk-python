@@ -32,7 +32,7 @@ schemas remain authoritative for restrictions specific to an event:
 | `source` | Shared enum `client`, `server`; client events require exactly `client`. |
 | `tool_status` | Shared enum `success`, `error`, `denied`, `unknown`. MCP request events allow only `success`, `error`; MCP/client declared tools additionally allow `unknown`. |
 | `error_type` | Open on AI answers; MCP error types are `rate_limit`, `timeout`, `cancelled`, `denied`, `auth_error`, `invalid_request`, `connection_error`, `api_error`. |
-| `response_status` | Shared enum includes `incomplete`; the client subset omits it. |
+| `response_status` | Shared server and client enum includes `incomplete`. |
 | `limit_type` | Open on server events; client copies use only `rate`, `quota`, `credits`, `plan`. |
 | `model`, `provider` | Shared string/null types; nullable breakdown entries reuse these same definitions. |
 | `feedback_value` | The server schema imposes no type restriction: all JSON types are permitted. |
