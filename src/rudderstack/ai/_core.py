@@ -2409,6 +2409,7 @@ class Interaction:
                 twins = [(d, c) for c in self._calls if (d := c.twin_distance(call)) is not None]
                 if twins:
                     duplicate = min(twins, key=lambda t: t[0])[1]
+            reported_call_count = call_count
             if duplicate is not None:
                 call_count = call.call_count = max(call.call_count, duplicate.call_count)
             credit_source = (
@@ -2425,6 +2426,7 @@ class Interaction:
                 and error_type is None
                 and (usage_known or credit_source is not call)
             ):
+                segment_calls = self._calls
                 self._lock.release()
                 try:
                     raw_credits = _config.credits(
@@ -2454,7 +2456,22 @@ class Interaction:
                     self._lock.acquire()
                 if self.ended:
                     return False
-                if key is not None and key in self._seen_response_ids:
+                # Another thread can pause while the hook waits, detaching the selected twin.
+                # Compare identities: an equal call in a new segment is still a different report.
+                if duplicate is not None and (
+                    segment_calls is not self._calls or not any(seen is duplicate for seen in self._calls)
+                ):
+                    duplicate = None
+                    credit_source = call
+                    call_count = call.call_count = reported_call_count
+                if (
+                    key is not None
+                    and key in self._seen_response_ids
+                    and (
+                        segment_calls is self._calls
+                        or any((seen.provider or "", seen.response_id) == key for seen in self._calls)
+                    )
+                ):
                     # The other source may have reported the call while the hook ran unlocked.
                     duplicate = next(
                         (
