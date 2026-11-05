@@ -86,7 +86,7 @@ async def test_interrupted_turn_prefers_provider_already_seen_in_run(analytics, 
     ("kind", "status"), [("timeout", "timeout"), ("rate_limit", "error"), ("api_error", "error")]
 )
 @pytest.mark.parametrize("marker", ["note", "end"])
-async def test_app_error_preserves_provider_failure(analytics, adapter, kind, status, marker):
+async def test_app_error_preserves_provider_failure(analytics, monkeypatch, adapter, kind, status, marker):
     request = httpx.Request("POST", "https://example.test/messages")
     if kind == "timeout":
         error = anthropic.APITimeoutError(request=request)
@@ -96,8 +96,16 @@ async def test_app_error_preserves_provider_failure(analytics, adapter, kind, st
         error = cls("failure", response=response, body=None)
     with ai_interaction(user_id="u") as interaction:
         if adapter == "agent":
+            transport = ScriptedCLITransport([])
+
+            async def fail_connect():
+                raise error
+
+            # Older SDK readers stringify transport read failures, losing their provider type.
+            # Connection failures reach the adapter unchanged on every supported SDK version.
+            monkeypatch.setattr(transport, "connect", fail_connect)
             with pytest.raises(type(error)) as raised:
-                async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport([], fail_with=error)):
+                async for _ in tracked_query(prompt="q", transport=transport):
                     pass
         else:
             raw = anthropic.Anthropic(api_key="test", max_retries=0)
