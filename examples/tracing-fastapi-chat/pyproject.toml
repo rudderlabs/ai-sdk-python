@@ -5,7 +5,7 @@ description = "rudderstack-ai example: FastAPI chat endpoint whose LLM spans go 
 requires-python = ">=3.12"
 dependencies = [
     "rudderstack-ai[tracing]",
-    "rudder-sdk-python==2.2.0",
+    "rudder-sdk-python==2.2.1",
     "fastapi==0.143.0",
     "uvicorn==0.54.0",
     "openai==3.26.1",

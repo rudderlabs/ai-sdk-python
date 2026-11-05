@@ -5,7 +5,7 @@ description = "rudderstack-ai example: Anthropic extended thinking with a one-ho
 requires-python = ">=3.12"
 dependencies = [
     "rudderstack-ai[anthropic]",
-    "rudder-sdk-python==2.2.0",
+    "rudder-sdk-python==2.2.1",
     "python-dotenv==1.2.4",
 ]
 

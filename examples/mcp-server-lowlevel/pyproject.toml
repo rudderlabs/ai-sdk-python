@@ -5,7 +5,7 @@ description = "rudderstack-ai example: a low-level mcp Server tracked with wrap_
 requires-python = ">=3.12"
 dependencies = [
     "rudderstack-ai[mcp]",
-    "rudder-sdk-python==2.2.0",
+    "rudder-sdk-python==2.2.1",
     "python-dotenv==1.2.4",
 ]
 
