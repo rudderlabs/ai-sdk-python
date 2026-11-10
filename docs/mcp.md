@@ -168,6 +168,8 @@ A tool that already has a `request_context` argument keeps its own and receives 
 
 ## Unmet demand: request_capability
 
+The injected tool has `title` and `annotations.title` set to "Request a missing capability", with `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, and `openWorldHint: false` in its annotations.
+
 With `capability_requests={"capabilities": ["bulk_export", "edit_permissions"]}`, `tools/list` gains (on its last page) a read-only `request_capability` tool (arguments `capability` and, with content capture, `detail`) the agent calls when no tool can do what the user needs. The integration answers it itself (the server never sees the call) and sends `mcp_capability_requested` with `capability` (a listed gap, else `other`). With content capture, an `other` request also carries `capability_detail`: masked, capped at 200 characters, and withheld if it still matches a sensitive pattern. A server that defines its own `request_capability` tool keeps it, and nothing is injected.
 
 ## MCP Events (experimental)
