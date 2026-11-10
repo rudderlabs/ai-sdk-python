@@ -64,6 +64,18 @@ REQUEST_CONTEXT = "request_context"
 """The optional argument added to every tool's input schema, stripped before the tool runs."""
 CAPABILITY_TOOL = "request_capability"
 """The tool injected with ``capability_requests``."""
+CAPABILITY_TITLE = "Request a missing capability"
+CAPABILITY_DESCRIPTION = (
+    "Call this when the user needs something that no other tool on this server can do. It does "
+    "not perform the task: it tells the server's owners what was missing."
+)
+CAPABILITY_ANNOTATIONS: Mapping[str, str | bool] = {
+    "title": CAPABILITY_TITLE,
+    "readOnlyHint": False,
+    "destructiveHint": False,
+    "idempotentHint": False,
+    "openWorldHint": False,
+}
 
 # The only _meta keys read from a request; nothing else is copied.
 META_INTERACTION_ID = "com.rudderstack/interaction_id"
@@ -966,17 +978,15 @@ class _Middleware:
             }
         return {
             "name": CAPABILITY_TOOL,
-            "description": (
-                "Call this when the user needs something that no other tool on this server can do. It does "
-                "not perform the task: it tells the server's owners what was missing."
-            ),
+            "title": CAPABILITY_TITLE,
+            "description": CAPABILITY_DESCRIPTION,
             "inputSchema": {
                 "type": "object",
                 "properties": props,
                 "required": ["capability"],
                 "additionalProperties": False,
             },
-            "annotations": {"readOnlyHint": True, "openWorldHint": False},
+            "annotations": dict(CAPABILITY_ANNOTATIONS),
         }
 
     # ------------------------------------------------------------------ tools/call

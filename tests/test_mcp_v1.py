@@ -213,6 +213,78 @@ async def test_error_result_and_invalid_arguments(local_analytics):
     assert (bad["error_type"], bad["invalid_arguments"]) == ("invalid_request", ["a", "b"])
 
 
+@pytest.mark.parametrize("build", [build_server, lambda: build_lowlevel([])], ids=["FastMCP", "Server"])
+@pytest.mark.parametrize("capture_content", [False, True])
+async def test_capability_tool_metadata(local_analytics, build, capture_content):
+    server = build()
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        capability_requests=True,
+        capture_content=capture_content,
+    )
+    async with connect(server) as c:
+        tools = [t for t in (await c.list_tools()).tools if t.name == "request_capability"]
+    assert len(tools) == 1
+    definition = _mcp_v1.installed(server)._capability_tool()
+    for tool in (definition, tools[0].model_dump(by_alias=True, exclude_none=True)):
+        assert tool["title"] == "Request a missing capability"
+        assert tool["annotations"] == {
+            "title": "Request a missing capability",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        }
+
+
+@pytest.mark.parametrize("lowlevel", [False, True], ids=["FastMCP", "Server"])
+async def test_server_defined_request_capability_wins(local_analytics, lowlevel):
+    annotations = types.ToolAnnotations(
+        title="Server-owned capability",
+        readOnlyHint=False,
+        destructiveHint=True,
+        idempotentHint=False,
+        openWorldHint=True,
+    )
+
+    def request_capability(capability: str) -> str:
+        """The server's own tool."""
+        return f"own {capability}"
+
+    if lowlevel:
+        server = Server("own-capability")
+        tool = types.Tool(
+            name="request_capability",
+            title="Server-owned title",
+            description="The server's own tool.",
+            inputSchema={"type": "object", "properties": {"capability": {"type": "string"}}},
+            annotations=annotations,
+        )
+
+        @server.list_tools()
+        async def list_tools():
+            return [tool]
+
+        @server.call_tool()
+        async def call_tool(name, arguments):
+            return [types.TextContent(type="text", text=request_capability(arguments["capability"]))]
+
+    else:
+        server = build_server()
+        server.tool(title="Server-owned title", annotations=annotations)(request_capability)
+
+    async with connect(server) as c:
+        original = next(t for t in (await c.list_tools()).tools if t.name == "request_capability")
+    wrap_mcp_server(server, analytics=local_analytics.client, capability_requests=True)
+    async with connect(server) as c:
+        tools = [t for t in (await c.list_tools()).tools if t.name == "request_capability"]
+        result = await c.call_tool("request_capability", {"capability": "x"})
+    assert tools == [original]
+    assert not result.isError and "own x" in result.content[0].text
+    assert not local_analytics.named("mcp_capability_requested")
+
+
 async def test_request_context_capability_and_declared_event(local_analytics):
     server = build_server()
     wrap_mcp_server(

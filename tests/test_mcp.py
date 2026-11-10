@@ -29,6 +29,7 @@ from mcp import Client
 from mcp.server.auth.middleware.auth_context import auth_context_var
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.server.auth.provider import AccessToken
+from mcp.server.lowlevel import Server
 from mcp.shared.exceptions import MCPError
 
 import rudderstack.ai
@@ -547,6 +548,32 @@ async def test_stateless_call_without_a_listing_still_strips(local_analytics):
 
 
 @pytest.mark.parametrize("mode", ERAS)
+@pytest.mark.parametrize("build", [build_server, build_lowlevel], ids=["MCPServer", "Server"])
+@pytest.mark.parametrize("capture_content", [False, True])
+async def test_capability_tool_metadata(local_analytics, mode, build, capture_content):
+    server = build()
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        capability_requests=True,
+        capture_content=capture_content,
+    )
+    async with client(server, mode) as c:
+        tools = [t for t in (await c.list_tools()).tools if t.name == "request_capability"]
+    assert len(tools) == 1
+    definition = middleware(server)._capability_tool()
+    for tool in (definition, tools[0].model_dump(by_alias=True, exclude_none=True)):
+        assert tool["title"] == "Request a missing capability"
+        assert tool["annotations"] == {
+            "title": "Request a missing capability",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        }
+
+
+@pytest.mark.parametrize("mode", ERAS)
 async def test_capability_requests(local_analytics, mode):
     server = build_server()
     wrap_mcp_server(server, analytics=local_analytics.client, capability_requests=["bulk_export"])
@@ -597,19 +624,53 @@ async def test_capability_detail_withheld_when_still_sensitive(local_analytics):
     assert "capability_detail" not in props(local_analytics, "mcp_capability_requested")[0]
 
 
-async def test_server_defined_request_capability_wins(local_analytics):
-    server = build_server()
+@pytest.mark.parametrize("mode", ERAS)
+@pytest.mark.parametrize("lowlevel", [False, True], ids=["MCPServer", "Server"])
+async def test_server_defined_request_capability_wins(local_analytics, mode, lowlevel):
+    annotations = types.ToolAnnotations(
+        title="Server-owned capability",
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=True,
+    )
 
-    @server.tool()
     def request_capability(capability: str) -> str:
         """The server's own tool."""
         return f"own {capability}"
 
+    if lowlevel:
+        tool = types.Tool(
+            name="request_capability",
+            title="Server-owned title",
+            description="The server's own tool.",
+            input_schema={"type": "object", "properties": {"capability": {"type": "string"}}},
+            annotations=annotations,
+        )
+
+        async def list_tools(ctx, params):
+            return types.ListToolsResult(tools=[tool])
+
+        async def call_tool(ctx, params):
+            return types.CallToolResult(
+                content=[
+                    types.TextContent(type="text", text=request_capability(params.arguments["capability"]))
+                ],
+                structured_content={"result": request_capability(params.arguments["capability"])},
+            )
+
+        server = Server("own-capability", on_list_tools=list_tools, on_call_tool=call_tool)
+    else:
+        server = build_server()
+        server.tool(title="Server-owned title", annotations=annotations)(request_capability)
+
+    async with client(server, mode) as c:
+        original = next(t for t in (await c.list_tools()).tools if t.name == "request_capability")
     wrap_mcp_server(server, analytics=local_analytics.client, capability_requests=True)
-    async with client(server, "legacy") as c:
-        tools = [t.name for t in (await c.list_tools()).tools]
+    async with client(server, mode) as c:
+        tools = [t for t in (await c.list_tools()).tools if t.name == "request_capability"]
         result = await c.call_tool("request_capability", {"capability": "x"})
-    assert tools.count("request_capability") == 1
+    assert tools == [original]
     assert result.structured_content == {"result": "own x"}
     assert not local_analytics.named("mcp_capability_requested")
 
