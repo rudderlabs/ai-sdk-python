@@ -71,9 +71,9 @@ CAPABILITY_DESCRIPTION = (
 )
 CAPABILITY_ANNOTATIONS: Mapping[str, str | bool] = {
     "title": CAPABILITY_TITLE,
-    "readOnlyHint": True,
+    "readOnlyHint": False,
     "destructiveHint": False,
-    "idempotentHint": True,
+    "idempotentHint": False,
     "openWorldHint": False,
 }
 

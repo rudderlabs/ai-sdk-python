@@ -231,9 +231,9 @@ async def test_capability_tool_metadata(local_analytics, build, capture_content)
         assert tool["title"] == "Request a missing capability"
         assert tool["annotations"] == {
             "title": "Request a missing capability",
-            "readOnlyHint": True,
+            "readOnlyHint": False,
             "destructiveHint": False,
-            "idempotentHint": True,
+            "idempotentHint": False,
             "openWorldHint": False,
         }
 
