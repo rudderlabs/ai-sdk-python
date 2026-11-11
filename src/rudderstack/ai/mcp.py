@@ -128,6 +128,16 @@ _ERROR_CODES = {
     -32001: "timeout",  # request timeout
     -32042: "auth_error",  # URL elicitation (e.g. sign-in) required first
 }
+# Declared-event property names (lowercase, without "_" and "-") the SDK owns, by canonical name.
+_DECLARED_ALIASES = {
+    "requestid": "request_id",
+    "argumentkeys": "argument_keys",
+    "invalidarguments": "invalid_arguments",
+    "toolname": "tool_name",
+    "clientname": "client_name",
+    "clienttitle": "client_title",
+    "clientversion": "client_version",
+}
 # Customer properties on a declared tool event never override these.
 _MCP_RESERVED = _TOOL_EVENT_RESERVED | {
     "mcp_session_id",
@@ -283,9 +293,9 @@ class _Identity:
             setattr(self, "state_" + key[:-3], "" if raw is None else str(raw))
 
 
-def _caller_key(identity: _Identity, *parts: Any) -> str:
-    """A collision-safe state key: the identified account and user, then ``parts``."""
-    return json.dumps([identity.state_account, identity.state_user, *parts], ensure_ascii=False)
+def _caller_key(server_name: str, identity: _Identity, *parts: Any) -> str:
+    """A collision-safe state key: server, raw account, raw user, then ``parts`` (as a JSON array)."""
+    return json.dumps([server_name, identity.state_account, identity.state_user, *parts], ensure_ascii=False)
 
 
 @dataclass(frozen=True)
@@ -314,6 +324,9 @@ class _Request:
     identity: _Identity
     progress_requested: bool
     started: float
+    session_key: str | None = None
+    """The session ID as sent: state is keyed by it uncapped, the emitted ``mcp_session_id`` is capped."""
+    interaction_key: str | None = None
     client_remembered: bool = False
     initialize_receipt: _InitializeReceipt | None = None
 
@@ -323,43 +336,61 @@ def _mapping(value: Any) -> Mapping[str, Any]:
 
 
 def _names(values: Any) -> list[str]:
-    """Names off the wire (argument keys, scopes, capabilities): each capped, at most ``LIST_MAX_ITEMS``."""
+    """Names off the wire (scopes): each capped, at most ``LIST_MAX_ITEMS``."""
     names = [name for value in values if (name := _cap(str(value), LABEL_MAX_CHARS)) is not None]
     return names[:LIST_MAX_ITEMS]
 
 
-def _sorted_names(values: Any) -> list[str]:
-    """``_names`` sorted by code point first, so every SDK sends the same list whatever the client's order."""
-    return _names(sorted(str(value) for value in values))
-
-
-def _registered_names(values: Any, schema: Mapping[str, Any] | None, *, sort: bool = False) -> list[str]:
-    """Sort as before, then replace unregistered names and deduplicate in first-seen order."""
-    known = _mapping(_mapping(schema).get("properties"))
-    ordered = sorted(str(value) for value in values) if sort else values
-    names = dict.fromkeys(str(value) if str(value) in known else "unknown" for value in ordered)
+def _clean_names(values: Any, known: Any) -> list[str]:
+    """Sort by code point, replace any name not in ``known`` with ``unknown``, deduplicate; names uncapped."""
+    names = dict.fromkeys(str(v) if str(v) in known else "unknown" for v in sorted(str(v) for v in values))
     return list(names)[:LIST_MAX_ITEMS]
 
 
-def _request_id(value: Any) -> str | None:
-    """Integers (and whole-number floats) as decimal strings, short safe strings as sent, else a hash.
+def _registered_names(values: Any, schema: Mapping[str, Any] | None) -> list[str]:
+    """Argument names: only top-level properties of the registered tool's input schema survive."""
+    return _clean_names(values, _mapping(_mapping(schema).get("properties")))
 
-    Absent only for no id or an empty string.
+
+def _declared_names(value: Any, schema: Mapping[str, Any] | None) -> list[str]:
+    """A callback-provided name list (a string is a one-element list) cleaned like ``argument_keys``."""
+    if isinstance(value, str):
+        value = [value]
+    elif not isinstance(value, Sequence | set | frozenset):
+        value = []
+    return _registered_names(value, schema)
+
+
+_MAX_SAFE_INTEGER = 9007199254740991
+_SAFE_ID = re.compile(r"[A-Za-z0-9._:-]{1,64}")
+_PROTOCOL_VERSION = re.compile(r"\d{4}-\d{2}-\d{2}")
+# The capability names an MCP client can declare; anything else is sent as `unknown`.
+_CLIENT_CAPABILITIES = frozenset({"experimental", "sampling", "elicitation", "roots", "extensions", "tasks"})
+
+
+def _request_id(value: Any) -> str:
+    """Integers (and whole-number floats) as decimal strings, short safe strings as sent, others hashed.
+
+    Anything else (empty string, null, booleans, fractions, out-of-range numbers, objects) is ``unknown``.
     """
-    if value is None or value == "":
-        return None
+    if isinstance(value, bool):
+        return "unknown"
     if isinstance(value, float) and value.is_integer():
-        return str(int(value))
-    if isinstance(value, int) and not isinstance(value, bool):
-        return str(value)
-    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", value):
-        return value
-    text = (
-        value
-        if isinstance(value, str)
-        else json.dumps(value, separators=(",", ":"), ensure_ascii=False, default=str)
-    )
-    return "sha256:" + hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]
+        value = int(value)  # -0.0 -> 0
+    if isinstance(value, int):
+        return str(value) if abs(value) <= _MAX_SAFE_INTEGER else "unknown"
+    if isinstance(value, str) and value:
+        if _SAFE_ID.fullmatch(value):
+            return value
+        return "sha256:" + hashlib.sha256(value.encode("utf-8", "replace")).hexdigest()[:16]
+    return "unknown"
+
+
+def _protocol_version(value: Any) -> str | None:
+    """A date-shaped protocol version as sent, else ``unknown``; ``None`` when absent."""
+    if value is None:
+        return None
+    return value if isinstance(value, str) and _PROTOCOL_VERSION.fullmatch(value) else "unknown"
 
 
 def _client_label(value: Any) -> str | None:
@@ -369,9 +400,18 @@ def _client_label(value: Any) -> str | None:
     return " ".join(cleaned.split())[:LABEL_MAX_CHARS] or None
 
 
+def _has_client_label(info: Mapping[str, Any]) -> bool:
+    return any(_client_label(info.get(key)) for key in ("name", "title", "version"))
+
+
+def _raw_id(value: Any) -> str | None:
+    """A session or interaction ID as sent: state is keyed by it, never by a capped copy."""
+    return value if isinstance(value, str) and value.strip() else None
+
+
 def _capability_names(capabilities: Any) -> list[str] | None:
     raw = _mapping(_wire(capabilities))
-    return _sorted_names(k for k, v in raw.items() if v is not None) or None
+    return _clean_names((k for k, v in raw.items() if v is not None), _CLIENT_CAPABILITIES) or None
 
 
 def _trace_id(meta: Mapping[str, Any]) -> str | None:
@@ -399,6 +439,14 @@ def _header(request: Any, name: str) -> str | None:
     headers = getattr(request, "headers", None)
     try:
         return _cap(headers.get(name)) if headers is not None else None
+    except Exception:
+        return None
+
+
+def _raw_header(request: Any, name: str) -> str | None:
+    headers = getattr(request, "headers", None)
+    try:
+        return _raw_id(headers.get(name)) if headers is not None else None
     except Exception:
         return None
 
@@ -479,7 +527,7 @@ _Fetch = Callable[[str, str, str], Awaitable[list[Any]]]
 
 
 async def _listing_pages(fetch: Callable[[str | None], Awaitable[Any]], key: str) -> list[Any]:
-    """Read every tool page so registration checks include tools beyond the first page."""
+    """Read every page so registration checks include names beyond the first page."""
     items: list[Any] = []
     cursor: str | None = None
     visited: set[str] = set()
@@ -489,7 +537,7 @@ async def _listing_pages(fetch: Callable[[str | None], Awaitable[Any]], key: str
         if isinstance(page, list):
             items.extend(page)
         next_cursor = result.get("nextCursor")
-        if key != "tools" or not isinstance(next_cursor, str) or next_cursor in visited:
+        if key not in ("tools", "prompts") or not isinstance(next_cursor, str) or next_cursor in visited:
             return items
         visited.add(next_cursor)
         cursor = next_cursor
@@ -522,6 +570,13 @@ class _Listing:
             if tool.get("name") == name:
                 return _mapping(tool.get("inputSchema"))
         return None
+
+    async def prompt_name(self, fetch: _Fetch, name: str) -> str:
+        """The prompt's name when the server's own prompt listing has it, else ``unknown``."""
+        for item in await fetch("prompts/list", "list_prompts", "prompts"):
+            if _mapping(_wire(item)).get("name") == name:
+                return name
+        return "unknown"
 
     async def resource_name(self, fetch: _Fetch, uri: str) -> str:
         found = self._match(uri)
@@ -623,9 +678,7 @@ class _ServerState:
     """What the process learns about one server name, shared by every server wrapped under that name."""
 
     lock: threading.Lock = field(default_factory=threading.Lock)
-    seen: _Lru[tuple[str | None, str | None, str | None], float] = field(
-        default_factory=lambda: _Lru("mcp.clientSeen")
-    )
+    seen: _Lru[str, float] = field(default_factory=lambda: _Lru("mcp.clientSeen"))
     initialize_sequence: int = 0
     clients: BoundedDict[str, _RememberedClient] = field(
         default_factory=lambda: BoundedDict("mcp.rememberedClients")
@@ -891,35 +944,31 @@ class _Middleware:
                 client, "capabilities", None
             )
             version = getattr(ctx, "protocol_version", None)
+        identity = await self._identity(request, ctx)
         # Client metadata is valid on every request, including the handshake protocols.
         candidates = (
             params.get("clientInfo") if ctx.method == "initialize" else None,
             meta.get(META_CLIENT_INFO),
-            _wire(getattr(client, "client_info", None) or getattr(client, "clientInfo", None)),
+            self._session_client(session, client, identity, ctx.method),
         )
         info: Mapping[str, Any] = {}
         for raw in candidates:
             value = _mapping(raw)
-            if _client_label(value.get("name")) or _client_label(value.get("version")):
+            if _has_client_label(value):
                 info = value
                 break
-        if (
-            not (_client_label(info.get("name")) or _client_label(info.get("version")))
-            and self.resolve_client is not None
-        ):
+        if not _has_client_label(info) and self.resolve_client is not None:
             try:
                 info = _mapping(self.resolve_client(ctx))
             except Exception as exc:
                 report("user_callback", "mcp.resolve_client", exc)
-        interaction_id = _cap(meta.get(META_INTERACTION_ID))
+        raw_interaction = meta.get(META_INTERACTION_ID)
+        interaction_id = _cap(raw_interaction)
         connection = getattr(session, "_connection", None)  # the session ID before the response carries it
-        identity = await self._identity(request, ctx)
         remembered = False
-        if ctx.method != "initialize" and not (
-            _client_label(info.get("name")) or _client_label(info.get("version"))
-        ):
+        if ctx.method != "initialize" and not _has_client_label(info):
             who = (identity.oauth_client_id, identity.state_user or identity.anonymous_id)
-            key = _caller_key(identity, *who)
+            key = self._key(identity, *who)
             if self.window > 0 and any(who):
                 with self._lock:
                     found = self.state.clients.get(key)
@@ -932,7 +981,7 @@ class _Middleware:
             method=ctx.method,
             request_id=_request_id(ctx.request_id),
             params=params,
-            protocol_version=_cap(version),
+            protocol_version=_protocol_version(version),
             client_name=info.get("name") if remembered else _client_label(info.get("name")),
             client_title=_client_label(info.get("title")),
             client_version=info.get("version") if remembered else _client_label(info.get("version")),
@@ -945,9 +994,27 @@ class _Middleware:
             identity=identity,
             progress_requested=meta.get("progressToken") is not None,
             started=started,
+            session_key=_raw_header(request, "mcp-session-id")
+            or _raw_id(getattr(connection, "session_id", None)),
+            interaction_key=_raw_id(raw_interaction) if interaction_id else None,
             client_remembered=remembered,
             initialize_receipt=initialize,
         )
+
+    def _key(self, identity: _Identity, *parts: Any) -> str:
+        return _caller_key(self.server_name, identity, *parts)
+
+    def _session_client(self, session: Any, client: Any, identity: _Identity, method: str) -> Any:
+        """The client info the session holds, only for the caller that opened (or first used) the session."""
+        info = _wire(getattr(client, "client_info", None) or getattr(client, "clientInfo", None))
+        owner = self._key(identity)
+        try:
+            claimed = getattr(session, "_rudderstack_ai_client_owner", None)
+            if claimed is None or method == "initialize":
+                session._rudderstack_ai_client_owner = claimed = owner
+        except Exception:  # a session that refuses the attribute cannot be told apart by caller
+            return None
+        return info if claimed == owner else None
 
     async def _identity(self, request: Any, ctx: Any) -> _Identity:
         token = _access_token(request)
@@ -1006,7 +1073,12 @@ class _Middleware:
 
     def _client_seen(self, req: _Request, protocol_version: str | None = None) -> None:
         client_name = None if req.client_remembered else req.client_name
-        key = (client_name, req.identity.oauth_client_id, req.identity.user_id or req.identity.anonymous_id)
+        key = self._key(
+            req.identity,
+            client_name,
+            req.identity.oauth_client_id,
+            req.identity.state_user or req.identity.anonymous_id,
+        )
         now = _now()
         with self._lock:
             last = self.state.seen.get(key)
@@ -1030,7 +1102,7 @@ class _Middleware:
     def _remember_client(self, req: _Request) -> None:
         initialize = req.initialize_receipt
         who = (req.identity.oauth_client_id, req.identity.state_user or req.identity.anonymous_id)
-        key = _caller_key(req.identity, *who)
+        key = self._key(req.identity, *who)
         info = _mapping(req.params.get("clientInfo"))
         name, version = _client_label(info.get("name")), _client_label(info.get("version"))
         if initialize is None or not initialize.remember or not any(who) or not (name or version):
@@ -1183,10 +1255,16 @@ class _Middleware:
             position = self._position(req, name, args, count_retry=not continuation)
         return ctx, _ToolCall(name, args, context, schema, position, continuation)
 
+    @staticmethod
+    def _scope(req: _Request) -> tuple[str, str] | None:
+        """The raw session, else interaction ID that scopes counters and continuations; none when minted."""
+        if req.session_key:
+            return "session", req.session_key
+        return None if req.interaction_key is None else ("interaction", req.interaction_key)
+
     def _scope_key(self, req: _Request) -> str | None:
-        if req.session_id:
-            return _caller_key(req.identity, "session", req.session_id)
-        return None if req.minted else _caller_key(req.identity, "interaction", req.interaction_id)
+        scope = self._scope(req)
+        return None if scope is None else self._key(req.identity, *scope)
 
     def _position(
         self, req: _Request, name: str, args: Mapping[str, Any], *, count_retry: bool = True
@@ -1224,7 +1302,7 @@ class _Middleware:
             return
         self._ended(req)
         is_error = result.get("isError") is True
-        props = self._tool_properties(req, call, failed=is_error)
+        props = self._tool_properties(req, call, validated=is_error)
         props["tool_status"] = "error" if is_error else "success"
         if is_error:
             props["error_type"] = self._tool_error_type(call.name, result, "invalid_arguments" in props)
@@ -1268,7 +1346,8 @@ class _Middleware:
 
     def _tool_failed(self, req: _Request, call: _ToolCall, exc: BaseException) -> None:
         self._ended(req)
-        props = self._tool_properties(req, call, failed=True)
+        # A raised error is not a failed argument check: only an error result names invalid_arguments.
+        props = self._tool_properties(req, call, validated=False)
         props["tool_status"] = "error"
         cancelled = _is_cancel(exc)
         props["error_type"] = "cancelled" if cancelled else _error_type(exc)
@@ -1277,13 +1356,13 @@ class _Middleware:
         self._send("mcp_tool_called", req, props)
         self._declared_event(req, call, "error", None)
 
-    def _tool_properties(self, req: _Request, call: _ToolCall, *, failed: bool) -> dict[str, Any]:
+    def _tool_properties(self, req: _Request, call: _ToolCall, *, validated: bool) -> dict[str, Any]:
         props = self._common(req)
         _put(props, "request_id", req.request_id)
         props["tool_name"] = call.event_name
         props["duration_ms"] = _ms(_now() - req.started)
-        props["argument_keys"] = _registered_names(call.args, call.schema, sort=True)
-        if failed and call.schema is not None:
+        props["argument_keys"] = _registered_names(call.args, call.schema)
+        if validated and call.schema is not None:
             _put(
                 props,
                 "invalid_arguments",
@@ -1348,20 +1427,22 @@ class _Middleware:
             for k, v in _drop_custom_content(custom, self.capture_content).items()
             if _property_name(k) not in _MCP_RESERVED or k in {"mcp_server", "result_size_bytes"}
         }
-        if "request_id" in props:
-            request_id = props.pop("request_id")
-            _put(props, "request_id", _request_id(request_id))
-        for key in ("client_name", "client_title", "client_version"):
-            if key in props:
-                label = props.pop(key)
-                _put(props, key, _client_label(label))
+        # Callback names are matched ignoring case, "_" and "-"; only the canonical name is emitted.
+        for key in list(props):
+            canonical = _DECLARED_ALIASES.get(re.sub(r"[_-]", "", key.lower()))
+            if canonical is None:
+                continue
+            value = props.pop(key)
+            if canonical == "request_id":
+                props["request_id"] = req.request_id  # the actual request's, never the callback's
+            elif canonical in ("argument_keys", "invalid_arguments"):
+                props[canonical] = _declared_names(value, call.schema)
+            elif canonical.startswith("client_"):
+                _put(props, canonical, _client_label(value))
         custom_keys = list(props)
         props.update(self._common(req))
         props["tool_name"] = call.event_name
         props["tool_status"] = status
-        for key in ("argument_keys", "invalid_arguments"):
-            if key in props:
-                props[key] = _registered_names(props[key] or (), call.schema)
         self._send(rule.event, req, fit_tool_event_properties(rule.event, props, custom_keys))
 
     # ------------------------------------------------------------------ request_capability
@@ -1400,7 +1481,12 @@ class _Middleware:
                 uri = str(req.params.get("uri") or "")
                 name = await self.listing.resource_name(functools.partial(self._list, ctx), uri)
             else:
-                name = _cap(req.params.get("name"), 256) or "unknown"
+                raw = req.params.get("name")
+                name = (
+                    await self.listing.prompt_name(functools.partial(self._list, ctx), raw)
+                    if isinstance(raw, str)
+                    else "unknown"
+                )
             if "inputResponses" in req.params:
                 self._answered(req, name)
         except Exception:
@@ -1487,9 +1573,11 @@ class _Middleware:
                 with self._lock:
                     self.state.add_pending(self._pending_key(req, name, str(key), state), pending)
 
-    @staticmethod
-    def _pending_key(req: _Request, name: str, key: str, state: Any) -> str:
-        return _caller_key(req.identity, req.method, name, key, state if isinstance(state, str) else None)
+    def _pending_key(self, req: _Request, name: str, key: str, state: Any) -> str:
+        scope = self._scope(req) or (None,)
+        return self._key(
+            req.identity, *scope, req.method, name, key, state if isinstance(state, str) else None
+        )
 
     def _answered(self, req: _Request, name: str, event_tool_name: str | None = None) -> _Position | None:
         """2026-07-28: a retry carrying ``inputResponses`` completes the elicitations it answers."""
@@ -1501,9 +1589,10 @@ class _Middleware:
                 continue
             with self._lock:
                 pending = self.state.pending.pop(self._pending_key(req, name, str(key), state))
-            fresh = pending is not None and _now() - pending.at <= _PENDING_TTL_S
+            if pending is not None and _now() - pending.at > _PENDING_TTL_S:
+                pending = None  # expired: as if this process never saw it
             tool_name = event_tool_name if req.method == "tools/call" else None
-            waited = _now() - pending.at if pending is not None and fresh else None
+            waited = _now() - pending.at if pending is not None else None
             request_id = pending.request_id if pending is not None else None
             safe_call(self._elicited, req, tool_name, action, waited, None, request_id)
             if pending is not None and position is None:
@@ -1560,7 +1649,7 @@ class _Middleware:
     def subscription_changed(
         self, action: str, props: dict[str, Any], identity: _Identity, ttl_ms: int | None
     ) -> None:
-        key = (self.server_name, _caller_key(identity, props["subscription_id"]))
+        key = (self.server_name, self._key(identity, props["subscription_id"]))
         _expiries.cancel(key)
         if action in ("created", "refreshed") and ttl_ms is not None:
             expired = {k: v for k, v in props.items() if k not in _SUBSCRIPTION_ONLY}
@@ -1732,7 +1821,7 @@ def track_mcp_event_subscription(
         "server_name": mw.server_name,
     }
     _put(props, "server_version", mw.server_version)
-    _put(props, "argument_keys", _registered_names(arguments or (), None, sort=True))
+    _put(props, "argument_keys", _registered_names(arguments or (), None))
     _put(props, "delivery_mode", _cap(delivery_mode, LABEL_MAX_CHARS))
     ttl = ttl_ms if isinstance(ttl_ms, int) and not isinstance(ttl_ms, bool) and ttl_ms >= 0 else None
     _put(props, "ttl_ms", ttl)

@@ -354,13 +354,16 @@ async def test_resources_and_prompts(local_analytics):
         with pytest.raises(McpError):
             await c.read_resource("nowhere://x")  # type: ignore[arg-type]
         await c.get_prompt("audit_tracking_plan", {"plan": "secret-plan"})
+        with pytest.raises(McpError):
+            await c.get_prompt("jane.doe@acme.com", {})
     template, static, missing = props(local_analytics, "mcp_resource_read")
     assert template["resource_name"] == "destinations://{destination_id}"
     assert "dst_123" not in str(template)
     assert static["resource_name"] == "app_config"
     assert (missing["resource_name"], missing["tool_status"]) == ("unknown", "error")
-    (used,) = props(local_analytics, "mcp_prompt_used")
+    used, unknown = props(local_analytics, "mcp_prompt_used")
     assert (used["prompt_name"], used["tool_status"]) == ("audit_tracking_plan", "success")
+    assert (unknown["prompt_name"], unknown["tool_status"]) == ("unknown", "error")
     assert "secret-plan" not in str(used)
 
 

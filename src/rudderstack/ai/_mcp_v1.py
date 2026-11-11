@@ -283,6 +283,7 @@ def _negotiated(session: Any, request: Any) -> str | None:
 
 _LISTINGS = {
     "tools/list": "ListToolsRequest",
+    "prompts/list": "ListPromptsRequest",
     "resources/list": "ListResourcesRequest",
     "resources/templates/list": "ListResourceTemplatesRequest",
 }
