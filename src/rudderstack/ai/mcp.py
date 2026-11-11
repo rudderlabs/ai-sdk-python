@@ -273,6 +273,14 @@ class _Identity:
     country: str | None = None
 
 
+@dataclass(frozen=True)
+class _InitializeReceipt:
+    sequence: int
+    started: float
+    expires_at: float
+    remember: bool
+
+
 @dataclass
 class _Request:
     method: str
@@ -292,7 +300,7 @@ class _Request:
     progress_requested: bool
     started: float
     client_remembered: bool = False
-    initialize_sequence: int = 0
+    initialize_receipt: _InitializeReceipt | None = None
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
@@ -779,13 +787,18 @@ class _Middleware:
             safe_call(self._client_seen, req)  # only once the request succeeded
         return result
 
-    async def _request(self, ctx: Any) -> _Request:
-        started = _now()
-        initialize_sequence = 0
-        if ctx.method == "initialize":
-            with self._lock:
-                self.state.initialize_sequence += 1
-                initialize_sequence = self.state.initialize_sequence
+    def _initialize_receipt(self) -> _InitializeReceipt:
+        with self._lock:
+            self.state.initialize_sequence += 1
+            started = _now()
+            return _InitializeReceipt(
+                self.state.initialize_sequence, started, started + self.window, self.window > 0
+            )
+
+    async def _request(self, ctx: Any, initialize: _InitializeReceipt | None = None) -> _Request:
+        if ctx.method == "initialize" and initialize is None:
+            initialize = self._initialize_receipt()
+        started = initialize.started if initialize is not None else _now()
         params = _mapping(ctx.params)
         meta = _mapping(params.get("_meta"))
         session = getattr(ctx, "session", None)
@@ -851,7 +864,7 @@ class _Middleware:
             progress_requested=meta.get("progressToken") is not None,
             started=started,
             client_remembered=remembered,
-            initialize_sequence=initialize_sequence,
+            initialize_receipt=initialize,
         )
 
     async def _identity(self, request: Any, ctx: Any) -> _Identity:
@@ -933,17 +946,18 @@ class _Middleware:
     # ------------------------------------------------------------------ initialize (2025-11-25 and earlier)
 
     def _remember_client(self, req: _Request) -> None:
+        initialize = req.initialize_receipt
         key = (req.identity.oauth_client_id, req.identity.user_id or req.identity.anonymous_id)
         info = _mapping(req.params.get("clientInfo"))
         name, version = _cap(info.get("name")), _cap(info.get("version"))
-        if self.window <= 0 or not any(key) or not (name or version):
+        if initialize is None or not initialize.remember or not any(key) or not (name or version):
             return
         with self._lock:
             previous = self.state.clients.get(key)
-            if previous is not None and previous.sequence >= req.initialize_sequence:
+            if previous is not None and previous.sequence >= initialize.sequence:
                 return
             self.state.clients[key] = _RememberedClient(
-                req.initialize_sequence, req.started + self.window, name, version
+                initialize.sequence, initialize.expires_at, name, version
             )
 
     async def _initialize(self, ctx: Any, call_next: Callable[[Any], Awaitable[Any]], req: _Request) -> Any:

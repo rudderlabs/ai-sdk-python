@@ -1,6 +1,7 @@
 """Request identity and remembered clients, shared by the MCP 1.x and 2.x test environments."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -322,6 +323,218 @@ async def test_failed_initialize_does_not_remember(local_analytics):
     with pytest.raises(ValueError, match="failed"):
         await mw(context("initialize", INITIALIZE), failed)
     assert (await mw._request(context("ping", {}))).client_name is None
+
+
+@asynccontextmanager
+async def v1_stateless_rpc(server, before_send=None):
+    """A real stateless FastMCP session with OAuth metadata and an optional transport delay."""
+    import anyio
+    import mcp.types as types
+    from mcp.shared.memory import create_client_server_memory_streams
+    from mcp.shared.message import ServerMessageMetadata, SessionMessage
+
+    class Transport:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __getattr__(self, name):
+            return getattr(self.stream, name)
+
+        async def send(self, message):
+            if before_send is not None:
+                await before_send(message)
+            await self.stream.send(message)
+
+    async with create_client_server_memory_streams() as (client_streams, server_streams):
+        client_read, client_write = client_streams
+        server_read, server_write = server_streams
+        lowlevel = server._mcp_server
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(
+                lambda: lowlevel.run(
+                    server_read,
+                    Transport(server_write),
+                    lowlevel.create_initialization_options(),
+                    stateless=True,
+                )
+            )
+
+            async def rpc(method, params):
+                await client_write.send(
+                    SessionMessage(
+                        types.JSONRPCMessage(
+                            types.JSONRPCRequest(jsonrpc="2.0", id=1, method=method, params=params)
+                        ),
+                        ServerMessageMetadata(request_context=context(method, params).request),
+                    )
+                )
+                with anyio.fail_after(5):
+                    return (await client_read.receive()).message.root
+
+            try:
+                yield rpc
+            finally:
+                tasks.cancel_scope.cancel()
+
+
+@pytest.mark.skipif(not V1, reason="v1 initialize is handled by the session")
+@pytest.mark.parametrize("expired", [False, True], ids=["fresh", "expired-marker"])
+async def test_v1_initialize_response_order_uses_receipt(local_analytics, monkeypatch, expired):
+    now = [1000.0]
+    monkeypatch.setattr(rmcp, "_monotonic", lambda: now[0])
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def hold_response(message):
+        waiting.set()
+        await release.wait()
+
+    async with v1_stateless_rpc(build(local_analytics), hold_response) as older_rpc:
+        older = asyncio.create_task(older_rpc("initialize", INITIALIZE))
+        try:
+            await asyncio.wait_for(waiting.wait(), timeout=5)
+            async with v1_stateless_rpc(
+                build(local_analytics, client_seen_window=timedelta(seconds=10))
+            ) as newer_rpc:
+                response = await newer_rpc(
+                    "initialize", {**INITIALIZE, "clientInfo": {"name": "newer", "version": "2"}}
+                )
+                assert response.result["serverInfo"]
+            if expired:
+                now[0] = 1010.0
+                async with v1_stateless_rpc(build(local_analytics)) as rpc:
+                    await rpc("tools/call", {"name": "add", "arguments": {"a": 1, "b": 2}})
+                assert "client_name" not in local_analytics.one("mcp_tool_called")["properties"]
+        finally:
+            release.set()
+            await older
+    async with v1_stateless_rpc(build(local_analytics)) as rpc:
+        await rpc("tools/call", {"name": "add", "arguments": {"a": 1, "b": 2}})
+    call = local_analytics.named("mcp_tool_called")[-1]["properties"]
+    assert call.get("client_name") == (None if expired else "newer")
+
+
+@pytest.mark.skipif(not V1, reason="v1 initialize is handled by the session")
+@pytest.mark.parametrize("elapsed", [9, 10, 11])
+async def test_v1_remembered_expiry_starts_at_receipt(local_analytics, monkeypatch, elapsed):
+    now = [1000.0]
+    monkeypatch.setattr(rmcp, "_monotonic", lambda: now[0])
+
+    async def delayed_send(message):
+        now[0] = 1005.0
+
+    async with v1_stateless_rpc(
+        build(local_analytics, client_seen_window=timedelta(seconds=10)), delayed_send
+    ) as rpc:
+        await rpc("initialize", INITIALIZE)
+    now[0] = 1000.0 + elapsed
+    async with v1_stateless_rpc(build(local_analytics)) as rpc:
+        await rpc("tools/call", {"name": "add", "arguments": {"a": 1, "b": 2}})
+    call = local_analytics.one("mcp_tool_called")["properties"]
+    assert call.get("client_name") == ("initial" if elapsed < 10 else None)
+
+
+@pytest.mark.skipif(not V1, reason="v1 initialize is handled by the session")
+async def test_v1_failed_newer_initialize_keeps_successful_client(local_analytics, monkeypatch):
+    import mcp.types as types
+    from mcp.server.session import ServerSession
+
+    received_request = ServerSession._received_request
+
+    async def fail_initialize(self, responder):
+        req = responder.request.root
+        if req.method == "initialize" and req.params.clientInfo.name == "failed":
+            with responder:
+                await responder.respond(types.ErrorData(code=types.INVALID_PARAMS, message="failed"))
+            return
+        await received_request(self, responder)
+
+    monkeypatch.setattr(ServerSession, "_received_request", fail_initialize)
+    async with v1_stateless_rpc(build(local_analytics)) as rpc:
+        await rpc("initialize", INITIALIZE)
+    async with v1_stateless_rpc(build(local_analytics)) as rpc:
+        response = await rpc("initialize", {**INITIALIZE, "clientInfo": {"name": "failed", "version": "2"}})
+        assert response.error.message == "failed"
+    async with v1_stateless_rpc(build(local_analytics)) as rpc:
+        await rpc("tools/call", {"name": "add", "arguments": {"a": 1, "b": 2}})
+    assert local_analytics.one("mcp_tool_called")["properties"]["client_name"] == "initial"
+
+
+@pytest.mark.skipif(not V1, reason="v1 initialize is handled by the session")
+@pytest.mark.parametrize("failure", ["send-error", "cancel-send", "cancel-identify"])
+async def test_v1_interrupted_initialize_drops_pending_and_keeps_client(
+    local_analytics, monkeypatch, failure
+):
+    from rudderstack.ai import _mcp_v1
+
+    async with v1_stateless_rpc(build(local_analytics)) as rpc:
+        await rpc("initialize", INITIALIZE)
+    readers = []
+    reader_init = _mcp_v1._InitializeReader.__init__
+
+    def observe_reader(self, *args):
+        reader_init(self, *args)
+        readers.append(self)
+
+    monkeypatch.setattr(_mcp_v1._InitializeReader, "__init__", observe_reader)
+    waiting = asyncio.Event()
+
+    async def interrupted_send(message):
+        if getattr(message.message.root, "result", {}).get("serverInfo"):
+            if failure == "send-error":
+                raise ValueError("send failed")
+            if failure == "cancel-send":
+                waiting.set()
+                await asyncio.Event().wait()
+
+    async def identify(auth, ctx):
+        if failure == "cancel-identify" and ctx.method == "initialize":
+            waiting.set()
+            await asyncio.Event().wait()
+        return {}
+
+    async with v1_stateless_rpc(build(local_analytics, identify=identify), interrupted_send) as rpc:
+        params = {**INITIALIZE, "clientInfo": {"name": "interrupted", "version": "2"}}
+        if failure == "send-error":
+            assert (await rpc("initialize", params)).error
+        else:
+            pending = asyncio.create_task(rpc("initialize", params))
+            try:
+                await asyncio.wait_for(waiting.wait(), timeout=5)
+            finally:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+    assert readers and all(not reader.pending for reader in readers)
+    async with v1_stateless_rpc(build(local_analytics)) as rpc:
+        await rpc("tools/call", {"name": "add", "arguments": {"a": 1, "b": 2}})
+    assert local_analytics.one("mcp_tool_called")["properties"]["client_name"] == "initial"
+
+
+@pytest.mark.skipif(not V1, reason="v1 initialize is handled by the session")
+@pytest.mark.parametrize(
+    ("receipt_window", "send_window", "expected"), [(0, 10, None), (10, 0, "initial"), (10, 100, "initial")]
+)
+async def test_v1_initialize_captures_window_before_rewrap(
+    local_analytics, monkeypatch, receipt_window, send_window, expected
+):
+    now = [1000.0]
+    monkeypatch.setattr(rmcp, "_monotonic", lambda: now[0])
+    server = build(local_analytics, client_seen_window=timedelta(seconds=receipt_window))
+
+    async def rewrap_before_send(message):
+        rmcp.wrap_mcp_server(
+            server, analytics=local_analytics.client, client_seen_window=timedelta(seconds=send_window)
+        )
+
+    async with v1_stateless_rpc(server, rewrap_before_send) as rpc:
+        await rpc("initialize", INITIALIZE)
+    async with v1_stateless_rpc(build(local_analytics)) as rpc:
+        await rpc("tools/call", {"name": "add", "arguments": {"a": 1, "b": 2}})
+        now[0] = 1010.0
+        await rpc("tools/call", {"name": "add", "arguments": {"a": 1, "b": 2}})
+    assert [event["properties"].get("client_name") for event in local_analytics.named("mcp_tool_called")] == [
+        expected,
+        None,
+    ]
 
 
 async def test_stateful_initialize_remembers_before_any_calls(local_analytics):
