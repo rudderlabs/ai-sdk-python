@@ -590,6 +590,7 @@ async def test_capability_requests(local_analytics, mode):
     assert not result.is_error and "Recorded" in result.content[0].text
     known, other = props(local_analytics, "mcp_capability_requested")
     assert known == {
+        "auth_method": "none",
         "server_name": "workspace-mcp",
         "server_version": "1.4.0",
         "client_name": "claude-ai",
@@ -889,6 +890,7 @@ async def test_declared_tool_events(local_analytics):
 
     (summed,) = props(local_analytics, "sum_computed")
     assert summed == {
+        "auth_method": "none",
         "operand_count": 2,
         "total": 3,
         "server_name": "workspace-mcp",

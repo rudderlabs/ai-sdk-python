@@ -3,8 +3,8 @@
 The 1.x line has no middleware, so each request handler the server looks up runs through
 :class:`_V1Middleware`, which sends the same events with the same options as on 2.x. 1.x serves the
 handshake protocol versions only (2025-06-18 and 2025-11-25 among them), never the stateless 2026-07-28 one.
-Its ``initialize`` never reaches a handler: stateless runs observe its response through the streams;
-stateful runs read the handshake off the session at the first request after it.
+Its ``initialize`` never reaches a handler: runs observe its response through the streams to remember
+the client; stateful runs still report client-seen off the session at the first request after it.
 
 Nothing here imports ``mcp`` until a 1.x server is wrapped, and then through ``_v1``: the type checker
 sees ``mcp`` 2.x, whose modules differ.
@@ -63,10 +63,8 @@ def install(server: Any, lowlevel: Any, options: Mapping[str, Any]) -> None:
         init = args[0] if args else kwargs.get("initialization_options")
         current.server_version = current.server_version or _cap(getattr(init, "server_version", None))
         stateless = kwargs.get("stateless", args[2] if len(args) > 2 else False)
-        if not stateless:
-            return await run(read_stream, write_stream, *args, **kwargs)
         reader = _InitializeReader(read_stream)
-        writer = _InitializeWriter(write_stream, reader, lowlevel)
+        writer = _InitializeWriter(write_stream, reader, lowlevel, stateless=stateless)
         return await run(reader, writer, *args, **kwargs)
 
     lowlevel.run = observed_run
@@ -153,10 +151,13 @@ class _InitializeReader(_Stream):
 
 
 class _InitializeWriter(_Stream):
-    def __init__(self, stream: Any, reader: _InitializeReader, lowlevel: Any) -> None:
+    def __init__(
+        self, stream: Any, reader: _InitializeReader, lowlevel: Any, *, stateless: bool = True
+    ) -> None:
         super().__init__(stream)
         self.reader = reader
         self.lowlevel = lowlevel
+        self.stateless = stateless
 
     async def send(self, message: Any) -> None:
         await self.stream.send(message)
@@ -171,10 +172,12 @@ class _InitializeWriter(_Stream):
                 return
             middleware = self.lowlevel.request_handlers.middleware
             req = await middleware._request(ctx)
+            middleware._remember_client(req)
             middleware.server_version = middleware.server_version or _cap(
                 _mapping(result.get("serverInfo")).get("version")
             )
-            middleware._client_seen(req, _cap(result.get("protocolVersion")))
+            if self.stateless:
+                middleware._client_seen(req, _cap(result.get("protocolVersion")))
         except Exception as exc:
             report("internal", "mcp.v1.initialize", exc)
 

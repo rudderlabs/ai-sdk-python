@@ -134,6 +134,8 @@ _MCP_RESERVED = _TOOL_EVENT_RESERVED | {
     "server_version",
     "client_name",
     "client_version",
+    "oauth_client_id",
+    "auth_method",
     "protocol_version",
 }
 
@@ -289,6 +291,8 @@ class _Request:
     identity: _Identity
     progress_requested: bool
     started: float
+    client_remembered: bool = False
+    initialize_sequence: int = 0
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
@@ -525,6 +529,16 @@ def _parse_template(template: str) -> Any:
         return None
 
 
+@dataclass(frozen=True)
+class _RememberedClient:
+    """A successful initialize, ordered before identify and expiring at a fixed deadline."""
+
+    sequence: int
+    expires_at: float
+    name: str | None
+    version: str | None
+
+
 @dataclass
 class _ServerState:
     """What the process learns about one server name, shared by every server wrapped under that name."""
@@ -532,6 +546,10 @@ class _ServerState:
     lock: threading.Lock = field(default_factory=threading.Lock)
     seen: _Lru[tuple[str | None, str | None, str | None], float] = field(
         default_factory=lambda: _Lru("mcp.clientSeen")
+    )
+    initialize_sequence: int = 0
+    clients: BoundedDict[tuple[str | None, str | None], _RememberedClient] = field(
+        default_factory=lambda: BoundedDict("mcp.rememberedClients")
     )
     scopes: _Lru[tuple[str, str], _Scope] = field(default_factory=lambda: _Lru("mcp.scopes"))
     # Calls per scope and argument hash, for retry_count.
@@ -763,6 +781,11 @@ class _Middleware:
 
     async def _request(self, ctx: Any) -> _Request:
         started = _now()
+        initialize_sequence = 0
+        if ctx.method == "initialize":
+            with self._lock:
+                self.state.initialize_sequence += 1
+                initialize_sequence = self.state.initialize_sequence
         params = _mapping(ctx.params)
         meta = _mapping(params.get("_meta"))
         session = getattr(ctx, "session", None)
@@ -798,6 +821,18 @@ class _Middleware:
                 report("user_callback", "mcp.resolve_client", exc)
         interaction_id = _cap(meta.get(META_INTERACTION_ID))
         connection = getattr(session, "_connection", None)  # the session ID before the response carries it
+        identity = await self._identity(request, ctx)
+        remembered = False
+        if ctx.method != "initialize" and not (_cap(info.get("name")) or _cap(info.get("version"))):
+            key = (identity.oauth_client_id, identity.user_id or identity.anonymous_id)
+            if self.window > 0 and any(key):
+                with self._lock:
+                    found = self.state.clients.get(key)
+                    # Retain expired entries' order until bounded eviction, so a delayed
+                    # initialize cannot replace a newer one even after its TTL expires.
+                    if found is not None and _now() < found.expires_at:
+                        info = {"name": found.name, "version": found.version}
+                        remembered = True
         return _Request(
             method=ctx.method,
             request_id=None if ctx.request_id is None else str(ctx.request_id),
@@ -812,9 +847,11 @@ class _Middleware:
             interaction_id=interaction_id or _new_id(),
             minted=interaction_id is None,
             trace_id=_trace_id(meta),
-            identity=await self._identity(request, ctx),
+            identity=identity,
             progress_requested=meta.get("progressToken") is not None,
             started=started,
+            client_remembered=remembered,
+            initialize_sequence=initialize_sequence,
         )
 
     async def _identity(self, request: Any, ctx: Any) -> _Identity:
@@ -862,6 +899,8 @@ class _Middleware:
         _put(props, "server_version", self.server_version)
         _put(props, "mcp_session_id", req.session_id)
         _put(props, "account_id", req.identity.account_id)
+        _put(props, "oauth_client_id", req.identity.oauth_client_id)
+        _put(props, "auth_method", req.identity.auth_method)
         _put(props, "client_name", req.client_name)
         _put(props, "client_version", req.client_version)
         _put(props, "protocol_version", req.protocol_version)
@@ -871,7 +910,8 @@ class _Middleware:
         return props
 
     def _client_seen(self, req: _Request, protocol_version: str | None = None) -> None:
-        key = (req.client_name, req.identity.oauth_client_id, req.identity.user_id)
+        client_name = None if req.client_remembered else req.client_name
+        key = (client_name, req.identity.oauth_client_id, req.identity.user_id or req.identity.anonymous_id)
         now = _now()
         with self._lock:
             last = self.state.seen.get(key)
@@ -879,21 +919,37 @@ class _Middleware:
                 return
             self.state.seen.set(key, now)
         props = self._common(req, ids=False)
+        if req.client_remembered:
+            props.pop("client_name", None)
+            props.pop("client_version", None)
         _put(props, "protocol_version", protocol_version)
         _put(props, "client_title", req.client_title)
         _put(props, "client_capabilities", req.client_capabilities)
         props["transport"] = req.transport
-        _put(props, "auth_method", req.identity.auth_method)
-        _put(props, "oauth_client_id", req.identity.oauth_client_id)
         _put(props, "token_scopes", req.identity.token_scopes)
         _put(props, "country", req.identity.country)
         self._send("mcp_client_seen", req, props)
 
     # ------------------------------------------------------------------ initialize (2025-11-25 and earlier)
 
+    def _remember_client(self, req: _Request) -> None:
+        key = (req.identity.oauth_client_id, req.identity.user_id or req.identity.anonymous_id)
+        info = _mapping(req.params.get("clientInfo"))
+        name, version = _cap(info.get("name")), _cap(info.get("version"))
+        if self.window <= 0 or not any(key) or not (name or version):
+            return
+        with self._lock:
+            previous = self.state.clients.get(key)
+            if previous is not None and previous.sequence >= req.initialize_sequence:
+                return
+            self.state.clients[key] = _RememberedClient(
+                req.initialize_sequence, req.started + self.window, name, version
+            )
+
     async def _initialize(self, ctx: Any, call_next: Callable[[Any], Awaitable[Any]], req: _Request) -> Any:
         result = await call_next(ctx)
         with guard("mcp.initialize"):
+            self._remember_client(req)
             self.server_version = self.server_version or _cap(
                 _mapping(_mapping(result).get("serverInfo")).get("version")
             )
@@ -1709,7 +1765,7 @@ def wrap_mcp_server[S](
             include the current tool's ``name`` and ``arguments``. Returned IDs apply only to this request.
         resolve_client: ``(ctx) -> {"name", "version"} | None``, called only when initialize params,
             per-request client metadata and session state supply no client info. Exceptions are swallowed.
-            Receives the same context as a two-argument ``identify``.
+            Receives the same context as a two-argument ``identify``. Wins over the remembered client.
         classify_tool_error: ``(tool_name, result) -> error_type | None`` for ``isError: true`` results.
             Only spec MCP error categories are accepted. Otherwise numeric HTTP status in result metadata
             or structured content is used, then schema-invalid arguments, then ``api_error``.
@@ -1728,7 +1784,11 @@ def wrap_mcp_server[S](
         client_seen_window: ``mcp_client_seen`` fires once per client name, OAuth client and user in
             this window. Like the call counters, kept in memory per server name, per process: servers
             wrapped under one name share it, so give each distinct server a unique name. Each replica
-            reports its own ``mcp_client_seen``. ``timedelta(0)`` sends it for every session.
+            reports its own ``mcp_client_seen``. ``timedelta(0)`` sends it for every eligible request.
+            Also the TTL for client name/version remembered from initialize by OAuth client ID and
+            user ID (else anonymous ID); zero disables remembering. Expiry is fixed at initialize
+            time with the window then in force; reads and rewraps do not change it. The latest
+            successful initialize wins by initialize order, before async identify resolves.
         capture_content: Send the agent-written ``call_reason`` and ``capability_detail``, masked and
             capped. Defaults to ``configure(capture_content=...)``.
         capability_requests: Inject a ``request_capability`` tool (arguments ``capability`` and ``detail``)
