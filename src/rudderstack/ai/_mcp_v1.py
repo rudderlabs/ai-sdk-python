@@ -3,8 +3,8 @@
 The 1.x line has no middleware, so each request handler the server looks up runs through
 :class:`_V1Middleware`, which sends the same events with the same options as on 2.x. 1.x serves the
 handshake protocol versions only (2025-06-18 and 2025-11-25 among them), never the stateless 2026-07-28 one.
-Its ``initialize`` never reaches a handler: stateless runs observe its response through the streams;
-stateful runs read the handshake off the session at the first request after it.
+Its ``initialize`` never reaches a handler: runs observe its response through the streams to remember
+the client; stateful runs still report client-seen off the session at the first request after it.
 
 Nothing here imports ``mcp`` until a 1.x server is wrapped, and then through ``_v1``: the type checker
 sees ``mcp`` 2.x, whose modules differ.
@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._errors import report
-from .mcp import _cap, _header, _mapping, _Middleware, _wire
+from .mcp import _cap, _header, _InitializeReceipt, _mapping, _Middleware, _wire
 
 logger = logging.getLogger("rudderstack.ai")
 
@@ -63,10 +63,8 @@ def install(server: Any, lowlevel: Any, options: Mapping[str, Any]) -> None:
         init = args[0] if args else kwargs.get("initialization_options")
         current.server_version = current.server_version or _cap(getattr(init, "server_version", None))
         stateless = kwargs.get("stateless", args[2] if len(args) > 2 else False)
-        if not stateless:
-            return await run(read_stream, write_stream, *args, **kwargs)
-        reader = _InitializeReader(read_stream)
-        writer = _InitializeWriter(write_stream, reader, lowlevel)
+        reader = _InitializeReader(read_stream, lowlevel)
+        writer = _InitializeWriter(write_stream, reader, lowlevel, stateless=stateless)
         return await run(reader, writer, *args, **kwargs)
 
     lowlevel.run = observed_run
@@ -123,7 +121,16 @@ class _Stream:
 
 
 class _InitializeReader(_Stream):
-    context: _Context | None = None
+    def __init__(self, stream: Any, lowlevel: Any) -> None:
+        super().__init__(stream)
+        self.lowlevel = lowlevel
+        self.pending: dict[Any, tuple[_Context, _InitializeReceipt]] = {}
+
+    async def __aexit__(self, *args: Any) -> Any:
+        try:
+            return await super().__aexit__(*args)
+        finally:
+            self.pending.clear()
 
     def __aiter__(self) -> _InitializeReader:
         return self
@@ -139,7 +146,9 @@ class _InitializeReader(_Stream):
         try:
             req = getattr(getattr(message, "message", None), "root", None)
             if req is not None and getattr(req, "method", None) == "initialize":
-                self.context = _Context(
+                middleware = self.lowlevel.request_handlers.middleware
+                initialize = middleware._initialize_receipt()
+                ctx = _Context(
                     method="initialize",
                     params=_mapping(req.params),
                     request_id=req.id,
@@ -147,34 +156,42 @@ class _InitializeReader(_Stream):
                     request=getattr(getattr(message, "metadata", None), "request_context", None),
                     protocol_version=None,
                 )
+                self.pending[req.id] = (ctx, initialize)
         except Exception as exc:
             report("internal", "mcp.v1.initialize", exc)
         return message
 
 
 class _InitializeWriter(_Stream):
-    def __init__(self, stream: Any, reader: _InitializeReader, lowlevel: Any) -> None:
+    def __init__(
+        self, stream: Any, reader: _InitializeReader, lowlevel: Any, *, stateless: bool = True
+    ) -> None:
         super().__init__(stream)
         self.reader = reader
         self.lowlevel = lowlevel
+        self.stateless = stateless
 
     async def send(self, message: Any) -> None:
+        # Remove before the send's first await: errors and cancellation cannot leave
+        # a pending initialize behind or remember it on a later response.
+        response = getattr(getattr(message, "message", None), "root", None)
+        pending = self.reader.pending.pop(getattr(response, "id", None), None)
         await self.stream.send(message)
         try:
-            ctx = self.reader.context
-            response = message.message.root
-            if ctx is None or getattr(response, "id", None) != ctx.request_id:
+            if pending is None:
                 return
-            self.reader.context = None
+            ctx, initialize = pending
             result = _mapping(getattr(response, "result", None))
             if "serverInfo" not in result:
                 return
             middleware = self.lowlevel.request_handlers.middleware
-            req = await middleware._request(ctx)
+            req = await middleware._request(ctx, initialize)
+            middleware._remember_client(req)
             middleware.server_version = middleware.server_version or _cap(
                 _mapping(result.get("serverInfo")).get("version")
             )
-            middleware._client_seen(req, _cap(result.get("protocolVersion")))
+            if self.stateless:
+                middleware._client_seen(req, _cap(result.get("protocolVersion")))
         except Exception as exc:
             report("internal", "mcp.v1.initialize", exc)
 
