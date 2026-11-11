@@ -113,17 +113,18 @@ async def test_no_properties_means_unknown_argument_names(wrapped, name):
 @pytest.mark.parametrize(
     ("request_id", "expected"),
     [
-        ("SELECT email FROM customers", None),
+        ("SELECT email FROM customers", "sha256:409abf7beb528a87"),
         ("req-1", "req-1"),
         (7, "7"),
         (0, "0"),
         (10**70, str(10**70)),
-        ("a" * 65, None),
+        ("a" * 65, "sha256:635361c48bb9eab1"),
         ("a" * 64, "a" * 64),
-        ("", None),
-        ("req\n", None),
-        (True, None),
-        (7.0, None),
+        ("", "sha256:e3b0c44298fc1c14"),
+        ("req\n", "sha256:8f3c9fbc306a57f2"),
+        (True, "sha256:b5bea41b6c623f7c"),
+        (7.0, "sha256:0de7cf39e1e63661"),
+        (1.5, "sha256:9f29a130438b8117"),
         (None, None),
         ("a._:-Z09", "a._:-Z09"),
     ],
@@ -234,7 +235,7 @@ async def test_declared_events_sanitize_reserved_copies(wrapped):
     event = analytics.properties("Echoed")[0]
     assert event["argument_keys"] == ["unknown", "text"]
     assert event["invalid_arguments"] == ["unknown"]
-    assert "request_id" not in event
+    assert event["request_id"] == "sha256:409abf7beb528a87"
     assert event["client_title"] == "bad name"
 
 

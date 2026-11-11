@@ -328,12 +328,19 @@ def _registered_names(values: Any, schema: Mapping[str, Any] | None, *, sort: bo
 
 
 def _request_id(value: Any) -> str | None:
-    """Keep integer IDs in their existing decimal-string representation; reject unsafe strings."""
+    """Integers as decimal strings, short safe strings as sent, else ``sha256:`` + 16 hex chars."""
+    if value is None:
+        return None
     if isinstance(value, int) and not isinstance(value, bool):
         return str(value)
     if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", value):
         return value
-    return None
+    text = (
+        value
+        if isinstance(value, str)
+        else json.dumps(value, separators=(",", ":"), ensure_ascii=False, default=str)
+    )
+    return "sha256:" + hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]
 
 
 def _client_label(value: Any) -> str | None:

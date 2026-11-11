@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- MCP events now replace unregistered tool and argument names with `unknown`, omit unsafe request IDs, clean and cap client labels at 64 characters, and isolate session and interaction state by account and user.
+- MCP events now replace unregistered tool and argument names with `unknown`, hash unsafe request IDs, clean and cap client labels at 64 characters, and isolate session and interaction state by account and user.
 
 - Release AI events spec v0.4.0 with the v0.4 server schema and conformance fixture; the migration checker accepts 0.3.0 and 0.4.0 captures. The client schema remains v0.2.
 - SDK-5989: explicit one-shot interactions and web/mobile client events for prompts, suggestions, feedback, exports, conversation/agent controls, limits and declared tools.
