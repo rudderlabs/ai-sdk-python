@@ -239,7 +239,7 @@ async def test_remembered_expiry_starts_before_async_identify(local_analytics, m
 
 
 @pytest.mark.parametrize("user", [None, "known-user"])
-async def test_client_seen_uses_anonymous_identity_unless_user_is_known(local_analytics, user):
+async def test_client_seen_is_per_anonymous_identity(local_analytics, user):
     identity = {"user_id": user, "anonymous_id": "anon-1"}
     server = await initialize(local_analytics, identify=lambda auth: identity)
     identity["anonymous_id"] = "anon-2"
@@ -251,9 +251,8 @@ async def test_client_seen_uses_anonymous_identity_unless_user_is_known(local_an
     await mw(context("initialize", INITIALIZE), handled)
     await mw(context("initialize", INITIALIZE), handled)
     seen = local_analytics.named("mcp_client_seen")
-    assert len(seen) == (2 if user is None else 1)
-    if user is None:
-        assert [event["anonymousId"] for event in seen] == ["anon-1", "anon-2"]
+    assert len(seen) == 2  # the raw anonymous id is part of every caller key, known user or not
+    assert [event["anonymousId"] for event in seen] == ["anon-1", "anon-2"]
 
 
 @pytest.mark.parametrize("pause", ["identify", "handler"])

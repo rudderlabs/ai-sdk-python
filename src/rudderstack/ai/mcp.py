@@ -285,17 +285,21 @@ class _Identity:
     # The identified ids as given, before any cap: state is scoped by these, never by the emitted ids.
     state_user: str = ""
     state_account: str = ""
+    state_anonymous: str = ""
 
     def set_id(self, key: str, raw: Any) -> None:
-        """Set ``user_id`` / ``account_id`` (capped) and the uncapped value state is keyed by."""
+        """Set an id (capped) and, for user/account/anonymous, the uncapped value state is keyed by."""
         setattr(self, key, None if raw is None else _cap(str(raw)))
-        if key in ("user_id", "account_id"):
+        if key in ("user_id", "account_id", "anonymous_id"):
             setattr(self, "state_" + key[:-3], "" if raw is None else str(raw))
 
 
 def _caller_key(server_name: str, identity: _Identity, *parts: Any) -> str:
-    """A collision-safe state key: server, raw account, raw user, then ``parts`` (as a JSON array)."""
-    return json.dumps([server_name, identity.state_account, identity.state_user, *parts], ensure_ascii=False)
+    """A collision-safe state key: server, raw account, user, anonymous id, then ``parts`` (JSON array)."""
+    return json.dumps(
+        [server_name, identity.state_account, identity.state_user, identity.state_anonymous, *parts],
+        ensure_ascii=False,
+    )
 
 
 @dataclass(frozen=True)

@@ -548,3 +548,31 @@ async def test_expired_continuation_is_ignored(wrapped, monkeypatch):
     (elicited,) = analytics.properties("mcp_elicitation_completed")
     assert "request_id" not in elicited and "duration_ms" not in elicited
     assert [p["call_index"] for p in analytics.properties("mcp_tool_called")] == [1]  # a new call
+
+
+async def test_anonymous_callers_in_one_account_keep_separate_state(wrapped):
+    _, mw, analytics, _ = wrapped
+    callers = iter(
+        [{"account_id": "a1", "anonymous_id": "anon-a"}, {"account_id": "a1", "anonymous_id": "anon-b"}]
+    )
+    mw.identify = lambda auth: next(callers)
+    ctx = context(request_id="original-a")
+    result = {"resultType": "input_required", "inputRequests": {"q": {"method": "elicitation/create"}}}
+    await mw._tools_call(ctx, return_result_of(result), await mw._request(ctx))
+
+    answered = context(request_id="answer-b")
+    answered.params.update(inputResponses={"q": {"action": "accept"}})
+    await mw(answered, error_result)
+
+    elicited = analytics.properties("mcp_elicitation_completed")
+    assert [p.get("request_id") for p in elicited] != [rmcp._request_id("original-a")]
+    assert "duration_ms" not in elicited[0]
+
+
+async def test_anonymous_callers_counters_are_independent_and_uncapped(wrapped):
+    _, mw, analytics, _ = wrapped
+    callers = iter([{"anonymous_id": "a" * 300 + "1"}, {"anonymous_id": "a" * 300 + "2"}])
+    mw.identify = lambda auth: next(callers)
+    for _ in range(2):
+        await mw(context(session="shared"), error_result)
+    assert [p["call_index"] for p in analytics.properties("mcp_tool_called")] == [0, 0]
