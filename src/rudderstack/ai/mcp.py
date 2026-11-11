@@ -272,6 +272,20 @@ class _Identity:
     token_scopes: list[str] | None = None
     auth_method: str | None = None
     country: str | None = None
+    # The identified ids as given, before any cap: state is scoped by these, never by the emitted ids.
+    state_user: str = ""
+    state_account: str = ""
+
+    def set_id(self, key: str, raw: Any) -> None:
+        """Set ``user_id`` / ``account_id`` (capped) and the uncapped value state is keyed by."""
+        setattr(self, key, None if raw is None else _cap(str(raw)))
+        if key in ("user_id", "account_id"):
+            setattr(self, "state_" + key[:-3], "" if raw is None else str(raw))
+
+
+def _caller_key(identity: _Identity, *parts: Any) -> str:
+    """A collision-safe state key: the identified account and user, then ``parts``."""
+    return json.dumps([identity.state_account, identity.state_user, *parts], ensure_ascii=False)
 
 
 @dataclass(frozen=True)
@@ -328,9 +342,14 @@ def _registered_names(values: Any, schema: Mapping[str, Any] | None, *, sort: bo
 
 
 def _request_id(value: Any) -> str | None:
-    """Integers as decimal strings, short safe strings as sent, else ``sha256:`` + 16 hex chars."""
-    if value is None:
+    """Integers (and whole-number floats) as decimal strings, short safe strings as sent, else a hash.
+
+    Absent only for no id or an empty string.
+    """
+    if value is None or value == "":
         return None
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
     if isinstance(value, int) and not isinstance(value, bool):
         return str(value)
     if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", value):
@@ -608,20 +627,18 @@ class _ServerState:
         default_factory=lambda: _Lru("mcp.clientSeen")
     )
     initialize_sequence: int = 0
-    clients: BoundedDict[tuple[str | None, str | None], _RememberedClient] = field(
+    clients: BoundedDict[str, _RememberedClient] = field(
         default_factory=lambda: BoundedDict("mcp.rememberedClients")
     )
-    scopes: _Lru[tuple[str, str, str, str], _Scope] = field(default_factory=lambda: _Lru("mcp.scopes"))
+    scopes: _Lru[str, _Scope] = field(default_factory=lambda: _Lru("mcp.scopes"))
     # Calls per scope and argument hash, for retry_count.
     arg_hashes: _Lru[Any, int] = field(default_factory=lambda: _Lru("mcp.argHashes"))
-    pending: _Lru[tuple[str, str, str, str, str, str | None], _Pending] = field(
-        default_factory=lambda: _Lru("mcp.inputRequired")
-    )
+    pending: _Lru[str, _Pending] = field(default_factory=lambda: _Lru("mcp.inputRequired"))
     listing: _Listing = field(default_factory=_Listing)
     middleware: _Middleware | None = None
     """The latest wrap's middleware: its options send the expiries."""
 
-    def add_pending(self, key: tuple[str, str, str, str, str, str | None], pending: _Pending) -> None:
+    def add_pending(self, key: str, pending: _Pending) -> None:
         """Keep an elicitation awaiting its retry; ones older than the TTL go first (oldest first)."""
         cutoff = _now() - _PENDING_TTL_S
         for old in [k for k, p in self.pending.items() if p.at < cutoff]:
@@ -901,8 +918,9 @@ class _Middleware:
         if ctx.method != "initialize" and not (
             _client_label(info.get("name")) or _client_label(info.get("version"))
         ):
-            key = (identity.oauth_client_id, identity.user_id or identity.anonymous_id)
-            if self.window > 0 and any(key):
+            who = (identity.oauth_client_id, identity.state_user or identity.anonymous_id)
+            key = _caller_key(identity, *who)
+            if self.window > 0 and any(who):
                 with self._lock:
                     found = self.state.clients.get(key)
                     # Retain expired entries' order until bounded eviction, so a delayed
@@ -935,7 +953,7 @@ class _Middleware:
         token = _access_token(request)
         identity = _Identity(auth_method="none" if token is None else "oauth")
         if token is not None:
-            identity.user_id = _cap(getattr(token, "subject", None))
+            identity.set_id("user_id", getattr(token, "subject", None))
             identity.oauth_client_id = _cap(getattr(token, "client_id", None))
             scopes = getattr(token, "scopes", None)
             identity.token_scopes = _names(scopes) if isinstance(scopes, list) else None
@@ -951,7 +969,7 @@ class _Middleware:
         found = _mapping(found)
         for key in ("user_id", "anonymous_id", "account_id", "oauth_client_id", "auth_method", "country"):
             if key in found:
-                setattr(identity, key, None if found[key] is None else _cap(str(found[key])))
+                identity.set_id(key, found[key])
         if isinstance(found.get("token_scopes"), Sequence) and not isinstance(found["token_scopes"], str):
             identity.token_scopes = _names(found["token_scopes"])
         return identity
@@ -1011,10 +1029,11 @@ class _Middleware:
 
     def _remember_client(self, req: _Request) -> None:
         initialize = req.initialize_receipt
-        key = (req.identity.oauth_client_id, req.identity.user_id or req.identity.anonymous_id)
+        who = (req.identity.oauth_client_id, req.identity.state_user or req.identity.anonymous_id)
+        key = _caller_key(req.identity, *who)
         info = _mapping(req.params.get("clientInfo"))
         name, version = _client_label(info.get("name")), _client_label(info.get("version"))
-        if initialize is None or not initialize.remember or not any(key) or not (name or version):
+        if initialize is None or not initialize.remember or not any(who) or not (name or version):
             return
         with self._lock:
             previous = self.state.clients.get(key)
@@ -1164,11 +1183,10 @@ class _Middleware:
             position = self._position(req, name, args, count_retry=not continuation)
         return ctx, _ToolCall(name, args, context, schema, position, continuation)
 
-    def _scope_key(self, req: _Request) -> tuple[str, str, str, str] | None:
-        caller = (req.identity.account_id or "", req.identity.user_id or "")
+    def _scope_key(self, req: _Request) -> str | None:
         if req.session_id:
-            return (*caller, "session", req.session_id)
-        return None if req.minted else (*caller, "interaction", req.interaction_id)
+            return _caller_key(req.identity, "session", req.session_id)
+        return None if req.minted else _caller_key(req.identity, "interaction", req.interaction_id)
 
     def _position(
         self, req: _Request, name: str, args: Mapping[str, Any], *, count_retry: bool = True
@@ -1309,7 +1327,7 @@ class _Middleware:
     def _declared_event(self, req: _Request, call: _ToolCall, status: str, result: Any) -> None:
         rules = self.rules if not self.use_global_rules else _config.tool_rules
         rule = (rules or {}).get(call.name)
-        if rule is None:
+        if rule is None or call.schema is None:  # only a registered tool fires a declared event
             return
         if rule.when is not None:
             try:
@@ -1470,17 +1488,8 @@ class _Middleware:
                     self.state.add_pending(self._pending_key(req, name, str(key), state), pending)
 
     @staticmethod
-    def _pending_key(
-        req: _Request, name: str, key: str, state: Any
-    ) -> tuple[str, str, str, str, str, str | None]:
-        return (
-            req.identity.account_id or "",
-            req.identity.user_id or "",
-            req.method,
-            name,
-            key,
-            state if isinstance(state, str) else None,
-        )
+    def _pending_key(req: _Request, name: str, key: str, state: Any) -> str:
+        return _caller_key(req.identity, req.method, name, key, state if isinstance(state, str) else None)
 
     def _answered(self, req: _Request, name: str, event_tool_name: str | None = None) -> _Position | None:
         """2026-07-28: a retry carrying ``inputResponses`` completes the elicitations it answers."""
@@ -1530,7 +1539,7 @@ class _Middleware:
         """The identity of an MCP Events call: the token's, then a synchronous ``identify``'s."""
         identity = _Identity(auth_method="none" if auth is None else "oauth")
         if auth is not None:
-            identity.user_id = _cap(getattr(auth, "subject", None))
+            identity.set_id("user_id", getattr(auth, "subject", None))
         if self.identify is not None and auth is not None:
             try:
                 found = self.identify(auth, None) if self.identify_context else self.identify(auth)
@@ -1545,13 +1554,13 @@ class _Middleware:
             found = _mapping(found)
             for key in ("user_id", "anonymous_id", "account_id"):
                 if key in found:
-                    setattr(identity, key, None if found[key] is None else _cap(str(found[key])))
+                    identity.set_id(key, found[key])
         return identity
 
     def subscription_changed(
         self, action: str, props: dict[str, Any], identity: _Identity, ttl_ms: int | None
     ) -> None:
-        key = (self.server_name, props["subscription_id"])
+        key = (self.server_name, _caller_key(identity, props["subscription_id"]))
         _expiries.cancel(key)
         if action in ("created", "refreshed") and ttl_ms is not None:
             expired = {k: v for k, v in props.items() if k not in _SUBSCRIPTION_ONLY}
@@ -1712,8 +1721,10 @@ def track_mcp_event_subscription(
         )
         return
     identity = mw.identity_for(auth)
-    identity.user_id = _cap(user_id) or identity.user_id
-    identity.account_id = _cap(account_id) or identity.account_id
+    if _cap(user_id):
+        identity.set_id("user_id", user_id)
+    if _cap(account_id):
+        identity.set_id("account_id", account_id)
     props: dict[str, Any] = {
         "subscription_action": action,
         "subscription_id": sid,
@@ -1799,8 +1810,10 @@ def _delivered(server: Any, delivery: Any, result: Any) -> None:
         return
     ids["event_name"] = _cap(_field(delivery, "event_name")) or "unknown"
     identity = mw.identity_for(_field(delivery, "auth"))
-    identity.user_id = _cap(_field(delivery, "user_id")) or identity.user_id
-    identity.account_id = _cap(_field(delivery, "account_id")) or identity.account_id
+    if _cap(_field(delivery, "user_id")):
+        identity.set_id("user_id", _field(delivery, "user_id"))
+    if _cap(_field(delivery, "account_id")):
+        identity.set_id("account_id", _field(delivery, "account_id"))
     props: dict[str, Any] = {**ids, "server_name": mw.server_name}
     _put(props, "server_version", mw.server_version)
     status = _field(result, "http_status")

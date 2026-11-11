@@ -1294,7 +1294,7 @@ def test_subscription_changes_and_expiry(local_analytics):
     }
     assert users.pop(("callback_failed", "sub_4")) is None  # no auth passed
     assert set(users.values()) == {"oauth|8812"}
-    assert rmcp._expiries.cancel(("workspace-mcp", "sub_1"))
+    assert rmcp._expiries.cancel(("workspace-mcp", '["acme", "oauth|8812", "sub_1"]'))
 
 
 async def test_event_sender_async(local_analytics):

@@ -120,10 +120,10 @@ async def test_no_properties_means_unknown_argument_names(wrapped, name):
         (10**70, str(10**70)),
         ("a" * 65, "sha256:635361c48bb9eab1"),
         ("a" * 64, "a" * 64),
-        ("", "sha256:e3b0c44298fc1c14"),
+        ("", None),
         ("req\n", "sha256:8f3c9fbc306a57f2"),
         (True, "sha256:b5bea41b6c623f7c"),
-        (7.0, "sha256:0de7cf39e1e63661"),
+        (7.0, "7"),
         (1.5, "sha256:9f29a130438b8117"),
         (None, None),
         ("a._:-Z09", "a._:-Z09"),
@@ -208,6 +208,24 @@ async def test_counters_isolated_by_user_and_account(wrapped, scope, identities)
         (0, 0),
         (1, 1),
     ]
+
+
+async def test_counters_scoped_by_uncapped_ids(wrapped):
+    _, mw, analytics, _ = wrapped
+    users = iter([{"user_id": "u" * 300 + "a"}, {"user_id": "u" * 300 + "b"}])
+    mw.identify = lambda auth: next(users)
+    for _ in range(2):
+        await mw(context(session="shared"), error_result)
+    assert [p["call_index"] for p in analytics.properties("mcp_tool_called")] == [0, 0]
+
+
+async def test_declared_event_needs_a_registered_tool(wrapped):
+    server, mw, analytics, _ = wrapped
+    rmcp.wrap_mcp_server(server, analytics=analytics, event_rules={"tools": {"ghost": {"event": "Ghosted"}}})
+    installed = rmcp._installed(server)
+    installed._list = mw._list
+    await installed(context(name="ghost"), error_result)
+    assert analytics.properties("Ghosted") == []
 
 
 async def test_declared_events_sanitize_reserved_copies(wrapped):
