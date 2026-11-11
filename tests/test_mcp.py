@@ -8,6 +8,7 @@ stateless per-request ``_meta`` envelope. Every event is validated against the v
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import subprocess
 import sys
@@ -159,6 +160,33 @@ async def test_client_seen_keys_on_client_oauth_client_and_user(local_analytics)
     assert [e["userId"] for e in local_analytics.named("mcp_client_seen")] == ["u1", "u2"]
 
 
+@pytest.mark.parametrize("mode", ERAS)
+async def test_prompt_names_come_from_the_servers_registry(local_analytics, mode):
+    servers = [(build_server(), "audit_tracking_plan")]
+    if mode == "legacy":  # on 2026-07-28 the low-level test prompt asks for input first, whatever its name
+        servers.append((build_lowlevel(), "confirm_prompt"))
+    for server, known in servers:
+        wrap_mcp_server(server, analytics=local_analytics.client)
+        async with client(server, mode) as c:
+            for name in ("jane.doe@acme.com", known):
+                with contextlib.suppress(MCPError):  # the answer does not matter, only the event
+                    await c.get_prompt(name, {"plan": "p"})
+    names = [p["prompt_name"] for p in props(local_analytics, "mcp_prompt_used")]
+    assert names == ["unknown", "audit_tracking_plan", "unknown", "confirm_prompt"][: 2 * len(servers)]
+
+
+@pytest.mark.parametrize("mode", ERAS)
+async def test_lowlevel_tool_name_resolves_without_a_prior_tools_list(local_analytics, mode):
+    server = build_lowlevel()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with client(server, mode) as c:
+        await c.call_tool("echo", {"text": "hi", "z": 1})
+        await c.call_tool("ghost", {"a": 1})
+    real, ghost = props(local_analytics, "mcp_tool_called")
+    assert (real["tool_name"], real["argument_keys"]) == ("echo", ["text", "unknown"])
+    assert (ghost["tool_name"], ghost["argument_keys"]) == ("unknown", ["unknown"])
+
+
 async def test_client_seen_on_2026_07_28_only_after_a_request_succeeds(local_analytics):
     server = build_server()
     wrap_mcp_server(server, analytics=local_analytics.client)
@@ -240,6 +268,17 @@ async def test_wrapping_again_keeps_the_state_and_replaces_the_options(local_ana
 
 
 @pytest.mark.parametrize("mode", ERAS)
+async def test_unknown_tool_and_argument_names(local_analytics, mode):
+    server = wrap_mcp_server(build_server(), analytics=local_analytics.client)
+    async with client(server, mode) as c:
+        await c.call_tool("jane.doe@acme.com", {"jane.doe@acme.com": 1})
+        await c.call_tool("add", {"a": 1, "b": 2, "jane.doe@acme.com": 3})
+    unknown, known = props(local_analytics, "mcp_tool_called")
+    assert (unknown["tool_name"], unknown["argument_keys"]) == ("unknown", ["unknown"])
+    assert (known["tool_name"], known["argument_keys"]) == ("add", ["a", "b", "unknown"])
+
+
+@pytest.mark.parametrize("mode", ERAS)
 async def test_tool_called_success(local_analytics, mode):
     server = build_server()
     wrap_mcp_server(server, analytics=local_analytics.client)
@@ -284,7 +323,7 @@ async def test_tool_error_result_and_invalid_arguments(local_analytics, mode):
     assert "secret plan" not in str(broken)
     assert (bad["tool_status"], bad["error_type"]) == ("error", "invalid_request")
     assert bad["invalid_arguments"] == ["a", "b"]
-    assert bad["argument_keys"] == ["a", "c"]
+    assert bad["argument_keys"] == ["a", "unknown"]
 
 
 async def test_protocol_error_from_a_lowlevel_server(local_analytics):
@@ -527,7 +566,7 @@ async def test_request_context_off_passes_arguments_untouched(local_analytics, m
     assert all("request_context" not in t.input_schema.get("properties", {}) for t in tools)
     assert seen == [arguments, arguments]
     for call in props(local_analytics, "mcp_tool_called"):
-        assert call["argument_keys"] == ["request_context", "text"]
+        assert call["argument_keys"] == ["unknown", "text"]
         assert not {"intent", "user_sentiment", "call_reason"} & call.keys()
 
 
@@ -1124,15 +1163,23 @@ def test_client_capabilities_are_sorted():
         "roots",
         "sampling",
     ]
-    # code point order, then capped
-    assert rmcp._sorted_names(["b", "\U0001f600", "a", "\uff5e", "B"]) == [
+    # code point order of the supplied names, then unlisted ones replaced and deduplicated
+    assert rmcp._capability_names({"sampling": {}, "zzz": {}, "evil": {}, "tasks": {}, "roots": None}) == [
+        "unknown",
+        "sampling",
+        "tasks",
+    ]
+    assert rmcp._clean_names(["b", "\U0001f600", "a", "\uff5e", "B"], {"B", "a", "b", "\uff5e"}) == [
         "B",
         "a",
         "b",
         "\uff5e",
-        "\U0001f600",
+        "unknown",
     ]
-    assert rmcp._sorted_names(f"k{i:03}" for i in range(150, -1, -1)) == [f"k{i:03}" for i in range(100)]
+    assert (
+        len(rmcp._clean_names((f"k{i:03}" for i in range(150, -1, -1)), {f"k{i:03}" for i in range(150)}))
+        == 100
+    )
 
 
 def test_transport_detection():
@@ -1266,7 +1313,7 @@ def test_subscription_changes_and_expiry(local_analytics):
         "event_name": "destination.delivery_failed",
         "server_name": "workspace-mcp",
         "server_version": "1.4.0",
-        "argument_keys": ["account_id", "destination_id"],
+        "argument_keys": ["unknown"],
         "delivery_mode": "webhook",
         "ttl_ms": 60_000,
         "resumed_from_cursor": False,
@@ -1283,7 +1330,7 @@ def test_subscription_changes_and_expiry(local_analytics):
     }
     assert users.pop(("callback_failed", "sub_4")) is None  # no auth passed
     assert set(users.values()) == {"oauth|8812"}
-    assert rmcp._expiries.cancel(("workspace-mcp", "sub_1"))
+    assert rmcp._expiries.cancel(("workspace-mcp", '["workspace-mcp", "acme", "oauth|8812", "", "sub_1"]'))
 
 
 async def test_event_sender_async(local_analytics):
@@ -1416,8 +1463,15 @@ async def test_name_lists_are_capped(local_analytics):
     async with client(server, "legacy") as c:
         await c.call_tool("echo", {"text": "hi", **args})
     (call,) = props(local_analytics, "mcp_tool_called")
-    assert len(call["argument_keys"]) == rmcp.LIST_MAX_ITEMS
-    assert all(len(k) <= rmcp.LABEL_MAX_CHARS for k in call["argument_keys"])
+    assert call["argument_keys"] == ["unknown", "text"]
+    assert (
+        len(
+            rmcp._registered_names(
+                (f"k{i}" for i in range(150)), {"properties": {f"k{i}": {} for i in range(150)}}
+            )
+        )
+        == rmcp.LIST_MAX_ITEMS
+    )
     assert rmcp._names(["  ", "a" * 80, 7]) == ["a" * 64, "7"]
 
 
