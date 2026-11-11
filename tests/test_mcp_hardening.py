@@ -115,7 +115,7 @@ async def test_no_properties_means_unknown_argument_names(wrapped, name):
     ("request_id", "expected"),
     [
         ("SELECT email FROM customers", "sha256:409abf7beb528a87"),
-        ("req-1", "req-1"),
+        ("req-1", "sha256:9456bdfa12ea7695"),
         (7, "7"),
         (0, "0"),
         (10**70, "unknown"),
@@ -128,14 +128,14 @@ async def test_no_properties_means_unknown_argument_names(wrapped, name):
         (float("inf"), "unknown"),
         ({"id": 1}, "unknown"),
         ("a" * 65, "sha256:635361c48bb9eab1"),
-        ("a" * 64, "a" * 64),
+        ("a" * 64, "sha256:ffe054fe7ae0cb6d"),
         ("", "unknown"),
         ("req\n", "sha256:8f3c9fbc306a57f2"),
         (True, "unknown"),
         (7.0, "7"),
         (1.5, "unknown"),
         (None, "unknown"),
-        ("a._:-Z09", "a._:-Z09"),
+        ("a._:-Z09", "sha256:653f14bf62ac5e9e"),
     ],
 )
 @pytest.mark.parametrize("method", ["tools/call", "resources/read", "prompts/get"])
@@ -261,7 +261,8 @@ async def test_declared_events_sanitize_reserved_copies(wrapped):
     event = analytics.properties("Echoed")[0]
     assert event["argument_keys"] == ["unknown", "text"]
     assert event["invalid_arguments"] == ["unknown"]
-    assert event["request_id"] == "req-1"  # the callback's value is replaced by the request's
+    # the callback's value is replaced by the request's
+    assert event["request_id"] == "sha256:9456bdfa12ea7695"
     assert event["client_title"] == "bad name"
 
 
@@ -290,7 +291,7 @@ async def test_pending_elicitations_isolated_by_caller(wrapped, identities):
         ctx.params.update(requestState="shared", inputResponses={"shared": {"action": "accept"}})
         await mw(ctx, error_result)
     elicited = analytics.properties("mcp_elicitation_completed")
-    assert [p["request_id"] for p in elicited] == ["original-0", "original-1"]
+    assert [p["request_id"] for p in elicited] == ["sha256:3b4ab22577de6b49", "sha256:cdf872b8ea076f0d"]
     assert [p["call_index"] for p in analytics.properties("mcp_tool_called")] == [0, 0]
 
 
@@ -430,7 +431,8 @@ async def test_numeric_and_string_ids_are_separate_concurrent_requests(wrapped):
         gate.set()
 
     await asyncio.gather(mw(context(request_id=7), slow), mw(context(request_id="7"), slow), release())
-    assert [p["request_id"] for p in analytics.properties("mcp_tool_called")] == ["7", "7"]
+    ids = [p["request_id"] for p in analytics.properties("mcp_tool_called")]
+    assert ids == ["7", "sha256:7902699be42c8a8e"]
 
 
 async def test_declared_callback_properties_are_cleaned_and_canonical(wrapped):
@@ -532,7 +534,7 @@ async def test_continuation_from_another_session_is_never_consumed(wrapped):
     await answer(mw, "session-2")
     await answer(mw, "session-1")
     elicited = analytics.properties("mcp_elicitation_completed")
-    assert [p.get("request_id") for p in elicited] == [None, "original-1"]
+    assert [p.get("request_id") for p in elicited] == [None, "sha256:cdf872b8ea076f0d"]
     assert "duration_ms" not in elicited[0] and "duration_ms" in elicited[1]
 
 

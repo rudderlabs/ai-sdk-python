@@ -362,14 +362,13 @@ def _declared_names(value: Any, schema: Mapping[str, Any] | None) -> list[str]:
 
 
 _MAX_SAFE_INTEGER = 9007199254740991
-_SAFE_ID = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 _PROTOCOL_VERSION = re.compile(r"\d{4}-\d{2}-\d{2}")
 # The capability names an MCP client can declare; anything else is sent as `unknown`.
 _CLIENT_CAPABILITIES = frozenset({"experimental", "sampling", "elicitation", "roots", "extensions", "tasks"})
 
 
 def _request_id(value: Any) -> str:
-    """Integers (and whole-number floats) as decimal strings, short safe strings as sent, others hashed.
+    """Integers (and whole-number floats) as decimal strings, non-empty strings hashed.
 
     Anything else (empty string, null, booleans, fractions, out-of-range numbers, objects) is ``unknown``.
     """
@@ -380,8 +379,6 @@ def _request_id(value: Any) -> str:
     if isinstance(value, int):
         return str(value) if abs(value) <= _MAX_SAFE_INTEGER else "unknown"
     if isinstance(value, str) and value:
-        if _SAFE_ID.fullmatch(value):
-            return value
         return "sha256:" + hashlib.sha256(value.encode("utf-8", "replace")).hexdigest()[:16]
     return "unknown"
 
