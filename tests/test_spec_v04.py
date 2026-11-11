@@ -23,6 +23,7 @@ from rudderstack.ai import (
     register_price,
     status_for_exception,
     track_action,
+    track_classification,
     track_score,
 )
 from rudderstack.ai._mcp_meta import active_traceparent, mcp_meta
@@ -427,6 +428,193 @@ def test_the_explanation_needs_content_capture_and_is_masked_and_capped(analytic
     assert len(on["explanation"]) == 280
 
 
+# --------------------------------------------------------------------------- track_classification
+
+IDS: dict[str, Any] = {"interaction_id": "i", "conversation_id": "c"}
+
+
+def test_track_classification_sends_every_field(analytics):
+    with ai_context(account_id="acme", feature="support_bot", agent_version="1.2"):
+        track_classification(
+            **IDS,
+            intent="refund_request",
+            outcome="resolved",
+            intent_summary="Wants a refund for order 123.",
+            classifier="custom",
+            classifier_model="claude-haiku-4-5",
+            classifier_duration_ms=640.4,
+            classifier_cost_usd=0.00042,
+            trigger="user",
+            user_id="u",
+            surface="web",
+        )
+    event = analytics.one("ai_interaction_classified")
+    assert event["userId"] == "u"
+    assert event["properties"] == {
+        "conversation_id": "c",
+        "interaction_id": "i",
+        "feature": "support_bot",
+        "surface": "web",
+        "account_id": "acme",
+        "agent_version": "1.2",
+        "trigger": "user",
+        "intent": "refund_request",
+        "outcome": "resolved",
+        "intent_summary": "Wants a refund for order 123.",
+        "classifier": "custom",
+        "classifier_model": "claude-haiku-4-5",
+        "classifier_duration_ms": 640,
+        "classifier_cost_usd": 0.00042,
+    }
+
+
+def test_track_classification_minimal_defaults_to_the_model_classifier(analytics):
+    track_classification(**IDS, intent="billing", outcome="partial")
+    props = analytics.one("ai_interaction_classified")["properties"]
+    assert props == {
+        "conversation_id": "c",
+        "interaction_id": "i",
+        "intent": "billing",
+        "outcome": "partial",
+        "classifier": "model",
+    }
+
+
+def test_track_classification_labels_follow_the_configured_lists(analytics):
+    configure(classifier={"classify": lambda turn: None, "intents": ["billing"], "outcomes": ["done"]})
+    track_classification(**IDS, intent="billing", outcome="done")
+    track_classification(**IDS, intent="weather", outcome="resolved")
+    kept, off_list = (e["properties"] for e in analytics.named("ai_interaction_classified"))
+    assert (kept["intent"], kept["outcome"]) == ("billing", "done")
+    assert (off_list["intent"], off_list["outcome"]) == ("other", "unclear")
+
+
+def test_track_classification_uses_the_default_outcomes_and_any_intent_without_a_classifier(analytics):
+    track_classification(**IDS, intent="anything", outcome="escalated")
+    track_classification(**IDS, intent="anything", outcome="bogus")
+    track_classification(**IDS, intent="anything", outcome="unsupported")
+    props = [e["properties"] for e in analytics.named("ai_interaction_classified")]
+    assert [p["intent"] for p in props] == ["anything"] * 3
+    assert [p["outcome"] for p in props] == ["escalated", "unclear", "unsupported"]
+
+
+def test_track_classification_masks_and_caps_the_summary(analytics):
+    track_classification(
+        **IDS, intent="a", outcome="resolved", intent_summary="Mail jane@example.com now. Then more."
+    )
+    track_classification(**IDS, intent="a", outcome="resolved", intent_summary="x" * 400)
+    masked, capped = (e["properties"] for e in analytics.named("ai_interaction_classified"))
+    assert masked["intent_summary"] == "Mail [email] now."
+    assert len(capped["intent_summary"]) == 280
+
+
+def test_track_classification_withholds_a_summary_that_still_matches_a_sensitive_pattern(analytics):
+    configure(redact=False)  # unmasked, so the pattern survives to the withholding check
+    track_classification(**IDS, intent="a", outcome="resolved", intent_summary="Refund to ana@example.com")
+    assert "intent_summary" not in analytics.one("ai_interaction_classified")["properties"]
+
+
+def test_track_classification_drops_missing_ids_and_empty_intent_with_one_warning(analytics, caplog):
+    with caplog.at_level(logging.WARNING, logger="rudderstack.ai"):
+        track_classification(interaction_id="", conversation_id="c", intent="a", outcome="resolved")
+        track_classification(interaction_id="i", conversation_id="", intent="a", outcome="resolved")
+        track_classification(**IDS, intent="", outcome="resolved")
+        track_classification(**IDS, intent="", outcome="resolved")
+    assert analytics.events == []
+    assert [r.levelno for r in caplog.records].count(logging.WARNING) == 2  # ids, intent: once each
+
+
+def test_track_classification_drops_invalid_optional_fields(analytics, caplog):
+    with caplog.at_level(logging.WARNING, logger="rudderstack.ai"):
+        track_classification(
+            **IDS,
+            intent="a",
+            outcome="resolved",
+            classifier="robot",  # type: ignore[arg-type]
+            classifier_duration_ms=-1,
+            classifier_cost_usd=float("nan"),
+            classifier_model="",
+            trigger="bot",  # type: ignore[arg-type]
+        )
+        track_classification(**IDS, intent="a", outcome="resolved", classifier_cost_usd=-0.1)
+    props = [e["properties"] for e in analytics.named("ai_interaction_classified")]
+    assert all(
+        p
+        == {
+            "conversation_id": "c",
+            "interaction_id": "i",
+            "intent": "a",
+            "outcome": "resolved",
+            "classifier": "model",
+        }
+        for p in props
+    )
+    assert any("classifier" in r.getMessage() for r in caplog.records)
+
+
+def test_track_classification_merges_ambient_context_and_explicit_options_win(analytics):
+    with ai_context(
+        user_id="ambient",
+        conversation_id="ctx-conv",
+        feature="f",
+        account_id="a",
+        on_behalf_of="boss",
+        variant="v",
+    ):
+        track_classification(interaction_id="i", intent="a", outcome="resolved", account_id="explicit")
+    event = analytics.one("ai_interaction_classified")
+    assert event["userId"] == "ambient"
+    assert event["properties"] == {
+        "conversation_id": "ctx-conv",
+        "interaction_id": "i",
+        "feature": "f",
+        "account_id": "explicit",
+        "on_behalf_of": "boss",
+        "variant": "v",
+        "intent": "a",
+        "outcome": "resolved",
+        "classifier": "model",
+    }
+
+
+def test_track_classification_uses_the_explicit_analytics_client(local_analytics):
+    track_classification(**IDS, intent="a", outcome="resolved", user_id="u", analytics=local_analytics.client)
+    assert local_analytics.one("ai_interaction_classified")["userId"] == "u"
+
+
+def test_track_classification_follows_sample_rates(analytics):
+    configure(sample_rates={"ai_interaction_classified": 0})
+    track_classification(**IDS, intent="a", outcome="resolved")
+    assert analytics.events == []
+
+
+def test_track_classification_never_changes_total_cost_usd_and_needs_no_open_interaction(analytics):
+    register_price("gpt-4o-mini", input_per_mtok=1, output_per_mtok=1)
+    with ai_interaction(user_id="u") as i:
+        i.record_call(**call("stop"))
+        track_classification(
+            interaction_id=i.id,
+            conversation_id=i.conversation_id,
+            intent="a",
+            outcome="resolved",
+            classifier_cost_usd=5,
+        )
+        id_, conv = i.id, i.conversation_id
+    before = response(analytics).get("total_cost_usd")
+    track_classification(interaction_id=id_, conversation_id=conv, intent="a", outcome="unresolved")
+    track_classification(interaction_id="other", conversation_id="c2", intent="a", outcome="unclear")
+    assert len(analytics.named("ai_interaction_classified")) == 3
+    assert response(analytics).get("total_cost_usd") == before
+
+
+def test_track_classification_works_for_an_errored_interaction(analytics):
+    with ai_interaction(user_id="u") as i:
+        id_, conv = i.id, i.conversation_id
+        i.end(status="error", error_type="app_error")
+    track_classification(interaction_id=id_, conversation_id=conv, intent="a", outcome="unresolved")
+    assert analytics.one("ai_interaction_classified")["properties"]["interaction_id"] == id_
+
+
 # --------------------------------------------------------------------------- evaluator
 
 
@@ -696,3 +884,53 @@ def test_review_sample_rate_zero_fails_v04_schema(bundled):
     validator = Draft202012Validator(schema["$defs"]["sample_rate"])
     assert not validator.is_valid(0)
     assert validator.is_valid(0.5)
+
+
+def test_track_classification_drops_non_string_ids_and_outcome_with_one_warning_each(analytics, caplog):
+    with caplog.at_level(logging.WARNING, logger="rudderstack.ai"):
+        track_classification(interaction_id=1, conversation_id="c", intent="a", outcome="resolved")  # type: ignore[arg-type]
+        track_classification(interaction_id="i", conversation_id=2, intent="a", outcome="resolved")  # type: ignore[arg-type]
+        track_classification(**IDS, intent="a", outcome=None)  # type: ignore[arg-type]
+        track_classification(**IDS, intent="a", outcome=3)  # type: ignore[arg-type]
+    assert analytics.events == []
+    assert [r.levelno for r in caplog.records].count(logging.WARNING) == 2  # ids, outcome: once each
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (0.49999999999999994, 0),
+        (4503599627370497, 4503599627370497),
+        (4503599627370497.0, 4503599627370497),
+        (2.5, 3),
+        (0.5, 1),
+        (1.4999999999999998, 1),
+        (1e300, int(1e300)),
+    ],
+)
+def test_track_classification_rounds_duration_like_math_round(analytics, value, expected):
+    track_classification(**IDS, intent="a", outcome="resolved", classifier_duration_ms=value)
+    sent = analytics.one("ai_interaction_classified")["properties"]["classifier_duration_ms"]
+    assert sent == expected
+    assert isinstance(sent, int)
+
+
+def test_track_classification_omits_values_that_overflow_float_conversion(analytics, caplog):
+    with caplog.at_level(logging.WARNING, logger="rudderstack.ai"):
+        track_classification(
+            **IDS, intent="a", outcome="resolved", classifier_cost_usd=10**400, classifier_duration_ms=10**400
+        )
+        track_classification(**IDS, intent="a", outcome="resolved", classifier_cost_usd=10**400)
+    for event in analytics.named("ai_interaction_classified"):
+        assert "classifier_cost_usd" not in event["properties"]
+        assert "classifier_duration_ms" not in event["properties"]
+    assert len(analytics.named("ai_interaction_classified")) == 2
+    messages = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(messages) == 2  # cost, duration: once each
+    assert not any("internal" in m.lower() for m in messages)
+
+
+def test_track_classification_sends_a_blank_summary_through_the_redactor(analytics):
+    configure(redact=lambda text: "[redacted]" if not text.strip() else text)
+    track_classification(**IDS, intent="a", outcome="resolved", intent_summary="   ")
+    assert analytics.one("ai_interaction_classified")["properties"]["intent_summary"] == "[redacted]"

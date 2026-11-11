@@ -5000,6 +5000,155 @@ def track_score(
         report("internal", "track_score", exc)
 
 
+def track_classification(
+    *,
+    interaction_id: str,
+    intent: str,
+    outcome: str,
+    conversation_id: str | None = None,
+    intent_summary: str | None = None,
+    classifier: Literal["model", "custom"] = "model",
+    classifier_model: str | None = None,
+    classifier_duration_ms: float | None = None,
+    classifier_cost_usd: float | None = None,
+    user_id: str | None = None,
+    anonymous_id: str | None = None,
+    feature: str | None = None,
+    surface: Surface | None = None,
+    trigger: Trigger | None = None,
+    account_id: str | None = None,
+    agent_version: str | None = None,
+    variant: str | None = None,
+    on_behalf_of: str | None = None,
+    analytics: AnalyticsClient | None = None,
+    context: Mapping[str, Any] | None = None,
+) -> None:
+    """Emit ``ai_interaction_classified`` for a label from your own pipeline.
+
+    For any interaction, including one that errored, was cancelled or has ended: it needs no open
+    interaction and never changes the interaction's ``total_cost_usd``. Never raises: without an
+    ``interaction_id``, a ``conversation_id`` or a non-empty ``intent`` nothing is sent and the first
+    such call logs a warning, as does a non-string ``outcome``. An invalid ``classifier``,
+    ``classifier_duration_ms`` or ``classifier_cost_usd`` is left out or defaulted (the first one logs a
+    warning); an invalid ``trigger`` or empty ``classifier_model`` is left out silently.
+
+    ``intent`` and ``outcome`` follow the configured classifier's lists exactly as the hook's labels do:
+    an off-list outcome is sent as ``unclear`` (the default outcomes apply without a classifier), and
+    with ``intents`` configured an off-list intent as ``other``.
+
+    Args:
+        interaction_id: The ``interaction_id`` of the answer labelled.
+        intent: What the user tried to do.
+        outcome: How it went, e.g. ``resolved``.
+        conversation_id: The answer's conversation. Falls back to :func:`ai_context`.
+        intent_summary: One sentence on what the user tried to do. Masked, capped at 280 characters and
+            withheld when it still matches a sensitive pattern. Treat as personal data.
+        classifier: ``model`` (default) or ``custom``: what made the label.
+        classifier_model: The model behind the label.
+        classifier_duration_ms: How long the classification took; non-negative, rounded to an integer.
+        classifier_cost_usd: What the classification cost; finite and non-negative.
+        user_id: RudderStack ``userId``. Falls back to :func:`ai_context`, then its cookies.
+        anonymous_id: RudderStack ``anonymousId``. Falls back to :func:`ai_context`, then its cookies.
+        feature: The answer's AI feature. Falls back to :func:`ai_context`.
+        surface: Where the user met the AI. Falls back to :func:`ai_context`.
+        trigger: ``user`` or ``system``: who started the labelled answer.
+        account_id: Customer, workspace or tenant. Falls back to :func:`ai_context`.
+        agent_version: App release or configuration version; falls back to ai_context.
+        variant: App experiment arm or rollout variant; falls back to ai_context.
+        on_behalf_of: The human who owns the work labelled. Falls back to :func:`ai_context`.
+        analytics: RudderStack client. Falls back to :func:`ai_context`, then :func:`configure`.
+        context: The event's ``context``, replacing the :func:`ai_context` one.
+    """
+    try:
+        ctx = _ctx_var.get() or AIContext()
+        conversation_id = conversation_id or ctx.conversation_id
+        if not _non_empty_str(interaction_id) or not _non_empty_str(conversation_id):
+            _classify.warn_once(
+                "track_classification.ids",
+                "ai_interaction_classified dropped: interaction_id and conversation_id required",
+            )
+            return
+        if not isinstance(intent, str) or not intent:
+            _classify.warn_once(
+                "track_classification.intent", "ai_interaction_classified dropped: intent is required"
+            )
+            return
+        untyped_outcome: Any = outcome  # callers without type checking
+        if not isinstance(untyped_outcome, str):
+            _classify.warn_once(
+                "track_classification.outcome", "ai_interaction_classified dropped: outcome must be a string"
+            )
+            return
+        # The hook's own normalisation: the configured lists, else the defaults and any intent.
+        props = _classify.label_properties(intent, outcome, _config.classifier or Classifier())
+        base: dict[str, Any] = {"conversation_id": conversation_id, "interaction_id": interaction_id}
+        scope = {
+            "feature": feature or ctx.feature,
+            "surface": valid_surface(surface) or valid_surface(ctx.surface),
+            "account_id": account_id or ctx.account_id,
+            "on_behalf_of": on_behalf_of or ctx.on_behalf_of,
+            "agent_version": _text_or_none(agent_version) or _text_or_none(ctx.agent_version),
+            "variant": _text_or_none(variant) or _text_or_none(ctx.variant),
+            "trigger": trigger if trigger in ("user", "system") else None,
+        }
+        base.update({k: v for k, v in scope.items() if v})
+        if intent_summary is not None:
+            summary = _classify.summary_of(intent_summary, mask_text)
+            if summary is not None:
+                props["intent_summary"] = summary
+        if classifier in ("model", "custom"):
+            props["classifier"] = classifier
+        else:
+            _classify.warn_once(
+                "track_classification.classifier",
+                "track_classification: classifier must be model or custom; using model",
+            )
+            props["classifier"] = "model"
+        if isinstance(classifier_model, str) and classifier_model:
+            props["classifier_model"] = classifier_model
+        if classifier_duration_ms is not None:
+            if _non_negative_number(classifier_duration_ms):
+                props["classifier_duration_ms"] = round_half_up(classifier_duration_ms)
+            else:
+                _classify.warn_once(
+                    "track_classification.duration",
+                    "track_classification: classifier_duration_ms must be a non-negative number; left out",
+                )
+        if classifier_cost_usd is not None:
+            if _non_negative_number(classifier_cost_usd):
+                props["classifier_cost_usd"] = classifier_cost_usd
+            else:
+                _classify.warn_once(
+                    "track_classification.cost",
+                    "track_classification: classifier_cost_usd must be a non-negative number; left out",
+                )
+        cookie = _cookie_identity(ctx.cookies, ctx.identity_from_cookies)
+        _emit(
+            analytics or ctx.analytics or _config.analytics,
+            _classify.EVENT,
+            user_id or ctx.user_id or _cookie_user(cookie, anonymous_id or ctx.anonymous_id),
+            anonymous_id or ctx.anonymous_id or cookie.anonymous_id,
+            {**base, **props},
+            integration=MANUAL,
+            context=_with_session(context if context is not None else ctx.context, cookie.session_id),
+        )
+    except Exception as exc:
+        report("internal", "track_classification", exc)
+
+
+def _non_empty_str(value: Any) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+def _non_negative_number(value: Any) -> bool:
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value) and value >= 0
+    except OverflowError:  # an int beyond float range
+        return False
+
+
 def _score_properties(score: Any, capture: bool) -> dict[str, Any] | str:
     """One score as event properties, or why it can't be sent."""
     item: Mapping[str, Any] = score if isinstance(score, Mapping) else {}

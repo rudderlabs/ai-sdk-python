@@ -5,8 +5,8 @@ model calls, agents or tool steps it took, joined to the prompt and to later fee
 ``interaction_id``. Events follow the AI events spec v0.4.
 
 Core API (this module): :func:`configure`, :func:`register_price`, :func:`ai_context`,
-:func:`ai_interaction`, :func:`ai_task`, :func:`start_interaction`, :func:`track_action`, :func:`track_score`,
-:func:`flush`, :func:`shutdown`.
+:func:`ai_interaction`, :func:`ai_task`, :func:`start_interaction`, :func:`track_action`,
+:func:`track_classification`, :func:`track_score`, :func:`flush`, :func:`shutdown`.
 
 Integrations (import explicitly; each needs its extra installed):
 
@@ -57,6 +57,7 @@ from ._core import (
     start_interaction,
     status_for_exception,
     track_action,
+    track_classification,
     track_limit_reached,
     track_score,
 )
@@ -129,6 +130,7 @@ __all__ = [
     "start_interaction",
     "status_for_exception",
     "track_action",
+    "track_classification",
     "track_limit_reached",
     "track_score",
     "unwrap",

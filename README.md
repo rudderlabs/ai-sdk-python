@@ -388,7 +388,7 @@ Production evaluation, opt-in: `configure(evaluator=fn)` runs your function afte
 
 ### Intent classification
 
-Opt-in. After each answer, your own model client labels the interaction with one of your intents and an outcome, sent as one `ai_interaction_classified`. Nothing waits for it. `intent` can always be `other` and `outcome` `unclear` (an off-list or missing label), even when your lists leave them out.
+Opt-in. After each answer, your own model client labels the interaction with one of your intents and an outcome, sent as one `ai_interaction_classified`. Nothing waits for it. `intent` can always be `other` and `outcome` `unclear` (an off-list or missing label), even when your lists leave them out. To send labels from your own pipeline (any interaction, including errored ones), call `track_classification(interaction_id=..., conversation_id=..., intent=..., outcome=...)`: [details](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/events.md#send-your-own-classification).
 
 ```python
 import anthropic
@@ -510,7 +510,7 @@ signal.signal(signal.SIGTERM, lambda *_: rudderstack.ai.shutdown())  # or in you
 | `ai_user_prompt_created` | A user-triggered interaction starts (sent with its first model call) |
 | `ai_response_received` | The interaction ends: totals, status, models, cost, `usage_breakdown` |
 | `ai_user_action` | `track_action()`: feedback, copy, share, report, regenerate, accept, reject, edit, click-through |
-| `ai_interaction_classified` | The classifier labelled the interaction (opt-in) |
+| `ai_interaction_classified` | The classifier or `track_classification()` labelled the interaction (opt-in) |
 | `ai_interaction_scored` | An evaluator or `track_score()` scored the interaction (opt-in) |
 | `ai_llm_response_received` | One per model call (opt-in, `emit_llm_calls=True`; do not sum it with the totals) |
 | your declared tool events | One per call of a tool named in `event_rules` |

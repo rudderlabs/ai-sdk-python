@@ -215,7 +215,7 @@ Drop the `GROUP BY` for the whole run's total. `parent_tool` in `tool_breakdown`
 
 ## `ai_interaction_classified`
 
-Sent by the [intent classifier](../README.md#intent-classification), after `ai_response_received`.
+Sent by the [intent classifier](../README.md#intent-classification), after `ai_response_received`, or by your own code with [`track_classification()`](#send-your-own-classification).
 
 ```json
 {
@@ -250,6 +250,31 @@ The envelope (IDs, `trigger`, run fields, identity, `context`) is the interactio
 - **Async clients** run on the event loop that ends the interaction. Where no loop runs (a sync route in a thread pool, a worker), the classification is skipped with a warning: use a sync client there.
 - **No text.** An interaction with neither prompt nor answer text is skipped; the first one logs a warning (classification needs prompt or answer text).
 - **Failures and load.** A timeout, unparseable reply or a `classify` that raises sends nothing; the first of each kind logs a warning. 16 classifications run at once and 1,000 wait; beyond that, work is dropped with a warning (at most once a minute). An invalid `classifier` logs a warning and leaves classification off.
+
+### Send your own classification
+
+When your own pipeline labels turns (a post-turn summarizer, a judge that also covers errored or cancelled turns), send the label with `track_classification()`:
+
+```python
+from rudderstack.ai import track_classification
+
+track_classification(
+    interaction_id=interaction_id,
+    conversation_id=conversation_id,
+    intent="refund_request",
+    outcome="resolved",
+    intent_summary="Asked for a refund on a damaged order.",
+    classifier="custom",
+    classifier_model="claude-haiku-4-5",
+    classifier_duration_ms=640,
+    classifier_cost_usd=0.00042,
+)
+```
+
+- **Required:** `interaction_id`, `conversation_id` (or `ai_context`'s) and a non-empty `intent`, plus `outcome`. Without the IDs (non-empty strings) or the intent, or with a non-string `outcome`, nothing is sent and the first such call logs a warning. It never raises.
+- **Optional:** `intent_summary`, `classifier` (`model` by default, or `custom`; anything else is dropped with a warning), `classifier_model`, `classifier_duration_ms` (non-negative, rounded to an integer), `classifier_cost_usd` (finite, at least 0), `trigger`, and the identity and context options of `track_score()` (`user_id`, `anonymous_id`, `account_id`, `on_behalf_of`, `feature`, `surface`, `agent_version`, `variant`, `analytics`, `context`), each falling back to `ai_context`. An invalid `classifier`, `classifier_duration_ms` or `classifier_cost_usd` is left out (`classifier` defaults to `model`) and the first one logs a warning; an invalid `trigger` or an empty `classifier_model` is left out silently.
+- **Labels** follow the configured `classifier` like the hook's: an `outcome` outside `outcomes` (the default list without a classifier) is sent as `unclear`, and with `intents` configured an off-list `intent` as `other`. `intent_summary` is masked, capped at 280 characters and withheld when it still matches a sensitive pattern.
+- **Any interaction:** it needs no open interaction, works for ones that errored, were cancelled or have ended, and never changes the interaction's `total_cost_usd`. `sample_rates` apply to it like any event.
 
 ## `ai_interaction_scored`
 
