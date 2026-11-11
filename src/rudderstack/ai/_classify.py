@@ -564,7 +564,7 @@ def summary_of(value: Any, mask: Callable[[str], str | None]) -> str | None:
     Masked first, so a token longer than what it replaced can't push it over the limit. ``None`` (withheld)
     when it still matches a sensitive pattern, or masking fails.
     """
-    if not isinstance(value, str) or not _SPACES.sub("", value):
+    if not isinstance(value, str):
         return None
     masked = mask(value)
     if masked is None:
@@ -582,19 +582,23 @@ def summary_of(value: Any, mask: Callable[[str], str | None]) -> str | None:
     return text
 
 
-def event_properties(
-    labels: Labels, classifier: Classifier, mask: Callable[[str], str | None]
-) -> dict[str, Any]:
-    """The labels as event properties: off-list values become ``other`` / ``unclear``."""
-    intent, outcome = labels.intent, labels.outcome
+def label_properties(intent: Any, outcome: Any, classifier: Classifier) -> dict[str, Any]:
+    """``intent`` and ``outcome`` as sent: off-list values become ``other`` / ``unclear``."""
     intents = classifier.intents
     ok = isinstance(intent, str) and intent and (intents is None or intent in intents)
-    props: dict[str, Any] = {
+    return {
         "intent": intent if ok else OTHER_INTENT,
         "outcome": outcome
         if isinstance(outcome, str) and outcome in classifier.outcomes
         else UNCLEAR_OUTCOME,
     }
+
+
+def event_properties(
+    labels: Labels, classifier: Classifier, mask: Callable[[str], str | None]
+) -> dict[str, Any]:
+    """The labels as event properties: off-list values become ``other`` / ``unclear``."""
+    props = label_properties(labels.intent, labels.outcome, classifier)
     if labels.classifier == "custom" or classifier.intent_summary:
         summary = summary_of(labels.intent_summary, mask)
         if summary is not None:

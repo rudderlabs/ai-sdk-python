@@ -66,7 +66,9 @@ class Price:
 
 def round_half_up(value: float) -> int:
     """JavaScript's ``Math.round``: halves round up, never to even, so both SDKs send the same numbers."""
-    return math.floor(value + 0.5)
+    # floor plus a fractional compare: `value + 0.5` itself rounds (0.49999999999999994, 2**52 + 1).
+    floor = math.floor(value)
+    return floor + 1 if value - floor >= 0.5 else floor
 
 
 def round_cost(value: float) -> float:
