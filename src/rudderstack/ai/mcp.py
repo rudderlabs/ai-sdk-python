@@ -295,9 +295,10 @@ class _Identity:
 
 
 def _caller_key(server_name: str, identity: _Identity, *parts: Any) -> str:
-    """A collision-safe state key: server, raw account, user, anonymous id, then ``parts`` (JSON array)."""
+    """A collision-safe state key: server, raw account, user, anonymous id only without a user, ``parts``."""
+    fallback = "" if identity.state_user else identity.state_anonymous
     return json.dumps(
-        [server_name, identity.state_account, identity.state_user, identity.state_anonymous, *parts],
+        [server_name, identity.state_account, identity.state_user, fallback, *parts],
         ensure_ascii=False,
     )
 

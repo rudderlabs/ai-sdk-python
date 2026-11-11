@@ -576,3 +576,12 @@ async def test_anonymous_callers_counters_are_independent_and_uncapped(wrapped):
     for _ in range(2):
         await mw(context(session="shared"), error_result)
     assert [p["call_index"] for p in analytics.properties("mcp_tool_called")] == [0, 0]
+
+
+async def test_known_user_keeps_one_state_across_anonymous_ids(wrapped):
+    _, mw, analytics, _ = wrapped
+    callers = iter([{"user_id": "u1", "anonymous_id": "anon-a"}, {"user_id": "u1", "anonymous_id": "anon-b"}])
+    mw.identify = lambda auth: next(callers)
+    for _ in range(2):
+        await mw(context(session="shared"), error_result)
+    assert [p["call_index"] for p in analytics.properties("mcp_tool_called")] == [0, 1]
