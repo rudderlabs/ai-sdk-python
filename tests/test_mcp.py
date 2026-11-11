@@ -240,6 +240,17 @@ async def test_wrapping_again_keeps_the_state_and_replaces_the_options(local_ana
 
 
 @pytest.mark.parametrize("mode", ERAS)
+async def test_unknown_tool_and_argument_names(local_analytics, mode):
+    server = wrap_mcp_server(build_server(), analytics=local_analytics.client)
+    async with client(server, mode) as c:
+        await c.call_tool("jane.doe@acme.com", {"jane.doe@acme.com": 1})
+        await c.call_tool("add", {"a": 1, "b": 2, "jane.doe@acme.com": 3})
+    unknown, known = props(local_analytics, "mcp_tool_called")
+    assert (unknown["tool_name"], unknown["argument_keys"]) == ("unknown", ["unknown"])
+    assert (known["tool_name"], known["argument_keys"]) == ("add", ["a", "b", "unknown"])
+
+
+@pytest.mark.parametrize("mode", ERAS)
 async def test_tool_called_success(local_analytics, mode):
     server = build_server()
     wrap_mcp_server(server, analytics=local_analytics.client)
@@ -284,7 +295,7 @@ async def test_tool_error_result_and_invalid_arguments(local_analytics, mode):
     assert "secret plan" not in str(broken)
     assert (bad["tool_status"], bad["error_type"]) == ("error", "invalid_request")
     assert bad["invalid_arguments"] == ["a", "b"]
-    assert bad["argument_keys"] == ["a", "c"]
+    assert bad["argument_keys"] == ["a", "unknown"]
 
 
 async def test_protocol_error_from_a_lowlevel_server(local_analytics):
@@ -527,7 +538,7 @@ async def test_request_context_off_passes_arguments_untouched(local_analytics, m
     assert all("request_context" not in t.input_schema.get("properties", {}) for t in tools)
     assert seen == [arguments, arguments]
     for call in props(local_analytics, "mcp_tool_called"):
-        assert call["argument_keys"] == ["request_context", "text"]
+        assert call["argument_keys"] == ["unknown", "text"]
         assert not {"intent", "user_sentiment", "call_reason"} & call.keys()
 
 
@@ -1266,7 +1277,7 @@ def test_subscription_changes_and_expiry(local_analytics):
         "event_name": "destination.delivery_failed",
         "server_name": "workspace-mcp",
         "server_version": "1.4.0",
-        "argument_keys": ["account_id", "destination_id"],
+        "argument_keys": ["unknown"],
         "delivery_mode": "webhook",
         "ttl_ms": 60_000,
         "resumed_from_cursor": False,
@@ -1416,8 +1427,15 @@ async def test_name_lists_are_capped(local_analytics):
     async with client(server, "legacy") as c:
         await c.call_tool("echo", {"text": "hi", **args})
     (call,) = props(local_analytics, "mcp_tool_called")
-    assert len(call["argument_keys"]) == rmcp.LIST_MAX_ITEMS
-    assert all(len(k) <= rmcp.LABEL_MAX_CHARS for k in call["argument_keys"])
+    assert call["argument_keys"] == ["unknown", "text"]
+    assert (
+        len(
+            rmcp._registered_names(
+                (f"k{i}" for i in range(150)), {"properties": {f"k{i}": {} for i in range(150)}}
+            )
+        )
+        == rmcp.LIST_MAX_ITEMS
+    )
     assert rmcp._names(["  ", "a" * 80, 7]) == ["a" * 64, "7"]
 
 

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._errors import report
-from .mcp import _cap, _header, _InitializeReceipt, _mapping, _Middleware, _wire
+from .mcp import _cap, _header, _InitializeReceipt, _listing_pages, _mapping, _Middleware, _wire
 
 logger = logging.getLogger("rudderstack.ai")
 
@@ -297,15 +297,19 @@ class _V1Middleware(_Middleware):
         self.server_version = self.server_version or _cap(getattr(lowlevel, "version", None))
 
     async def _list(self, ctx: Any, method: str, api: str, key: str) -> list[Any]:
-        """One page of a listing, from the server's own (unwrapped) handler."""
+        """The tool listing (else one page), from the server's own (unwrapped) handler."""
         try:
             kind = getattr(_v1("mcp.types"), _LISTINGS[method])
             handler = dict.get(self.lowlevel.request_handlers, kind)
             if handler is None:
                 return []
-            served = await handler(kind(method=method))
-            items = _mapping(_wire(getattr(served, "root", served))).get(key)
-            return items if isinstance(items, list) else []
+
+            async def fetch(cursor: str | None) -> Any:
+                params = {} if cursor is None else {"params": {"cursor": cursor}}
+                served = await handler(kind(method=method, **params))
+                return getattr(served, "root", served)
+
+            return await _listing_pages(fetch, key)
         except Exception:
             logger.debug("rudderstack.ai: could not read %s", method, exc_info=True)
             return []

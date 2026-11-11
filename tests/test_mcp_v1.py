@@ -196,6 +196,16 @@ async def test_client_seen_and_tool_calls(local_analytics):
     assert "arguments" not in first and "result" not in first
 
 
+async def test_unknown_tool_and_argument_names(local_analytics):
+    server = wrap_mcp_server(build_server(), analytics=local_analytics.client)
+    async with connect(server) as c:
+        await c.call_tool("jane.doe@acme.com", {"jane.doe@acme.com": 1})
+        await c.call_tool("add", {"a": 1, "b": 2, "jane.doe@acme.com": 3})
+    unknown, known = props(local_analytics, "mcp_tool_called")
+    assert (unknown["tool_name"], unknown["argument_keys"]) == ("unknown", ["unknown"])
+    assert (known["tool_name"], known["argument_keys"]) == ("add", ["a", "b", "unknown"])
+
+
 async def test_error_result_and_invalid_arguments(local_analytics):
     server = build_server()
     wrap_mcp_server(server, analytics=local_analytics.client)
@@ -368,7 +378,7 @@ async def test_request_context_off(local_analytics, options):
     assert all("request_context" not in t.inputSchema.get("properties", {}) for t in tools)
     assert seen == [arguments, arguments]
     for call in props(local_analytics, "mcp_tool_called"):
-        assert call["argument_keys"] == ["request_context", "text"]
+        assert call["argument_keys"] == ["unknown", "text"]
         assert not {"intent", "user_sentiment", "call_reason"} & call.keys()
 
 
