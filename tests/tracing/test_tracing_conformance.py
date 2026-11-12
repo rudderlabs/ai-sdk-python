@@ -11,6 +11,7 @@ with ``spans`` exports them in one batch through a client whose ``track()`` fail
 from __future__ import annotations
 
 import contextlib
+import copy
 import json
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,7 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import Event, ReadableSpan, Span
 from opentelemetry.sdk.trace.export import SpanExportResult
 from opentelemetry.sdk.util.instrumentation import InstrumentationScope
-from opentelemetry.trace import SpanContext, SpanKind, Status, StatusCode, TraceFlags
+from opentelemetry.trace import Link, SpanContext, SpanKind, Status, StatusCode, TraceFlags
 
 from rudderstack.ai import ai_context, start_interaction
 from rudderstack.ai.tracing import RudderStackSpanExporter, RudderStackSpanProcessor, is_ai_span
@@ -42,6 +43,20 @@ def _attrs(values: dict[str, Any] | None) -> dict[str, Any]:
     return {k: tuple(v) if isinstance(v, list) else v for k, v in (values or {}).items()}
 
 
+def _normalize_attributes(value: Any) -> Any:
+    """OTLP attributes are key-value maps; their encoded array order differs across SDKs."""
+    if isinstance(value, dict):
+        return {
+            key: sorted(item, key=lambda kv: kv["key"])
+            if key == "attributes" and isinstance(item, list)
+            else _normalize_attributes(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_normalize_attributes(item) for item in value]
+    return value
+
+
 def _span(fixture: dict[str, Any], attributes: dict[str, Any] | None = None) -> ReadableSpan:
     trace_id = int(fixture["traceId"], 16)
     parent = fixture.get("parentSpanId")
@@ -56,11 +71,22 @@ def _span(fixture: dict[str, Any], attributes: dict[str, Any] | None = None) -> 
             Event(e["name"], _attrs(e.get("attributes")), timestamp=int(e["timeUnixNano"]))
             for e in fixture.get("events", [])
         ],
+        links=[
+            Link(
+                SpanContext(int(link["traceId"], 16), int(link["spanId"], 16), False, TraceFlags(1)),
+                _attrs(link.get("attributes")),
+            )
+            for link in fixture.get("links", [])
+        ],
         kind=SpanKind[fixture["kind"].upper()],
         status=Status(StatusCode[status.get("code", "unset").upper()], status.get("message")),
         start_time=int(fixture["startTimeUnixNano"]),
         end_time=int(fixture["endTimeUnixNano"]),
-        instrumentation_scope=InstrumentationScope(fixture["scope"]["name"], fixture["scope"].get("version")),
+        instrumentation_scope=InstrumentationScope(
+            fixture["scope"]["name"],
+            fixture["scope"].get("version"),
+            attributes=_attrs(fixture["scope"].get("attributes")),
+        ),
     )
 
 
@@ -154,10 +180,10 @@ def test_matches_node_sdk(case: dict[str, Any]) -> None:
     assert message is not None
     if message["event"] == "ai_otel_span":  # the schema pins the default event name
         validate_event({"type": "track", **message})
-    expected = case["expected"]
+    expected = copy.deepcopy(case["expected"])
     actual = {k: v for k, v in message.items() if k != "context"}
     if case["compare"] == "exact":
-        assert actual == expected
+        assert _normalize_attributes(actual) == _normalize_attributes(expected)
     else:
         # The cut point depends on each SDK's context size; compare everything else.
         assert actual["properties"]["truncated"] is expected["properties"]["truncated"] is True

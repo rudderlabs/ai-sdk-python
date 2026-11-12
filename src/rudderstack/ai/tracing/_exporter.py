@@ -63,7 +63,7 @@ class RudderStackSpanExporter(SpanExporter):
     Args:
         analytics: A ``rudderstack.analytics.Client`` (or anything with ``track`` and ``flush``).
             Defaults to the client set with :func:`rudderstack.ai.configure`.
-        capture_content: Keep prompt and completion content (see ``CONTENT_ATTRIBUTE_KEYS``,
+        capture_content: Keep prompt, completion and error text (see ``CONTENT_ATTRIBUTE_KEYS``,
             ``CONTENT_ATTRIBUTE_PREFIXES`` and ``CONTENT_EVENT_NAMES``). Defaults to the
             :func:`rudderstack.ai.configure` setting, which is off by default. Kept content is
             masked like the product events' opt-in text (``configure(redact=...)``).
@@ -162,6 +162,9 @@ class RudderStackSpanExporter(SpanExporter):
         props = summary_properties(span)
         # Captured content is masked like the product events' opt-in text.
         props["otlp"] = encode_span(span, capture_content=self.capture_content, mask=mask_text)
+        status = props["otlp"]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["status"]
+        if "message" in status:
+            props["status_message"] = status["message"]
         for key, value in self._extras(span).items():
             props.setdefault(key, value)
         trace_id: str = props["trace_id"]

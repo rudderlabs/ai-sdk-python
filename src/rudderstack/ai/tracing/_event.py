@@ -159,8 +159,6 @@ def summary_properties(span: ReadableSpan) -> JsonDict:
         "duration_ms": (max(0, end - start) // 1000) / 1000,
         "status_code": _STATUS.get(span.status.status_code, "unset"),
     }
-    if span.status.description:
-        props["status_message"] = span.status.description
     session_id = span_or_resource_string(span, "session.id")
     if session_id:
         props["session_id"] = session_id

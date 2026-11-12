@@ -1,4 +1,4 @@
-"""Which span attributes and events carry prompt or completion content.
+"""Which span attributes and events carry prompt, completion or error text.
 
 These lists are identical in the Node.js SDK (``@rudderstack/ai/tracing``); change both together.
 """
@@ -8,6 +8,9 @@ from __future__ import annotations
 import re
 
 CONTENT_ATTRIBUTE_KEYS: tuple[str, ...] = (
+    # Exception text is content in every attribute location, including non-exception events.
+    "exception.message",
+    "exception.stacktrace",
     # OpenTelemetry GenAI semantic conventions
     "gen_ai.input.messages",
     "gen_ai.output.messages",
@@ -28,6 +31,7 @@ CONTENT_ATTRIBUTE_KEYS: tuple[str, ...] = (
     "ai.response.reasoning",
     "ai.response.toolCalls",
     "ai.response.files",
+    "ai.response.providerMetadata",
     "ai.toolCall.args",
     "ai.toolCall.result",
     "ai.request.text",
@@ -40,12 +44,11 @@ CONTENT_ATTRIBUTE_KEYS: tuple[str, ...] = (
     "ai.decision.state",
     "ai.decision.questions",
     "ai.decision.answers",
-    "ai.response.providerMetadata",
     # OpenLLMetry (Traceloop) workflow and task spans
     "traceloop.entity.input",
     "traceloop.entity.output",
 )
-"""Attribute keys holding content, removed (from spans and span events) unless capture is on.
+"""Known content keys removed from span, event, resource, scope and link attributes unless capture is on.
 
 Deprecated as a ``rudderstack.ai.tracing`` export: internal, removed in 1.0.
 """
@@ -119,7 +122,7 @@ def is_never_exported(key: str) -> bool:
 
 
 def is_content_attribute(key: str) -> bool:
-    """Whether the attribute ``key`` holds prompt or completion content.
+    """Whether the attribute ``key`` holds prompt, completion or error text.
 
     Deprecated as a ``rudderstack.ai.tracing`` export: internal, removed in 1.0.
     """

@@ -124,7 +124,7 @@ Schema: [`spec/ai-otel-span-v0.1.schema.json`](../spec/ai-otel-span-v0.1.schema.
 | `trace_id`, `span_id`, `parent_span_id` | lowercase hex; `parent_span_id` is `null` for root spans |
 | `span_name`, `span_kind` | `span_kind`: `internal`, `server`, `client`, `producer`, `consumer` |
 | `start_time`, `end_time`, `duration_ms` | ISO 8601 UTC with milliseconds; duration with microsecond precision |
-| `status_code`, `status_message` | `unset`, `ok` or `error`; message only when set |
+| `status_code`, `status_message` | `unset`, `ok` or `error`; message only when set and content capture is on |
 | `session_id`, `interaction_id`, `conversation_id` | from `session.id`, `rudderstack.interaction_id`, `gen_ai.conversation.id` |
 | `gen_ai` | GenAI spans only: `provider_name`, `operation_name`, `request_model`, `response_model`, `input_tokens`, `output_tokens`, `finish_reasons`, `conversation_id` |
 | `truncated` | `true` when attribute values were shortened to fit |
@@ -135,6 +135,8 @@ Schema: [`spec/ai-otel-span-v0.1.schema.json`](../spec/ai-otel-span-v0.1.schema.
 ## Privacy
 
 With content capture off (the default), the exporter removes these before export; the lists are identical in the Node.js SDK.
+
+It also drops the span status description and `exception.message` / `exception.stacktrace` on exception events, keeping the status code, `exception.type` and other exception attributes; with capture on, the error text is kept and masked. Known content-key stripping, masking/redaction and always-stripped keys apply to span, event, resource, instrumentation scope and link attributes; app-defined custom attributes remain outside these rules.
 
 | | Removed |
 | --- | --- |
