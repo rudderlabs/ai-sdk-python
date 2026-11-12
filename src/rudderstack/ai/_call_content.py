@@ -91,6 +91,67 @@ def _inline_free(part: GenAiPart) -> GenAiPart:
     return part
 
 
+_DATA_URI = re.compile(r"data:([a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+)?(;[^,]*)?,", re.IGNORECASE)
+_PAYLOAD_KEYS = frozenset({"data", "bytes", "base64", "b64_json"})
+_MEDIA_KEYS = frozenset({"mime_type", "mimeType", "media_type", "mediaType", "source_type"})
+_MEDIA_TYPES = frozenset(
+    {
+        "image",
+        "audio",
+        "video",
+        "document",
+        "file",
+        "media",
+        "blob",
+        "image-data",
+        "file-data",
+        "input_audio",
+        "input_image",
+        "input_file",
+    }
+)
+
+
+def _is_byte(n: Any) -> bool:
+    return isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= 255
+
+
+def _is_bytes(v: Any) -> bool:
+    """Native byte buffers, ``{"0": 1, "1": 2}`` byte objects and ``{"type": "Buffer", "data": [...]}``."""
+    if isinstance(v, bytes | bytearray | memoryview):
+        return True
+    if not isinstance(v, dict) or not v:
+        return False
+    if v.get("type") == "Buffer" and isinstance(v.get("data"), list):
+        return all(_is_byte(n) for n in v["data"])
+    return all(isinstance(k, str) and k.isascii() and k.isdigit() and _is_byte(n) for k, n in v.items())
+
+
+def strip_binary(value: Any) -> Any:
+    """Removes inline binary from any value.
+
+    Byte arrays are deleted (from their object or list), a ``data:`` URI string becomes
+    ``data:<media type>``, and an object that looks like media (a ``mime_type``, ``mimeType``,
+    ``media_type``, ``mediaType`` or ``source_type`` key, or a media ``type``) loses its ``data``,
+    ``bytes``, ``base64`` and ``b64_json`` keys.
+    """
+    if isinstance(value, str):
+        uri = _DATA_URI.match(value)
+        return f"data:{uri[1] or ''}" if uri else value
+    if isinstance(value, list | tuple):
+        return [strip_binary(v) for v in value if not _is_bytes(v)]
+    if isinstance(value, dict):
+        media = any(k in _MEDIA_KEYS for k in value) or (
+            isinstance(value.get("type"), str) and value["type"] in _MEDIA_TYPES
+        )
+        return {
+            k: strip_binary(v)
+            for k, v in value.items()
+            if not _is_bytes(v) and not (media and k in _PAYLOAD_KEYS)
+        }
+    return value
+
+
 def _well_formed(messages: Any) -> list[GenAiMessage]:
     """Messages as ``{role, parts: [{type, ...}]}``; anything else is skipped."""
     if not isinstance(messages, list):
@@ -122,7 +183,7 @@ def capture_call_content(
     messages = _well_formed(_plain(input_messages))
     if messages:
         hit = [False]
-        masked = mask_value(_cap_strings(messages, hit), mask)
+        masked = mask_value(_cap_strings(strip_binary(messages), hit), mask)
         if masked is not None:
             content["input_messages"] = masked
             if hit[0]:
@@ -141,7 +202,7 @@ def capture_call_content(
             else:
                 calls.append({"name": t["name"], "arguments": parse_tool_value(_plain(t["arguments"]))})
         if calls:
-            masked_calls = mask_value(_cap_strings(calls, [False]), mask)
+            masked_calls = mask_value(_cap_strings(strip_binary(calls), [False]), mask)
             if masked_calls is not None:
                 content["output_tool_calls"] = masked_calls
     return content or None
@@ -283,6 +344,38 @@ def blob_part(modality: str, mime_type: Any = None) -> GenAiPart:
     if isinstance(mime_type, str) and mime_type:
         part["mime_type"] = mime_type
     return part
+
+
+def modality_of(mime_type: Any) -> str:
+    """``image``, ``audio`` or ``video`` from a media type (``image/png``), else ``document``."""
+    top = mime_type.split("/")[0] if isinstance(mime_type, str) else None
+    return top if top in ("image", "audio", "video") else "document"
+
+
+def audio_mime(fmt: Any) -> str | None:
+    """``audio/<format>`` for an audio format name (``mp3`` is ``audio/mpeg``)."""
+    if not isinstance(fmt, str) or fmt == "":
+        return None
+    fmt = fmt.lower()
+    return f"audio/{'mpeg' if fmt == 'mp3' else fmt}"
+
+
+def file_ref_part(modality: str, file_id: Any, mime_type: Any = None) -> list[GenAiPart]:
+    """A file the provider holds, by its ID: ``{"type": "file", "modality", "mime_type"?, "file_id"}``."""
+    if not isinstance(file_id, str) or file_id == "":
+        return []
+    part: GenAiPart = {"type": "file", "modality": modality}
+    if isinstance(mime_type, str) and mime_type:
+        part["mime_type"] = mime_type
+    part["file_id"] = file_id
+    return [part]
+
+
+def response_of(parts: list[GenAiPart]) -> Any:
+    """A tool result built from parts: text only is one string, anything else the list of parts."""
+    if all(p["type"] == "text" for p in parts):
+        return "".join(p["content"] for p in parts)
+    return parts
 
 
 def other_part(kind: Any) -> list[GenAiPart]:

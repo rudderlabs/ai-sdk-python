@@ -37,11 +37,14 @@ from agents.tracing import TracingProcessor, get_current_span
 
 from ._bounded import BoundedDict, BoundedSet
 from ._call_content import (
+    audio_mime,
     blob_part,
+    file_ref_part,
     message,
     messages,
     other_part,
     reasoning_part,
+    response_of,
     text_part,
     tool_call_part,
     tool_calls,
@@ -206,9 +209,7 @@ def _role(value: Any) -> str:
 def _media_part(modality: str, value: Any, kind: str) -> list[dict[str, Any]]:
     """An image or file by URL, or inline as a data URL (kind only, never the bytes); else its type name."""
     url = _text(get(value, "url")) or _text(value)
-    if url and url[:5].lower() == "data:":
-        return uri_part(modality, url)  # becomes a blob part
-    if url and re.match(r"^[a-z][a-z\d+.-]*://", url, re.I):
+    if url and re.match(r"^(data:|[a-z][a-z\d+.-]*://)", url, re.I):  # a data: URL becomes a blob part
         return uri_part(modality, url)
     return other_part(kind)
 
@@ -229,10 +230,13 @@ def _content_parts(content: Any) -> list[dict[str, Any]]:
         elif kind == "image_url":
             parts += _media_part("image", get(part, "image_url"), kind)
         elif kind in ("input_file", "file"):
+            if isinstance(get(part, "file_id"), str):
+                parts += file_ref_part("document", get(part, "file_id"))
+                continue
             file = get(part, "file_url") or get(part, "file_data") or get(part, "file")
-            parts += _media_part("file", file, kind)
+            parts += _media_part("document", file, kind)
         elif kind in ("input_audio", "audio"):
-            parts.append(blob_part("audio"))
+            parts.append(blob_part("audio", audio_mime(get(get(part, "input_audio"), "format"))))
         else:
             parts += other_part(kind)
     return parts
@@ -247,6 +251,11 @@ def _tool_output(value: Any) -> Any:
         return value
     text = get(value, "text")
     return text if kind == "text" and isinstance(text, str) else {"type": kind}
+
+
+def _tool_content(content: Any) -> Any:
+    """Chat tool message content: a string as is, content parts as text or parts (never media data)."""
+    return response_of(_content_parts(content)) if isinstance(content, list | tuple) else content
 
 
 def _response_input(system_prompt: Any, items: Any) -> list[dict[str, Any]]:
@@ -301,7 +310,11 @@ def _chat_input(items: Any) -> list[dict[str, Any]]:
             continue
         role = _text(item.get("role"))
         if role in ("tool", "function"):
-            out.append(message("tool", [tool_response_part(item.get("tool_call_id"), item.get("content"))]))
+            out.append(
+                message(
+                    "tool", [tool_response_part(item.get("tool_call_id"), _tool_content(item.get("content")))]
+                )
+            )
             continue
         calls: list[dict[str, Any]] = []
         for c in item.get("tool_calls") or []:

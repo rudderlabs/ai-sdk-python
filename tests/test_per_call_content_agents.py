@@ -184,9 +184,69 @@ def test_agents_input_mapping() -> None:
                 {"type": "text", "content": "look"},
                 {"type": "blob", "modality": "image", "mime_type": "image/jpeg"},
                 {"type": "uri", "modality": "image", "uri": "https://example.com/x.png"},
-                {"type": "blob", "modality": "audio"},
+                {"type": "blob", "modality": "audio", "mime_type": "audio/wav"},
             ],
         },
         {"role": "tool", "parts": [{"type": "tool_call_response", "id": "c1", "response": ["ok"]}]},
         {"role": "assistant", "parts": [{"type": "web_search_call"}]},
     ]
+
+
+def test_langchain_tool_message_binary_is_never_sent(analytics: Recorder, capture: None) -> None:
+    handler = RudderStackCallbackHandler()
+    tool_message = ToolMessage(
+        tool_call_id="c1",
+        content=[
+            {"type": "text", "text": "see"},
+            {"type": "image", "source_type": "base64", "data": "SECRETB64", "mime_type": "image/png"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,SECRETB64"}},
+            {"type": "file", "source_type": "base64", "data": "SECRETB64", "mime_type": "application/pdf"},
+            {"type": "file", "source_type": "id", "id": "file-1"},
+        ],
+    )
+    run_id = uuid4()
+    with ai_interaction(user_id="u1"):
+        handler.on_chat_model_start({}, [[HumanMessage("hi"), tool_message]], run_id=run_id)
+        handler.on_llm_end(
+            LLMResult(generations=[[ChatGeneration(message=AIMessage("ok"), text="ok")]]), run_id=run_id
+        )
+    assert llm_call(analytics)["input_messages"][1]["parts"] == [
+        {
+            "type": "tool_call_response",
+            "id": "c1",
+            "response": [
+                {"type": "text", "content": "see"},
+                {"type": "blob", "modality": "image", "mime_type": "image/png"},
+                {"type": "blob", "modality": "image", "mime_type": "image/png"},
+                {"type": "blob", "modality": "document", "mime_type": "application/pdf"},
+                {"type": "file", "modality": "document", "file_id": "file-1"},
+            ],
+        }
+    ]
+    assert "SECRETB64" not in json.dumps(analytics.events, default=str)
+
+
+def test_openai_agents_chat_tool_result_binary_is_never_sent() -> None:
+    from rudderstack.ai._call_content import strip_binary
+    from rudderstack.ai.openai_agents import _chat_input
+
+    parts = [
+        {"type": "text", "text": "see"},
+        {"type": "input_audio", "input_audio": {"data": "SECRETB64", "format": "mp3"}},
+        {"type": "file", "file_data": "data:application/pdf;base64,SECRETB64"},
+        {"type": "file", "file_id": "file-1"},
+    ]
+    out = _chat_input([{"role": "tool", "tool_call_id": "c1", "content": parts}])
+    assert strip_binary(out)[0]["parts"] == [
+        {
+            "type": "tool_call_response",
+            "id": "c1",
+            "response": [
+                {"type": "text", "content": "see"},
+                {"type": "blob", "modality": "audio", "mime_type": "audio/mpeg"},
+                {"type": "blob", "modality": "document", "mime_type": "application/pdf"},
+                {"type": "file", "modality": "document", "file_id": "file-1"},
+            ],
+        }
+    ]
+    assert "SECRETB64" not in json.dumps(out)

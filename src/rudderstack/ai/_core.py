@@ -3435,6 +3435,8 @@ class Interaction:
                 restored["matched"] = True
             if restored["usage_known"] is None:
                 restored["usage_known"] = True
+            if not restored["call_index"]:
+                restored["call_index"] = None  # a positive integer
             call = _Call(**restored)
             call.report_sequence = self._call_count
             if p.get("unpriced") is True:
@@ -3531,6 +3533,8 @@ class Interaction:
         pending = []
         for call in calls:
             p = _pending_record(call, _PENDING_CALL_FIELDS)
+            if not _config.emit_llm_calls:
+                p.pop("call_index", None)
             if call is self._last_call:
                 p["last"] = True
             if self._last_ok is not None and call is self._last_ok[0]:
@@ -3541,9 +3545,10 @@ class Interaction:
             (self._last_ok[0] if self._last_ok else None, "last_ok"),
         ):
             if selected is not None and not any(selected is c for c in calls):
-                pending.append(
-                    {**_pending_record(selected, _PENDING_CALL_FIELDS), "history_only": True, role: True}
-                )
+                record = _pending_record(selected, _PENDING_CALL_FIELDS)
+                if not _config.emit_llm_calls:
+                    record.pop("call_index", None)
+                pending.append({**record, "history_only": True, role: True})
         if pending:
             snapshot["pending_calls"] = pending
         tools = [*self._tool_calls, *self._tool_overflow.values()]

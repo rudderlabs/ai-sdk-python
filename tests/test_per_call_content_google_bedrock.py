@@ -2,6 +2,7 @@
 
 import copy
 import itertools
+import json
 from typing import Any
 
 import pytest
@@ -87,7 +88,12 @@ def test_google_sends_system_history_tool_result_and_answer_masked(analytics, se
             "parts": [
                 {"type": "text", "content": "Thanks, and this image?"},
                 {"type": "blob", "modality": "image", "mime_type": "image/png"},
-                {"type": "uri", "modality": "file", "uri": "gs://b/a.pdf", "mime_type": "application/pdf"},
+                {
+                    "type": "uri",
+                    "modality": "document",
+                    "uri": "gs://b/a.pdf",
+                    "mime_type": "application/pdf",
+                },
             ],
         },
     ]
@@ -287,21 +293,49 @@ def test_bedrock_captures_system_every_block_kind_tool_results_and_output(analyt
         },
         {
             "role": "tool",
-            "parts": [
-                {"type": "tool_call_response", "id": "t1", "response": [{"json": {"status": "shipped"}}]}
-            ],
+            "parts": [{"type": "tool_call_response", "id": "t1", "response": {"status": "shipped"}}],
         },
         {
             "role": "user",
             "parts": [
                 {"type": "text", "content": "And this picture and file?"},
                 {"type": "blob", "modality": "image", "mime_type": "image/png"},
-                {"type": "uri", "modality": "file", "uri": "s3://bucket/a.pdf"},
+                {"type": "uri", "modality": "document", "uri": "s3://bucket/a.pdf"},
                 {"type": "guardContent"},
             ],
         },
     ]
     assert second["input_messages"] == [text("user", "Hi")]
+
+
+def test_bedrock_tool_result_binary_is_never_sent(analytics):
+    secret = b"SECRETBYTES"
+    content = [
+        {"text": "chart"},
+        {"image": {"format": "png", "source": {"bytes": secret}}},
+        {"document": {"format": "pdf", "name": "a", "source": {"bytes": secret}}},
+    ]
+    turn = [{"role": "user", "content": [{"toolResult": {"toolUseId": "t1", "content": content}}]}]
+    with ai_interaction(user_id="u"):
+        wrap_bedrock(FreshIds(converse_response())).converse(modelId=BEDROCK_MODEL, messages=turn)
+    (call,) = llm_calls(analytics)
+    assert call["input_messages"] == [
+        {
+            "role": "tool",
+            "parts": [
+                {
+                    "type": "tool_call_response",
+                    "id": "t1",
+                    "response": [
+                        {"type": "text", "content": "chart"},
+                        {"type": "blob", "modality": "image", "mime_type": "image/png"},
+                        {"type": "blob", "modality": "document"},
+                    ],
+                }
+            ],
+        }
+    ]
+    assert "SECRETBYTES" not in json.dumps(analytics.events, default=str)
 
 
 def test_bedrock_stream_collects_output_and_keeps_input_on_a_cut_off_one(analytics):

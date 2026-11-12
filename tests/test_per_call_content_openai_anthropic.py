@@ -684,3 +684,105 @@ async def test_async_anthropic_cut_off_stream(analytics: Any, server: Any, aant:
     (cut,) = calls(analytics)
     assert cut["error_type"] == "cancelled" and cut["call_index"] == 1
     assert cut["input_messages"] == [text("user", "Q2")] and cut["output_text"] == "Let me check."
+
+
+def test_openai_file_audio_and_tool_result_parts(analytics: Any, server: Any, oai: Any) -> None:
+    configure(emit_llm_calls=True, capture_content=True)
+    server.script("chat/completions", chat_reply("c1", content="ok"))
+    with ai_interaction(user_id="u"):
+        oai.chat.completions.create(
+            model="gpt-4o-mini",
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "file", "file": {"file_id": "file-1"}},
+                        {"type": "file", "file": {"file_data": "data:application/pdf;base64,QUJD"}},
+                        {"type": "input_audio", "input_audio": {"data": "QUJD", "format": "mp3"}},
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "t1", "content": [{"type": "text", "text": "a"}]},
+            ],
+        )
+    (call,) = calls(analytics)
+    assert call["input_messages"] == [
+        {
+            "role": "user",
+            "parts": [
+                {"type": "file", "modality": "document", "file_id": "file-1"},
+                {"type": "blob", "modality": "document", "mime_type": "application/pdf"},
+                {"type": "blob", "modality": "audio", "mime_type": "audio/mpeg"},
+            ],
+        },
+        {"role": "tool", "parts": [{"type": "tool_call_response", "id": "t1", "response": "a"}]},
+    ]
+    assert "QUJD" not in json.dumps(analytics.events)
+
+
+def test_anthropic_source_kinds(analytics: Any, server: Any, ant: Any) -> None:
+    configure(emit_llm_calls=True, capture_content=True)
+    server.script("messages", anthropic_message("m1", [{"type": "text", "text": "ok"}]))
+    with ai_interaction(user_id="u"):
+        ant.messages.create(
+            model="claude-haiku-4-5",
+            max_tokens=20,
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "document", "source": {"type": "file", "file_id": "file_9"}},
+                        {
+                            "type": "document",
+                            "source": {"type": "text", "media_type": "text/plain", "data": "hi"},
+                        },
+                        {
+                            "type": "document",
+                            "source": {"type": "content", "content": [{"type": "text", "text": "inner"}]},
+                        },
+                    ],
+                }
+            ],
+        )
+    (call,) = calls(analytics)
+    assert call["input_messages"] == [
+        {
+            "role": "user",
+            "parts": [
+                {"type": "file", "modality": "document", "file_id": "file_9"},
+                {"type": "text", "content": "hi"},
+                {"type": "text", "content": "inner"},
+            ],
+        }
+    ]
+
+
+def test_raw_base64_file_data_is_a_blob_without_bytes(analytics: Any, server: Any, oai: Any) -> None:
+    configure(emit_llm_calls=True, capture_content=True)
+    server.script("chat/completions", chat_reply("c1", content="ok"))
+    server.script(
+        "responses",
+        {
+            "json": {
+                "id": "r3",
+                "object": "response",
+                "created_at": 1,
+                "model": "gpt-4o-mini",
+                "status": "completed",
+                "output": [],
+                "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+            }
+        },
+    )
+    with ai_interaction(user_id="u"):
+        oai.chat.completions.create(
+            model="gpt-4o-mini",
+            messages=[{"role": "user", "content": [{"type": "file", "file": {"file_data": "SECRETBASE64"}}]}],
+        )
+        oai.responses.create(
+            model="gpt-4o-mini",
+            input=[{"role": "user", "content": [{"type": "input_file", "file_data": "SECRETBASE64"}]}],
+        )
+    blob = {"type": "blob", "modality": "document"}
+    for call in calls(analytics):
+        assert call["input_messages"] == [{"role": "user", "parts": [blob]}]
+    assert "SECRETBASE64" not in json.dumps(analytics.events)

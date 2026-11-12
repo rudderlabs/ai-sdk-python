@@ -67,6 +67,7 @@ from claude_agent_sdk.types import (
 from ._bounded import BoundedDict, BoundedSet, limits
 from ._call_content import (
     blob_part,
+    file_ref_part,
     other_part,
     reasoning_part,
     text_part,
@@ -269,6 +270,8 @@ def _source_part(modality: str, block: Mapping[str, Any]) -> list[dict[str, Any]
     source = source if isinstance(source, Mapping) else {}
     if source.get("type") == "url":
         return uri_part(modality, source.get("url"))
+    if source.get("type") == "file":
+        return file_ref_part(modality, source.get("file_id"), source.get("media_type"))
     if source.get("type") == "text":
         return text_part(source.get("data"))
     if source.get("type") == "base64" or source.get("data") is not None:
@@ -315,7 +318,7 @@ def _user_messages(content: Any) -> list[dict[str, Any]]:
         elif kind == "image" and isinstance(block, Mapping):
             parts.extend(_source_part("image", block))
         elif kind == "document" and isinstance(block, Mapping):
-            parts.extend(_source_part("file", block))
+            parts.extend(_source_part("document", block))
         else:
             parts.extend(other_part(kind))
     flush()

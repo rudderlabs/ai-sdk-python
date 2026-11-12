@@ -22,9 +22,12 @@ from contextvars import ContextVar
 from typing import Any, cast
 
 from ._call_content import (
+    audio_mime,
     blob_part,
+    file_ref_part,
     messages,
     other_part,
+    response_of,
     text_part,
     tool_call_part,
     tool_calls,
@@ -69,6 +72,19 @@ def _chat_tool_arguments(tool_call: Any) -> Any:
     return parse_arguments(get(get(tool_call, "custom"), "input"))
 
 
+def _file_part(part: Any, kind: str) -> list[dict[str, Any]]:
+    """An OpenAI file input: by ``file_id``, URL, or inline ``file_data`` (kind only)."""
+    file = get(part, "file") or part
+    if isinstance(get(file, "file_id"), str):
+        return file_ref_part("document", get(file, "file_id"))
+    if isinstance(get(file, "file_url"), str):
+        return uri_part("document", get(file, "file_url"))
+    data = get(file, "file_data")
+    if isinstance(data, str):  # a data: URI or raw base64: either way, kind only
+        return uri_part("document", data) if data[:5].lower() == "data:" else [blob_part("document")]
+    return other_part(kind)
+
+
 def _openai_parts(content: Any) -> list[dict[str, Any]]:
     """Content of an OpenAI message or Responses item: a string, or typed parts."""
     if isinstance(content, str):
@@ -86,9 +102,14 @@ def _openai_parts(content: Any) -> list[dict[str, Any]]:
         elif kind == "image_url":
             parts += uri_part("image", get(get(part, "image_url"), "url"))
         elif kind == "input_image":
-            parts += uri_part("image", get(part, "image_url"))
+            if isinstance(get(part, "file_id"), str):
+                parts += file_ref_part("image", get(part, "file_id"))
+            else:
+                parts += uri_part("image", get(part, "image_url"))
         elif kind == "input_audio":
-            parts.append(blob_part("audio", get(get(part, "input_audio"), "format")))
+            parts.append(blob_part("audio", audio_mime(get(get(part, "input_audio"), "format"))))
+        elif kind in ("file", "input_file"):
+            parts += _file_part(part, kind)
         else:
             parts += other_part(kind)
     return parts
@@ -98,8 +119,7 @@ def _text_or_parts(content: Any) -> Any:
     """A tool result's content: text as a string, anything else as its parts."""
     if isinstance(content, str) or content is None:
         return content
-    parts = _openai_parts(content)
-    return "".join(p["content"] for p in parts) if all(p["type"] == "text" for p in parts) else parts
+    return response_of(_openai_parts(content))
 
 
 def _chat_input_messages(params: dict[str, Any]) -> list[dict[str, Any]]:

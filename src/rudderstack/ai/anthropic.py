@@ -23,9 +23,11 @@ from typing import Any, cast
 
 from ._call_content import (
     blob_part,
+    file_ref_part,
     messages,
     other_part,
     reasoning_part,
+    response_of,
     text_part,
     tool_call_part,
     tool_calls,
@@ -101,9 +103,19 @@ def _mcp_server(block: Any) -> str | None:
 def _source_part(modality: str, block: Any) -> list[dict[str, Any]]:
     """An image or document block: inline data keeps its kind only."""
     source = get(block, "source")
-    if get(source, "type") == "url":
+    kind = get(source, "type")
+    if kind == "url":
         return uri_part(modality, get(source, "url"), get(source, "media_type"))
-    return [blob_part(modality, get(source, "media_type"))]
+    if kind == "file":
+        return file_ref_part(modality, get(source, "file_id"), get(source, "media_type"))
+    if kind == "text":
+        return text_part(get(source, "data"))
+    if kind == "content":
+        inner = get(source, "content")
+        return [p for b in inner for p in _block_parts(b)] if isinstance(inner, list) else []
+    if kind == "base64":
+        return [blob_part(modality, get(source, "media_type"))]
+    return other_part(get(block, "type"))
 
 
 def _block_parts(block: Any) -> list[dict[str, Any]]:
@@ -124,8 +136,7 @@ def _tool_result_response(content: Any) -> Any:
     """A ``tool_result`` content: text as a string, anything else as its parts."""
     if not isinstance(content, list):
         return content
-    parts = [part for block in content for part in _block_parts(block)]
-    return "".join(p["content"] for p in parts) if all(p["type"] == "text" for p in parts) else parts
+    return response_of([part for block in content for part in _block_parts(block)])
 
 
 def _input_messages(params: dict[str, Any]) -> list[dict[str, Any]]:

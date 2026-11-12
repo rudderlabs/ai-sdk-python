@@ -55,11 +55,14 @@ from langchain_core.messages import ToolMessage
 from ._bounded import BoundedDict
 from ._call_content import (
     blob_part,
+    file_ref_part,
     message,
     messages,
+    modality_of,
     other_part,
     parse_tool_value,
     reasoning_part,
+    response_of,
     text_part,
     tool_call_part,
     tool_response_part,
@@ -190,9 +193,11 @@ def _mapping(value: Any) -> dict[str, Any] | None:
 def _media_part(block: dict[str, Any]) -> list[dict[str, Any]]:
     """A media content block (``image_url``, ``image``, ``audio``, ``file``) as a ``uri`` or ``blob`` part."""
     kind = block.get("type")
-    modality = "image" if kind == "image_url" else str(kind)
     source = _mapping(block.get("source")) or {}
     mime = _text(block.get("mime_type")) or _text(block.get("mimeType")) or _text(source.get("media_type"))
+    modality = (
+        "image" if kind in ("image_url", "image") else "audio" if kind == "audio" else modality_of(mime)
+    )
     if kind == "image_url":
         image = block.get("image_url")
         url = _text(image.get("url") if isinstance(image, dict) else image)
@@ -200,6 +205,8 @@ def _media_part(block: dict[str, Any]) -> list[dict[str, Any]]:
         url = _text(block.get("url"))
     if url:
         return uri_part(modality, url, mime)  # a data: URL becomes a blob part
+    if block.get("source_type") == "id":
+        return file_ref_part(modality, block.get("id") or block.get("file_id"), mime)
     return [blob_part(modality, mime)]  # inline base64 / bytes: the kind only
 
 
@@ -232,10 +239,15 @@ def _content_parts(content: Any, calls_listed: bool) -> list[dict[str, Any]]:
                 args = args if args is not None else block.get("args", block.get("arguments"))
                 parts += tool_call_part(block.get("id"), block.get("name"), args)
         elif kind == "tool_result":
-            parts.append(tool_response_part(block.get("tool_use_id"), block.get("content")))
+            parts.append(tool_response_part(block.get("tool_use_id"), _tool_content(block.get("content"))))
         else:
             parts += other_part(kind)
     return parts
+
+
+def _tool_content(content: Any) -> Any:
+    """A tool message's content: a string as is, content blocks as text or parts (never media data)."""
+    return response_of(_content_parts(content, False)) if isinstance(content, list) else content
 
 
 def _message_tool_calls(msg: Any) -> list[dict[str, Any]]:
@@ -267,7 +279,11 @@ def _chat_messages(prompt: Any) -> list[dict[str, Any]]:
         role = _CONTENT_ROLES.get(kind or "") or _text(getattr(msg, "role", None)) or kind or "user"
         content = getattr(msg, "content", None)
         if role == "tool":
-            out.append(message("tool", [tool_response_part(getattr(msg, "tool_call_id", None), content)]))
+            out.append(
+                message(
+                    "tool", [tool_response_part(getattr(msg, "tool_call_id", None), _tool_content(content))]
+                )
+            )
             continue
         calls = _message_tool_calls(msg) if role == "assistant" else []
         out.append(message(role, [*_content_parts(content, bool(calls)), *calls]))

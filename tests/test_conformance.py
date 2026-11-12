@@ -153,7 +153,7 @@ class Driver:
     def run_options(self, step: dict[str, Any]) -> dict[str, Any]:
         """Interaction or task options, with ``resume`` naming a saved pause snapshot."""
         options = dict(step.get("options", {}))
-        if "resume" in options:
+        if isinstance(options.get("resume"), str):  # a saved name; an object is an inline snapshot
             options["resume"] = json.loads(self.saved[options["resume"]])
         return options
 

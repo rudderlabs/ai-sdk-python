@@ -15,6 +15,7 @@ from ._call_content import (
     messages,
     other_part,
     reasoning_part,
+    response_of,
     text_part,
     tool_call_part,
     tool_calls,
@@ -86,6 +87,25 @@ def _media_part(modality: str, block: Any, mime_type: str | None = None) -> list
     )
 
 
+def _tool_result_response(content: Any) -> Any:
+    """A ``toolResult`` content as sent: one ``json`` block is its value, text only a string, else parts."""
+    if not isinstance(content, list):
+        return content
+    if len(content) == 1 and isinstance(content[0], dict) and "json" in content[0]:
+        return content[0]["json"]
+    return response_of(
+        [
+            p
+            for b in content
+            for p in (
+                [{"type": "json", "content": b["json"]}]
+                if isinstance(b, dict) and "json" in b
+                else _block_parts(b)[0]
+            )
+        ]
+    )
+
+
 def _block_parts(block: Any) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """One Converse content block as GenAI parts, or a tool result to send as its own message."""
     if not isinstance(block, dict):
@@ -95,7 +115,7 @@ def _block_parts(block: Any) -> tuple[list[dict[str, Any]], dict[str, Any] | Non
     if (tool := get(block, "toolUse")) is not None:
         return tool_call_part(get(tool, "toolUseId"), get(tool, "name"), get(tool, "input")), None
     if (result := get(block, "toolResult")) is not None:
-        return [], tool_response_part(get(result, "toolUseId"), get(result, "content"))
+        return [], tool_response_part(get(result, "toolUseId"), _tool_result_response(get(result, "content")))
     if (reasoning := get(block, "reasoningContent")) is not None:
         text = get(get(reasoning, "reasoningText"), "text")
         return (
@@ -109,7 +129,7 @@ def _block_parts(block: Any) -> tuple[list[dict[str, Any]], dict[str, Any] | Non
     if (video := get(block, "video")) is not None:
         return _media_part("video", video), None
     if (document := get(block, "document")) is not None:
-        return _media_part("file", document), None
+        return _media_part("document", document), None
     return other_part(next(iter(block), None)), None
 
 

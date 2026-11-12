@@ -18,6 +18,7 @@ from ._call_content import (
     blob_part,
     message,
     messages,
+    modality_of,
     other_part,
     reasoning_part,
     text_part,
@@ -164,12 +165,6 @@ def _request_parts(value: Any) -> list[Any]:
     return list(parts) if isinstance(parts, list) else [value]
 
 
-def _modality(mime_type: Any) -> str:
-    """``image/png`` as ``image``; anything but image, audio or video is a ``file``."""
-    kind = mime_type.split("/")[0] if isinstance(mime_type, str) else None
-    return kind if kind in ("image", "audio", "video") else "file"
-
-
 # Part fields that qualify another field instead of being a part kind.
 _PART_META = {"thought", "thought_signature", "video_metadata", "media_resolution"}
 
@@ -204,10 +199,10 @@ def _input_part(part: Any) -> tuple[list[dict[str, Any]], dict[str, Any] | None]
         return [], tool_response_part(get(response, "id"), get(response, "response"))
     if (blob := _field(part, "inline_data", "inlineData")) is not None:
         mime = _field(blob, "mime_type", "mimeType")
-        return [blob_part(_modality(mime), mime)], None
+        return [blob_part(modality_of(mime), mime)], None
     if (file := _field(part, "file_data", "fileData")) is not None:
         mime = _field(file, "mime_type", "mimeType")
-        return uri_part(_modality(mime), _field(file, "file_uri", "fileUri"), mime), None
+        return uri_part(modality_of(mime), _field(file, "file_uri", "fileUri"), mime), None
     return other_part(_part_kind(part)), None
 
 
