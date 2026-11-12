@@ -10,7 +10,20 @@ import time
 from collections.abc import Callable
 from typing import Any, cast
 
-from ._core import AnalyticsClient, Interaction, resolve_interaction_for_call, safe_call
+from ._call_content import (
+    blob_part,
+    messages,
+    other_part,
+    reasoning_part,
+    response_of,
+    text_part,
+    tool_call_part,
+    tool_calls,
+    tool_response_part,
+    uri_part,
+)
+from ._call_content import message as genai_message
+from ._core import AnalyticsClient, Interaction, _call_details, resolve_interaction_for_call, safe_call
 from ._intercept import (
     BaseStreamObserver,
     get,
@@ -66,6 +79,102 @@ def _tool_result_content(content: Any) -> Any:
     return tool_result_value(content)
 
 
+def _media_part(modality: str, block: Any, mime_type: str | None = None) -> list[dict[str, Any]]:
+    """An image, video or document block: its S3 location as a URI, inline bytes as a bare blob."""
+    s3 = get(get(block, "source"), "s3Location")
+    return (
+        uri_part(modality, get(s3, "uri"), mime_type) if s3 is not None else [blob_part(modality, mime_type)]
+    )
+
+
+def _tool_result_response(content: Any) -> Any:
+    """A ``toolResult`` content as sent: one ``json`` block is its value, text only a string, else parts."""
+    if not isinstance(content, list):
+        return content
+    if len(content) == 1 and isinstance(content[0], dict) and "json" in content[0]:
+        return content[0]["json"]
+    return response_of(
+        [
+            p
+            for b in content
+            for p in (
+                [{"type": "json", "content": b["json"]}]
+                if isinstance(b, dict) and "json" in b
+                else _block_parts(b)[0]
+            )
+        ]
+    )
+
+
+def _block_parts(block: Any) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """One Converse content block as GenAI parts, or a tool result to send as its own message."""
+    if not isinstance(block, dict):
+        return [], None
+    if isinstance(get(block, "text"), str):
+        return text_part(get(block, "text")), None
+    if (tool := get(block, "toolUse")) is not None:
+        return tool_call_part(get(tool, "toolUseId"), get(tool, "name"), get(tool, "input")), None
+    if (result := get(block, "toolResult")) is not None:
+        return [], tool_response_part(get(result, "toolUseId"), _tool_result_response(get(result, "content")))
+    if (reasoning := get(block, "reasoningContent")) is not None:
+        text = get(get(reasoning, "reasoningText"), "text")
+        return (
+            reasoning_part(text)
+            if get(reasoning, "reasoningText") is not None
+            else other_part("reasoningContent")
+        ), None
+    if (image := get(block, "image")) is not None:
+        fmt = get(image, "format")
+        return _media_part("image", image, f"image/{fmt}" if fmt else None), None
+    if (video := get(block, "video")) is not None:
+        return _media_part("video", video), None
+    if (document := get(block, "document")) is not None:
+        return _media_part("document", document), None
+    return other_part(next(iter(block), None)), None
+
+
+def _content_messages(role: str, content: Any) -> list[dict[str, Any]]:
+    """Content blocks as messages: a tool result is its own ``tool`` message, in order."""
+    if not isinstance(content, list):
+        return []
+    out: list[dict[str, Any]] = []
+    current: list[dict[str, Any]] = []
+
+    def flush() -> None:
+        nonlocal current
+        if current:
+            out.append(genai_message(role, current))
+        current = []
+
+    for block in content:
+        parts, response = _block_parts(block)
+        if response is not None:
+            flush()
+            out.append(genai_message("tool", [response]))
+        else:
+            current.extend(parts)
+    flush()
+    return out
+
+
+def _input_messages(kwargs: dict[str, Any]) -> list[dict[str, Any]]:
+    """The conversation Converse was sent: system blocks first, then every message."""
+    system = kwargs.get("system")
+    lead = (
+        genai_message("system", [p for b in system for p in _block_parts(b)[0]])
+        if isinstance(system, list)
+        else None
+    )
+    turns = [
+        m
+        for turn in kwargs.get("messages") or []
+        for m in _content_messages(
+            "assistant" if get(turn, "role") == "assistant" else "user", get(turn, "content")
+        )
+    ]
+    return messages([lead, *turns])
+
+
 def _record_tool_results(interaction: Interaction, kwargs: dict[str, Any]) -> None:
     for message in kwargs.get("messages") or []:
         for block in get(message, "content", []) or []:
@@ -90,6 +199,12 @@ def _record_response(interaction: Interaction, response: Any, model: str | None,
     tools = [get(block, "toolUse") for block in content if get(block, "toolUse") is not None]
     interaction._note_answer("".join(get(block, "text") or "" for block in content))
     interaction.record_call(
+        output_text="".join(get(block, "text") or "" for block in content) or None,
+        output_tool_calls=(
+            tool_calls([{"name": get(t, "name"), "args": get(t, "input")} for t in tools])
+            if tools and interaction.captures_call_content
+            else None
+        ),
         provider=PROVIDER,
         model=model,
         input_tokens=input_tokens,
@@ -165,6 +280,14 @@ def _interceptor(analytics: AnalyticsClient | None, *, stream: bool) -> Intercep
             if interaction is not None:
                 safe_call(interaction._note_request, kwargs.get("messages"))
                 safe_call(_record_tool_results, interaction, kwargs)
+            input_messages = (
+                safe_call(_input_messages, kwargs)
+                if interaction is not None and interaction.captures_call_content
+                else None
+            )
+            details = _call_details.get()
+            if input_messages is not None and details is not None:
+                details["input_messages"] = input_messages  # read by record_call, error path included
             model = kwargs.get("modelId")
             started = time.time_ns()
             try:
@@ -185,6 +308,7 @@ def _interceptor(analytics: AnalyticsClient | None, *, stream: bool) -> Intercep
             def observed() -> Any:
                 observer = _ConverseStreamObserver(interaction, ephemeral, model)
                 observer.started_ns = started
+                observer.input_messages = input_messages
                 observer.response_id = _response_id(response)
                 return {
                     **response,

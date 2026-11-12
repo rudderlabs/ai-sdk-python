@@ -33,6 +33,7 @@ from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_chec
 from . import _classify, _debug  # noqa: F401  (_debug: RUDDERSTACK_AI_DEBUG logging)
 from ._bounded import BoundedDict, Limits, limits_of, set_limits
 from ._bounded import limits as _limits
+from ._call_content import CallContent, capture_call_content, trim_input_messages
 from ._classify import Classifier
 from ._cookies import CookieIdentity, CookieSource, cookie_header, read_identity, rudderstack_cookies
 from ._errors import OnError, guarded, report, report_sdk, set_handler
@@ -847,9 +848,10 @@ def _properties_bytes(properties: Mapping[str, Any]) -> int:
 def fit_properties(event: str, properties: dict[str, Any]) -> dict[str, Any]:
     """``properties`` within :data:`MAX_PROPERTIES_BYTES` (internal).
 
-    An oversized event keeps its metrics rather than being dropped whole: captured text goes first
-    (``response_text``, ``prompt_text``, ``action_details.feedback_text``), then ``tool_breakdown`` and
-    ``usage_breakdown`` entries from the end.
+    An oversized event keeps its metrics rather than being dropped whole: a call's ``input_messages``
+    shrink first (oldest after the system prompt, then the longest strings), then captured text goes
+    (``output_text``, ``output_tool_calls``, ``response_text``, ``prompt_text``,
+    ``action_details.feedback_text``), then ``tool_breakdown`` and ``usage_breakdown`` entries from the end.
     """
     if _properties_bytes(properties) <= MAX_PROPERTIES_BYTES:
         return properties
@@ -862,7 +864,27 @@ def fit_properties(event: str, properties: dict[str, Any]) -> dict[str, Any]:
         _warn_emit("event_too_large", "%s was over %d bytes; trimmed it", event, MAX_PROPERTIES_BYTES)
         return p
 
-    for key in ("response_text", "prompt_text"):
+    if isinstance(p.get("input_messages"), list):
+        # Output that overflows on its own goes first, so the input is not shortened for nothing.
+        rest = {k: v for k, v in p.items() if k != "input_messages"}
+        for key in ("output_text", "output_tool_calls"):
+            if _properties_bytes(rest) <= MAX_PROPERTIES_BYTES:
+                break
+            rest.pop(key, None)
+            p.pop(key, None)
+        if fits():
+            return trimmed()
+        # Oldest messages after the system prompt go first, then the longest strings are shortened.
+        p["input_truncated"] = True
+        fitted = trim_input_messages(p["input_messages"], _properties_bytes(p) - MAX_PROPERTIES_BYTES)
+        if fitted is not None:
+            p["input_messages"] = fitted
+        else:
+            del p["input_messages"]
+            del p["input_truncated"]
+        if fits():
+            return trimmed()
+    for key in ("output_text", "output_tool_calls", "response_text", "prompt_text"):
         if key in p:
             del p[key]
             if fits():
@@ -1201,10 +1223,16 @@ class _Call:
     latency_ms: int | None = None
     time_to_first_token_ms: int | None = None
     fold: _Fold | None = None  # set on a group of calls folded past max_calls_per_interaction
+    call_index: int | None = (
+        None  # 1-based order in the interaction (the first call a folded group stands for)
+    )
+    content: CallContent | None = None  # masked input and output, until the call event is sent
 
     def merge_twin(self, later: _Call) -> None:
         """Absorb the same call reported by the other source (a wrapper and a span)."""
         self.matched = True
+        # The adapter's view of the call wins; a span fills in what it lacks.
+        self.content = (self.content or later.content) if later.from_span else (later.content or self.content)
         self.call_count = max(self.call_count, later.call_count)
         adapter = self if later.from_span else later
         if adapter is later and later.usage_known and later.error_type is None:
@@ -1376,6 +1404,7 @@ _PENDING_CALL_FIELDS = (
     ("byok", "byok", "pb"),
     ("latency_ms", "latency_ms", "pi"),
     ("time_to_first_token_ms", "time_to_first_token_ms", "pi"),
+    ("call_index", "call_index", "pi"),
 )
 
 _PENDING_TOOL_FIELDS = (
@@ -1558,7 +1587,7 @@ def _snapshot_integer(value: Any) -> bool:
 
 
 def _snapshot_extensions_valid(snapshot: Mapping[str, Any]) -> bool:
-    for key in ("report_count", "successful_call_sequence", "pending_compactions"):
+    for key in ("report_count", "successful_call_sequence", "pending_compactions", "call_sequence"):
         if key in snapshot and not _snapshot_integer(snapshot[key]):
             return False
     tools = snapshot.get("pending_tools")
@@ -1880,6 +1909,7 @@ class Interaction:
         self._overflow: dict[tuple[str | None, ...], _Call] = {}
         self._pending_overflow: dict[tuple[str | None, ...], _Call] = {}
         self._call_count = 0  # every call recorded, stored or folded
+        self._call_seq = 0  # calls reported so far, across pauses: the base of call_index
         self._last_call: _Call | None = None
         self._last_ok: tuple[_Call, int] | None = None  # the last successful call and its sequence number
         self._tool_overflow: dict[tuple[str | None, str | None, str, str | None], _ToolCall] = {}
@@ -2122,6 +2152,8 @@ class Interaction:
         fallback_used: bool | None = None,
         byok: bool | None = None,
         first_token_ns: int | None = None,
+        input_messages: list[dict[str, Any]] | None = None,
+        output_tool_calls: list[dict[str, Any]] | None = None,
     ) -> bool:
         """Report one model call, or ``call_count`` calls aggregated.
 
@@ -2153,7 +2185,13 @@ class Interaction:
                 span of the same provider overlapping the call is taken as the same call when either
                 lacks a response ID, so it is counted once.
             ended_ns: When the call ended (``time.time_ns()``); default: now.
-            output_text: The call's answer text, given to a configured classifier (never sent).
+            output_text: The call's answer text, given to a configured classifier. With ``emit_llm_calls``
+                and ``capture_content`` it is also sent, masked, as the call event's ``output_text``.
+            input_messages: What was sent on this call, as GenAI messages
+                (``[{"role": "user", "parts": [{"type": "text", "content": "..."}]}]``). Sent as
+                ``input_messages`` (with ``input_truncated`` when the size cap cut it) under the same rule.
+            output_tool_calls: Tool calls the model requested (``{"name", "arguments"}``; JSON-string
+                arguments are parsed), sent as ``output_tool_calls`` under the same rule.
             integration: Your adapter's name for ``context.wrapperLibrary.integration`` (first wins).
             service_tier: The tier the provider reports (``default``, ``flex``, ``priority``, ``batch``...),
                 normalised to ``batch``, ``flex``, ``standard``, ``fast`` or ``other``. Registered prices
@@ -2202,6 +2240,9 @@ class Interaction:
             fallback_used=fallback_used,
             byok=byok,
             first_token_ns=first_token_ns,
+            input_messages=input_messages,
+            output_text=output_text,
+            output_tool_calls=output_tool_calls,
         )
         if not recorded:  # rejected reports may still supply answer text
             with self._lock:
@@ -2242,6 +2283,7 @@ class Interaction:
             ended_ns=ended_ns,
             first_token_ns=first_token_ns,
             from_span=True,
+            output_text=output_text,
             publish=publish,
             **call,
         )
@@ -2280,6 +2322,9 @@ class Interaction:
         fallback_used: bool | None = None,
         byok: bool | None = None,
         first_token_ns: int | None = None,
+        input_messages: list[dict[str, Any]] | None = None,
+        output_text: str | None = None,
+        output_tool_calls: list[dict[str, Any]] | None = None,
         publish: Callable[[], None] | None = None,
     ) -> bool:
         if self._untracked:
@@ -2296,6 +2341,19 @@ class Interaction:
         provider = router_vendor(provider, model)
         requested_model = routed_model(requested_model, model)
         agent_name, finish_reason = agent_name or None, finish_reason or None  # "" is absent
+        # Masked here, outside the lock (the hook is the app's), so an event never holds unmasked content.
+        content = (
+            capture_call_content(
+                input_messages
+                if input_messages is not None
+                else (_call_details.get() or {}).get("input_messages"),
+                output_text,
+                output_tool_calls,
+                mask_text,
+            )
+            if self.captures_call_content  # not for an ended or untracked interaction: no hook runs
+            else None
+        )
         with self._lock:
             if self._ended:
                 logger.debug("rudderstack.ai: call reported after interaction %s ended", self.id)
@@ -2391,6 +2449,7 @@ class Interaction:
                 server_tool_call_count=sum(server_tools.values()),
                 server_tool_cost_usd=server_tool_cost,
                 from_span=from_span,
+                content=content,
                 started_ns=started,
                 ended_ns=ended,
                 usage_known=usage_known,
@@ -2502,6 +2561,8 @@ class Interaction:
                 if twins:
                     duplicate = min(twins, key=lambda t: t[0])[1]
             if duplicate is not None:
+                # A twin standing for more calls moves the sequence on by the extra.
+                self._call_seq += max(0, reported_call_count - duplicate.call_count)
                 duplicate.merge_twin(call)
                 # Merging does not advance the sequence that invalidates a generic app hint.
                 hint = self._outcome_hint
@@ -2522,10 +2583,13 @@ class Interaction:
                     self._seen_response_ids.add(key)
                 self._call_count += 1
                 call.report_sequence = self._call_count - 1
+                call.call_index = self._call_seq + 1
+                self._call_seq += call.call_count
                 self._note_call_outcome(call)
                 if len(self._calls) < cap:
                     self._calls.append(call)
                 else:
+                    call.content = None  # calls past the cap only keep totals
                     self._fold(call, cap)
                     if _config.emit_llm_calls:
                         overflow_key = _breakdown_key(call)
@@ -2668,6 +2732,11 @@ class Interaction:
             "agent_name": call.agent_name,
         }
         props.update({k: v for k, v in optional.items() if v is not None})
+        if call.call_index is not None:
+            props["call_index"] = call.call_index
+        content, call.content = call.content, None
+        if content:
+            props.update(content)
         self._send("ai_llm_response_received", props)
 
     @guarded("interaction.note_outcome")
@@ -3004,6 +3073,14 @@ class Interaction:
             return False
         classify = self.classify and _config.classifier is not None
         return classify or _config.evaluator is not None
+
+    @property
+    def captures_call_content(self) -> bool:
+        """Whether integrations should hand over each call's input and output (internal).
+
+        True when ``emit_llm_calls`` and content capture are both on.
+        """
+        return not (self._ended or self._untracked) and _config.emit_llm_calls and self.capture_content
 
     def _note_prompt(self, text: str | None) -> None:
         """Keep the prompt for intent classification, also when no prompt event is sent (never sent)."""
@@ -3358,6 +3435,8 @@ class Interaction:
                 restored["matched"] = True
             if restored["usage_known"] is None:
                 restored["usage_known"] = True
+            if not restored["call_index"]:
+                restored["call_index"] = None  # a positive integer
             call = _Call(**restored)
             call.report_sequence = self._call_count
             if p.get("unpriced") is True:
@@ -3373,6 +3452,7 @@ class Interaction:
                 # A restored success precedes any override applied after restoration.
                 self._last_ok = (call, self._call_count - 1)
         self._call_count = snapshot.get("report_count", self._call_count)
+        self._call_seq = snapshot.get("call_sequence", 0)
         if self._last_ok is not None and "successful_call_sequence" in snapshot:
             self._last_ok = (self._last_ok[0], snapshot["successful_call_sequence"] - 1)
         primary = snapshot.get("primary")
@@ -3438,6 +3518,8 @@ class Interaction:
             snapshot["pending_compactions"] = self._compactions
         if self._call_count:
             snapshot["report_count"] = self._call_count
+        if self._call_seq and _config.emit_llm_calls:  # only call_index needs it
+            snapshot["call_sequence"] = self._call_seq
         if self._last_ok is not None:
             snapshot["successful_call_sequence"] = self._last_ok[1] + 1
         if self._seen_response_ids:
@@ -3451,6 +3533,8 @@ class Interaction:
         pending = []
         for call in calls:
             p = _pending_record(call, _PENDING_CALL_FIELDS)
+            if not _config.emit_llm_calls:
+                p.pop("call_index", None)
             if call is self._last_call:
                 p["last"] = True
             if self._last_ok is not None and call is self._last_ok[0]:
@@ -3461,9 +3545,10 @@ class Interaction:
             (self._last_ok[0] if self._last_ok else None, "last_ok"),
         ):
             if selected is not None and not any(selected is c for c in calls):
-                pending.append(
-                    {**_pending_record(selected, _PENDING_CALL_FIELDS), "history_only": True, role: True}
-                )
+                record = _pending_record(selected, _PENDING_CALL_FIELDS)
+                if not _config.emit_llm_calls:
+                    record.pop("call_index", None)
+                pending.append({**record, "history_only": True, role: True})
         if pending:
             snapshot["pending_calls"] = pending
         tools = [*self._tool_calls, *self._tool_overflow.values()]

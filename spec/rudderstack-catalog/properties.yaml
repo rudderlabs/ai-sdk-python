@@ -773,18 +773,6 @@ spec:
       description: How the client answered an elicitation.
       config:
         enum: [accept, decline, cancel]
-    - id: feedback_category
-      name: feedback_category
-      type: string
-      description: What the MCP feedback is about.
-      config:
-        enum: [bug_report, feature_request, documentation_issue, access_issue, performance_issue, positive_feedback, other]
-    - id: feedback_tool_name
-      name: feedback_tool_name
-      type: string
-      description: The tool the feedback is about, as listed by the MCP server.
-      config:
-        min_length: 1
     - id: capability
       name: capability
       type: string
@@ -1016,3 +1004,23 @@ spec:
       name: arguments
       types: [array, boolean, integer, 'null', number, object, string]
       description: Since v0.4 (SDK-6797). Opt-in. Treat as personal data. OpenTelemetry GenAI arguments; any JSON value, masked like prompt_text.
+    - id: feedback_category
+      name: feedback_category
+      type: string
+      description: >-
+        What the feedback is about. bug_report: a tool fails or returns a wrong result. feature_request: no tool does what the user needs. documentation_issue: a tool's description, argument help or docs are unclear or wrong. access_issue: authentication or permissions stop a tool from working. performance_issue: a tool is too slow or times out. positive_feedback: what worked well. other: none of these.
+      config:
+        enum:
+          - bug_report
+          - feature_request
+          - documentation_issue
+          - access_issue
+          - performance_issue
+          - positive_feedback
+          - other
+    - id: feedback_tool_name
+      name: feedback_tool_name
+      type: string
+      description: The tool the feedback is about, when the agent named one. Only a tool the server lists; any other name refuses the call.
+      config:
+        min_length: 1

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from opentelemetry.trace import StatusCode
 
 from .._core import error_type_for, open_interaction
+from ._call_content import span_call_content
 from ._event import INTERACTION_ID_ATTRIBUTE, as_count, as_string, gen_ai_summary
 from ._exporter import INTEGRATION
 
@@ -120,12 +121,17 @@ def record_span(
     ttft = _seconds(a.get("gen_ai.response.time_to_first_chunk"))
     if ttft is None:
         ttft = _seconds(a.get("gen_ai.client.operation.time_to_first_chunk"))
+    # Built only when the event will carry content; core masks and caps it.
+    content: dict[str, Any] = {}
+    if interaction.captures_call_content:
+        content["input_messages"], content["output_tool_calls"] = span_call_content(span)
     interaction.record_span_call(
         started_ns=start,
         ended_ns=span.end_time or start,
         output_text=output_text(a),
         first_token_ns=None if ttft is None else start + round(ttft * 1e9),
         **call_fields(span),
+        **content,
     )
 
 

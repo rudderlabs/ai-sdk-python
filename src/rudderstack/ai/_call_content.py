@@ -1,0 +1,444 @@
+"""Per-call content of ``ai_llm_response_received`` (SDK-6798).
+
+Input messages, output text and requested tool calls in the OpenTelemetry GenAI shapes. Opt-in:
+``emit_llm_calls`` and ``capture_content``.
+
+Mirrors ``src/core/call-content.ts`` and ``genai-messages.ts`` of the Node.js SDK.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import logging
+import re
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
+
+from ._redact import MAX_CHARS, mask_value
+
+logger = logging.getLogger("rudderstack.ai")
+
+GenAiMessage = dict[str, Any]
+GenAiPart = dict[str, Any]
+GenAiToolCall = dict[str, Any]
+CallContent = dict[str, Any]
+"""Masked content keyed as sent: ``input_messages``, ``input_truncated``, ``output_text``, ..."""
+
+
+def parse_tool_value(value: Any) -> Any:
+    """A JSON-encoded tool argument or result, parsed; anything else as is."""
+    if not isinstance(value, str):
+        return value
+
+    def reject(_: str) -> Any:  # NaN and Infinity are not JSON
+        raise ValueError
+
+    try:
+        return json.loads(value, parse_constant=reject)
+    except (ValueError, RecursionError):
+        return value
+
+
+def _bytes(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str).encode())
+
+
+_DROP: Any = object()  # a value that is not sent: native bytes, a cycle, too deep, or a map with odd keys
+MAX_DEPTH = 64
+_BYTES = (bytes, bytearray, memoryview)
+
+
+def _plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
+    """JSON-compatible copy: provider SDK objects become dicts, anything else its string.
+
+    Left out (:data:`_DROP`; a mapping or list simply loses the entry): native bytes at any depth, a
+    value that contains itself, anything nested deeper than :data:`MAX_DEPTH`, and a mapping with a key
+    that is neither a string nor an integer (an integer key becomes its decimal string).
+    """
+    if value is None or isinstance(value, str | bool | int | float):
+        return value
+    if isinstance(value, _BYTES):
+        return _DROP
+    if id(value) in path or depth >= MAX_DEPTH:
+        return _DROP
+    inner = path | {id(value)}
+    if isinstance(value, Mapping):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            if isinstance(k, bool) or not isinstance(k, str | int):
+                return _DROP
+            plain = _plain(v, inner, depth + 1)
+            if plain is not _DROP:
+                out[str(k)] = plain
+        return out
+    if isinstance(value, Sequence):
+        return [v for v in (_plain(item, inner, depth + 1) for item in value) if v is not _DROP]
+    dump = getattr(value, "model_dump", None)
+    if callable(dump):
+        try:
+            return _plain(dump(), inner, depth + 1)  # python mode keeps bytes as bytes: dropped, not decoded
+        except Exception:  # noqa: S110 - not dumpable: fall back to its string
+            pass
+    return str(value)
+
+
+def _plain_or_none(value: Any) -> Any:
+    plain = _plain(value)
+    return None if plain is _DROP else plain
+
+
+def _cap_strings(value: Any, hit: list[bool]) -> Any:
+    """Shortens every string longer than the masking cap, so masking never withholds a long message."""
+    if isinstance(value, str):
+        if len(value) > MAX_CHARS:
+            hit[0] = True
+            return value[:MAX_CHARS]
+        return value
+    if isinstance(value, list):
+        return [_cap_strings(v, hit) for v in value]
+    if isinstance(value, dict):
+        return {k: _cap_strings(v, hit) for k, v in value.items()}
+    return value
+
+
+def data_uri_mime(uri: str) -> str | None:
+    """The media type of a ``data:`` URI (``data:image/png;base64,...``), when it names one."""
+    match = re.match(r"data:([^;,]*)", uri, re.IGNORECASE)
+    return (match[1] if match else "") or None
+
+
+def _inline_free(part: GenAiPart) -> GenAiPart:
+    """A part never carries inline bytes: ``blob`` loses its ``content``, a ``data:`` URI becomes a blob."""
+    if part["type"] == "blob":
+        return {k: v for k, v in part.items() if k != "content"}
+    uri = part.get("uri")
+    if part["type"] == "uri" and isinstance(uri, str) and uri[:5].lower() == "data:":
+        mime = part.get("mime_type")
+        rest = {k: v for k, v in part.items() if k not in ("uri", "mime_type", "type")}
+        mime = mime if isinstance(mime, str) and mime else data_uri_mime(uri)
+        return {**rest, "type": "blob", **({"mime_type": mime} if mime else {})}
+    return part
+
+
+_DATA_URI = re.compile(r"data:([a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+)?(;[^,]*)?,", re.IGNORECASE)
+_PAYLOAD_KEYS = frozenset({"data", "bytes", "base64", "b64_json"})
+_MEDIA_KEYS = frozenset({"mime_type", "mimeType", "media_type", "mediaType", "source_type"})
+_MEDIA_TYPES = frozenset(
+    {
+        "image",
+        "audio",
+        "video",
+        "document",
+        "file",
+        "media",
+        "blob",
+        "image-data",
+        "file-data",
+        "input_audio",
+        "input_image",
+        "input_file",
+    }
+)
+
+
+def _is_byte(n: Any) -> bool:
+    return isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= 255
+
+
+def _is_bytes(v: Any) -> bool:
+    """Native byte buffers, ``{"0": 1, "1": 2}`` byte objects and ``{"type": "Buffer", "data": [...]}``."""
+    if isinstance(v, bytes | bytearray | memoryview):
+        return True
+    if not isinstance(v, dict) or not v:
+        return False
+    if v.get("type") == "Buffer" and isinstance(v.get("data"), list):
+        return all(_is_byte(n) for n in v["data"])
+    return all(isinstance(k, str) and k.isascii() and k.isdigit() and _is_byte(n) for k, n in v.items())
+
+
+def strip_binary(value: Any) -> Any:
+    """Removes inline binary from any value.
+
+    Byte arrays are deleted (from their object or list), a ``data:`` URI string becomes
+    ``data:<media type>``, and an object that looks like media (a ``mime_type``, ``mimeType``,
+    ``media_type``, ``mediaType`` or ``source_type`` key, or a media ``type``) loses its ``data``,
+    ``bytes``, ``base64`` and ``b64_json`` keys.
+    """
+    if isinstance(value, str):
+        uri = _DATA_URI.match(value)
+        return f"data:{uri[1] or ''}" if uri else value
+    if isinstance(value, list | tuple):
+        return [strip_binary(v) for v in value if not _is_bytes(v)]
+    if isinstance(value, dict):
+        media = any(k in _MEDIA_KEYS for k in value) or (
+            isinstance(value.get("type"), str) and value["type"] in _MEDIA_TYPES
+        )
+        return {
+            k: strip_binary(v)
+            for k, v in value.items()
+            if not _is_bytes(v) and not (media and k in _PAYLOAD_KEYS)
+        }
+    return value
+
+
+def _well_formed(messages: Any) -> list[GenAiMessage]:
+    """Messages as ``{role, parts: [{type, ...}]}``; anything else is skipped."""
+    if not isinstance(messages, list):
+        return []
+    out: list[GenAiMessage] = []
+    for m in messages:
+        if (
+            not isinstance(m, dict)
+            or not isinstance(m.get("role"), str)
+            or not isinstance(m.get("parts"), list)
+        ):
+            continue
+        parts = [
+            _inline_free(p) for p in m["parts"] if isinstance(p, dict) and isinstance(p.get("type"), str)
+        ]
+        out.append({**m, "role": m["role"], "parts": parts})
+    return out
+
+
+def _tool_calls_of(output_tool_calls: Any) -> list[GenAiToolCall]:
+    calls: list[GenAiToolCall] = []
+    if not isinstance(output_tool_calls, list | tuple):
+        return calls
+    for t in output_tool_calls:
+        if not isinstance(t, Mapping) or not isinstance(t.get("name"), str) or t["name"] == "":
+            continue
+        arguments = _plain_or_none(t.get("arguments"))
+        if arguments is None:
+            calls.append({"name": t["name"]})
+        else:
+            parsed = _plain_or_none(parse_tool_value(arguments))  # parsed JSON is capped too
+            calls.append({"name": t["name"], **({} if parsed is None else {"arguments": parsed})})
+    return calls
+
+
+def capture_call_content(
+    input_messages: Any, output_text: Any, output_tool_calls: Any, mask: Callable[[str], str | None]
+) -> CallContent | None:
+    """The call's content as it will be sent.
+
+    Strings past the masking cap are shortened, then every string is masked like ``prompt_text``. A field
+    with a withheld string (hook failure) is left out whole.
+    """
+    content: CallContent = {}
+    # Content must never break the call: a field that fails to build is left out.
+    try:
+        messages = _well_formed(_plain_or_none(input_messages))
+        if messages:
+            hit = [False]
+            masked = mask_value(_cap_strings(strip_binary(messages), hit), mask)
+            if masked is not None:
+                content["input_messages"] = masked
+                if hit[0]:
+                    content["input_truncated"] = True
+    except Exception:
+        logger.debug("rudderstack.ai: input_messages left out (could not be built)", exc_info=True)
+    try:
+        if isinstance(output_text, str) and output_text != "":
+            text = mask(output_text[:MAX_CHARS])
+            if text is not None:
+                content["output_text"] = text
+    except Exception:
+        logger.debug("rudderstack.ai: output_text left out (could not be built)", exc_info=True)
+    try:
+        calls = _tool_calls_of(output_tool_calls)
+        if calls:
+            masked_calls = mask_value(_cap_strings(strip_binary(calls), [False]), mask)
+            if masked_calls is not None:
+                content["output_tool_calls"] = masked_calls
+    except Exception:
+        logger.debug("rudderstack.ai: output_tool_calls left out (could not be built)", exc_info=True)
+    return content or None
+
+
+_CONTENT_KEYS = ("content", "response", "arguments")
+_Leaf = tuple[Any, Any, int, bool]  # holder, key, code points, in a system message
+
+
+def _leaves(value: Any, out: list[_Leaf], system: bool, in_content: bool = False) -> None:
+    """Strings under a ``content``, ``response`` or ``arguments`` key, at any depth."""
+
+    def visit(holder: Any, key: Any) -> None:
+        v = holder[key]
+        content = in_content or (isinstance(key, str) and key in _CONTENT_KEYS)
+        if isinstance(v, str):
+            if content:
+                out.append((holder, key, len(v), system))
+        elif isinstance(v, list | dict):
+            _leaves(v, out, system, content)
+
+    if isinstance(value, list):
+        for i in range(len(value)):
+            visit(value, i)
+    elif isinstance(value, dict):
+        for key in list(value):
+            visit(value, key)
+
+
+def _json_bytes(ch: str) -> int:
+    """UTF-8 bytes one code point takes inside a compact JSON string (escapes counted)."""
+    return len(json.dumps(ch, ensure_ascii=False).encode()) - 2
+
+
+def _longest(pool: list[_Leaf]) -> _Leaf | None:
+    best: _Leaf | None = None
+    for leaf in pool:
+        if leaf[2] > (best[2] if best else 0):
+            best = leaf
+    return best
+
+
+def trim_input_messages(messages: list[GenAiMessage], over: int) -> list[GenAiMessage] | None:
+    """Input messages within ``over`` bytes of the budget (the event's compact JSON, in UTF-8 bytes).
+
+    1. The oldest messages after the leading ``system`` ones go, one at a time, each saving its compact
+       JSON bytes + 1; the last message always stays.
+    2. Then the longest content string loses its tail, only as many code points as their encoded bytes
+       need to cover ``over``. Ties go to the first in message order. Strings of ``system`` messages are
+       shortened only when no other string has anything left to cut.
+
+    ``None`` when every string is empty and it still does not fit.
+    """
+    kept = list(messages)
+    first = next((i for i, m in enumerate(kept) if m.get("role") != "system"), len(kept))
+    while over > 0 and len(kept) > first + 1:
+        dropped = kept.pop(first)
+        over -= _bytes(dropped) + 1
+    if over <= 0:
+        return kept
+    copied = copy.deepcopy(kept)
+    while over > 0:
+        leaves: list[_Leaf] = []
+        for m in copied:
+            _leaves(m, leaves, m.get("role") == "system")
+        target = _longest([leaf for leaf in leaves if not leaf[3]]) or _longest(leaves)
+        if target is None:
+            return None
+        holder, key, _, _ = target
+        chars = list(holder[key])
+        while chars and over > 0:
+            over -= _json_bytes(chars.pop())
+        holder[key] = "".join(chars)
+    return copied
+
+
+# ---------------------------------------------------------------- GenAI message builders
+# Shared by every integration so the same request maps to the same parts. Nothing is masked or capped here.
+
+
+def message(role: str, parts: list[GenAiPart]) -> GenAiMessage:
+    """``{role, parts}``; a message without parts is left out by :func:`messages`."""
+    return {"role": role, "parts": parts}
+
+
+def messages(items: Sequence[GenAiMessage | None]) -> list[GenAiMessage]:
+    """Messages that have at least one part, in order."""
+    return [m for m in items if m is not None and m["parts"]]
+
+
+def text_part(content: Any) -> list[GenAiPart]:
+    """A text part; empty and non-string text gives no part."""
+    return [{"type": "text", "content": content}] if isinstance(content, str) and content != "" else []
+
+
+def reasoning_part(content: Any) -> list[GenAiPart]:
+    """A reasoning or thinking part."""
+    return [{"type": "reasoning", "content": content}] if isinstance(content, str) and content != "" else []
+
+
+def tool_call_part(call_id: Any, name: Any, args: Any = None) -> list[GenAiPart]:
+    """A tool call the model made earlier; JSON-string ``arguments`` are parsed."""
+    if not isinstance(name, str) or name == "":
+        return []
+    part: GenAiPart = {"type": "tool_call"}
+    if isinstance(call_id, str) and call_id != "":
+        part["id"] = call_id
+    part["name"] = name
+    if args is not None:
+        part["arguments"] = parse_tool_value(args)
+    return [part]
+
+
+def tool_response_part(call_id: Any, response: Any = None) -> GenAiPart:
+    """A tool result sent back to the model; ``response`` is kept as the provider sent it."""
+    part: GenAiPart = {"type": "tool_call_response"}
+    if isinstance(call_id, str) and call_id != "":
+        part["id"] = call_id
+    if response is not None:
+        part["response"] = response
+    return part
+
+
+def uri_part(modality: str, uri: Any, mime_type: Any = None) -> list[GenAiPart]:
+    """A file or image given by URL."""
+    if not isinstance(uri, str) or uri == "":
+        return []
+    if uri[:5].lower() == "data:":  # inline data: the kind only, never the bytes
+        return [blob_part(modality, mime_type or data_uri_mime(uri))]
+    part: GenAiPart = {"type": "uri", "modality": modality, "uri": uri}
+    if isinstance(mime_type, str) and mime_type:
+        part["mime_type"] = mime_type
+    return [part]
+
+
+def blob_part(modality: str, mime_type: Any = None) -> GenAiPart:
+    """Inline binary (base64 images, audio, files): its kind only, never the bytes."""
+    part: GenAiPart = {"type": "blob", "modality": modality}
+    if isinstance(mime_type, str) and mime_type:
+        part["mime_type"] = mime_type
+    return part
+
+
+def modality_of(mime_type: Any) -> str:
+    """``image``, ``audio`` or ``video`` from a media type (``image/png``), else ``document``."""
+    top = mime_type.split("/")[0] if isinstance(mime_type, str) else None
+    return top if top in ("image", "audio", "video") else "document"
+
+
+def audio_mime(fmt: Any) -> str | None:
+    """``audio/<format>`` for an audio format name (``mp3`` is ``audio/mpeg``)."""
+    if not isinstance(fmt, str) or fmt == "":
+        return None
+    fmt = fmt.lower()
+    return f"audio/{'mpeg' if fmt == 'mp3' else fmt}"
+
+
+def file_ref_part(modality: str, file_id: Any, mime_type: Any = None) -> list[GenAiPart]:
+    """A file the provider holds, by its ID: ``{"type": "file", "modality", "mime_type"?, "file_id"}``."""
+    if not isinstance(file_id, str) or file_id == "":
+        return []
+    part: GenAiPart = {"type": "file", "modality": modality}
+    if isinstance(mime_type, str) and mime_type:
+        part["mime_type"] = mime_type
+    part["file_id"] = file_id
+    return [part]
+
+
+def response_of(parts: list[GenAiPart]) -> Any:
+    """A tool result built from parts: text only is one string, anything else the list of parts."""
+    if all(p["type"] == "text" for p in parts):
+        return "".join(p["content"] for p in parts)
+    return parts
+
+
+def other_part(kind: Any) -> list[GenAiPart]:
+    """A part the SDK does not map: its type name only."""
+    return [{"type": kind}] if isinstance(kind, str) and kind != "" else []
+
+
+def tool_calls(tools: Sequence[Mapping[str, Any]]) -> list[GenAiToolCall]:
+    """Tool calls the model requested, as ``output_tool_calls``; JSON-string arguments are parsed."""
+    out: list[GenAiToolCall] = []
+    for t in tools:
+        if not t.get("name"):
+            continue
+        call: GenAiToolCall = {"name": t["name"]}
+        if t.get("args") is not None:
+            call["arguments"] = parse_tool_value(t["args"])
+        out.append(call)
+    return out

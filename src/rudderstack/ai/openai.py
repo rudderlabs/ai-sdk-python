@@ -21,6 +21,22 @@ from collections.abc import Callable
 from contextvars import ContextVar
 from typing import Any, cast
 
+from ._call_content import (
+    audio_mime,
+    blob_part,
+    file_ref_part,
+    messages,
+    other_part,
+    response_of,
+    text_part,
+    tool_call_part,
+    tool_calls,
+    tool_response_part,
+    uri_part,
+)
+from ._call_content import (
+    message as genai_message,
+)
 from ._core import AnalyticsClient, Interaction, error_type_for_code, safe_call
 from ._intercept import (
     BaseStreamObserver,
@@ -29,6 +45,7 @@ from ._intercept import (
     build_stream_helper_interceptor,
     get,
     parse_arguments,
+    request_input,
 )
 from ._providers import reported_cost
 from ._proxy import ClientProxy, Interceptor, Path, unwrap
@@ -53,6 +70,123 @@ def _chat_tool_arguments(tool_call: Any) -> Any:
     if function is not None:
         return parse_arguments(get(function, "arguments"))
     return parse_arguments(get(get(tool_call, "custom"), "input"))
+
+
+def _file_part(part: Any, kind: str) -> list[dict[str, Any]]:
+    """An OpenAI file input: by ``file_id``, URL, or inline ``file_data`` (kind only)."""
+    file = get(part, "file") or part
+    if isinstance(get(file, "file_id"), str):
+        return file_ref_part("document", get(file, "file_id"))
+    if isinstance(get(file, "file_url"), str):
+        return uri_part("document", get(file, "file_url"))
+    data = get(file, "file_data")
+    if isinstance(data, str):  # a data: URI or raw base64: either way, kind only
+        return uri_part("document", data) if data[:5].lower() == "data:" else [blob_part("document")]
+    return other_part(kind)
+
+
+def _openai_parts(content: Any) -> list[dict[str, Any]]:
+    """Content of an OpenAI message or Responses item: a string, or typed parts."""
+    if isinstance(content, str):
+        return text_part(content)
+    if not isinstance(content, list):
+        return []
+    parts: list[dict[str, Any]] = []
+    for part in content:
+        kind = get(part, "type")
+        kind = kind if isinstance(kind, str) else None
+        if kind in ("text", "input_text", "output_text"):
+            parts += text_part(get(part, "text"))
+        elif kind == "refusal":
+            parts += text_part(get(part, "refusal"))
+        elif kind == "image_url":
+            parts += uri_part("image", get(get(part, "image_url"), "url"))
+        elif kind == "input_image":
+            if isinstance(get(part, "file_id"), str):
+                parts += file_ref_part("image", get(part, "file_id"))
+            else:
+                parts += uri_part("image", get(part, "image_url"))
+        elif kind == "input_audio":
+            parts.append(blob_part("audio", audio_mime(get(get(part, "input_audio"), "format"))))
+        elif kind in ("file", "input_file"):
+            parts += _file_part(part, kind)
+        else:
+            parts += other_part(kind)
+    return parts
+
+
+def _text_or_parts(content: Any) -> Any:
+    """A tool result's content: text as a string, anything else as its parts."""
+    if isinstance(content, str) or content is None:
+        return content
+    return response_of(_openai_parts(content))
+
+
+def _chat_input_messages(params: dict[str, Any]) -> list[dict[str, Any]]:
+    """Chat Completions ``messages`` as GenAI messages (``developer`` is ``system``)."""
+    items = params.get("messages")
+    if not isinstance(items, list):
+        return []
+    out: list[dict[str, Any] | None] = []
+    for m in items:
+        if m is None:
+            continue
+        role = get(m, "role")
+        if role in ("tool", "function"):
+            call_id = get(m, "tool_call_id") or get(m, "name")
+            out.append(
+                genai_message("tool", [tool_response_part(call_id, _text_or_parts(get(m, "content")))])
+            )
+            continue
+        parts = _openai_parts(get(m, "content"))
+        for call in get(m, "tool_calls") or []:
+            function = get(call, "function")
+            args = get(function, "arguments") if function is not None else get(get(call, "custom"), "input")
+            parts += tool_call_part(get(call, "id"), _chat_tool_name(call), args)
+        legacy = get(m, "function_call")
+        if legacy:
+            parts += tool_call_part(None, get(legacy, "name"), get(legacy, "arguments"))
+        out.append(genai_message("system" if role == "developer" else str(role), parts))
+    return messages(out)
+
+
+def _responses_input_messages(params: dict[str, Any]) -> list[dict[str, Any]]:
+    """Responses ``instructions`` and ``input`` as GenAI messages."""
+    value = params.get("input")
+    out: list[dict[str, Any] | None] = []
+    if isinstance(params.get("instructions"), str):
+        out.append(genai_message("system", text_part(params["instructions"])))
+    if isinstance(value, str):
+        out.append(genai_message("user", text_part(value)))
+    for item in value if isinstance(value, list) else []:
+        if item is None:
+            continue
+        kind = get(item, "type")
+        kind = kind if isinstance(kind, str) else "message"
+        if kind in ("function_call", "custom_tool_call"):
+            call_id = get(item, "call_id") or get(item, "id")
+            args = get(item, "arguments") if get(item, "arguments") is not None else get(item, "input")
+            out.append(genai_message("assistant", tool_call_part(call_id, get(item, "name"), args)))
+        elif kind.endswith("_call_output"):
+            out.append(
+                genai_message(
+                    "tool", [tool_response_part(get(item, "call_id"), _text_or_parts(get(item, "output")))]
+                )
+            )
+        elif kind == "message":
+            role = get(item, "role")
+            out.append(
+                genai_message(
+                    "system" if role == "developer" else str(role), _openai_parts(get(item, "content"))
+                )
+            )
+        else:
+            out.append(genai_message("assistant", other_part(kind)))
+    return messages(out)
+
+
+def _chat_tool_calls(calls: list[Any]) -> list[dict[str, Any]]:
+    return tool_calls([{"name": _chat_tool_name(c), "args": _chat_tool_arguments(c)} for c in calls])
 
 
 # Responses API incomplete reasons in Chat Completions' finish_reason terms.
@@ -155,6 +289,23 @@ def _with_headers(interceptor: Interceptor) -> Interceptor:
     return lambda original: interceptor(_raw(original))
 
 
+def _content(
+    interaction: Interaction,
+    build: Callable[[dict[str, Any]], list[dict[str, Any]]],
+    request: Any,
+    output_text: Any,
+    calls: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Per-call content for ``record_call``: nothing unless the call's content is captured."""
+    if not interaction.captures_call_content:
+        return {}
+    return {
+        "input_messages": request_input(interaction, build, request) if isinstance(request, dict) else None,
+        "output_text": output_text if isinstance(output_text, str) and output_text else None,
+        "output_tool_calls": calls or None,
+    }
+
+
 def _record_chat_completion(provider: str) -> Any:
     def on_response(
         interaction: Interaction,
@@ -189,6 +340,13 @@ def _record_chat_completion(provider: str) -> Any:
             usage_known=usage is not None,
             started_ns=started_ns,
             service_tier=_tier(response),
+            **_content(
+                interaction,
+                _chat_input_messages,
+                _request,
+                get(get(choices[0], "message"), "content") if choices else None,
+                _chat_tool_calls(tool_calls),
+            ),
         )
         if not recorded:  # a repeated response (same ID) must not add its tool calls again
             return
@@ -237,8 +395,10 @@ class _ChatStreamObserver(BaseStreamObserver):
         model: str | None,
         provider: str,
         injected: bool,
+        request: Any = None,
     ) -> None:
         super().__init__(interaction, ephemeral, model, provider)
+        self.input_messages = request_input(interaction, _chat_input_messages, request or {})
         self.injected = injected
         self.requested_model = model
         self.served_model: Any = None  # x-litellm-model-name
@@ -301,7 +461,7 @@ def _chat_observer(provider: str) -> Any:
     def make(
         interaction: Interaction, ephemeral: bool, model: str | None, injected: Any, _request: Any = None
     ) -> _ChatStreamObserver:
-        return _ChatStreamObserver(interaction, ephemeral, model, provider, injected is True)
+        return _ChatStreamObserver(interaction, ephemeral, model, provider, injected is True, _request)
 
     return make
 
@@ -338,6 +498,17 @@ def _record_response_tool_results(interaction: Interaction, kwargs: dict[str, An
             interaction.record_tool_result(get(item, "call_id"), result=parse_arguments(get(item, "output")))
 
 
+def _responses_text(output: Any) -> str:
+    """The answer's text of a Responses ``output``."""
+    return "".join(
+        get(part, "text") or ""
+        for item in output or []
+        if get(item, "type") == "message"
+        for part in get(item, "content") or []
+        if get(part, "type") == "output_text"
+    )
+
+
 def _record_response(provider: str) -> Any:
     def on_response(
         interaction: Interaction,
@@ -352,15 +523,10 @@ def _record_response(provider: str) -> Any:
         served_model, cost = _gateway(response, _take_headers() if headers is None else headers)
         # Every tool the model invoked, hosted ones too (web_search_call, mcp_call, ...): output
         # items of type "*_call". Their results ("*_call_output") and mcp_list_tools don't count.
-        tool_calls = [item for item in output if str(get(item, "type") or "").endswith("_call")]
-        interaction._note_answer(
-            "".join(
-                get(part, "text") or ""
-                for item in output
-                if get(item, "type") == "message"
-                for part in get(item, "content") or []
-                if get(part, "type") == "output_text"
-            )
+        tool_calls_items = [item for item in output if str(get(item, "type") or "").endswith("_call")]
+        interaction._note_answer(_responses_text(output))
+        tool_calls_out = tool_calls(
+            [{"name": _response_tool_name(i), "args": _response_tool_arguments(i)} for i in tool_calls_items]
         )
         status = get(response, "status")
         # A failed or cancelled response arrives as a normal object, not an exception. The
@@ -369,12 +535,14 @@ def _record_response(provider: str) -> Any:
             "failed": error_type_for_code(get(get(response, "error"), "code")),
             "cancelled": "cancelled",
         }.get(status)
-        messages = [item for item in output if get(item, "type") == "message"]
+        output_messages = [item for item in output if get(item, "type") == "message"]
         if status == "completed":
-            if any(get(part, "type") == "refusal" for m in messages for part in get(m, "content") or []):
+            if any(
+                get(part, "type") == "refusal" for m in output_messages for part in get(m, "content") or []
+            ):
                 finish_reason = "refusal"
             else:  # only tool calls: the model handed over to the app, as Chat Completions' tool_calls says
-                finish_reason = "tool_calls" if tool_calls and not messages else "stop"
+                finish_reason = "tool_calls" if tool_calls_items and not output_messages else "stop"
         elif status == "incomplete":
             reason = get(get(response, "incomplete_details"), "reason")
             finish_reason = _INCOMPLETE.get(reason, reason) or status
@@ -398,24 +566,35 @@ def _record_response(provider: str) -> Any:
             started_ns=started_ns,
             service_tier=_tier(response),
             server_tool_calls=server_tool_calls(output),
+            **_content(
+                interaction,
+                _responses_input_messages,
+                _request,
+                get(response, "output_text") or _responses_text(output),
+                tool_calls_out,
+            ),
         )
         if not recorded:  # a repeated response (same ID) must not add its tool calls again
             return
-        if tool_calls:
-            ids = [get(item, "call_id") or get(item, "id") for item in tool_calls]
+        if tool_calls_items:
+            ids = [get(item, "call_id") or get(item, "id") for item in tool_calls_items]
             interaction.record_tool_call(
                 tool_call_ids=ids,
-                tool_names=[_response_tool_name(item) for item in tool_calls],
-                tool_args=[_response_tool_arguments(item) for item in tool_calls],
-                mcp_servers=[_response_mcp_server(item) for item in tool_calls],
+                tool_names=[_response_tool_name(item) for item in tool_calls_items],
+                tool_args=[_response_tool_arguments(item) for item in tool_calls_items],
+                mcp_servers=[_response_mcp_server(item) for item in tool_calls_items],
             )
 
     return on_response
 
 
 class _ResponsesStreamObserver(BaseStreamObserver):
-    def __init__(self, interaction: Interaction, ephemeral: bool, model: str | None, provider: str) -> None:
+    def __init__(
+        self, interaction: Interaction, ephemeral: bool, model: str | None, provider: str, request: Any = None
+    ) -> None:
         super().__init__(interaction, ephemeral, model, provider)
+        self.request = request
+        self.input_messages = request_input(interaction, _responses_input_messages, request or {})
         self._requested_model = self.requested_model = model
         self.headers: Any = {}
         self.final_response: Any = None
@@ -428,6 +607,8 @@ class _ResponsesStreamObserver(BaseStreamObserver):
         kind = get(chunk, "type") or ""
         if kind.endswith(".delta"):
             self.note_first_token()
+        if kind == "response.output_text.delta" and isinstance(get(chunk, "delta"), str):
+            self.add_text(get(chunk, "delta"))
         response = get(chunk, "response")
         if response is not None:
             self.model = get(response, "model") or self.model
@@ -463,7 +644,7 @@ class _ResponsesStreamObserver(BaseStreamObserver):
                 self.final_response,
                 self._requested_model,
                 self.started_ns,
-                None,
+                self.request,
                 self.headers,
             )
             if self.ephemeral:
@@ -484,6 +665,9 @@ class _ResponsesStreamObserver(BaseStreamObserver):
                 error_type="api_error",
                 usage_known=False,
                 started_ns=self.started_ns,
+                input_messages=self.input_messages,
+                output_text="".join(self.text_parts) or None,
+                output_tool_calls=self.output_tool_calls(),
             )
             if self.tool_call_ids:
                 self.interaction.record_tool_call(
@@ -502,7 +686,7 @@ def _responses_observer(provider: str) -> Any:
     def make(
         interaction: Interaction, ephemeral: bool, model: str | None, _state: Any, _request: Any = None
     ) -> _ResponsesStreamObserver:
-        return _ResponsesStreamObserver(interaction, ephemeral, model, provider)
+        return _ResponsesStreamObserver(interaction, ephemeral, model, provider, _request)
 
     return make
 
@@ -593,6 +777,7 @@ def _wrap[ClientT](
             **common,
             "make_observer": _chat_observer(provider),
             "on_request": _record_chat_tool_results,
+            "input_messages": _chat_input_messages,
         }
         interceptors[(*chat, "create")] = _with_headers(
             build_interceptor(**chat_options, on_response=on_chat, prepare_stream=inject)
@@ -609,6 +794,7 @@ def _wrap[ClientT](
         **common,
         "make_observer": _responses_observer(provider),
         "on_request": _record_response_tool_results,
+        "input_messages": _responses_input_messages,
     }
     for responses in (("responses",), ("beta", "responses")):
         interceptors[(*responses, "create")] = _with_headers(

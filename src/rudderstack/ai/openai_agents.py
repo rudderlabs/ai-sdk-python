@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import re
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
@@ -35,6 +36,21 @@ from agents.lifecycle import RunHooksBase
 from agents.tracing import TracingProcessor, get_current_span
 
 from ._bounded import BoundedDict, BoundedSet
+from ._call_content import (
+    audio_mime,
+    blob_part,
+    file_ref_part,
+    message,
+    messages,
+    other_part,
+    reasoning_part,
+    response_of,
+    text_part,
+    tool_call_part,
+    tool_calls,
+    tool_response_part,
+    uri_part,
+)
 from ._core import (
     Interaction,
     answer_error_type_for_exception,
@@ -185,6 +201,170 @@ def _outcome(error: BaseException) -> tuple[str, str]:
     return status_for_exception(error), answer_error_type_for_exception(error)
 
 
+def _role(value: Any) -> str:
+    role = _text(value)
+    return "system" if role == "developer" else (role or "user")
+
+
+def _media_part(modality: str, value: Any, kind: str) -> list[dict[str, Any]]:
+    """An image or file by URL, or inline as a data URL (kind only, never the bytes); else its type name."""
+    url = _text(get(value, "url")) or _text(value)
+    if url and re.match(r"^(data:|[a-z][a-z\d+.-]*://)", url, re.I):  # a data: URL becomes a blob part
+        return uri_part(modality, url)
+    return other_part(kind)
+
+
+def _content_parts(content: Any) -> list[dict[str, Any]]:
+    """Parts of a Responses or Chat Completions message content."""
+    if isinstance(content, str):
+        return text_part(content)
+    parts: list[dict[str, Any]] = []
+    for part in content if isinstance(content, list | tuple) else []:
+        kind = _text(get(part, "type"))
+        if kind is None:
+            continue
+        if kind in ("input_text", "output_text", "text"):
+            parts += text_part(get(part, "text"))
+        elif kind in ("input_image", "image"):
+            parts += _media_part("image", get(part, "image_url") or get(part, "image"), kind)
+        elif kind == "image_url":
+            parts += _media_part("image", get(part, "image_url"), kind)
+        elif kind in ("input_file", "file"):
+            if isinstance(get(part, "file_id"), str):
+                parts += file_ref_part("document", get(part, "file_id"))
+                continue
+            file = get(part, "file_url") or get(part, "file_data") or get(part, "file")
+            parts += _media_part("document", file, kind)
+        elif kind in ("input_audio", "audio"):
+            parts.append(blob_part("audio", audio_mime(get(get(part, "input_audio"), "format"))))
+        else:
+            parts += other_part(kind)
+    return parts
+
+
+def _tool_output(value: Any) -> Any:
+    """A tool result as the Agents SDK holds it: a text wrapper is its string; other kinds keep their type."""
+    if isinstance(value, list | tuple):
+        return [_tool_output(v) for v in value]
+    kind = _text(get(value, "type"))
+    if kind is None or isinstance(value, str):
+        return value
+    text = get(value, "text")
+    return text if kind == "text" and isinstance(text, str) else {"type": kind}
+
+
+def _tool_content(content: Any) -> Any:
+    """Chat tool message content: a string as is, content parts as text or parts (never media data)."""
+    return response_of(_content_parts(content)) if isinstance(content, list | tuple) else content
+
+
+def _response_input(system_prompt: Any, items: Any) -> list[dict[str, Any]]:
+    """What a model call sent: the agent's instructions, then text or message, tool call and result items."""
+    out: list[dict[str, Any] | None] = []
+    if isinstance(system_prompt, str):
+        out.append(message("system", text_part(system_prompt)))
+    if isinstance(items, str):
+        out.append(message("user", text_part(items)))
+        return messages(out)
+    for item in items if isinstance(items, list | tuple) else []:
+        kind = _text(get(item, "type"))
+        if item is None or isinstance(item, str):
+            continue
+        call_id = get(item, "call_id") or get(item, "callId")
+        if kind in ("function_call", "custom_tool_call"):
+            args = get(item, "arguments")
+            out.append(
+                message(
+                    "assistant",
+                    tool_call_part(
+                        call_id, get(item, "name"), args if args is not None else get(item, "input")
+                    ),
+                )
+            )
+        elif kind in ("function_call_result", "function_call_output", "custom_tool_call_output"):
+            out.append(message("tool", [tool_response_part(call_id, _tool_output(get(item, "output")))]))
+        elif kind == "reasoning":
+            texts = [
+                p
+                for lst in (get(item, "content"), get(item, "summary"))
+                for c in (lst if isinstance(lst, list | tuple) else [])
+                for p in reasoning_part(get(c, "text"))
+            ]
+            out.append(message("assistant", texts or other_part(kind)))
+        elif kind is None or kind == "message":
+            if isinstance(item, dict) or hasattr(item, "content"):
+                out.append(message(_role(get(item, "role")), _content_parts(get(item, "content"))))
+        else:
+            # Hosted and other tool items keep only their kind.
+            out.append(
+                message("tool" if kind.endswith(("_output", "_result")) else "assistant", other_part(kind))
+            )
+    return messages(out)
+
+
+def _chat_input(items: Any) -> list[dict[str, Any]]:
+    """The conversation a generation span sent: Chat Completions messages, system prompt first."""
+    out: list[dict[str, Any] | None] = []
+    for item in items if isinstance(items, list | tuple) else []:
+        if not isinstance(item, Mapping):
+            continue
+        role = _text(item.get("role"))
+        if role in ("tool", "function"):
+            out.append(
+                message(
+                    "tool", [tool_response_part(item.get("tool_call_id"), _tool_content(item.get("content")))]
+                )
+            )
+            continue
+        calls: list[dict[str, Any]] = []
+        for c in item.get("tool_calls") or []:
+            fn = get(c, "function") or get(c, "custom")
+            args = get(fn, "arguments")
+            calls += tool_call_part(
+                get(c, "id"), get(fn, "name"), args if args is not None else get(fn, "input")
+            )
+        out.append(message(_role(role), [*_content_parts(item.get("content")), *calls]))
+    return messages(out)
+
+
+def _output_fields(texts: list[str], calls: list[dict[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if text := "".join(texts):
+        out["output_text"] = text
+    if listed := tool_calls(calls):
+        out["output_tool_calls"] = listed
+    return out
+
+
+def _call_output(response: Any) -> dict[str, Any]:
+    """The model's text and requested tool calls in a Responses ``response`` or ``ModelResponse``."""
+    texts = [
+        text
+        for item in get(response, "output") or []
+        if get(item, "type") == "message"
+        for c in get(item, "content") or []
+        if get(c, "type") == "output_text" and isinstance(text := get(c, "text"), str)
+    ]
+    calls = [
+        {"name": _tool_name(item), "args": get(item, "arguments") or get(item, "input")}
+        for item in _tool_calls(get(response, "output"))
+    ]
+    return _output_fields(texts, calls)
+
+
+def _chat_output(output: Any) -> dict[str, Any]:
+    """A generation span's output: the Chat Completions message(s) the model returned."""
+    texts: list[str] = []
+    calls: list[dict[str, Any]] = []
+    for item in output if isinstance(output, list | tuple) else []:
+        if isinstance(get(item, "content"), str):
+            texts.append(get(item, "content"))
+        for c in get(item, "tool_calls") or []:
+            fn = get(c, "function") or get(c, "custom")
+            calls.append({"name": get(fn, "name"), "args": get(fn, "arguments") or get(fn, "input")})
+    return _output_fields(texts, calls)
+
+
 @dataclass
 class _Run:
     """Per-run state shared by the hooks and the trace processor."""
@@ -223,6 +403,9 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         self.hooks = hooks
         self._in_flight: BoundedDict[tuple[int, int], Any] = BoundedDict("openai-agents.inFlight")
         self._llm_starts: BoundedDict[tuple[int, int], int] = BoundedDict("openai-agents.llmStarts")
+        self._llm_inputs: BoundedDict[tuple[int, int], list[dict[str, Any]]] = BoundedDict(
+            "openai-agents.llmInputs"
+        )
         self._tool_starts: BoundedDict[str, int] = BoundedDict("openai-agents.toolStarts")
 
     async def _forward(self, name: str, *args: Any) -> None:
@@ -235,6 +418,11 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         with guard("openai_agents.on_llm_start"):  # the caller's hook stays outside: its errors are its own
             _put_bounded(self._in_flight, (id(context), id(agent)), agent)
             _put_bounded(self._llm_starts, (id(context), id(agent)), time.time_ns())
+            if self.interaction.captures_call_content:
+                # What the model is sent: the Agents SDK passes it after any call_model_input_filter.
+                _put_bounded(
+                    self._llm_inputs, (id(context), id(agent)), _response_input(system_prompt, input_items)
+                )
             self.interaction.resume()
             self.interaction.flush_prompt()
         try:
@@ -242,16 +430,24 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         except BaseException:
             self._in_flight.pop((id(context), id(agent)), None)  # the caller's hook failed: no call started
             self._llm_starts.pop((id(context), id(agent)), None)
+            self._llm_inputs.pop((id(context), id(agent)), None)
             raise
 
     async def on_llm_end(self, context: Any, agent: Any, response: Any) -> None:
         """Record the model call and the tools it asked for, then forward."""
         with guard("openai_agents.on_llm_end"):
             self._in_flight.pop((id(context), id(agent)), None)
-            self._record_response(agent, response, self._llm_starts.pop((id(context), id(agent)), None))
+            self._record_response(
+                agent,
+                response,
+                self._llm_starts.pop((id(context), id(agent)), None),
+                self._llm_inputs.pop((id(context), id(agent)), None),
+            )
         await self._forward("on_llm_end", context, agent, response)
 
-    def _record_response(self, agent: Any, response: Any, started_ns: int | None = None) -> None:
+    def _record_response(
+        self, agent: Any, response: Any, started_ns: int | None = None, input_messages: Any = None
+    ) -> None:
         agent_name = _text(get(agent, "name"))
         finish_reason = _finish_reason(_response_status(response))
         error_type = _call_error(finish_reason)
@@ -268,6 +464,11 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
             agent_name=agent_name,
             integration=INTEGRATION,
             server_tool_calls=server_tool_calls(get(response, "output")),
+            **(
+                {"input_messages": input_messages, **_call_output(response)}
+                if self.interaction.captures_call_content
+                else {}
+            ),
         )
         tools = _tool_calls(get(response, "output"))
         if tools:
@@ -321,13 +522,21 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
                 )
         await self._forward("on_tool_end", context, agent, tool, result)
 
+    def _content(self, input_messages: Any, response: Any = None) -> dict[str, Any]:
+        """Per-call content of a call that failed: what it sent, and what its terminal response held."""
+        if not self.interaction.captures_call_content:
+            return {}
+        return {"input_messages": input_messages, **(_call_output(response) if response is not None else {})}
+
     def fail_in_flight(self, error: BaseException) -> bool:
         """Record the model calls the run raised during, unless a wrapped client already did.
 
         ``True`` when the run raised because its response was cut off at the output-token limit: that
         call is recorded as a billed one with ``finish_reason: length``.
         """
+        keys = list(self._in_flight)
         calls = [(agent, self._llm_starts.pop(key, None)) for key, agent in self._in_flight.items()]
+        inputs = [self._llm_inputs.pop(key, None) for key in keys]
         self._in_flight.clear()
         agents = [agent for agent, _ in calls]
         if isinstance(error, _GUARDRAIL_ERRORS) or was_recorded(error):
@@ -345,9 +554,10 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
                 integration=INTEGRATION,
                 service_tier=_text(get(terminal, "service_tier")),
                 server_tool_calls=server_tool_calls(get(terminal, "output")),
+                **self._content(inputs[0], terminal),
             )
             return True
-        for agent, started_ns in calls:
+        for (agent, started_ns), input_messages in zip(calls, inputs, strict=True):
             # A failed or incomplete response keeps the usage it reported; its ID matches a wrapper's report.
             self.interaction.record_call(
                 provider=self.provider,
@@ -359,6 +569,7 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
                 usage_known=False,
                 agent_name=_text(get(agent, "name")),
                 integration=INTEGRATION,
+                **self._content(input_messages, terminal),
             )
         if agents:
             mark_recorded(error)  # a model call failed with it: the answer keeps that call's error_type
@@ -481,6 +692,18 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
             get(response, "status"), get(get(response, "incomplete_details"), "reason")
         )
         error_type = "api_error" if error else _call_error(finish_reason)
+        content: dict[str, Any] = {}
+        if interaction.captures_call_content:
+            # The span holds the request (only with sensitive trace data on) and what came back.
+            sent = (
+                _response_input(None, get(data, "input"))
+                if kind == "response"
+                else _chat_input(get(data, "input"))
+            )
+            content = {
+                "input_messages": sent or None,
+                **(_call_output(response) if kind == "response" else _chat_output(get(data, "output"))),
+            }
         interaction.record_call(
             provider=run.provider,
             model=model,
@@ -493,6 +716,7 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
             integration=INTEGRATION,
             service_tier=_text(get(response, "service_tier")),
             server_tool_calls=server_tool_calls(get(response, "output")),
+            **content,
         )
 
 

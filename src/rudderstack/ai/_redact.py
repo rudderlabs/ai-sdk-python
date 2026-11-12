@@ -193,3 +193,26 @@ def mask_builtin(text: str) -> str | None:
 def has_sensitive(text: str) -> bool:
     """Whether any built-in pattern matches ``text`` (or it is too long to check)."""
     return mask_builtin(text) != text
+
+
+def mask_value(value: object, mask: Callable[[str], str | None]) -> object:
+    """Every nested string through ``mask``; a withheld string (``None``) drops the whole value."""
+    if isinstance(value, str):
+        return mask(value)
+    if isinstance(value, list | tuple):
+        items: list[object] = []
+        for item in value:
+            masked = mask_value(item, mask)
+            if masked is None and item is not None:
+                return None
+            items.append(masked)
+        return items
+    if isinstance(value, dict):
+        entries: dict[object, object] = {}
+        for key, item in value.items():
+            masked = mask_value(item, mask)
+            if masked is None and item is not None:
+                return None
+            entries[key] = masked
+        return entries
+    return value
