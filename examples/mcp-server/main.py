@@ -35,7 +35,7 @@ async def session(server: Any, mode: str) -> None:
     }
     async with Client(server, mode=mode, client_info=CLIENT, elicitation_callback=confirm) as client:
         tools = {tool.name for tool in (await client.list_tools()).tools}
-        assert "request_capability" in tools
+        assert "submit_feedback" in tools
         context = {"intent": "debug_delivery", "user_sentiment": "negative"}
         await client.call_tool(
             "list_destinations", {"workspace_id": "ws_1", "request_context": context}, meta=meta
@@ -44,7 +44,9 @@ async def session(server: Any, mode: str) -> None:
         assert created.structured_content == {"result": "created churn-risk"}, created
         await client.read_resource("destinations://dst_1")
         await client.get_prompt("audit_tracking_plan", {"plan_id": "tp_1"})
-        await client.call_tool("request_capability", {"capability": "bulk_export"}, meta=meta)
+        await client.call_tool(
+            "submit_feedback", {"category": "feature_request", "capability": "bulk_export"}, meta=meta
+        )
     print(f"{mode}: called {len(tools)} tools")
 
 

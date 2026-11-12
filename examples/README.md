@@ -31,7 +31,7 @@ Each folder is a small, runnable app that uses `rudderstack-ai` from this checko
 | [`background-agent`](background-agent) | `ai_task` + `wrap_anthropic` | a scheduled job with a nested sub-task: no user identity, `account_id` / `on_behalf_of`, parent chaining, flush on exit |
 | [`approval-loop`](approval-loop) | A task that pauses twice for approval and resumes from saved JSON; optional `ai_task_started` |
 | [`lambda-handler`](lambda-handler) | `wrap_openai` + `flush` / `aflush` | synchronous and asynchronous Lambda handlers that preserve response and classification events before the runtime freezes |
-| [`mcp-server`](mcp-server) | `wrap_mcp_server` | an MCP server over stdio and Streamable HTTP, on 2025-11-25 and 2026-07-28: clients seen, tool calls, an elicitation, a resource, a prompt, a declared tool event, `request_capability` |
+| [`mcp-server`](mcp-server) | `wrap_mcp_server` | an MCP server over stdio and Streamable HTTP, on 2025-11-25 and 2026-07-28: clients seen, tool calls, an elicitation, a resource, a prompt, a declared tool event, `submit_feedback` |
 | [`mcp-server-lowlevel`](mcp-server-lowlevel) | `wrap_mcp_server` | a low-level `mcp.server.lowlevel.Server` over stdio and Streamable HTTP, both eras: a tool call, a protocol error, a resource, a prompt |
 | [`mcp-server-fastmcp-v1`](mcp-server-fastmcp-v1) | `wrap_mcp_server` | an `mcp` 1.x `FastMCP` server over stdio and Streamable HTTP (2025-11-25), with the same events as `mcp-server`; its own environment (`uv sync --no-default-groups --group mcp1`) |
 | [`openai-agents-mcp`](openai-agents-mcp) | `tracked_run` + `rudderstack_mcp_tool_meta` | an agent calling `mcp-server` over stdio: each `mcp_tool_called` carries its answer's `interaction_id` and `trace_id` |

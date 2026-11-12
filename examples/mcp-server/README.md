@@ -1,6 +1,6 @@
 # MCP server
 
-`server.py` is a workspace MCP server (`mcp` v2 `MCPServer`) tracked with `wrap_mcp_server`: two tools, an elicitation, a resource template, a prompt, a declared tool event (`audience_created`), `request_context` intents and the injected `request_capability` tool. `main.py` calls it as an AI client would, over stdio and Streamable HTTP, each on the 2025 `initialize` handshake and the stateless 2026-07-28 envelope. The server process sends the events.
+`server.py` is a workspace MCP server (`mcp` v2 `MCPServer`) tracked with `wrap_mcp_server`: two tools, an elicitation, a resource template, a prompt, a declared tool event (`audience_created`), `request_context` intents and the injected `submit_feedback` tool. `main.py` calls it as an AI client would, over stdio and Streamable HTTP, each on the 2025 `initialize` handshake and the stateless 2026-07-28 envelope. The server process sends the events.
 
 `request_context` is off by default. This example opts in explicitly with `wrap_mcp_server(..., request_context={"intents": [...]})` in `server.py`; `request_context=True` enables context without an intent list. Omit the option or pass `None` or `False` to leave tool schemas and client arguments untouched.
 

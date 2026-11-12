@@ -35,7 +35,7 @@ SESSION = [
     "audience_created",
     "mcp_resource_read",
     "mcp_prompt_used",
-    "mcp_capability_requested",
+    "mcp_feedback_submitted",
 ]
 # One mcp_client_seen per server process and window: two stdio processes, one HTTP server.
 CLIENT_SEEN = 3
@@ -95,7 +95,7 @@ def test_mcp_server_example(data_plane):
     assert all((e["elicitation_action"], e["tool_name"]) == ("accept", "create_audience") for e in elicited)
     reads = [e["properties"] for e in events if e["event"] == "mcp_resource_read"]
     assert all(r["resource_name"] == "destinations://{destination_id}" for r in reads)
-    asked = [e["properties"] for e in events if e["event"] == "mcp_capability_requested"]
+    asked = [e["properties"] for e in events if e["event"] == "mcp_feedback_submitted"]
     assert all(a["capability"] == "bulk_export" for a in asked)
 
 
@@ -190,7 +190,7 @@ FASTMCP_V1_SESSION = [
     "audience_created",
     "mcp_resource_read",
     "mcp_prompt_used",
-    "mcp_capability_requested",
+    "mcp_feedback_submitted",
 ]
 
 
@@ -233,7 +233,7 @@ def test_mcp_server_fastmcp_v1_example(data_plane):
     assert all((e["elicitation_action"], e["tool_name"]) == ("accept", "create_audience") for e in elicited)
     reads = [e["properties"] for e in events if e["event"] == "mcp_resource_read"]
     assert all(r["resource_name"] == "models://{model_id}" for r in reads)
-    asked = [e["properties"] for e in events if e["event"] == "mcp_capability_requested"]
+    asked = [e["properties"] for e in events if e["event"] == "mcp_feedback_submitted"]
     assert all(a["capability"] == "bulk_export" for a in asked)
 
 

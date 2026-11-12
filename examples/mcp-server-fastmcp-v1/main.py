@@ -39,14 +39,16 @@ async def session(transport: AbstractAsyncContextManager[Any]) -> None:
     ):
         await client.initialize()
         tools = {tool.name for tool in (await client.list_tools()).tools}
-        assert "request_capability" in tools
+        assert "submit_feedback" in tools
         context = {"intent": "debug_model", "user_sentiment": "negative"}
         await client.call_tool("list_models", {"project_id": "prj_1", "request_context": context}, meta=meta)
         created = await client.call_tool("create_audience", {"name": "churn-risk"}, meta=meta)
         assert created.structuredContent == {"result": "created churn-risk"}, created
         await client.read_resource("models://model_1")  # type: ignore[arg-type]
         await client.get_prompt("explain_model", {"model_id": "model_1"})
-        await client.call_tool("request_capability", {"capability": "bulk_export"}, meta=meta)
+        await client.call_tool(
+            "submit_feedback", {"category": "feature_request", "capability": "bulk_export"}, meta=meta
+        )
     print(f"called {len(tools)} tools")
 
 

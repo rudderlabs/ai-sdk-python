@@ -583,7 +583,8 @@ async def test_unknown_oauth_properties_are_omitted_and_declared_properties_cann
         assert not {"oauth_client_id", "auth_method"} & event["properties"].keys()
 
 
-async def test_oauth_identity_on_all_request_events(local_analytics):
+@pytest.mark.parametrize("feedback", [False, True])
+async def test_oauth_identity_on_all_request_events(local_analytics, feedback):
     from mcp.server.auth.middleware.auth_context import auth_context_var
     from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 
@@ -595,7 +596,7 @@ async def test_oauth_identity_on_all_request_events(local_analytics):
     server = rmcp.wrap_mcp_server(
         build_server(),
         analytics=local_analytics.client,
-        capability_requests=True,
+        **({"feedback_requests": {}} if feedback else {"capability_requests": True}),
         mcp_events=True,
         event_rules={"tools": {"add": "sum_computed"}},
         identify=lambda auth: {"auth_method": "api_key", "country": "DE"},
@@ -613,7 +614,10 @@ async def test_oauth_identity_on_all_request_events(local_analytics):
             await c.get_prompt("audit_tracking_plan", {"plan": "test"})
             await c.call_tool("create_audience", {})
             await c.list_tools()
-            await c.call_tool("request_capability", {"capability": "other"})
+            await c.call_tool(
+                "submit_feedback" if feedback else "request_capability",
+                {"category": "other"} if feedback else {"capability": "other"},
+            )
     finally:
         auth_context_var.reset(reset)
     rmcp.track_mcp_event_subscription(
@@ -632,7 +636,7 @@ async def test_oauth_identity_on_all_request_events(local_analytics):
         "mcp_resource_read",
         "mcp_prompt_used",
         "mcp_elicitation_completed",
-        "mcp_capability_requested",
+        "mcp_feedback_submitted" if feedback else "mcp_capability_requested",
         "sum_computed",
         "mcp_event_subscription_changed",
         "mcp_event_delivered",

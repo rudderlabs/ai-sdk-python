@@ -362,7 +362,7 @@ A `properties()` that raises still sends the event without custom properties; a 
 
 ## MCP server events
 
-An MCP server wrapped with `rudderstack.ai.mcp.wrap_mcp_server` sends its own events, tagged `integration: "mcp"`: `mcp_client_seen`, `mcp_tool_called`, `mcp_elicitation_completed`, `mcp_resource_read`, `mcp_prompt_used`, `mcp_capability_requested` (opt-in), declared tool events from its own `event_rules`, and, with the experimental MCP Events helpers, `mcp_event_subscription_changed` and `mcp_event_delivered`. They follow the same 30,000-byte budget. Fields, options and how each signal is derived: [docs/mcp.md](mcp.md#events).
+An MCP server wrapped with `rudderstack.ai.mcp.wrap_mcp_server` sends its own events, tagged `integration: "mcp"`: `mcp_client_seen`, `mcp_tool_called`, `mcp_elicitation_completed`, `mcp_resource_read`, `mcp_prompt_used`, `mcp_feedback_submitted` (opt-in), `mcp_capability_requested` (deprecated; use `feedback_requests` / FeedbackRequests), declared tool events from its own `event_rules`, and, with the experimental MCP Events helpers, `mcp_event_subscription_changed` and `mcp_event_delivered`. They follow the same 30,000-byte budget. Fields, options and how each signal is derived: [docs/mcp.md](mcp.md#events).
 
 ## `context.wrapperLibrary`
 
