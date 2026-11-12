@@ -315,3 +315,37 @@ def test_streamed_text_buffering_stops_at_the_masking_cap(analytics: Any) -> Non
         observer.add_text("z" * 1_000)
     assert sum(len(t) for t in observer.text_parts) == 32_000
     i.end()
+
+
+def test_native_bytes_never_become_strings(analytics: Any) -> None:
+    from pydantic import BaseModel
+
+    class Result(BaseModel):
+        payload: bytes
+        label: str
+
+    configure(emit_llm_calls=True, capture_content=True)
+    parts = [
+        {"type": "tool_call_response", "id": "t", "response": {"payload": b"PRIVATE", "keep": "ok"}},
+        {"type": "tool_call_response", "id": "u", "response": Result(payload=b"PRIVATE", label="l")},
+        {
+            "type": "tool_call_response",
+            "id": "v",
+            "response": [bytearray(b"PRIVATE"), memoryview(b"PRIVATE"), "ok"],
+        },
+        {"type": "text", "content": "hi", "extra": b"PRIVATE"},
+    ]
+    with ai_interaction(user_id="u") as i:
+        i.record_call(
+            **CALL,
+            input_messages=[{"role": "tool", "parts": parts}],
+            output_tool_calls=[
+                {"name": "f", "arguments": {"payload": b"PRIVATE", "n": 1}},
+                {"name": "g", "arguments": b"PRIVATE"},
+            ],
+        )
+    (p,) = llm_events(analytics)
+    assert "PRIVATE" not in json.dumps(analytics.events)
+    responses = [part.get("response") for part in p["input_messages"][0]["parts"]]
+    assert responses[:3] == [{"keep": "ok"}, {"label": "l"}, ["ok"]]
+    assert p["output_tool_calls"] == [{"name": "f", "arguments": {"n": 1}}, {"name": "g"}]

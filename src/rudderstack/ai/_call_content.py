@@ -41,21 +41,38 @@ def _bytes(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str).encode())
 
 
+_DROP: Any = object()  # native bytes: never converted to a string
+
+
 def _plain(value: Any) -> Any:
-    """JSON-compatible copy: provider SDK objects become dicts, anything else its string."""
+    """JSON-compatible copy: provider SDK objects become dicts, anything else its string.
+
+    Native bytes (``bytes``, ``bytearray``, ``memoryview``), at any depth, are removed rather than
+    stringified: a mapping or list loses them, and a bare one is :data:`_DROP`.
+    """
     if value is None or isinstance(value, str | bool | int | float):
         return value
+    if isinstance(value, bytes | bytearray | memoryview):
+        return _DROP
     if isinstance(value, Mapping):
-        return {str(k): _plain(v) for k, v in value.items()}
-    if isinstance(value, Sequence) and not isinstance(value, bytes | bytearray):
-        return [_plain(v) for v in value]
+        entries = (
+            (k, _plain(v)) for k, v in value.items() if not isinstance(k, bytes | bytearray | memoryview)
+        )
+        return {str(k): v for k, v in entries if v is not _DROP}
+    if isinstance(value, Sequence):
+        return [v for v in map(_plain, value) if v is not _DROP]
     dump = getattr(value, "model_dump", None)
     if callable(dump):
         try:
-            return _plain(dump(mode="json"))
+            return _plain(dump())  # python mode keeps bytes as bytes, so they are dropped, not decoded
         except Exception:  # noqa: S110 - not dumpable: fall back to its string
             pass
     return str(value)
+
+
+def _plain_or_none(value: Any) -> Any:
+    plain = _plain(value)
+    return None if plain is _DROP else plain
 
 
 def _cap_strings(value: Any, hit: list[bool]) -> Any:
@@ -180,7 +197,7 @@ def capture_call_content(
     with a withheld string (hook failure) is left out whole.
     """
     content: CallContent = {}
-    messages = _well_formed(_plain(input_messages))
+    messages = _well_formed(_plain_or_none(input_messages))
     if messages:
         hit = [False]
         masked = mask_value(_cap_strings(strip_binary(messages), hit), mask)
@@ -197,10 +214,11 @@ def capture_call_content(
         for t in output_tool_calls:
             if not isinstance(t, Mapping) or not isinstance(t.get("name"), str) or t["name"] == "":
                 continue
-            if t.get("arguments") is None:
+            arguments = _plain_or_none(t.get("arguments"))
+            if arguments is None:
                 calls.append({"name": t["name"]})
             else:
-                calls.append({"name": t["name"], "arguments": parse_tool_value(_plain(t["arguments"]))})
+                calls.append({"name": t["name"], "arguments": parse_tool_value(arguments)})
         if calls:
             masked_calls = mask_value(_cap_strings(strip_binary(calls), [False]), mask)
             if masked_calls is not None:
