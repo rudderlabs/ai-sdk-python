@@ -26,7 +26,7 @@ from opentelemetry.trace import Link, SpanContext, SpanKind, Status, StatusCode,
 from rudderstack.ai import ai_context, start_interaction
 from rudderstack.ai.tracing import RudderStackSpanExporter, RudderStackSpanProcessor, is_ai_span
 from rudderstack.ai.tracing._event import message_size
-from tracing_support import supports_scope_attributes, validate_event
+from tracing_support import supports_scope_attributes, supports_structured_attributes, validate_event
 
 FIXTURE = Path(__file__).resolve().parents[2] / "spec" / "fixtures" / "tracing-conformance-v0.1.json"
 CASES: list[dict[str, Any]] = json.loads(FIXTURE.read_text())["cases"]
@@ -40,7 +40,25 @@ OPTION_NAMES = {
 
 
 def _attrs(values: dict[str, Any] | None) -> dict[str, Any]:
-    return {k: tuple(v) if isinstance(v, list) else v for k, v in (values or {}).items()}
+    def convert(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {k: convert(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return tuple(convert(v) for v in value)
+        return value
+
+    return {k: convert(v) for k, v in (values or {}).items()}
+
+
+def _has_structured_attributes(fixture: dict[str, Any]) -> bool:
+    holders = [fixture, fixture.get("scope", {}), *fixture.get("events", []), *fixture.get("links", [])]
+    attributes = [fixture.get("resource", {}), *(holder.get("attributes", {}) for holder in holders)]
+    return any(
+        isinstance(value, dict)
+        or (isinstance(value, list) and any(isinstance(item, (dict, list)) for item in value))
+        for attrs in attributes
+        for value in attrs.values()
+    )
 
 
 def _normalize_attributes(value: Any) -> Any:
@@ -65,7 +83,7 @@ def _span(fixture: dict[str, Any], attributes: dict[str, Any] | None = None) -> 
         name=fixture["name"],
         context=SpanContext(trace_id, int(fixture["spanId"], 16), False, TraceFlags(1)),
         parent=SpanContext(trace_id, int(parent, 16), False, TraceFlags(1)) if parent else None,
-        resource=Resource(fixture.get("resource") or {}),
+        resource=Resource(_attrs(fixture.get("resource"))),
         attributes=attributes if attributes is not None else _attrs(fixture.get("attributes")),
         events=[
             Event(e["name"], _attrs(e.get("attributes")), timestamp=int(e["timeUnixNano"]))
@@ -167,6 +185,12 @@ def _export_batch(case: dict[str, Any], options: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_matches_node_sdk(case: dict[str, Any]) -> None:
+    fixtures = case.get("spans", [case.get("span", {})])
+    if (
+        any(_has_structured_attributes(fixture) for fixture in fixtures)
+        and not supports_structured_attributes()
+    ):
+        pytest.skip("This OTel version cannot record and encode structured attributes including null leaves")
     options = {OPTION_NAMES[k]: v for k, v in case["options"].items()}
     if "spans" in case:
         _export_batch(case, options)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 import logging
 from typing import Any
@@ -22,7 +23,13 @@ from rudderstack.ai.tracing import (
 )
 from rudderstack.ai.tracing._content import NEVER_EXPORTED_ATTRIBUTE_KEYS
 from rudderstack.ai.tracing._event import TRUNCATION_SUFFIX, as_count, as_string, message_size
-from tracing_support import GEN_AI_ATTRS, supports_scope_attributes, validate_event
+from rudderstack.ai.tracing._otlp import _attributes
+from tracing_support import (
+    GEN_AI_ATTRS,
+    supports_scope_attributes,
+    supports_structured_attributes,
+    validate_event,
+)
 
 CONTENT = {
     "gen_ai.input.messages": '[{"role":"user","parts":[{"type":"text","content":"secret question"}]}]',
@@ -561,6 +568,99 @@ def test_span_content_withheld_by_the_redact_hook_is_removed(make_harness: Any) 
     [event] = h.events()
     assert "gen_ai.input.messages" not in _attr_strings(event)
     assert _attr_strings(event)["gen_ai.request.model"] == "gpt-5"
+
+
+@pytest.mark.parametrize("containers", ["mapping", "array_mapping", "mapping_array_mapping"])
+def test_nested_withholding_drops_whole_attribute_without_mutation(containers: str) -> None:
+    value: dict[str, Any] = {
+        "kvlistValue": {
+            "values": [
+                {"key": "first", "value": {"stringValue": "keep"}},
+                {"key": "second", "value": {"stringValue": "withhold"}},
+            ]
+        }
+    }
+    if containers != "mapping":
+        value = {"arrayValue": {"values": [{"intValue": "7"}, value]}}
+    if containers == "mapping_array_mapping":
+        value = {"kvlistValue": {"values": [{"key": "nested", "value": value}]}}
+    original = copy.deepcopy(value)
+    seen: list[str] = []
+
+    def mask(text: str) -> str | None:
+        seen.append(text)
+        return None if text == "withhold" else "masked"
+
+    holder = {
+        "attributes": [{"key": "input.value", "value": value}, {"key": "count", "value": {"intValue": "1"}}]
+    }
+    _attributes(holder, strip=False, mask=mask)
+    assert holder["attributes"] == [{"key": "count", "value": {"intValue": "1"}}]
+    assert seen == ["keep", "withhold"]
+    assert value == original
+
+
+@pytest.mark.parametrize("withheld", [False, True])
+@pytest.mark.parametrize("location", ["span", "event", "resource", "scope", "link"])
+def test_structured_redaction_and_caller_values_are_preserved(
+    make_harness: Any, location: str, withheld: bool
+) -> None:
+    if not supports_structured_attributes():
+        pytest.skip("This OTel version cannot record and encode structured attributes including null leaves")
+    if location == "scope" and not supports_scope_attributes():
+        pytest.skip("OTel scope attribute encoding requires 1.31.0; 1.30.0 omits them")
+    value = {"nested": [7, False, None, {"text": "jane@example.com"}], "empty": {}}
+    original = copy.deepcopy(value)
+    attributes = {"input.value": value}
+    seen: list[str] = []
+
+    def hook(text: str) -> str:
+        seen.append(text)
+        if withheld:
+            raise RuntimeError("redaction unavailable")
+        return text + "!"
+
+    h = make_harness(capture_content=True)
+    rudderstack.ai.configure(redact=hook)
+    span = _readable(
+        attributes=attributes if location == "span" else GEN_AI_ATTRS,
+        resource=Resource(attributes if location == "resource" else {}),
+        instrumentation_scope=InstrumentationScope(
+            "scope", attributes=attributes if location == "scope" else {}
+        ),
+        events=[Event("gen_ai.user.message", attributes)] if location == "event" else [],
+        links=[Link(SpanContext(1, 2, False, TraceFlags(1)), attributes)] if location == "link" else [],
+    )
+    message = h.exporter.to_message(span)
+    assert message is not None
+    validate_event({"type": "track", **message})
+    resource = message["properties"]["otlp"]["resourceSpans"][0]
+    otlp = _span_otlp(message)
+    holders = {
+        "span": otlp,
+        "event": otlp["events"][0] if otlp["events"] else {},
+        "resource": resource["resource"],
+        "scope": resource["scopeSpans"][0]["scope"],
+        "link": otlp["links"][0] if otlp["links"] else {},
+    }
+    attrs = {kv["key"]: kv["value"] for kv in holders[location]["attributes"]}
+    assert seen == ["[email]"]
+    if withheld:
+        assert "input.value" not in attrs
+    else:
+        items = attrs["input.value"]["kvlistValue"]["values"][0]["value"]["arrayValue"]["values"]
+        assert items == [
+            {"intValue": "7"},
+            {"boolValue": False},
+            {},
+            {"kvlistValue": {"values": [{"key": "text", "value": {"stringValue": "[email]!"}}]}},
+        ]
+        assert attrs["input.value"]["kvlistValue"]["values"][1] == {
+            "key": "empty",
+            "value": {"kvlistValue": {"values": []}},
+        }
+    assert value == original
+    assert attributes == {"input.value": original}
 
 
 def test_span_content_is_unmasked_with_redact_off(make_harness: Any) -> None:
