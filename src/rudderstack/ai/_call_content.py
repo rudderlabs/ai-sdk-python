@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from ._redact import MAX_CHARS, mask_value
+
+logger = logging.getLogger("rudderstack.ai")
 
 GenAiMessage = dict[str, Any]
 GenAiPart = dict[str, Any]
@@ -41,30 +44,40 @@ def _bytes(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str).encode())
 
 
-_DROP: Any = object()  # native bytes: never converted to a string
+_DROP: Any = object()  # a value that is not sent: native bytes, a cycle, too deep, or a map with odd keys
+MAX_DEPTH = 64
+_BYTES = (bytes, bytearray, memoryview)
 
 
-def _plain(value: Any) -> Any:
+def _plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
     """JSON-compatible copy: provider SDK objects become dicts, anything else its string.
 
-    Native bytes (``bytes``, ``bytearray``, ``memoryview``), at any depth, are removed rather than
-    stringified: a mapping or list loses them, and a bare one is :data:`_DROP`.
+    Left out (:data:`_DROP`; a mapping or list simply loses the entry): native bytes at any depth, a
+    value that contains itself, anything nested deeper than :data:`MAX_DEPTH`, and a mapping with a key
+    that is neither a string nor an integer (an integer key becomes its decimal string).
     """
     if value is None or isinstance(value, str | bool | int | float):
         return value
-    if isinstance(value, bytes | bytearray | memoryview):
+    if isinstance(value, _BYTES):
         return _DROP
+    if id(value) in path or depth >= MAX_DEPTH:
+        return _DROP
+    inner = path | {id(value)}
     if isinstance(value, Mapping):
-        entries = (
-            (k, _plain(v)) for k, v in value.items() if not isinstance(k, bytes | bytearray | memoryview)
-        )
-        return {str(k): v for k, v in entries if v is not _DROP}
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            if isinstance(k, bool) or not isinstance(k, str | int):
+                return _DROP
+            plain = _plain(v, inner, depth + 1)
+            if plain is not _DROP:
+                out[str(k)] = plain
+        return out
     if isinstance(value, Sequence):
-        return [v for v in map(_plain, value) if v is not _DROP]
+        return [v for v in (_plain(item, inner, depth + 1) for item in value) if v is not _DROP]
     dump = getattr(value, "model_dump", None)
     if callable(dump):
         try:
-            return _plain(dump())  # python mode keeps bytes as bytes, so they are dropped, not decoded
+            return _plain(dump(), inner, depth + 1)  # python mode keeps bytes as bytes: dropped, not decoded
         except Exception:  # noqa: S110 - not dumpable: fall back to its string
             pass
     return str(value)
@@ -188,6 +201,22 @@ def _well_formed(messages: Any) -> list[GenAiMessage]:
     return out
 
 
+def _tool_calls_of(output_tool_calls: Any) -> list[GenAiToolCall]:
+    calls: list[GenAiToolCall] = []
+    if not isinstance(output_tool_calls, list | tuple):
+        return calls
+    for t in output_tool_calls:
+        if not isinstance(t, Mapping) or not isinstance(t.get("name"), str) or t["name"] == "":
+            continue
+        arguments = _plain_or_none(t.get("arguments"))
+        if arguments is None:
+            calls.append({"name": t["name"]})
+        else:
+            parsed = _plain_or_none(parse_tool_value(arguments))  # parsed JSON is capped too
+            calls.append({"name": t["name"], **({} if parsed is None else {"arguments": parsed})})
+    return calls
+
+
 def capture_call_content(
     input_messages: Any, output_text: Any, output_tool_calls: Any, mask: Callable[[str], str | None]
 ) -> CallContent | None:
@@ -197,32 +226,33 @@ def capture_call_content(
     with a withheld string (hook failure) is left out whole.
     """
     content: CallContent = {}
-    messages = _well_formed(_plain_or_none(input_messages))
-    if messages:
-        hit = [False]
-        masked = mask_value(_cap_strings(strip_binary(messages), hit), mask)
-        if masked is not None:
-            content["input_messages"] = masked
-            if hit[0]:
-                content["input_truncated"] = True
-    if isinstance(output_text, str) and output_text != "":
-        text = mask(output_text[:MAX_CHARS])
-        if text is not None:
-            content["output_text"] = text
-    if isinstance(output_tool_calls, list | tuple):
-        calls: list[GenAiToolCall] = []
-        for t in output_tool_calls:
-            if not isinstance(t, Mapping) or not isinstance(t.get("name"), str) or t["name"] == "":
-                continue
-            arguments = _plain_or_none(t.get("arguments"))
-            if arguments is None:
-                calls.append({"name": t["name"]})
-            else:
-                calls.append({"name": t["name"], "arguments": parse_tool_value(arguments)})
+    # Content must never break the call: a field that fails to build is left out.
+    try:
+        messages = _well_formed(_plain_or_none(input_messages))
+        if messages:
+            hit = [False]
+            masked = mask_value(_cap_strings(strip_binary(messages), hit), mask)
+            if masked is not None:
+                content["input_messages"] = masked
+                if hit[0]:
+                    content["input_truncated"] = True
+    except Exception:
+        logger.debug("rudderstack.ai: input_messages left out (could not be built)", exc_info=True)
+    try:
+        if isinstance(output_text, str) and output_text != "":
+            text = mask(output_text[:MAX_CHARS])
+            if text is not None:
+                content["output_text"] = text
+    except Exception:
+        logger.debug("rudderstack.ai: output_text left out (could not be built)", exc_info=True)
+    try:
+        calls = _tool_calls_of(output_tool_calls)
         if calls:
             masked_calls = mask_value(_cap_strings(strip_binary(calls), [False]), mask)
             if masked_calls is not None:
                 content["output_tool_calls"] = masked_calls
+    except Exception:
+        logger.debug("rudderstack.ai: output_tool_calls left out (could not be built)", exc_info=True)
     return content or None
 
 

@@ -349,3 +349,109 @@ def test_native_bytes_never_become_strings(analytics: Any) -> None:
     responses = [part.get("response") for part in p["input_messages"][0]["parts"]]
     assert responses[:3] == [{"keep": "ok"}, {"label": "l"}, ["ok"]]
     assert p["output_tool_calls"] == [{"name": "f", "arguments": {"n": 1}}, {"name": "g"}]
+
+
+def cyclic() -> dict[str, Any]:
+    d: dict[str, Any] = {"keep": "ok"}
+    d["self"] = d
+    return d
+
+
+def deep(levels: int) -> Any:
+    value: Any = "bottom"
+    for _ in range(levels):
+        value = {"n": value}
+    return value
+
+
+def test_a_self_referencing_value_never_escapes_record_call(analytics: Any) -> None:
+    configure(emit_llm_calls=True, capture_content=True)
+    loop: list[Any] = ["x"]
+    loop.append(loop)
+    with ai_interaction(user_id="u") as i:
+        assert i.record_call(
+            **CALL,
+            input_messages=[
+                {"role": "tool", "parts": [{"type": "tool_call_response", "id": "t", "response": cyclic()}]},
+                {"role": "tool", "parts": [{"type": "tool_call_response", "id": "u", "response": loop}]},
+            ],
+            output_text="fine",
+            output_tool_calls=[{"name": "f", "arguments": cyclic()}],
+        )
+    (p,) = llm_events(analytics)
+    assert p["input_messages"][0]["parts"][0]["response"] == {"keep": "ok"}
+    assert p["input_messages"][1]["parts"][0]["response"] == ["x"]
+    assert p["output_tool_calls"] == [{"name": "f", "arguments": {"keep": "ok"}}]
+    assert p["output_text"] == "fine"
+
+
+def depth_of(value: Any) -> int:
+    if isinstance(value, dict):
+        return 1 + max((depth_of(v) for v in value.values()), default=0)
+    if isinstance(value, list):
+        return 1 + max((depth_of(v) for v in value), default=0)
+    return 0
+
+
+def test_values_nested_deeper_than_64_levels_are_cut_off(analytics: Any) -> None:
+    configure(emit_llm_calls=True, capture_content=True)
+    with ai_interaction(user_id="u") as i:
+        assert i.record_call(
+            **CALL,
+            input_messages=[
+                {
+                    "role": "tool",
+                    "parts": [{"type": "tool_call_response", "id": "t", "response": deep(5_000)}],
+                }
+            ],
+            output_tool_calls=[{"name": "f", "arguments": json.dumps(deep(200))}],
+        )
+    (p,) = llm_events(analytics)
+    assert 0 < depth_of(p["input_messages"][0]["parts"][0]["response"]) <= 64
+    assert 0 < depth_of(p["output_tool_calls"][0]["arguments"]) <= 64
+
+
+def test_dict_keys_are_strings_ints_in_decimal_or_the_map_is_dropped(analytics: Any) -> None:
+    configure(emit_llm_calls=True, capture_content=True)
+    with ai_interaction(user_id="u") as i:
+        i.record_call(
+            **CALL,
+            input_messages=[
+                {
+                    "role": "tool",
+                    "parts": [
+                        {"type": "tool_call_response", "id": "a", "response": {"s": 1, 2: "two"}},
+                        {"type": "tool_call_response", "id": "b", "response": {None: 1}},
+                        {"type": "tool_call_response", "id": "c", "response": {(1, 2): 1}},
+                        {
+                            "type": "tool_call_response",
+                            "id": "d",
+                            "response": {"outer": {1.5: "x"}, "k": "v"},
+                        },
+                    ],
+                }
+            ],
+        )
+    (p,) = llm_events(analytics)
+    responses = [part.get("response") for part in p["input_messages"][0]["parts"]]
+    assert responses == [{"s": 1, "2": "two"}, None, None, {"k": "v"}]
+
+
+def test_a_failing_content_field_is_dropped_not_raised(analytics: Any, monkeypatch: Any) -> None:
+    from rudderstack.ai import _call_content
+
+    def boom(*_: Any) -> Any:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(_call_content, "strip_binary", boom)
+    configure(emit_llm_calls=True, capture_content=True)
+    with ai_interaction(user_id="u") as i:
+        assert i.record_call(
+            **CALL,
+            input_messages=[text("user", "hi")],
+            output_text="kept",
+            output_tool_calls=[{"name": "f", "arguments": {"a": 1}}],
+        )
+    (p,) = llm_events(analytics)
+    assert p["output_text"] == "kept"
+    assert not {"input_messages", "output_tool_calls"} & p.keys()
