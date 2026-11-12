@@ -22,7 +22,7 @@ from rudderstack.ai.tracing import (
 )
 from rudderstack.ai.tracing._content import NEVER_EXPORTED_ATTRIBUTE_KEYS
 from rudderstack.ai.tracing._event import TRUNCATION_SUFFIX, as_count, as_string, message_size
-from tracing_support import GEN_AI_ATTRS, validate_event
+from tracing_support import GEN_AI_ATTRS, supports_scope_attributes, validate_event
 
 CONTENT = {
     "gen_ai.input.messages": '[{"role":"user","parts":[{"type":"text","content":"secret question"}]}]',
@@ -387,6 +387,8 @@ def test_status_and_exception_text_follow_capture_content(make_harness: Any, cap
 def test_exception_attributes_follow_capture_in_every_location(
     make_harness: Any, capture: bool, location: str
 ) -> None:
+    if location == "scope" and not supports_scope_attributes():
+        pytest.skip("OTel scope attribute encoding requires 1.31.0; 1.30.0 omits them")
     h = make_harness(capture_content=capture)
     attributes = {
         "exception.type": "ValueError",
@@ -510,7 +512,13 @@ def test_resource_scope_and_link_attribute_privacy(make_harness: Any, mode: str)
         expected["gen_ai.prompt.0.content"] = {
             "arrayValue": {"values": [{"stringValue": text}, {"stringValue": "plain"}]}
         }
-    for holder in (resource["resource"], scope, link):
+    holders = [resource["resource"], link]
+    if supports_scope_attributes():
+        holders.append(scope)
+    else:
+        # OTel 1.30.0 stores scope attributes but does not encode them until 1.31.0.
+        assert "attributes" not in scope
+    for holder in holders:
         assert {kv["key"]: kv["value"] for kv in holder["attributes"]} == expected
     assert dict(span.resource.attributes) == attributes
     assert dict(span.instrumentation_scope.attributes) == attributes

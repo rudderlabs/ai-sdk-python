@@ -26,7 +26,7 @@ from opentelemetry.trace import Link, SpanContext, SpanKind, Status, StatusCode,
 from rudderstack.ai import ai_context, start_interaction
 from rudderstack.ai.tracing import RudderStackSpanExporter, RudderStackSpanProcessor, is_ai_span
 from rudderstack.ai.tracing._event import message_size
-from tracing_support import validate_event
+from tracing_support import supports_scope_attributes, validate_event
 
 FIXTURE = Path(__file__).resolve().parents[2] / "spec" / "fixtures" / "tracing-conformance-v0.1.json"
 CASES: list[dict[str, Any]] = json.loads(FIXTURE.read_text())["cases"]
@@ -181,6 +181,11 @@ def test_matches_node_sdk(case: dict[str, Any]) -> None:
     if message["event"] == "ai_otel_span":  # the schema pins the default event name
         validate_event({"type": "track", **message})
     expected = copy.deepcopy(case["expected"])
+    if not supports_scope_attributes():
+        # OTel 1.30.0 omits scope attributes from OTLP; encoding starts in 1.31.0.
+        for resource in expected["properties"]["otlp"]["resourceSpans"]:
+            for scope in resource["scopeSpans"]:
+                scope["scope"].pop("attributes", None)
     actual = {k: v for k, v in message.items() if k != "context"}
     if case["compare"] == "exact":
         assert _normalize_attributes(actual) == _normalize_attributes(expected)
