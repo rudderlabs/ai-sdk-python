@@ -48,11 +48,16 @@ def _role_of(role: Any) -> str | None:
     return _ROLES.get(r, r)
 
 
+def _reject_constant(_: str) -> Any:
+    """NaN and Infinity are not JSON."""
+    raise ValueError
+
+
 def _parsed(value: Any) -> Any:
     """A JSON-string attribute parsed; sequences of JSON strings (one per message) too."""
     if isinstance(value, str):
         try:
-            return json.loads(value)
+            return json.loads(value, parse_constant=_reject_constant)
         except (ValueError, RecursionError):
             return None
     if isinstance(value, list | tuple):

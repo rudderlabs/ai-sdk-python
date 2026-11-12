@@ -302,3 +302,11 @@ def test_content_is_masked_once(tracer: Tracer, analytics: Recorder) -> None:
     body = json.dumps(p)
     assert "jane@example.com" not in body
     assert body.count("[email]") == 2
+
+
+def test_nan_and_infinity_in_a_json_attribute_are_not_json() -> None:
+    from rudderstack.ai.tracing._call_content import _parsed
+
+    assert _parsed('{"a": NaN}') is None
+    assert _parsed("[Infinity]") is None
+    assert _parsed('{"a": 1}') == {"a": 1}

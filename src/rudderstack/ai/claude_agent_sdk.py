@@ -212,10 +212,17 @@ _PRICE_WEIGHTS = {"input": 1, "cache_read": 0.1, "cache_write": 1.25, "output": 
 class _Draft:
     """What the message stream shows of one API call: the conversation up to it and the model's answer."""
 
-    input: list[dict[str, Any]]
+    system: list[dict[str, Any]]
+    thread: _Thread
+    end: int  # history length when the call was made, counted from the thread's start
     parts: list[dict[str, Any]] = field(default_factory=list)
     text: str = ""
     tools: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def input(self) -> list[dict[str, Any]]:
+        """The system prompt and the history up to the call, built when its event is made."""
+        return [*self.system, *self.thread.history[: max(0, self.end - self.thread.dropped)]]
 
 
 @dataclass
@@ -235,6 +242,7 @@ class _Thread:
 
     history: list[dict[str, Any]] = field(default_factory=list)
     pending: _Draft | None = None  # the latest call, added to the history once something follows it
+    dropped: int = 0  # messages cut from the front of the history so far
 
 
 # The prompt each turn's interaction was started with: the first user message of its history.
@@ -880,7 +888,11 @@ class _Recorder:
         elif parent_id is not None and not thread.history:
             if launched := self.task_prompts.get(parent_id):
                 thread.history.extend(genai_messages([genai_message("user", text_part(launched))]))
-        draft = _Draft(input=[*([] if parent_id else self.system), *thread.history])
+        draft = _Draft(
+            system=[] if parent_id else self.system,
+            thread=thread,
+            end=thread.dropped + len(thread.history),
+        )
         thread.pending = draft
         return draft
 
@@ -899,6 +911,7 @@ class _Recorder:
         extra = len(thread.history) - limits().max_map_entries
         if extra > 0:
             del thread.history[:extra]
+            thread.dropped += extra
 
     def _subagent_answer(self, tool_use_id: str, resolved_model: str, detail: Mapping[str, Any]) -> None:
         """A finished subagent's last call (its answer) is not streamed; its tool result has its usage.

@@ -275,3 +275,43 @@ def test_data_uris_never_reach_the_event(analytics: Any) -> None:
 )
 def test_uri_part_turns_a_data_uri_into_a_blob(uri: str, expected: list[dict[str, Any]]) -> None:
     assert uri_part("image", uri) == expected
+
+
+def test_pending_call_records_keep_call_index() -> None:
+    configure(emit_llm_calls=True)
+    i = start_interaction(user_id="u")
+    i.record_call(**CALL, response_id="a", call_count=2)
+    i.record_call(**CALL, response_id="b")
+    record = _core._pending_record(i._calls[1], _core._PENDING_CALL_FIELDS)
+    assert record["call_index"] == 3
+    snapshot = json.loads(json.dumps(i.pause()))
+    snapshot["pending_calls"] = [{**record, "matched": True, "call_event_pending": False}]
+    restored = start_interaction(resume=snapshot)
+    assert [c.call_index for c in restored._calls] == [3]
+
+
+def test_no_content_is_built_or_redacted_after_the_interaction_ended(analytics: Any) -> None:
+    seen: list[str] = []
+
+    def redact(text: str) -> str:
+        seen.append(text)
+        return text
+
+    configure(emit_llm_calls=True, capture_content=True, redact=redact)
+    i = start_interaction(user_id="u")
+    i.end()
+    seen.clear()
+    assert i.record_call(**CALL, output_text="late") is False
+    assert seen == []
+
+
+def test_streamed_text_buffering_stops_at_the_masking_cap(analytics: Any) -> None:
+    from rudderstack.ai._intercept import BaseStreamObserver
+
+    configure(emit_llm_calls=True, capture_content=True)
+    i = start_interaction(user_id="u")
+    observer = BaseStreamObserver(i, False, "gpt-4o-mini", "openai")
+    for _ in range(50):
+        observer.add_text("z" * 1_000)
+    assert sum(len(t) for t in observer.text_parts) == 32_000
+    i.end()

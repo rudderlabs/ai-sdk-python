@@ -1404,6 +1404,7 @@ _PENDING_CALL_FIELDS = (
     ("byok", "byok", "pb"),
     ("latency_ms", "latency_ms", "pi"),
     ("time_to_first_token_ms", "time_to_first_token_ms", "pi"),
+    ("call_index", "call_index", "pi"),
 )
 
 _PENDING_TOOL_FIELDS = (
@@ -2350,7 +2351,7 @@ class Interaction:
                 output_tool_calls,
                 mask_text,
             )
-            if _config.emit_llm_calls and self.capture_content
+            if self.captures_call_content  # not for an ended or untracked interaction: no hook runs
             else None
         )
         with self._lock:

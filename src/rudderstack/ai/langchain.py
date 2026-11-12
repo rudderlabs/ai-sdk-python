@@ -80,6 +80,7 @@ from ._core import (
 )
 from ._intercept import parse_arguments
 from ._providers import gemini_finish_reason, normalize_provider
+from ._redact import MAX_CHARS
 
 if TYPE_CHECKING:
     from langchain_core.messages import BaseMessage
@@ -759,8 +760,8 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
     @staticmethod
     def _add_content(content: _Content, token: Any, tool_chunks: Any) -> None:
         """Streamed text and tool-call chunks (by index), so a stream that breaks keeps what arrived."""
-        if isinstance(token, str):
-            content.text += token
+        if isinstance(token, str) and len(content.text) < MAX_CHARS:  # output_text is cut there
+            content.text += token[: MAX_CHARS - len(content.text)]
         for raw in tool_chunks if isinstance(tool_chunks, list) else []:
             c = _mapping(raw) or {}
             index: int = c["index"] if isinstance(c.get("index"), int) else 0

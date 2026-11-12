@@ -355,3 +355,114 @@ def test_bedrock_content_needs_both_options(analytics, capture_content, emit):
         assert not [f for f in CONTENT_FIELDS if f in calls[0]]
     else:
         assert calls == []
+
+
+# ------------------------------------------------------------------ Google async (client.aio)
+
+
+async def test_google_async_generate_and_stream_collect_content(analytics, server):
+    server.script(
+        "google.generate",
+        as_json(reply([{"text": "Sunny"}, weather("w2")], USAGE)),
+    )
+    server.script(
+        "google.stream",
+        as_sse(
+            reply([{"text": "It is "}], USAGE, finish=None), reply([{"text": "sunny"}, weather("w3")], USAGE)
+        ),
+    )
+    google = wrap_google_genai(client(server))
+    contents = copy.deepcopy(GOOGLE_CONTENTS)
+    async with ai_interaction(user_id="u"):
+        await google.aio.models.generate_content(
+            model=GOOGLE_MODEL, contents=contents, config={"system_instruction": "Be brief."}
+        )
+        async for _ in await google.aio.models.generate_content_stream(
+            model=GOOGLE_MODEL, contents="Weather?", config={"system_instruction": "Sys"}
+        ):
+            pass
+    assert contents == GOOGLE_CONTENTS
+    plain, streamed = llm_calls(analytics)
+    assert [plain["call_index"], streamed["call_index"]] == [1, 2]
+    assert plain["output_text"] == "Sunny"
+    assert plain["output_tool_calls"] == [{"name": "get_weather", "arguments": {"city": "Paris"}}]
+    assert plain["input_messages"][:2] == [
+        text("system", "Be brief."),
+        text("user", "Weather in Paris? Mail [email]"),
+    ]
+    assert "AAAA" not in str(plain)
+    assert streamed["output_text"] == "It is sunny"
+    assert streamed["output_tool_calls"] == [{"name": "get_weather", "arguments": {"city": "Paris"}}]
+    assert streamed["input_messages"] == [text("system", "Sys"), text("user", "Weather?")]
+
+
+async def test_google_async_errored_stream_keeps_input_and_partial_output(analytics):
+    async def broken():
+        yield genai.types.GenerateContentResponse.model_validate(reply([{"text": "Sun"}], USAGE, finish=None))
+        raise errors.APIError(429, {"error": {"message": "quota"}})
+
+    class Models:
+        async def generate_content_stream(self, **kwargs: Any) -> Any:
+            return broken()
+
+    class Aio:
+        models = Models()
+
+    class Fake:
+        aio = Aio()
+
+    async with ai_interaction(user_id="u"):
+        with pytest.raises(errors.APIError):
+            async for _ in await wrap_google_genai(Fake()).aio.models.generate_content_stream(
+                model=GOOGLE_MODEL, contents="Hi"
+            ):
+                pass
+    [call] = llm_calls(analytics)
+    assert call["call_index"] == 1
+    assert call["error_type"] == "rate_limit" and call["output_text"] == "Sun"
+    assert call["input_messages"] == [text("user", "Hi")]
+
+
+async def test_google_async_cut_off_stream_keeps_input_and_partial_output(analytics, server):
+    server.script(
+        "google.stream",
+        {
+            **as_sse(reply([{"text": "Partial"}], USAGE, finish=None)),
+            "hang_after": True,
+        },
+    )
+    google = wrap_google_genai(client(server))
+    async with ai_interaction(user_id="u"):
+        async for _ in await google.aio.models.generate_content_stream(model=GOOGLE_MODEL, contents="Q1"):
+            break
+    [call] = llm_calls(analytics)
+    assert call["call_index"] == 1 and call["error_type"] == "cancelled"
+    assert call["input_messages"] == [text("user", "Q1")] and call["output_text"] == "Partial"
+
+
+async def test_google_async_failed_request_keeps_input(analytics):
+    class Models:
+        async def generate_content(self, **kwargs: Any) -> Any:
+            raise errors.APIError(400, {"error": {"message": "bad"}})
+
+    class Aio:
+        models = Models()
+
+    class Fake:
+        aio = Aio()
+
+    async with ai_interaction(user_id="u"):
+        with pytest.raises(errors.APIError):
+            await wrap_google_genai(Fake()).aio.models.generate_content(model=GOOGLE_MODEL, contents="Hi")
+    [call] = llm_calls(analytics)
+    assert call["input_messages"] == [text("user", "Hi")] and "output_text" not in call
+
+
+async def test_google_async_content_needs_both_options(analytics, server):
+    rudderstack.ai.configure(emit_llm_calls=True, capture_content=False)
+    server.script("google.generate", as_json(reply([{"text": "a"}], USAGE)))
+    async with ai_interaction(user_id="u"):
+        await wrap_google_genai(client(server)).aio.models.generate_content(model=GOOGLE_MODEL, contents="Hi")
+    [call] = llm_calls(analytics)
+    assert call["call_index"] == 1
+    assert not [f for f in CONTENT_FIELDS if f in call]

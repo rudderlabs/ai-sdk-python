@@ -30,6 +30,7 @@ from ._core import (
     was_recorded,
 )
 from ._proxy import AsyncStreamProxy, Interceptor, StreamObserver, SyncStreamProxy, is_async_stream
+from ._redact import MAX_CHARS
 
 # on_response(interaction, response, requested_model, started_ns, request_kwargs)
 OnResponse = Callable[[Interaction, Any, str | None, int, dict[str, Any]], None]
@@ -583,6 +584,7 @@ class BaseStreamObserver(StreamObserver):
         self.tool_names: list[str | None] = []  # aligned with tool_call_ids
         self.tool_args: list[Any] = []  # aligned with tool_call_ids
         self.mcp_servers: list[str | None] = []  # aligned with tool_call_ids when populated
+        self._text_chars = 0
         self.text_parts: list[str] = []  # the answer's text, only for a classifier, evaluator or output_text
         self.input_messages: list[dict[str, Any]] | None = None  # set by the integration, for input_messages
         self.started_ns: int | None = None  # set by the interceptor
@@ -597,8 +599,11 @@ class BaseStreamObserver(StreamObserver):
 
     def add_text(self, text: str) -> None:
         """Keep a chunk of the answer's text, when a classifier, evaluator or ``output_text`` needs it."""
-        if self.interaction._wants_text or self.interaction.captures_call_content:
+        if self.interaction._wants_text:
             self.text_parts.append(text)
+        elif self.interaction.captures_call_content and self._text_chars < MAX_CHARS:
+            self.text_parts.append(text[: MAX_CHARS - self._text_chars])  # output_text is cut there
+            self._text_chars += len(text)
 
     def output_tool_calls(self) -> list[dict[str, Any]] | None:
         """The tools seen so far as ``output_tool_calls``, only when the call's content is captured."""
