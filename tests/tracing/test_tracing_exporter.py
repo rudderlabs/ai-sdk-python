@@ -223,7 +223,7 @@ def test_custom_event_name(make_harness: Any) -> None:
 
 
 def test_status_kind_links_and_events(make_harness: Any) -> None:
-    h = make_harness()
+    h = make_harness(capture_content=True)
     with h.tracer.start_as_current_span("other") as other:
         pass
     link = Link(other.get_span_context(), {"link.kind": "follows"})

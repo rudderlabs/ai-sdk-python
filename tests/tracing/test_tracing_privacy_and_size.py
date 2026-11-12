@@ -6,9 +6,10 @@ from typing import Any
 
 import pytest
 from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.sdk.trace import Event, ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExportResult
-from opentelemetry.trace import SpanContext, TraceFlags
+from opentelemetry.sdk.util.instrumentation import InstrumentationScope
+from opentelemetry.trace import Link, SpanContext, Status, StatusCode, TraceFlags
 from rudderstack.analytics.request import DatetimeSerializer
 
 import rudderstack.ai
@@ -19,8 +20,9 @@ from rudderstack.ai.tracing import (
     is_content_attribute,
     is_content_event,
 )
+from rudderstack.ai.tracing._content import NEVER_EXPORTED_ATTRIBUTE_KEYS
 from rudderstack.ai.tracing._event import TRUNCATION_SUFFIX, as_count, as_string, message_size
-from tracing_support import GEN_AI_ATTRS, validate_event
+from tracing_support import GEN_AI_ATTRS, supports_scope_attributes, validate_event
 
 CONTENT = {
     "gen_ai.input.messages": '[{"role":"user","parts":[{"type":"text","content":"secret question"}]}]',
@@ -328,6 +330,199 @@ def test_sdk_flush_flushes_the_tracing_client() -> None:
 def _span_otlp(event: dict[str, Any]) -> dict[str, Any]:
     span: dict[str, Any] = event["properties"]["otlp"]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
     return span
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_status_and_exception_text_follow_capture_content(make_harness: Any, capture: bool) -> None:
+    h = make_harness(capture_content=capture)
+    text = "failed for jane@example.com"
+    span = _readable(
+        status=Status(StatusCode.ERROR, text),
+        events=[
+            Event(
+                "exception",
+                {
+                    "exception.type": "ValueError",
+                    "exception.message": text,
+                    "exception.stacktrace": text,
+                    "exception.escaped": True,
+                    "custom": "kept",
+                },
+            ),
+            Event("note", {"exception.message": text}),
+        ],
+    )
+    message = h.exporter.to_message(span)
+    assert message is not None
+    validate_event({"type": "track", **message})
+    otlp = _span_otlp(message)
+    assert message["properties"]["status_code"] == "error"
+    assert otlp["status"] == ({"code": 2, "message": "failed for [email]"} if capture else {"code": 2})
+    assert message["properties"].get("status_message") == ("failed for [email]" if capture else None)
+    attrs = {kv["key"]: kv["value"] for kv in otlp["events"][0]["attributes"]}
+    expected = {
+        "exception.type": {"stringValue": "ValueError"},
+        "exception.escaped": {"boolValue": True},
+        "custom": {"stringValue": "kept"},
+    }
+    if capture:
+        expected.update(
+            {
+                key: {"stringValue": "failed for [email]"}
+                for key in ("exception.message", "exception.stacktrace")
+            }
+        )
+    assert attrs == expected
+    assert otlp["events"][1]["attributes"] == (
+        [{"key": "exception.message", "value": {"stringValue": "failed for [email]"}}] if capture else []
+    )
+    assert span.status.description == text
+    assert span.events[0].attributes["exception.message"] == text
+
+
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.parametrize(
+    "location", ["span", "resource", "scope", "link", "operation.error", "request.failed"]
+)
+def test_exception_attributes_follow_capture_in_every_location(
+    make_harness: Any, capture: bool, location: str
+) -> None:
+    if location == "scope" and not supports_scope_attributes():
+        pytest.skip("OTel scope attribute encoding requires 1.31.0; 1.30.0 omits them")
+    h = make_harness(capture_content=capture)
+    attributes = {
+        "exception.type": "ValueError",
+        "exception.message": "prompt from jane@example.com",
+        "exception.stacktrace": "ValueError at jane@example.com",
+    }
+    span = _readable(
+        attributes=attributes if location == "span" else GEN_AI_ATTRS,
+        resource=Resource(attributes if location == "resource" else {}),
+        instrumentation_scope=InstrumentationScope(
+            "scope", attributes=attributes if location == "scope" else {}
+        ),
+        links=[Link(SpanContext(1, 2, False, TraceFlags(1)), attributes)] if location == "link" else [],
+        events=[Event(location, attributes)] if "." in location else [],
+    )
+    message = h.exporter.to_message(span)
+    assert message is not None
+    validate_event({"type": "track", **message})
+    resource = message["properties"]["otlp"]["resourceSpans"][0]
+    otlp = _span_otlp(message)
+    holders = {
+        "span": otlp,
+        "resource": resource["resource"],
+        "scope": resource["scopeSpans"][0]["scope"],
+        "link": otlp["links"][0] if otlp["links"] else {},
+        "operation.error": otlp["events"][0] if otlp["events"] else {},
+        "request.failed": otlp["events"][0] if otlp["events"] else {},
+    }
+    expected = {"exception.type": {"stringValue": "ValueError"}}
+    if capture:
+        expected.update(
+            {
+                "exception.message": {"stringValue": "prompt from [email]"},
+                "exception.stacktrace": {"stringValue": "ValueError at [email]"},
+            }
+        )
+    assert {kv["key"]: kv["value"] for kv in holders[location]["attributes"]} == expected
+    assert "jane@example.com" not in json.dumps(message, cls=DatetimeSerializer)
+    assert attributes == {
+        "exception.type": "ValueError",
+        "exception.message": "prompt from jane@example.com",
+        "exception.stacktrace": "ValueError at jane@example.com",
+    }
+
+
+@pytest.mark.parametrize("redaction", ["masked", "unmasked", "withheld"])
+def test_error_text_redaction_applies_once_and_can_withhold(make_harness: Any, redaction: str) -> None:
+    seen: list[str] = []
+
+    def hook(text: str) -> str:
+        seen.append(text)
+        if redaction == "withheld":
+            raise RuntimeError("redaction unavailable")
+        return text + "!"
+
+    h = make_harness(capture_content=True)
+    rudderstack.ai.configure(redact=False if redaction == "unmasked" else hook)
+    message = h.exporter.to_message(
+        _readable(
+            status=Status(StatusCode.ERROR, "jane@example.com"),
+            events=[Event("exception", {"exception.message": "jane@example.com"})],
+        )
+    )
+    assert message is not None
+    otlp = _span_otlp(message)
+    expected = {"masked": "[email]!", "unmasked": "jane@example.com", "withheld": None}[redaction]
+    assert message["properties"].get("status_message") == expected
+    assert otlp["status"].get("message") == expected
+    assert otlp["events"][0]["attributes"] == (
+        [{"key": "exception.message", "value": {"stringValue": expected}}] if expected else []
+    )
+    assert seen == ([] if redaction == "unmasked" else ["[email]", "[email]"])
+
+
+@pytest.mark.parametrize("mode", ["disabled", "masked", "unmasked", "withheld"])
+def test_resource_scope_and_link_attribute_privacy(make_harness: Any, mode: str) -> None:
+    h = make_harness(capture_content=mode != "disabled")
+
+    def withhold(text: str) -> str:
+        raise RuntimeError("redaction unavailable")
+
+    if mode == "withheld":
+        rudderstack.ai.configure(redact=withhold)
+    elif mode == "unmasked":
+        rudderstack.ai.configure(redact=False)
+    attributes = {
+        "gen_ai.prompt.0.content": ("jane@example.com", "plain"),
+        "input.value": "jane@example.com",
+        "exception.message": "jane@example.com",
+        "exception.stacktrace": "jane@example.com",
+        "custom.prompt": "jane@example.com",
+        "custom.count": 7,
+        "http.route": "/chat",
+        **dict.fromkeys(NEVER_EXPORTED_ATTRIBUTE_KEYS, "private"),
+        "ai.request.headers.authorization": "private",
+        "http.request.header.authorization": "private",
+        "http.response.header.set-cookie": "private",
+    }
+    ctx = SpanContext(1, 2, False, TraceFlags(1))
+    span = _readable(
+        resource=Resource(attributes),
+        instrumentation_scope=InstrumentationScope("scope", attributes=attributes),
+        links=[Link(ctx, attributes)],
+    )
+    message = h.exporter.to_message(span)
+    assert message is not None
+    validate_event({"type": "track", **message})
+    resource = message["properties"]["otlp"]["resourceSpans"][0]
+    scope = resource["scopeSpans"][0]["scope"]
+    link = _span_otlp(message)["links"][0]
+    expected = {
+        "custom.prompt": {"stringValue": "jane@example.com"},
+        "custom.count": {"intValue": "7"},
+        "http.route": {"stringValue": "/chat"},
+    }
+    if mode in {"masked", "unmasked"}:
+        text = "[email]" if mode == "masked" else "jane@example.com"
+        expected["input.value"] = {"stringValue": text}
+        expected["exception.message"] = {"stringValue": text}
+        expected["exception.stacktrace"] = {"stringValue": text}
+        expected["gen_ai.prompt.0.content"] = {
+            "arrayValue": {"values": [{"stringValue": text}, {"stringValue": "plain"}]}
+        }
+    holders = [resource["resource"], link]
+    if supports_scope_attributes():
+        holders.append(scope)
+    else:
+        # OTel 1.30.0 stores scope attributes but does not encode them until 1.31.0.
+        assert "attributes" not in scope
+    for holder in holders:
+        assert {kv["key"]: kv["value"] for kv in holder["attributes"]} == expected
+    assert dict(span.resource.attributes) == attributes
+    assert dict(span.instrumentation_scope.attributes) == attributes
+    assert dict(span.links[0].attributes) == attributes
 
 
 def test_captured_span_content_is_masked(make_harness: Any) -> None:

@@ -67,32 +67,44 @@ def encode_span(span: ReadableSpan, *, capture_content: bool, mask: Mask | None 
     """
     request: JsonDict = MessageToDict(encode_spans([span]), use_integers_for_enums=True)
     resource_spans: JsonDict = request["resourceSpans"][0]
-    resource_spans["resource"].setdefault("attributes", [])
-    otlp_span: JsonDict = resource_spans["scopeSpans"][0]["spans"][0]
+    scope_spans: JsonDict = resource_spans["scopeSpans"][0]
+    otlp_span: JsonDict = scope_spans["spans"][0]
     for key in ("traceId", "spanId", "parentSpanId"):
         if key in otlp_span:
             otlp_span[key] = _hex(otlp_span[key])
     otlp_span.pop("flags", None)
 
     strip = not capture_content
+    _attributes(resource_spans["resource"], strip=strip, mask=mask)
+    scope = scope_spans.get("scope", {})
+    if "attributes" in scope:
+        _attributes(scope, strip=strip, mask=mask)
     _attributes(otlp_span, strip=strip, mask=mask)
     events = otlp_span.get("events", [])
     if strip:
         events = [e for e in events if not is_content_event(e.get("name", ""))]
     for event in events:
         # A content event (kept only with capture on) is content in every attribute.
-        _attributes(event, strip=strip, mask=mask, all_content=is_content_event(event.get("name", "")))
+        _attributes(
+            event,
+            strip=strip,
+            mask=mask,
+            all_content=is_content_event(event.get("name", "")),
+        )
     otlp_span["events"] = events
     links = otlp_span.get("links", [])
     for link in links:
         link["traceId"] = _hex(link["traceId"])
         link["spanId"] = _hex(link["spanId"])
         link.pop("flags", None)
-        link.setdefault("attributes", [])
+        _attributes(link, strip=strip, mask=mask)
     otlp_span["links"] = links
     status = otlp_span.pop("status", {})
+    message = status.get("message") if capture_content else None
+    if message and mask is not None:
+        message = mask(message)
     otlp_span["status"] = {
         "code": status.get("code", 0),
-        **({"message": status["message"]} if status.get("message") else {}),
+        **({"message": message} if message else {}),
     }
     return request

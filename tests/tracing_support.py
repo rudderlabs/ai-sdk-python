@@ -16,16 +16,33 @@ from typing import Any
 
 import jsonschema
 from google.protobuf.json_format import ParseDict
+from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.trace import Tracer
+from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
+from opentelemetry.sdk.util.instrumentation import InstrumentationScope
+from opentelemetry.trace import SpanContext, TraceFlags, Tracer
 
 from mock_server import MockServer
 from rudderstack.ai.tracing import AnalyticsClient, RudderStackSpanExporter, RudderStackSpanProcessor
 
 SCHEMA_PATH = Path(__file__).resolve().parents[1] / "spec" / "ai-otel-span-v0.1.schema.json"
 _HEX = {16: re.compile(r"^[0-9a-f]{32}$"), 8: re.compile(r"^[0-9a-f]{16}$")}
+
+
+@cache
+def supports_scope_attributes() -> bool:
+    """Scope attributes are stored in OTel 1.30.0 but encoded only since 1.31.0."""
+    span = ReadableSpan(
+        name="probe",
+        context=SpanContext(1, 2, False, TraceFlags(1)),
+        resource=Resource({}),
+        start_time=0,
+        end_time=1,
+        instrumentation_scope=InstrumentationScope("probe", attributes={"probe": True}),
+    )
+    request = encode_spans([span])
+    return bool(request.resource_spans[0].scope_spans[0].scope.attributes)
 
 
 @cache
