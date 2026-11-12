@@ -31,6 +31,26 @@ _HEX = {16: re.compile(r"^[0-9a-f]{32}$"), 8: re.compile(r"^[0-9a-f]{16}$")}
 
 
 @cache
+def supports_structured_attributes() -> bool:
+    """Older OTel versions reject mappings and mixed sequences or cannot encode null leaves."""
+    value = {"items": ("text", 7, False, None, {"text": "nested"})}
+    resource = Resource({"probe": value})
+    if resource.attributes.get("probe") != value:
+        return False
+    span = ReadableSpan(
+        name="probe",
+        context=SpanContext(1, 2, False, TraceFlags(1)),
+        resource=resource,
+        start_time=0,
+        end_time=1,
+        instrumentation_scope=InstrumentationScope("probe"),
+    )
+    request = encode_spans([span])
+    attributes = request.resource_spans[0].resource.attributes
+    return bool(attributes and len(attributes[0].value.kvlist_value.values[0].value.array_value.values) == 5)
+
+
+@cache
 def supports_scope_attributes() -> bool:
     """Scope attributes are stored in OTel 1.30.0 but encoded only since 1.31.0."""
     span = ReadableSpan(

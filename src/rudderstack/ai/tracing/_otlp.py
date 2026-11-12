@@ -24,7 +24,7 @@ def _hex(value: str) -> str:
 
 
 def _masked(value: JsonDict, mask: Mask) -> JsonDict | None:
-    """``value`` with its strings (also inside an array) masked; ``None`` when one is withheld."""
+    """Mask strings recursively inside OTLP values; return ``None`` when any is withheld."""
     if "stringValue" in value:
         text = mask(value["stringValue"])
         return None if text is None else {"stringValue": text}
@@ -36,6 +36,14 @@ def _masked(value: JsonDict, mask: Mask) -> JsonDict | None:
                 return None
             items.append(masked)
         return {"arrayValue": {"values": items}}
+    if "kvlistValue" in value:
+        entries = []
+        for entry in value["kvlistValue"].get("values", []):
+            masked = _masked(entry["value"], mask)
+            if masked is None:
+                return None
+            entries.append({"key": entry["key"], "value": masked})
+        return {"kvlistValue": {"values": entries}}
     return value
 
 
