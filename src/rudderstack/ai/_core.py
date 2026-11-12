@@ -1911,6 +1911,7 @@ class Interaction:
         self._call_count = 0  # every call recorded, stored or folded
         self._call_seq = 0  # calls reported so far, across pauses: the base of call_index
         self._last_call: _Call | None = None
+        self._accepted_call: _Call | None = None  # accept_output: its length cap is ignored
         self._last_ok: tuple[_Call, int] | None = None  # the last successful call and its sequence number
         self._tool_overflow: dict[tuple[str | None, str | None, str, str | None], _ToolCall] = {}
         self._end_reason: str | None = None
@@ -2034,6 +2035,30 @@ class Interaction:
     def set_outcome(self, outcome: str) -> None:
         """Set the outcome (``resolved``, ``escalated``...). Goes on ``ai_response_received``."""
         self.outcome = outcome
+
+    @guarded("interaction.accept_output")
+    def accept_output(self) -> None:
+        """Mark the latest call's output as accepted although it stopped at the output token cap.
+
+        That cap then no longer makes the answer ``incomplete`` or turns a later ``app_error``
+        into ``length``. The call keeps its ``finish_reason``. A later call that hits the cap
+        counts again.
+        """
+        with self._lock:
+            self._accepted_call = self._last_call
+            # An adapter may have reported the same cap as a hint for this call.
+            hint = self._outcome_hint
+            if hint is not None and hint[1] == "length" and hint[2] == self._call_count:
+                self._outcome_hint = None
+
+    def _finish_outcome(self, call: _Call) -> tuple[ResponseStatus, str] | None:
+        """What the call's finish reason makes of the answer; an accepted length cap makes nothing."""
+        outcome = _FINISH_OUTCOMES.get(call.finish_reason or "")
+        return (
+            None
+            if outcome is not None and outcome[1] == "length" and call is self._accepted_call
+            else outcome
+        )
 
     def set_confidence(self, confidence: Confidence | None) -> None:
         """Set app confidence: low, medium or high; invalid values are ignored."""
@@ -2570,7 +2595,7 @@ class Interaction:
                     hint is not None
                     and duplicate is self._last_call
                     and hint[1] == "app_error"
-                    and (duplicate.error_type or _FINISH_OUTCOMES.get(duplicate.finish_reason or ""))
+                    and (duplicate.error_type or self._finish_outcome(duplicate))
                 ):
                     self._outcome_hint = None
                 self._note_call_outcome(duplicate, merged=True)
@@ -2769,7 +2794,7 @@ class Interaction:
                 return hint[0], hint[1]
             return None
         last = self._last_call
-        finished = _FINISH_OUTCOMES.get(last.finish_reason or "") if last is not None else None
+        finished = self._finish_outcome(last) if last is not None else None
         kind = last.error_type if last is not None else None
         if kind is None and finished is not None:
             kind = finished[1]
@@ -3854,7 +3879,7 @@ class Interaction:
             status, error_type, pause_reason = hint[0], error_type or hint[1], pause_reason or hint[3]
         if status is None:
             last_error = last.error_type if last is not None else None
-            finished = _FINISH_OUTCOMES.get(last.finish_reason or "") if last is not None else None
+            finished = self._finish_outcome(last) if last is not None else None
             if last_error is not None:
                 status = last_error if last_error in ("timeout", "cancelled") else "error"
                 status = "incomplete" if last_error in _CAP_ERRORS else status
