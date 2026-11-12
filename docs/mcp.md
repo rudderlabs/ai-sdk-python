@@ -12,6 +12,7 @@
 - [Joining the calling agent](#joining-the-calling-agent)
 - [Agent-reported context](#agent-reported-context)
 - [Declared tool events](#declared-tool-events)
+- [Feedback: submit_feedback](#feedback-submit_feedback)
 - [Unmet demand: request_capability](#unmet-demand-request_capability)
 - [MCP Events (experimental)](#mcp-events-experimental)
 - [Limits](#limits)
@@ -71,8 +72,9 @@ Wrapping a server again replaces its options and keeps its state. Tracking never
 | `event_rules` | the `configure(event_rules=...)` rules | [Declared tool events](#declared-tool-events), `{"tools": {tool_name: rule}}`. Names starting with `ai_` or `mcp_` raise `ValueError`. |
 | `request_context` | off (`None`) | `True` or an options dict (including `{}`) enables the injected [`request_context`](#agent-reported-context) argument; e.g. `{"intents": [...], "user_sentiment": True}` (no `intents`, no `intent`). `False`, `None` or omitted leaves schemas and arguments unchanged. Unknown keys: `ValueError`. |
 | `client_seen_window` | `timedelta(hours=24)` | Window in which a server name reports a (client, OAuth client, user ID else anonymous ID) once by `mcp_client_seen`. `timedelta(0)` disables de-duplication: `mcp_client_seen` fires on every eligible request, and client name/version are not remembered. Otherwise this window is also the remembered-client TTL, fixed when the initialize request is received; reads and later window changes or rewraps do not change existing expiries. Not a `timedelta`: `TypeError`; negative: `ValueError`. |
-| `capture_content` | `configure(capture_content=...)` | Sends `call_reason` and `capability_detail`, masked and capped at 200 characters. |
-| `capability_requests` | off | `{"capabilities": ["bulk_export", ...]}`, the list itself, or `True` adds the [`request_capability`](#unmet-demand-request_capability) tool; `other` is always added. |
+| `capture_content` | `configure(capture_content=...)` | Sends `call_reason` and `capability_detail` (200 characters) and `feedback_text` (2,000 characters), masked and capped. |
+| `feedback_requests` | off (`None`) | `{"capabilities": ["bulk_export", ...]}` or `{}` adds [`submit_feedback`](#feedback-submit_feedback); `other` is always added. Cannot be enabled with `capability_requests`. |
+| `capability_requests` | off | Deprecated: use `feedback_requests` (FeedbackRequests). `{"capabilities": ["bulk_export", ...]}`, the list itself, or `True` adds the [`request_capability`](#unmet-demand-request_capability) tool; `other` is always added. |
 | `mcp_events` | off | Enables the experimental [MCP Events](#mcp-events-experimental) helpers. |
 
 `wrap_mcp_server` raises `TypeError` when given none of the servers above.
@@ -100,6 +102,7 @@ Every event is a track call with `context.wrapperLibrary.integration: "mcp"`, th
 | `mcp_resource_read` | A `resources/read` completes or fails | `request_id`, `resource_name` (the registered name or URI template, never the URI), `tool_status`, `error_type`, `duration_ms`, `result_size_bytes` |
 | `mcp_prompt_used` | A `prompts/get` completes or fails | `request_id`, `prompt_name`, `tool_status`, `error_type`, `duration_ms`, `result_size_bytes` |
 | Declared tool events | A call of a tool with a rule, after its `mcp_tool_called` | `tool_name`, `tool_status` (`success` or `error`) and the rule's properties |
+| `mcp_feedback_submitted` | The agent called `submit_feedback` (opt-in) | `feedback_category`, optional `feedback_tool_name`, `capability` (feature requests only), `feedback_text` (content capture only) |
 | `mcp_capability_requested` | The agent called `request_capability` (opt-in) | `capability`, `capability_detail` |
 | `mcp_event_subscription_changed` | You record an MCP Events subscription change (experimental) | `subscription_action`, `subscription_id`, `event_name`, `argument_keys`, `delivery_mode`, `ttl_ms`, `resumed_from_cursor`, `history_truncated`, `failure_reason`, `mcp_session_id`, `client_name` |
 | `mcp_event_delivered` | A wrapped sender finishes one delivery (experimental) | `subscription_id`, `event_name`, `event_id`, `delivery_status`, `http_status`, `attempt_count`, `delivery_latency_ms`, `payload_size_bytes` |
@@ -168,7 +171,19 @@ A tool that already has a `request_context` argument keeps its own and receives 
 
 `when()` returning false or raising sends nothing; `properties()` raising sends the event without its output. The event's properties have a 30,000-byte budget (serialized JSON, UTF-8), as every event does: when `properties()` output takes it over, the event is sent without that output and a warning is logged once.
 
+## Feedback: submit_feedback
+
+Enable `feedback_requests={"capabilities": ["bulk_export", "edit_permissions"]}` (or `{}` for only `other`) to add `submit_feedback` on the last tools/list page. Its title is "Send feedback". Its annotations set `readOnlyHint`, `destructiveHint` and `idempotentHint` to false; `openWorldHint` is true only with content capture, so clients can confirm before free text leaves.
+
+The agent sends one call per problem, or when the user asks to send feedback. Required `category` is one of `bug_report`, `feature_request`, `documentation_issue`, `access_issue`, `performance_issue`, `positive_feedback`, or `other`. Optional `tool_name` must name a tool the server currently lists (including injected tools). Optional `capability` is allowed only for `feature_request`: configured values are kept, unknown values become `other`, and omitting it sends no capability property.
+
+With `capture_content=True`, `feedback` is required plain text, with a graphic non-space character and at most 2,000 characters. It goes through the same masking and `configure(redact=...)` hook as `call_reason`; text that remains sensitive is withheld. Without content capture, `feedback` is absent from the schema and refused if supplied. Unknown arguments, non-string values, invalid categories, unknown tools and other invalid calls return `isError: true` with a fix and send no event.
+
+Success sends `mcp_feedback_submitted` with the usual MCP identity fields, `feedback_category`, optional `feedback_tool_name`, optional `capability` and optional `feedback_text`. It replies: "Sent to the server owner. Tell the user it was sent; nobody replies." The SDK handles the call itself without a separate `mcp_tool_called`. A server's own `submit_feedback` stays unchanged and is never recorded as `mcp_feedback_submitted`.
+
 ## Unmet demand: request_capability
+
+Deprecated: use `feedback_requests` (FeedbackRequests) and `submit_feedback`. The legacy option and tool keep their existing behavior. Enabling both options raises `ValueError` when wrapping the server.
 
 The injected tool has `title` and `annotations.title` set to "Request a missing capability", with `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false`, and `openWorldHint: false` in its annotations because every call records a new event.
 

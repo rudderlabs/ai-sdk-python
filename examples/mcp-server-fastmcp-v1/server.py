@@ -78,7 +78,7 @@ wrap_mcp_server(
         }
     },
     request_context={"intents": ["debug_model", "build_audience"]},
-    capability_requests=["bulk_export"],
+    feedback_requests={"capabilities": ["bulk_export"]},
 )
 
 

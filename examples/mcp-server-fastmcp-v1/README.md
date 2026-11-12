@@ -1,6 +1,6 @@
 # MCP server: FastMCP (mcp 1.x)
 
-`server.py` is a data-models MCP server built with `mcp` 1.x `FastMCP` (`from mcp.server.fastmcp import FastMCP`) and tracked with the same `wrap_mcp_server` call as the 2.x examples: two tools, an elicitation (`ctx.elicit`), a resource template, a prompt, a declared tool event (`audience_created`), `request_context` intents and the injected `request_capability` tool. `main.py` calls it as an AI client would, over stdio and Streamable HTTP. `mcp` 1.x speaks the `initialize` handshake only (2025-11-25 and earlier), never the stateless 2026-07-28 envelope.
+`server.py` is a data-models MCP server built with `mcp` 1.x `FastMCP` (`from mcp.server.fastmcp import FastMCP`) and tracked with the same `wrap_mcp_server` call as the 2.x examples: two tools, an elicitation (`ctx.elicit`), a resource template, a prompt, a declared tool event (`audience_created`), `request_context` intents and the injected `submit_feedback` tool. `main.py` calls it as an AI client would, over stdio and Streamable HTTP. `mcp` 1.x speaks the `initialize` handshake only (2025-11-25 and earlier), never the stateless 2026-07-28 envelope.
 
 `request_context` is off by default. This example opts in explicitly with `wrap_mcp_server(..., request_context={"intents": [...]})` in `server.py`; `request_context=True` enables context without an intent list. Omit the option or pass `None` or `False` to leave tool schemas and client arguments untouched.
 

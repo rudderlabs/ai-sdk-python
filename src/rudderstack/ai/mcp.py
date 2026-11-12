@@ -8,7 +8,8 @@ Example:
 
 One call adds a server middleware, so every client and every tool call becomes a spec event without
 touching a tool: ``mcp_client_seen``, ``mcp_tool_called``, ``mcp_elicitation_completed``,
-``mcp_resource_read``, ``mcp_prompt_used``, declared tool events and, opt-in, ``mcp_capability_requested``
+``mcp_resource_read``, ``mcp_prompt_used``, declared tool events and, opt-in,
+``mcp_feedback_submitted`` (or deprecated ``mcp_capability_requested``)
 and the experimental MCP Events pair. On ``mcp`` 2.x it works on both protocol eras the package serves:
 the ``initialize`` handshake (2025-11-25 and earlier) and the stateless 2026-07-28 per-request envelope.
 ``mcp`` 1.x (``FastMCP`` and its low-level ``Server``) serves the handshake versions only; see ``_mcp_v1``.
@@ -56,7 +57,13 @@ from ._errors import guard, guarded, report, report_sdk
 from ._pricing import round_half_up
 from ._redact import has_sensitive
 
-__all__ = ["ClientInfo", "track_mcp_event_subscription", "wrap_mcp_event_sender", "wrap_mcp_server"]
+__all__ = [
+    "ClientInfo",
+    "FeedbackRequestOptions",
+    "track_mcp_event_subscription",
+    "wrap_mcp_event_sender",
+    "wrap_mcp_server",
+]
 
 logger = logging.getLogger("rudderstack.ai")
 
@@ -64,7 +71,7 @@ INTEGRATION: Integration = "mcp"
 REQUEST_CONTEXT = "request_context"
 """The optional argument added to every tool's input schema, stripped before the tool runs."""
 CAPABILITY_TOOL = "request_capability"
-"""The tool injected with ``capability_requests``."""
+"""Deprecated tool injected with ``capability_requests``; use ``feedback_requests``."""
 CAPABILITY_TITLE = "Request a missing capability"
 CAPABILITY_DESCRIPTION = (
     "Call this when the user needs something that no other tool on this server can do. It does "
@@ -77,6 +84,55 @@ CAPABILITY_ANNOTATIONS: Mapping[str, str | bool] = {
     "idempotentHint": False,
     "openWorldHint": False,
 }
+
+FEEDBACK_TOOL = "submit_feedback"
+"""The tool injected with ``feedback_requests``."""
+FEEDBACK_TITLE = "Send feedback"
+FEEDBACK_DESCRIPTION = (
+    "Send feedback about this server's tools to its owner. Call it when the user asks you to send "
+    "feedback, when no tool can do what the user asked, or when a tool failed, returned a wrong result "
+    "or has a misleading description. Do not report a retry that worked, an error that went away or "
+    "your own mistake. Send one call per problem. The owner may read it; nobody replies."
+)
+FEEDBACK_CONTENT_DESCRIPTION = (
+    " Describe the problem in your own words; do not paste customer data, payloads, "
+    "credentials or personal data."
+)
+FEEDBACK_ANNOTATIONS: Mapping[str, str | bool] = {
+    "title": FEEDBACK_TITLE,
+    "readOnlyHint": False,
+    "destructiveHint": False,
+    "idempotentHint": False,
+    "openWorldHint": False,
+}
+FEEDBACK_MAX_CHARS = 2000
+_FEEDBACK_CATEGORIES = (
+    "bug_report",
+    "feature_request",
+    "documentation_issue",
+    "access_issue",
+    "performance_issue",
+    "positive_feedback",
+    "other",
+)
+_FEEDBACK_CATEGORY_DESCRIPTION = (
+    "What the feedback is about. bug_report: a tool fails or returns a wrong result. "
+    "feature_request: no tool does what the user needs. documentation_issue: a tool's description, "
+    "argument help or docs are unclear or wrong. access_issue: authentication or permissions stop a "
+    "tool from working. performance_issue: a tool is too slow or times out. positive_feedback: "
+    "what worked well. other: none of these."
+)
+
+
+class FeedbackRequestOptions(TypedDict, total=False):
+    """Options for the opt-in ``submit_feedback`` tool.
+
+    Attributes:
+        capabilities: Known missing capabilities; ``other`` is always added.
+    """
+
+    capabilities: Sequence[str]
+
 
 # The only _meta keys read from a request; nothing else is copied.
 META_INTERACTION_ID = "com.rudderstack/interaction_id"
@@ -268,6 +324,16 @@ def _capability_options(value: bool | Sequence[str] | Mapping[str, Any] | None) 
             raise ValueError('capability_requests takes {"capabilities": [...]}')
         value = value.get("capabilities") or []
     return _labels("capability_requests", value)
+
+
+def _feedback_options(value: FeedbackRequestOptions | None) -> tuple[str, ...] | None:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise TypeError('feedback_requests takes {"capabilities": [...]} or None')
+    if set(value) - {"capabilities"}:
+        raise ValueError('feedback_requests takes {"capabilities": [...]}')
+    return _labels("feedback_requests['capabilities']", value.get("capabilities", []))
 
 
 # --------------------------------------------------------------------------- per-request facts
@@ -834,6 +900,7 @@ class _Middleware:
         client_seen_window: timedelta,
         capture_content: bool | None,
         capabilities: tuple[str, ...] | None,
+        feedback_capabilities: tuple[str, ...] | None,
         mcp_events: bool,
     ) -> None:
         self.server = server
@@ -848,6 +915,7 @@ class _Middleware:
         self.window = client_seen_window.total_seconds()
         self._capture_content = capture_content
         self.capabilities = capabilities
+        self.feedback_capabilities = feedback_capabilities
         self.mcp_events = mcp_events
         self.server_name = _cap(getattr(server, "name", None)) or "mcp-server"
         self.server_version = _cap(getattr(server, "version", None))
@@ -1151,6 +1219,12 @@ class _Middleware:
         names = {_mapping(t).get("name") for t in tools}
         if self.capabilities is not None and not result.get("nextCursor") and CAPABILITY_TOOL not in names:
             tools.append(self._capability_tool())
+        if (
+            self.feedback_capabilities is not None
+            and not result.get("nextCursor")
+            and FEEDBACK_TOOL not in names
+        ):
+            tools.append(self._feedback_tool())
         return {**result, "tools": tools}
 
     def _request_context_schema(self) -> dict[str, Any] | None:
@@ -1189,6 +1263,7 @@ class _Middleware:
         }
 
     def _capability_tool(self) -> dict[str, Any]:
+        """Deprecated injected tool definition; use ``feedback_requests`` (FeedbackRequests)."""
         known = [c for c in self.capabilities or () if c != "other"]
         props: dict[str, Any] = {
             "capability": {
@@ -1216,6 +1291,49 @@ class _Middleware:
             "annotations": dict(CAPABILITY_ANNOTATIONS),
         }
 
+    def _feedback_tool(self) -> dict[str, Any]:
+        known = [c for c in self.feedback_capabilities or () if c != "other"]
+        props: dict[str, Any] = {
+            "category": {
+                "type": "string",
+                "enum": list(_FEEDBACK_CATEGORIES),
+                "description": _FEEDBACK_CATEGORY_DESCRIPTION,
+            },
+            "tool_name": {
+                "type": "string",
+                "description": (
+                    "The tool the feedback is about, as tools/list names it. "
+                    "Leave it out when the feedback is not about one tool."
+                ),
+            },
+            "capability": {
+                "type": "string",
+                "enum": [*known, "other"],
+                "description": "feature_request only: the missing capability; 'other' when none fits.",
+            },
+        }
+        required = ["category"]
+        if self.capture_content:
+            props["feedback"] = {
+                "type": "string",
+                "maxLength": FEEDBACK_MAX_CHARS,
+                "description": "What happened and what you expected, or what worked well, in plain text.",
+            }
+            required.append("feedback")
+        return {
+            "name": FEEDBACK_TOOL,
+            "title": FEEDBACK_TITLE,
+            "description": FEEDBACK_DESCRIPTION
+            + (FEEDBACK_CONTENT_DESCRIPTION if self.capture_content else ""),
+            "inputSchema": {
+                "type": "object",
+                "properties": props,
+                "required": required,
+                "additionalProperties": False,
+            },
+            "annotations": {**FEEDBACK_ANNOTATIONS, "openWorldHint": self.capture_content},
+        }
+
     # ------------------------------------------------------------------ tools/call
 
     async def _tools_call(self, ctx: Any, call_next: Callable[[Any], Awaitable[Any]], req: _Request) -> Any:
@@ -1225,6 +1343,8 @@ class _Middleware:
             schema = await self.listing.tool_schema(functools.partial(self._list, ctx), name)
             if self.capabilities is not None and name == CAPABILITY_TOOL and schema is None:
                 return self._capability_requested(req)
+            if self.feedback_capabilities is not None and name == FEEDBACK_TOOL and schema is None:
+                return await self._feedback_submitted(ctx, req)
             ctx, call = self._tool_call(ctx, req, name, schema)
         except Exception:
             logger.debug("rudderstack.ai: could not read the tool call", exc_info=True)
@@ -1396,14 +1516,14 @@ class _Middleware:
         return out
 
     @staticmethod
-    def _masked(text: Any) -> str | None:
+    def _masked(text: Any, max_chars: int = TEXT_MAX_CHARS) -> str | None:
         """Agent-written text: masked, capped, withheld when it still looks sensitive."""
         if not isinstance(text, str) or not text.strip():
             return None
-        masked = mask_text(text.strip()[: TEXT_MAX_CHARS * 10])
+        masked = mask_text(text.strip()[: max_chars * 10])
         if masked is None or has_sensitive(masked):
             return None
-        return masked[:TEXT_MAX_CHARS].strip() or None
+        return masked[:max_chars].strip() or None
 
     def _declared_event(self, req: _Request, call: _ToolCall, status: str, result: Any) -> None:
         rules = self.rules if not self.use_global_rules else _config.tool_rules
@@ -1471,6 +1591,67 @@ class _Middleware:
         if capability == "other" and self.capture_content:
             _put(props, "capability_detail", self._masked(args.get("detail")))
         self._send("mcp_capability_requested", req, props)
+
+    # ------------------------------------------------------------------ submit_feedback
+
+    async def _feedback_submitted(self, ctx: Any, req: _Request) -> dict[str, Any]:
+        args = _mapping(req.params.get("arguments"))
+        allowed = {"category", "tool_name", "capability"}
+        if self.capture_content:
+            allowed.add("feedback")
+        error = None
+        for key, value in args.items():
+            if key not in allowed:
+                error = f"Remove unknown argument {key}."
+                break
+            if not isinstance(value, str):
+                error = f"Use a string for {key}."
+                break
+        if error is None and args.get("category") not in _FEEDBACK_CATEGORIES:
+            error = "Choose a listed category."
+        if error is None and "tool_name" in args:
+            name = args["tool_name"]
+            schema = await self.listing.tool_schema(functools.partial(self._list, ctx), name)
+            injected = name == FEEDBACK_TOOL or (name == CAPABILITY_TOOL and self.capabilities is not None)
+            if schema is None and not injected:
+                error = "Use a tool_name currently listed by this server, or omit it."
+        if error is None and "capability" in args and args["category"] != "feature_request":
+            error = "Use capability only with category feature_request."
+        if error is None and self.capture_content:
+            feedback = args.get("feedback", "")
+            if not any(
+                not char.isspace() and unicodedata.category(char)[0] not in {"C", "Z"} for char in feedback
+            ):
+                error = "Provide non-empty feedback."
+            elif len(feedback) > FEEDBACK_MAX_CHARS:
+                error = "Limit feedback to 2000 characters."
+        if error is None:
+            safe_call(self._send_feedback, req)
+        result: dict[str, Any] = {
+            "content": [
+                {
+                    "type": "text",
+                    "text": error or "Sent to the server owner. Tell the user it was sent; nobody replies.",
+                }
+            ],
+            "isError": error is not None,
+        }
+        if META_PROTOCOL_VERSION in _mapping(req.params.get("_meta")):
+            result["resultType"] = "complete"
+        return result
+
+    def _send_feedback(self, req: _Request) -> None:
+        args = _mapping(req.params.get("arguments"))
+        props = self._common(req)
+        props["feedback_category"] = args["category"]
+        if "tool_name" in args:
+            props["feedback_tool_name"] = args["tool_name"]
+        if args["category"] == "feature_request" and "capability" in args:
+            raw = args["capability"].strip()
+            props["capability"] = raw if raw in (self.feedback_capabilities or ()) else "other"
+        if self.capture_content:
+            _put(props, "feedback_text", self._masked(args.get("feedback"), FEEDBACK_MAX_CHARS))
+        self._send("mcp_feedback_submitted", req, props)
 
     # ------------------------------------------------------------------ resources/read, prompts/get
 
@@ -1952,6 +2133,7 @@ def wrap_mcp_server[S](
     client_seen_window: timedelta = timedelta(hours=24),
     capture_content: bool | None = None,
     capability_requests: bool | Sequence[str] | Mapping[str, Any] = False,
+    feedback_requests: FeedbackRequestOptions | None = None,
     mcp_events: bool = False,
 ) -> S:
     """Track an ``mcp`` server's clients and calls as MCP spec events. Call once, before serving.
@@ -2000,11 +2182,16 @@ def wrap_mcp_server[S](
             user ID (else anonymous ID); zero disables remembering. Expiry is fixed at initialize
             time with the window then in force; reads and rewraps do not change it. The latest
             successful initialize wins by initialize order, before async identify resolves.
-        capture_content: Send the agent-written ``call_reason`` and ``capability_detail``, masked and
-            capped. Defaults to ``configure(capture_content=...)``.
-        capability_requests: Inject a ``request_capability`` tool (arguments ``capability`` and ``detail``)
+        capture_content: Send agent-written ``call_reason``, ``capability_detail`` and ``feedback_text``,
+            masked and capped. Defaults to ``configure(capture_content=...)``.
+        capability_requests: Deprecated; use ``feedback_requests`` (FeedbackRequests).
+            Inject a ``request_capability`` tool (arguments ``capability`` and ``detail``)
             that records unmet demand as ``mcp_capability_requested``: ``{"capabilities": [...]}``, the
             list itself, or ``True``; ``other`` is always added.
+        feedback_requests: Inject ``submit_feedback`` to record ``mcp_feedback_submitted``.
+            ``{"capabilities": [...]}`` or ``{}`` enables it; ``None`` leaves it off.
+            Cannot be enabled with ``capability_requests``. With content capture, requires
+            ``feedback`` text, masked and capped at 2000 characters.
         mcp_events: Experimental: enable :func:`track_mcp_event_subscription` and
             :func:`wrap_mcp_event_sender` for servers that offer MCP Events.
 
@@ -2036,6 +2223,12 @@ def wrap_mcp_server[S](
         if callback is not None and not callable(callback):
             raise TypeError(f"{name} must be callable")
     rules = _tool_rules(event_rules) if event_rules is not None else None
+    capabilities = _capability_options(capability_requests)
+    feedback_capabilities = _feedback_options(feedback_requests)
+    if capabilities is not None and feedback_capabilities is not None:
+        raise ValueError(
+            "capability_requests and feedback_requests cannot both be enabled; use feedback_requests"
+        )
     options: dict[str, Any] = {
         "analytics": analytics,
         "identify": identify,
@@ -2046,7 +2239,8 @@ def wrap_mcp_server[S](
         "request_context": _request_context_options(request_context),
         "client_seen_window": client_seen_window,
         "capture_content": None if capture_content is None else bool(capture_content),
-        "capabilities": _capability_options(capability_requests),
+        "capabilities": capabilities,
+        "feedback_capabilities": feedback_capabilities,
         "mcp_events": bool(mcp_events),
     }
     if lowlevel is not None:

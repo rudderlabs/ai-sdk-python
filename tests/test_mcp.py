@@ -1707,16 +1707,25 @@ async def test_review_declared_mcp_reserved_fallbacks(local_analytics, padding):
 
 @pytest.mark.parametrize("mode", ERAS)
 @pytest.mark.parametrize("version", ["1.4.0", ""])
-async def test_server_version_on_every_event(local_analytics, mode, version):
+@pytest.mark.parametrize("feedback", [False, True])
+async def test_server_version_on_every_event(local_analytics, mode, version, feedback):
     server = build_server(version=version)
-    wrap_mcp_server(server, analytics=local_analytics.client, capability_requests=True, mcp_events=True)
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        **({"feedback_requests": {}} if feedback else {"capability_requests": True}),
+        mcp_events=True,
+    )
     async with client(server, mode, elicitation_callback=accept) as c:
         await c.call_tool("add", {"a": 1, "b": 2})
         await c.read_resource("config://app")
         await c.get_prompt("audit_tracking_plan", {"plan": "test"})
         await c.call_tool("create_audience", {})
         await c.list_tools()
-        await c.call_tool("request_capability", {"capability": "other"})
+        await c.call_tool(
+            "submit_feedback" if feedback else "request_capability",
+            {"category": "other"} if feedback else {"capability": "other"},
+        )
     track_mcp_event_subscription(
         server, action="created", subscription_id="sub_1", event_name="comment.created"
     )
@@ -1729,7 +1738,7 @@ async def test_server_version_on_every_event(local_analytics, mode, version):
         "mcp_resource_read",
         "mcp_prompt_used",
         "mcp_elicitation_completed",
-        "mcp_capability_requested",
+        "mcp_feedback_submitted" if feedback else "mcp_capability_requested",
         "mcp_event_subscription_changed",
         "mcp_event_delivered",
     }
@@ -2112,3 +2121,54 @@ async def test_declared_mcp_properties_normalize_reserved_and_content_names(loca
     assert ("feedbackText" in summed) is capture
     assert ("Explanation" in summed) is capture
     assert summed["promptLength"] == 7 and summed["cardKinds"] == ["summary"]
+
+
+@pytest.mark.parametrize("mode", ERAS)
+@pytest.mark.parametrize("lowlevel", [False, True], ids=["MCPServer", "Server"])
+async def test_server_defined_submit_feedback_wins(local_analytics, mode, lowlevel):
+    annotations = types.ToolAnnotations(
+        title="Server-owned capability",
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=True,
+    )
+
+    def submit_feedback(capability: str) -> str:
+        """The server's own tool."""
+        return f"own {capability}"
+
+    if lowlevel:
+        tool = types.Tool(
+            name="submit_feedback",
+            title="Server-owned title",
+            description="The server's own tool.",
+            input_schema={"type": "object", "properties": {"capability": {"type": "string"}}},
+            annotations=annotations,
+        )
+
+        async def list_tools(ctx, params):
+            return types.ListToolsResult(tools=[tool])
+
+        async def call_tool(ctx, params):
+            return types.CallToolResult(
+                content=[
+                    types.TextContent(type="text", text=submit_feedback(params.arguments["capability"]))
+                ],
+                structured_content={"result": submit_feedback(params.arguments["capability"])},
+            )
+
+        server = Server("own-capability", on_list_tools=list_tools, on_call_tool=call_tool)
+    else:
+        server = build_server()
+        server.tool(title="Server-owned title", annotations=annotations)(submit_feedback)
+
+    async with client(server, mode) as c:
+        original = next(t for t in (await c.list_tools()).tools if t.name == "submit_feedback")
+    wrap_mcp_server(server, analytics=local_analytics.client, feedback_requests={})
+    async with client(server, mode) as c:
+        tools = [t for t in (await c.list_tools()).tools if t.name == "submit_feedback"]
+        result = await c.call_tool("submit_feedback", {"capability": "x"})
+    assert tools == [original]
+    assert result.structured_content == {"result": "own x"}
+    assert not local_analytics.named("mcp_feedback_submitted")

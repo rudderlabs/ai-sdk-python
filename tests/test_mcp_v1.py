@@ -767,3 +767,50 @@ async def test_tool_error_status_mapping_and_classifier(local_analytics):
     assert [e["error_type"] for e in calls] == [expected for _, expected in cases]
     assert classified == ["fail"] * len(cases)
     assert "private" not in str(calls)
+
+
+@pytest.mark.parametrize("lowlevel", [False, True], ids=["FastMCP", "Server"])
+async def test_server_defined_submit_feedback_wins(local_analytics, lowlevel):
+    annotations = types.ToolAnnotations(
+        title="Server-owned capability",
+        readOnlyHint=False,
+        destructiveHint=True,
+        idempotentHint=False,
+        openWorldHint=True,
+    )
+
+    def submit_feedback(capability: str) -> str:
+        """The server's own tool."""
+        return f"own {capability}"
+
+    if lowlevel:
+        server = Server("own-capability")
+        tool = types.Tool(
+            name="submit_feedback",
+            title="Server-owned title",
+            description="The server's own tool.",
+            inputSchema={"type": "object", "properties": {"capability": {"type": "string"}}},
+            annotations=annotations,
+        )
+
+        @server.list_tools()
+        async def list_tools():
+            return [tool]
+
+        @server.call_tool()
+        async def call_tool(name, arguments):
+            return [types.TextContent(type="text", text=submit_feedback(arguments["capability"]))]
+
+    else:
+        server = build_server()
+        server.tool(title="Server-owned title", annotations=annotations)(submit_feedback)
+
+    async with connect(server) as c:
+        original = next(t for t in (await c.list_tools()).tools if t.name == "submit_feedback")
+    wrap_mcp_server(server, analytics=local_analytics.client, feedback_requests={})
+    async with connect(server) as c:
+        tools = [t for t in (await c.list_tools()).tools if t.name == "submit_feedback"]
+        result = await c.call_tool("submit_feedback", {"capability": "x"})
+    assert tools == [original]
+    assert not result.isError and "own x" in result.content[0].text
+    assert not local_analytics.named("mcp_feedback_submitted")
