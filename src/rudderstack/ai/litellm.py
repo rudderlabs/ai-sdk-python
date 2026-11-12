@@ -37,11 +37,19 @@ from ._intercept import (
     guarded_stream,
     parse_arguments,
     record_error,
+    request_input,
     request_messages,
 )
 from ._providers import normalize_provider, reported_cost, router_vendor
 from ._proxy import AsyncStreamProxy, SyncStreamProxy
-from .openai import _chat_tool_arguments, _chat_tool_name, _record_chat_tool_results
+from .openai import (
+    _chat_input_messages,
+    _chat_tool_arguments,
+    _chat_tool_calls,
+    _chat_tool_name,
+    _content,
+    _record_chat_tool_results,
+)
 
 __all__ = ["instrument_litellm", "uninstrument_litellm"]
 
@@ -100,7 +108,9 @@ def _provider(response: Any, requested_model: str | None) -> str:
     return router_vendor(INTEGRATION, routed if isinstance(routed, str) else None) or INTEGRATION
 
 
-def _record(interaction: Interaction, response: Any, requested_model: str | None, started: int) -> None:
+def _record(
+    interaction: Interaction, response: Any, requested_model: str | None, started: int, request: Any = None
+) -> None:
     usage = get(response, "usage")
     hidden = get(response, "_hidden_params") or {}
     choices = get(response, "choices") or []
@@ -108,6 +118,7 @@ def _record(interaction: Interaction, response: Any, requested_model: str | None
     if choices:
         interaction._note_answer(get(get(choices[0], "message"), "content"))
     cost = reported_cost(get(hidden, "response_cost"))
+    tool_calls = [call for choice in choices for call in get(get(choice, "message"), "tool_calls") or []]
     recorded = interaction.record_call(
         provider=_provider(response, requested_model),
         # Behind a LiteLLM proxy the body names the requested alias; the proxy's header the served deployment.
@@ -125,8 +136,14 @@ def _record(interaction: Interaction, response: Any, requested_model: str | None
         finish_reason=get(choices[0], "finish_reason") if choices else None,
         usage_known=usage is not None,
         started_ns=started,
+        **_content(
+            interaction,
+            _chat_input_messages,
+            request,
+            get(get(choices[0], "message"), "content") if choices else None,
+            _chat_tool_calls(tool_calls),
+        ),
     )
-    tool_calls = [call for choice in choices for call in get(get(choice, "message"), "tool_calls") or []]
     if recorded and tool_calls:  # a repeated response (same ID) must not add its tool calls again
         interaction.record_tool_call(
             tool_call_ids=[get(call, "id") for call in tool_calls],
@@ -150,9 +167,16 @@ def _request(original: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> di
 
 class _StreamObserver(BaseStreamObserver):
     def __init__(
-        self, interaction: Interaction, ephemeral: bool, model: str | None, started: int, injected: bool
+        self,
+        interaction: Interaction,
+        ephemeral: bool,
+        model: str | None,
+        started: int,
+        injected: bool,
+        request: Any = None,
     ) -> None:
         super().__init__(interaction, ephemeral, model, router_vendor(INTEGRATION, model) or INTEGRATION)
+        self.input_messages = request_input(interaction, _chat_input_messages, request or {})
         self.requested_model = model
         self.started_ns = started
         self.injected = injected
@@ -210,19 +234,20 @@ def _handle(
     stream: bool,
     injected: bool,
     is_async: bool,
+    request: Any = None,
 ) -> Any:
     if interaction is None:
         return result
     if stream:
 
         def observed() -> Any:
-            observer = _StreamObserver(interaction, ephemeral, requested_model, started, injected)
+            observer = _StreamObserver(interaction, ephemeral, requested_model, started, injected, request)
             # LiteLLM's stream wrapper iterates both ways: proxy the way the call was made.
             proxy = AsyncStreamProxy if is_async else SyncStreamProxy
             return proxy(result, observer, None if ephemeral else interaction)
 
         return guarded_stream(observed, result, interaction, ephemeral)
-    safe_call(_record, interaction, result, requested_model, started)
+    safe_call(_record, interaction, result, requested_model, started, request)
     if ephemeral:
         safe_call(interaction.end)
     return result
@@ -236,6 +261,7 @@ class _Prepared:
     requested_model: str | None
     stream: bool
     injected: bool
+    request: dict[str, Any]
 
 
 def _prepare(
@@ -253,7 +279,7 @@ def _prepare(
         safe_call(_record_chat_tool_results, interaction, request)  # results of earlier tool calls
     model = request.get("model")
     requested_model = model if isinstance(model, str) else None
-    return _Prepared(kwargs, interaction, ephemeral, requested_model, stream, injected)
+    return _Prepared(kwargs, interaction, ephemeral, requested_model, stream, injected, request)
 
 
 def _wrap(original: Any, analytics: AnalyticsClient | None) -> Any:
@@ -270,12 +296,21 @@ def _wrap(original: Any, analytics: AnalyticsClient | None) -> Any:
             return original(*args, **kwargs)
         kwargs, interaction, ephemeral = prepared.kwargs, prepared.interaction, prepared.ephemeral
         requested_model, stream, injected = prepared.requested_model, prepared.stream, prepared.injected
+        request = prepared.request
         started = time.time_ns()
         token = _inside_call.set(True)
         try:
             result = original(*args, **kwargs)
         except BaseException as exc:
-            record_error(interaction, ephemeral, INTEGRATION, requested_model, exc, started)
+            record_error(
+                interaction,
+                ephemeral,
+                INTEGRATION,
+                requested_model,
+                exc,
+                started,
+                request_input(interaction, _chat_input_messages, request),
+            )
             raise
         finally:
             _inside_call.reset(token)
@@ -286,16 +321,34 @@ def _wrap(original: Any, analytics: AnalyticsClient | None) -> Any:
                 try:
                     response = await result
                 except BaseException as exc:
-                    record_error(interaction, ephemeral, INTEGRATION, requested_model, exc, started)
+                    record_error(
+                        interaction,
+                        ephemeral,
+                        INTEGRATION,
+                        requested_model,
+                        exc,
+                        started,
+                        request_input(interaction, _chat_input_messages, request),
+                    )
                     raise
                 finally:
                     _inside_call.reset(token)
                 return _handle(
-                    response, interaction, ephemeral, requested_model, started, stream, injected, True
+                    response,
+                    interaction,
+                    ephemeral,
+                    requested_model,
+                    started,
+                    stream,
+                    injected,
+                    True,
+                    request,
                 )
 
             return await_result()
-        return _handle(result, interaction, ephemeral, requested_model, started, stream, injected, False)
+        return _handle(
+            result, interaction, ephemeral, requested_model, started, stream, injected, False, request
+        )
 
     return wrapper
 

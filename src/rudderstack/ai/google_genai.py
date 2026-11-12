@@ -14,7 +14,19 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, cast
 
-from ._core import AnalyticsClient, Interaction, safe_call
+from ._call_content import (
+    blob_part,
+    message,
+    messages,
+    other_part,
+    reasoning_part,
+    text_part,
+    tool_call_part,
+    tool_calls,
+    tool_response_part,
+    uri_part,
+)
+from ._core import AnalyticsClient, Interaction, _call_details, safe_call
 from ._intercept import BaseStreamObserver, build_interceptor, get
 from ._providers import gemini_finish_reason
 from ._proxy import ClientProxy, Interceptor, Path
@@ -152,8 +164,116 @@ def _request_parts(value: Any) -> list[Any]:
     return list(parts) if isinstance(parts, list) else [value]
 
 
+def _modality(mime_type: Any) -> str:
+    """``image/png`` as ``image``; anything but image, audio or video is a ``file``."""
+    kind = mime_type.split("/")[0] if isinstance(mime_type, str) else None
+    return kind if kind in ("image", "audio", "video") else "file"
+
+
+# Part fields that qualify another field instead of being a part kind.
+_PART_META = {"thought", "thought_signature", "video_metadata", "media_resolution"}
+
+
+def _part_kind(part: Any) -> str | None:
+    """The first set field of a part nothing above maps, camelCase as Node reports it."""
+    if isinstance(part, dict):
+        keys = list(part)
+    else:
+        dump = getattr(part, "model_dump", None)
+        keys = list(dump(exclude_none=True)) if callable(dump) else []
+    for key in keys:
+        snake = "".join(f"_{c.lower()}" if c.isupper() else c for c in key)
+        if snake not in _PART_META:
+            head, *rest = str(key).split("_")
+            return str(head + "".join(w.capitalize() for w in rest))
+    return None
+
+
+def _input_part(part: Any) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """One request part as GenAI parts, or a function response to send as its own ``tool`` message."""
+    if isinstance(part, str):
+        return text_part(part), None
+    if part is None:
+        return [], None
+    text = get(part, "text")
+    if isinstance(text, str):
+        return (reasoning_part(text) if get(part, "thought") is True else text_part(text)), None
+    if (call := _function_call(part)) is not None:
+        return tool_call_part(get(call, "id"), get(call, "name"), get(call, "args")), None
+    if (response := _field(part, "function_response", "functionResponse")) is not None:
+        return [], tool_response_part(get(response, "id"), get(response, "response"))
+    if (blob := _field(part, "inline_data", "inlineData")) is not None:
+        mime = _field(blob, "mime_type", "mimeType")
+        return [blob_part(_modality(mime), mime)], None
+    if (file := _field(part, "file_data", "fileData")) is not None:
+        mime = _field(file, "mime_type", "mimeType")
+        return uri_part(_modality(mime), _field(file, "file_uri", "fileUri"), mime), None
+    return other_part(_part_kind(part)), None
+
+
+def _part_messages(role: str, parts: list[Any]) -> list[dict[str, Any]]:
+    """Parts under ``role``; a function response is its own ``tool`` message, in order."""
+    out: list[dict[str, Any]] = []
+    current: list[dict[str, Any]] = []
+
+    def flush() -> None:
+        nonlocal current
+        if current:
+            out.append(message(role, current))
+        current = []
+
+    for part in parts:
+        mapped, response = _input_part(part)
+        if response is not None:
+            flush()
+            out.append(message("tool", [response]))
+        else:
+            current.extend(mapped)
+    flush()
+    return out
+
+
+def _has_parts(value: Any) -> bool:
+    return not isinstance(value, str) and isinstance(get(value, "parts"), list)
+
+
+def _content_messages(value: Any) -> list[dict[str, Any]]:
+    """Request contents (a string, a part, a content, or a list of those) as messages.
+
+    Like the SDK, a list of strings and parts is one user turn.
+    """
+    if isinstance(value, list | tuple):
+        if any(_has_parts(v) for v in value):
+            return [m for v in value for m in _content_messages(v)]
+        return _part_messages("user", list(value))
+    if _has_parts(value):
+        return _part_messages("assistant" if get(value, "role") == "model" else "user", get(value, "parts"))
+    return _part_messages("user", [value])
+
+
+def _input_messages(system: Any, *turns: Any) -> list[dict[str, Any]]:
+    """The conversation sent on the call's first request: system instruction, history, the new turn."""
+    lead = [] if system is None else [message("system", m["parts"]) for m in _content_messages(system)]
+    return messages([*lead, *(m for turn in turns for m in _content_messages(turn))])
+
+
 def _record_request(interaction: Interaction, kwargs: dict[str, Any]) -> None:
     _record_function_responses(interaction, _request_parts(_request(kwargs)))
+
+
+def _note_input(interaction: Interaction, kwargs: dict[str, Any], chat: Any = None) -> None:
+    """Keep the request as the call's ``input_messages`` in the call scope, where ``record_call`` reads it."""
+    details = _call_details.get()
+    if details is None or not interaction.captures_call_content:
+        return
+    config = kwargs.get("config")
+    system = _field(config, "system_instruction", "systemInstruction")
+    history: Any = None
+    if chat is not None:  # a chat sends its curated history before the new message
+        history = chat.get_history(curated=True)
+        if system is None:
+            system = _field(get(chat, "_config"), "system_instruction", "systemInstruction")
+    details["input_messages"] = _input_messages(system, history, _request(kwargs))
 
 
 def _request(kwargs: dict[str, Any]) -> Any:
@@ -200,7 +320,21 @@ def _record_response(
         turns = afc_turns(response)
         parts = _response_parts(response)
         interaction._note_answer(_text(parts))
+        calls = [
+            (get(call, "id"), get(call, "name"), get(call, "args"))
+            if (call := _function_call(part)) is not None
+            else (None, CODE_EXECUTION, None)
+            for part in [*(p for call, _ in turns for p in _parts(call)), *parts]
+            if _function_call(part) is not None or _executable_code(part) is not None
+        ]
         recorded = interaction.record_call(
+            output_text=_text(parts) or None,
+            # With automatic function calling: the final text and every call it made.
+            output_tool_calls=(
+                tool_calls([{"name": c[1], "args": c[2]} for c in calls])
+                if calls and interaction.captures_call_content
+                else None
+            ),
             provider=provider,
             model=_field(response, "model_version", "modelVersion") or requested_model,
             requested_model=requested_model,
@@ -217,13 +351,6 @@ def _record_response(
         )
         if not recorded:
             return
-        calls = [
-            (get(call, "id"), get(call, "name"), get(call, "args"))
-            if (call := _function_call(part)) is not None
-            else (None, CODE_EXECUTION, None)
-            for part in [*(p for call, _ in turns for p in _parts(call)), *parts]
-            if _function_call(part) is not None or _executable_code(part) is not None
-        ]
         if calls:
             interaction.record_tool_call(
                 tool_call_ids=[c[0] for c in calls],
@@ -388,7 +515,9 @@ def _make_observer(
         _: Any,
         _kwargs: dict[str, Any] | None = None,
     ) -> _GoogleStreamObserver:
-        return _GoogleStreamObserver(interaction, ephemeral, model, provider)
+        observer = _GoogleStreamObserver(interaction, ephemeral, model, provider)
+        observer.input_messages = (_call_details.get() or {}).get("input_messages")
+        return observer
 
     return make
 
@@ -400,14 +529,19 @@ def _interceptor(
     stream: bool,
     chat_model: str | None = None,
     afc_turns: Callable[[Any], list[tuple[Any, Any]]] = _afc_turns,
+    chat: Any = None,
 ) -> Interceptor:
+    def on_request(interaction: Interaction, kwargs: dict[str, Any]) -> None:
+        _record_request(interaction, kwargs)
+        safe_call(_note_input, interaction, kwargs, chat)
+
     return build_interceptor(
         provider=provider,
         integration=INTEGRATION,
         analytics=analytics,
         on_response=_record_response(provider, afc_turns),
         make_observer=_make_observer(provider),
-        on_request=_record_request,
+        on_request=on_request,
         is_stream=lambda _: stream,
         request=_request,
         model=lambda kwargs: kwargs.get("model") or chat_model,
@@ -430,7 +564,7 @@ def _chat_method(analytics: AnalyticsClient | None, provider: str, chat: Any, *,
         return _trailing_turns(added)
 
     interceptor = _interceptor(
-        analytics, provider, stream=stream, chat_model=get(chat, "_model"), afc_turns=chat_turns
+        analytics, provider, stream=stream, chat_model=get(chat, "_model"), afc_turns=chat_turns, chat=chat
     )
 
     def wrap(original: Callable[..., Any]) -> Callable[..., Any]:

@@ -379,7 +379,9 @@ class Driver:
             extra_properties=step.get("extra_properties"),
         )
         if "save_as" in step:
-            self.saved[step["save_as"]] = json.dumps(paused)
+            self.saved[step["save_as"]] = json.dumps(
+                {k: v for k, v in paused.items() if k not in step.get("drop_keys", [])}
+            )
 
     async def op_resume(self, step: dict[str, Any]) -> None:
         self.interactions[-1].resume()
@@ -813,7 +815,11 @@ class FrameTransport(Transport):
 
 
 def normalise(
-    events: list[dict[str, Any]], *, exact_durations: bool = False, exact_call_timing: bool = False
+    events: list[dict[str, Any]],
+    *,
+    exact_durations: bool = False,
+    exact_call_timing: bool = False,
+    per_call_content: bool = False,
 ) -> list[dict[str, Any]]:
     aliases: dict[tuple[str, str], str] = {}
     counters = {"interaction_id": 0, "conversation_id": 0}
@@ -835,6 +841,9 @@ def normalise(
         for key, kind in ALIASED.items():
             if key in props:
                 props[key] = alias(kind, props[key])
+        # Scenarios from before SDK-6798 do not list call_index; per_call_content ones do.
+        if not per_call_content and event["event"] == "ai_llm_response_received":
+            props.pop("call_index", None)
         for key in (
             "latency_ms",
             "time_to_first_token_ms",
@@ -1029,7 +1038,11 @@ async def test_conformance(server, scenario):
     invalid = [(e["event"], errs) for e in emitted if (errs := conformance_errors(e))]
     assert not invalid, invalid
     diffs = differences(
-        normalise(emitted, exact_call_timing=scenario.get("exact_call_timing", False)),
+        normalise(
+            emitted,
+            exact_call_timing=scenario.get("exact_call_timing", False),
+            per_call_content=scenario.get("per_call_content", False),
+        ),
         scenario["expected"],
         exact=scenario.get("exact_numbers", False),
     )

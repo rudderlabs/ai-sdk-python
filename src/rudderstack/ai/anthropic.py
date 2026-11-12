@@ -21,6 +21,20 @@ import copy
 from collections.abc import Callable
 from typing import Any, cast
 
+from ._call_content import (
+    blob_part,
+    messages,
+    other_part,
+    reasoning_part,
+    text_part,
+    tool_call_part,
+    tool_calls,
+    tool_response_part,
+    uri_part,
+)
+from ._call_content import (
+    message as genai_message,
+)
 from ._core import AnalyticsClient, Interaction, safe_call
 from ._intercept import (
     BaseStreamObserver,
@@ -28,6 +42,7 @@ from ._intercept import (
     build_stream_helper_interceptor,
     get,
     parse_arguments,
+    request_input,
     tool_result_value,
 )
 from ._proxy import ClientProxy, Interceptor, Path
@@ -83,19 +98,99 @@ def _mcp_server(block: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _source_part(modality: str, block: Any) -> list[dict[str, Any]]:
+    """An image or document block: inline data keeps its kind only."""
+    source = get(block, "source")
+    if get(source, "type") == "url":
+        return uri_part(modality, get(source, "url"), get(source, "media_type"))
+    return [blob_part(modality, get(source, "media_type"))]
+
+
+def _block_parts(block: Any) -> list[dict[str, Any]]:
+    """One content block as parts; ``tool_result`` blocks are split out by the caller."""
+    kind = get(block, "type")
+    if kind == "text":
+        return text_part(get(block, "text"))
+    if kind == "thinking":
+        return reasoning_part(get(block, "thinking"))
+    if kind in ("image", "document"):
+        return _source_part(kind, block)
+    if kind in _TOOL_BLOCKS:
+        return tool_call_part(get(block, "id"), get(block, "name"), get(block, "input"))
+    return other_part(kind)
+
+
+def _tool_result_response(content: Any) -> Any:
+    """A ``tool_result`` content: text as a string, anything else as its parts."""
+    if not isinstance(content, list):
+        return content
+    parts = [part for block in content for part in _block_parts(block)]
+    return "".join(p["content"] for p in parts) if all(p["type"] == "text" for p in parts) else parts
+
+
+def _input_messages(params: dict[str, Any]) -> list[dict[str, Any]]:
+    """A request's ``system`` and ``messages`` as GenAI messages; a ``tool_result`` is a ``tool`` message."""
+    system = params.get("system")
+    if isinstance(system, str):
+        system_parts = text_part(system)
+    elif isinstance(system, list):
+        system_parts = [part for block in system for part in _block_parts(block)]
+    else:
+        system_parts = []
+    out = [genai_message("system", system_parts)]
+    for m in params.get("messages") or []:
+        role = str(get(m, "role"))
+        content = get(m, "content")
+        if isinstance(content, str):
+            out.append(genai_message(role, text_part(content)))
+            continue
+        parts: list[dict[str, Any]] = []
+        for block in content if isinstance(content, list) else []:
+            if get(block, "type") != "tool_result":
+                parts += _block_parts(block)
+                continue
+            out.append(genai_message(role, parts))
+            parts = []
+            out.append(
+                genai_message(
+                    "tool",
+                    [
+                        tool_response_part(
+                            get(block, "tool_use_id"), _tool_result_response(get(block, "content"))
+                        )
+                    ],
+                )
+            )
+        out.append(genai_message(role, parts))
+    return messages(out)
+
+
 def _record_message(provider: str) -> Any:
     def on_response(
         interaction: Interaction,
         message: Any,
         requested_model: str | None,
         started_ns: int | None = None,
-        _request: Any = None,
+        request: Any = None,
     ) -> None:
         usage = get(message, "usage")
         total_in, cache_read, cache_write = _normalise_usage(usage)
         content = get(message, "content") or []
         tool_uses = [block for block in content if get(block, "type") in _TOOL_BLOCKS]
-        interaction._note_answer("".join(get(b, "text") or "" for b in content if get(b, "type") == "text"))
+        text = "".join(get(b, "text") or "" for b in content if get(b, "type") == "text")
+        interaction._note_answer(text)
+        captured: dict[str, Any] = {}
+        if interaction.captures_call_content:
+            captured = {
+                "input_messages": request_input(interaction, _input_messages, request)
+                if isinstance(request, dict)
+                else None,
+                "output_text": text or None,
+                "output_tool_calls": tool_calls(
+                    [{"name": get(b, "name"), "args": get(b, "input")} for b in tool_uses]
+                )
+                or None,
+            }
         interaction.record_call(
             provider=provider,
             model=get(message, "model") or requested_model,
@@ -112,6 +207,7 @@ def _record_message(provider: str) -> Any:
             started_ns=started_ns,
             service_tier=_tier(usage),
             server_tool_calls=server_tool_calls(usage),
+            **captured,
         )
         if tool_uses:
             interaction.record_tool_call(
@@ -146,8 +242,11 @@ def _record_tool_results(interaction: Interaction, kwargs: dict[str, Any]) -> No
 
 
 class _MessagesStreamObserver(BaseStreamObserver):
-    def __init__(self, interaction: Interaction, ephemeral: bool, model: str | None, provider: str) -> None:
+    def __init__(
+        self, interaction: Interaction, ephemeral: bool, model: str | None, provider: str, request: Any = None
+    ) -> None:
         super().__init__(interaction, ephemeral, model, provider)
+        self.input_messages = request_input(interaction, _input_messages, request or {})
         self.uncached_input = 0
         self.cache_write_1h = 0
         self.stopped = False
@@ -231,6 +330,9 @@ class _MessagesStreamObserver(BaseStreamObserver):
                 error_type="api_error",
                 usage_known=False,
                 started_ns=self.started_ns,
+                input_messages=self.input_messages,
+                output_text="".join(self.text_parts) or None,
+                output_tool_calls=self.output_tool_calls(),
             )
             if self.tool_call_ids:
                 self.interaction.record_tool_call(
@@ -249,7 +351,7 @@ def _observer(provider: str) -> Any:
     def make(
         interaction: Interaction, ephemeral: bool, model: str | None, _state: Any, _request: Any = None
     ) -> _MessagesStreamObserver:
-        return _MessagesStreamObserver(interaction, ephemeral, model, provider)
+        return _MessagesStreamObserver(interaction, ephemeral, model, provider, _request)
 
     return make
 
@@ -320,6 +422,7 @@ def wrap_anthropic[ClientT](
                 on_response=on_response,
                 make_observer=make_observer,
                 on_request=_record_tool_results,
+                input_messages=_input_messages,
             )
         interceptors[(*prefix, "stream")] = build_stream_helper_interceptor(
             provider=provider,
@@ -327,6 +430,7 @@ def wrap_anthropic[ClientT](
             analytics=analytics,
             make_observer=make_observer,
             on_request=_record_tool_results,
+            input_messages=_input_messages,
         )
     interceptors[("beta", "messages", "tool_runner")] = _tool_runner(interceptors)
     from ._intercept import scoped_interceptor

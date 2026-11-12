@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from ._call_content import tool_calls
 from ._core import (
     AnalyticsClient,
     Interaction,
@@ -33,6 +34,8 @@ from ._proxy import AsyncStreamProxy, Interceptor, StreamObserver, SyncStreamPro
 # on_response(interaction, response, requested_model, started_ns, request_kwargs)
 OnResponse = Callable[[Interaction, Any, str | None, int, dict[str, Any]], None]
 # make_observer(interaction, ephemeral, requested_model, prepare_state, request_kwargs)
+# input_messages(request_kwargs): the request as GenAI messages, for a call that failed before any answer
+InputMessages = Callable[[dict[str, Any]], list[dict[str, Any]]]
 MakeObserver = Callable[[Interaction, bool, str | None, Any, dict[str, Any]], StreamObserver]
 # prepare(kwargs) -> state (or a Prepared); may mutate kwargs before a streaming call
 Prepare = Callable[[dict[str, Any]], Any]
@@ -128,6 +131,7 @@ def build_interceptor(
     is_stream: Callable[[dict[str, Any]], bool] | None = None,
     request: Callable[[dict[str, Any]], Any] | None = None,
     model: Callable[[dict[str, Any]], str | None] | None = None,
+    input_messages: InputMessages | None = None,
 ) -> Interceptor:
     """Interceptor for provider methods, sync or async, streaming or not.
 
@@ -159,7 +163,16 @@ def build_interceptor(
                     safe_call(on_request, interaction, kwargs)
             requested_model = safe_call(model, kwargs) if model is not None else kwargs.get("model")
             started = time.time_ns()
-            call = _Call(interaction, ephemeral, provider, requested_model, kwargs, on_response, started)
+            call = _Call(
+                interaction,
+                ephemeral,
+                provider,
+                requested_model,
+                kwargs,
+                on_response,
+                started,
+                input_messages,
+            )
             refusal: str | None = None
             try:
                 result = original(*args, **kwargs)
@@ -208,7 +221,9 @@ class _Call:
         kwargs: dict[str, Any],
         on_response: OnResponse,
         started: int,
+        input_messages: InputMessages | None = None,
     ) -> None:
+        self.input_messages = input_messages
         self.interaction = interaction
         self.ephemeral = ephemeral
         self.provider = provider
@@ -233,7 +248,15 @@ class _Call:
             if self.ephemeral:
                 safe_call(self.interaction.end)
             return
-        record_error(self.interaction, self.ephemeral, self.provider, self.model, exc, self.started)
+        record_error(
+            self.interaction,
+            self.ephemeral,
+            self.provider,
+            self.model,
+            exc,
+            self.started,
+            request_input(self.interaction, self.input_messages, self.kwargs),
+        )
 
 
 async def _finish_async(
@@ -306,6 +329,16 @@ def guarded_stream(make: Callable[[], Any], raw: Any, interaction: Interaction, 
     return raw
 
 
+def request_input(
+    interaction: Interaction | None, build: InputMessages | None, kwargs: dict[str, Any]
+) -> list[dict[str, Any]] | None:
+    """The request's GenAI messages, only when the call's content is captured; never raises."""
+    if interaction is None or build is None or not interaction.captures_call_content:
+        return None
+    built: list[dict[str, Any]] | None = safe_call(build, kwargs)
+    return built
+
+
 def record_error(
     interaction: Interaction | None,
     ephemeral: bool,
@@ -313,12 +346,13 @@ def record_error(
     model: str | None,
     exc: BaseException,
     started_ns: int | None = None,
+    input_messages: list[dict[str, Any]] | None = None,
 ) -> None:
     """Record a failed call (and end its ephemeral interaction), unless another wrapper recorded it.
 
     Never raises, so the caller always gets its own exception.
     """
-    safe_call(_record_error, interaction, ephemeral, provider, model, exc, started_ns)
+    safe_call(_record_error, interaction, ephemeral, provider, model, exc, started_ns, input_messages)
 
 
 def _record_error(
@@ -328,11 +362,19 @@ def _record_error(
     model: str | None,
     exc: BaseException,
     started_ns: int | None,
+    input_messages: list[dict[str, Any]] | None = None,
 ) -> None:
     if interaction is None or was_recorded(exc):
         return
     kind = error_type_for_exception(exc)
-    safe_call(interaction.record_call, provider=provider, model=model, error_type=kind, started_ns=started_ns)
+    safe_call(
+        interaction.record_call,
+        provider=provider,
+        model=model,
+        error_type=kind,
+        started_ns=started_ns,
+        input_messages=input_messages,
+    )
     mark_recorded(exc)
     if ephemeral:
         safe_call(interaction.end, status=status_for_exception(exc), error_type=kind)
@@ -346,6 +388,7 @@ def build_stream_helper_interceptor(
     make_observer: MakeObserver,
     prepare_stream: Prepare | None = None,
     on_request: OnRequest | None = None,
+    input_messages: InputMessages | None = None,
 ) -> Interceptor:
     """Interceptor for a ``.stream()`` helper that returns a stream manager.
 
@@ -368,7 +411,16 @@ def build_stream_helper_interceptor(
                 safe_call(on_request, interaction, kwargs)
             reopen = (lambda: original(*args, **fallback.fallback_kwargs)) if fallback is not None else None
             return _StreamManagerProxy(
-                manager, interaction, ephemeral, provider, kwargs, make_observer, state, fallback, reopen
+                manager,
+                interaction,
+                ephemeral,
+                provider,
+                kwargs,
+                make_observer,
+                state,
+                fallback,
+                reopen,
+                input_messages,
             )
 
         wrapper.__wrapped__ = original  # type: ignore[attr-defined]
@@ -390,7 +442,9 @@ class _StreamManagerProxy:
         state: Any,
         fallback: Prepared | None = None,
         reopen: Callable[[], Any] | None = None,
+        input_messages: InputMessages | None = None,
     ) -> None:
+        self._input_messages = input_messages
         self._details = dict(_call_details.get() or {})
         self._manager = manager
         self._interaction = interaction
@@ -438,7 +492,13 @@ class _StreamManagerProxy:
                 stream = self._enter()
             except BaseException as exc:
                 record_error(
-                    self._interaction, self._ephemeral, self._provider, self._model, exc, self._started
+                    self._interaction,
+                    self._ephemeral,
+                    self._provider,
+                    self._model,
+                    exc,
+                    self._started,
+                    request_input(self._interaction, self._input_messages, self._kwargs),
                 )
                 raise
             return safe_call(self._observe, stream) or stream
@@ -477,7 +537,13 @@ class _StreamManagerProxy:
                 stream = await self._aenter()
             except BaseException as exc:
                 record_error(
-                    self._interaction, self._ephemeral, self._provider, self._model, exc, self._started
+                    self._interaction,
+                    self._ephemeral,
+                    self._provider,
+                    self._model,
+                    exc,
+                    self._started,
+                    request_input(self._interaction, self._input_messages, self._kwargs),
                 )
                 raise
             return safe_call(self._observe, stream) or stream
@@ -517,7 +583,8 @@ class BaseStreamObserver(StreamObserver):
         self.tool_names: list[str | None] = []  # aligned with tool_call_ids
         self.tool_args: list[Any] = []  # aligned with tool_call_ids
         self.mcp_servers: list[str | None] = []  # aligned with tool_call_ids when populated
-        self.text_parts: list[str] = []  # the answer's text, only for a classifier or evaluator
+        self.text_parts: list[str] = []  # the answer's text, only for a classifier, evaluator or output_text
+        self.input_messages: list[dict[str, Any]] | None = None  # set by the integration, for input_messages
         self.started_ns: int | None = None  # set by the interceptor
         self.details = dict(_call_details.get() or {})
 
@@ -529,9 +596,17 @@ class BaseStreamObserver(StreamObserver):
         self.interaction.mark_first_token()
 
     def add_text(self, text: str) -> None:
-        """Keep a chunk of the answer's text, only when a classifier or evaluator will read it."""
-        if self.interaction._wants_text:
+        """Keep a chunk of the answer's text, when a classifier, evaluator or ``output_text`` needs it."""
+        if self.interaction._wants_text or self.interaction.captures_call_content:
             self.text_parts.append(text)
+
+    def output_tool_calls(self) -> list[dict[str, Any]] | None:
+        """The tools seen so far as ``output_tool_calls``, only when the call's content is captured."""
+        if not self.tool_call_ids or not self.interaction.captures_call_content:
+            return None
+        return tool_calls(
+            [{"name": n, "args": a} for n, a in zip(self.tool_names, self.tool_args, strict=False)]
+        )
 
     def on_stream(self, stream: Any) -> None:
         """See the provider's stream object before its first chunk (e.g. its HTTP response headers)."""
@@ -560,6 +635,10 @@ class BaseStreamObserver(StreamObserver):
                         started_ns=self.started_ns,
                         service_tier=self.service_tier,
                         server_tool_calls=self.server_tool_calls,
+                        # What arrived before the failure.
+                        input_messages=self.input_messages,
+                        output_text="".join(self.text_parts) or None,
+                        output_tool_calls=self.output_tool_calls(),
                     )
                     mark_recorded(exc)
                 if self.tool_call_ids:  # tools the model invoked before the stream failed
@@ -599,6 +678,9 @@ class BaseStreamObserver(StreamObserver):
             started_ns=self.started_ns,
             service_tier=self.service_tier,
             server_tool_calls=self.server_tool_calls,
+            input_messages=self.input_messages,
+            output_text="".join(self.text_parts) or None,
+            output_tool_calls=self.output_tool_calls(),
         )
         self.interaction._note_answer("".join(self.text_parts))
         if recorded and self.tool_call_ids:  # a repeated response (same ID) must not add its tool calls again

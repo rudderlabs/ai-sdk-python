@@ -1,0 +1,277 @@
+"""Per-call content and ``call_index`` on ``ai_llm_response_received`` (SDK-6798), via ``record_call``."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from rudderstack.ai import _core, ai_interaction, configure, start_interaction
+from rudderstack.ai._call_content import uri_part
+
+CALL: dict[str, Any] = {"provider": "openai", "model": "gpt-4o-mini", "input_tokens": 10, "output_tokens": 5}
+CONTENT_FIELDS = ("input_messages", "input_truncated", "output_text", "output_tool_calls")
+
+
+def text(role: str, content: str) -> dict[str, Any]:
+    return {"role": role, "parts": [{"type": "text", "content": content}]}
+
+
+def llm_events(analytics: Any) -> list[dict[str, Any]]:
+    return [e["properties"] for e in analytics.named("ai_llm_response_received")]
+
+
+def size(properties: dict[str, Any]) -> int:
+    return len(json.dumps(properties, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+def test_call_index_counts_from_one_by_call_count(analytics: Any) -> None:
+    configure(emit_llm_calls=True)
+    with ai_interaction(user_id="u") as i:
+        i.record_call(**CALL, response_id="a")
+        i.record_call(**CALL, response_id="b", call_count=3)
+        i.record_call(**CALL, response_id="c")
+    events = llm_events(analytics)
+    assert [p["call_index"] for p in events] == [1, 2, 5]
+    for p in events:
+        assert not set(CONTENT_FIELDS) & p.keys()
+
+
+def test_no_call_event_without_emit_llm_calls(analytics: Any) -> None:
+    configure(capture_content=True)
+    with ai_interaction(user_id="u") as i:
+        i.record_call(**CALL, input_messages=[text("user", "hi")], output_text="yo-secret")
+    assert analytics.named("ai_llm_response_received") == []
+    assert "yo-secret" not in json.dumps(analytics.events)
+
+
+def test_call_index_continues_after_pause_and_resume(analytics: Any) -> None:
+    configure(emit_llm_calls=True)
+    i = start_interaction(user_id="u")
+    i.record_call(**CALL, response_id="a")
+    i.pause()
+    i.resume()
+    i.record_call(**CALL, response_id="b")
+    i.end()
+    assert [p["call_index"] for p in llm_events(analytics)] == [1, 2]
+
+
+def test_call_index_continues_after_a_json_restored_pause(analytics: Any) -> None:
+    configure(emit_llm_calls=True)
+    first = start_interaction(user_id="u")
+    first.record_call(**CALL, response_id="a")
+    snapshot = json.loads(json.dumps(first.pause()))
+    assert snapshot["call_sequence"] == 1
+    second = start_interaction(resume=snapshot)
+    second.record_call(**CALL, response_id="b")
+    second.end()
+    assert [p["call_index"] for p in llm_events(analytics)] == [1, 2]
+
+
+def test_snapshot_has_no_call_sequence_without_emit_llm_calls(analytics: Any) -> None:
+    i = start_interaction(user_id="u")
+    i.record_call(**CALL)
+    assert "call_sequence" not in i.pause()
+
+
+def test_content_is_sent_with_both_flags(analytics: Any) -> None:
+    configure(emit_llm_calls=True, capture_content=True)
+    messages = [text("system", "Be brief."), text("user", "Where is my order?")]
+    with ai_interaction(user_id="u") as i:
+        i.record_call(
+            **CALL,
+            input_messages=messages,
+            output_text="Checking.",
+            output_tool_calls=[{"name": "lookup", "arguments": '{"order":"1"}'}, {"name": "noop"}],
+        )
+    (p,) = llm_events(analytics)
+    assert p["call_index"] == 1
+    assert p["input_messages"] == messages
+    assert p["output_text"] == "Checking."
+    assert p["output_tool_calls"] == [{"name": "lookup", "arguments": {"order": "1"}}, {"name": "noop"}]
+    assert "input_truncated" not in p
+
+
+def test_capture_content_off_sends_only_call_index(analytics: Any) -> None:
+    configure(emit_llm_calls=True)
+    with ai_interaction(user_id="u") as i:
+        i.record_call(
+            **CALL,
+            input_messages=[text("user", "secret")],
+            output_text="secret",
+            output_tool_calls=[{"name": "lookup"}],
+        )
+    (p,) = llm_events(analytics)
+    assert p["call_index"] == 1
+    assert not set(CONTENT_FIELDS) & p.keys()
+    assert "secret" not in json.dumps(analytics.events)
+
+
+def test_the_interactions_own_capture_content_wins(analytics: Any) -> None:
+    configure(emit_llm_calls=True)
+    with ai_interaction(user_id="u", capture_content=True) as i:
+        i.record_call(**CALL, output_text="visible")
+    assert llm_events(analytics)[0]["output_text"] == "visible"
+
+
+def test_every_string_is_masked_like_prompt_text(analytics: Any) -> None:
+    configure(emit_llm_calls=True, capture_content=True)
+    with ai_interaction(user_id="u") as i:
+        i.record_call(
+            **CALL,
+            input_messages=[
+                text("user", "mail me at ann@example.com"),
+                {
+                    "role": "assistant",
+                    "parts": [
+                        {
+                            "type": "tool_call",
+                            "id": "t1",
+                            "name": "send",
+                            "arguments": {"to": "bob@example.com"},
+                        }
+                    ],
+                },
+            ],
+            output_text="sent to cy@example.com",
+            output_tool_calls=[{"name": "send", "arguments": {"to": "di@example.com"}}],
+        )
+    assert "@example.com" not in json.dumps(analytics.events)
+    (p,) = llm_events(analytics)
+    assert p["output_text"] == "sent to [email]"
+    assert p["output_tool_calls"] == [{"name": "send", "arguments": {"to": "[email]"}}]
+
+
+def test_a_failed_redaction_withholds_the_field(analytics: Any) -> None:
+    def redact(t: str) -> str:
+        if "boom" in t:
+            raise ValueError("hook failed")
+        return t
+
+    configure(emit_llm_calls=True, capture_content=True, redact=redact, on_error=lambda *_: None)
+    with ai_interaction(user_id="u") as i:
+        i.record_call(
+            **CALL,
+            input_messages=[text("user", "ok"), text("user", "boom")],
+            output_text="fine",
+            output_tool_calls=[{"name": "f", "arguments": {"q": "boom"}}],
+        )
+    (p,) = llm_events(analytics)
+    assert p["output_text"] == "fine"
+    assert not {"input_messages", "input_truncated", "output_tool_calls"} & p.keys()
+
+
+def test_calls_past_the_cap_send_no_content(analytics: Any) -> None:
+    configure(emit_llm_calls=True, capture_content=True, limits={"max_calls_per_interaction": 1})
+    with ai_interaction(user_id="u") as i:
+        i.record_call(**CALL, response_id="a", output_text="one")
+        i.record_call(**CALL, response_id="b", output_text="two")
+        i.record_call(**CALL, response_id="c", output_text="three")
+    events = llm_events(analytics)
+    assert [(p["call_index"], p.get("output_text")) for p in events] == [(1, "one"), (2, None), (3, None)]
+
+
+def test_a_twin_with_more_calls_moves_the_index_on(analytics: Any) -> None:
+    configure(emit_llm_calls=True)
+    with ai_interaction(user_id="u") as i:
+        times = {"started_ns": 1_000_000_000, "ended_ns": 2_000_000_000}
+        i.record_span_call(**CALL, response_id="twin", **times)
+        i.record_call(**CALL, response_id="twin", call_count=3, **times)
+        i.record_call(**CALL, response_id="next")
+    assert [p["call_index"] for p in llm_events(analytics)] == [1, 4]
+
+
+def run_sized(analytics: Any, messages: list[dict[str, Any]], output: str | None = None) -> dict[str, Any]:
+    configure(emit_llm_calls=True, capture_content=True)
+    with ai_interaction(user_id="u") as i:
+        i.record_call(**CALL, input_messages=messages, output_text=output)
+    return llm_events(analytics)[0]
+
+
+def test_content_that_fits_is_not_truncated(analytics: Any) -> None:
+    p = run_sized(analytics, [text("system", "S"), text("user", "U")], "out")
+    assert len(p["input_messages"]) == 2
+    assert "input_truncated" not in p
+
+
+def test_oldest_messages_after_the_system_prompt_go_first(analytics: Any) -> None:
+    history = [
+        text("system", "SYSTEM"),
+        *[text("assistant" if n % 2 else "user", f"{n}:{'x' * 4000}") for n in range(9)],
+        text("user", "LAST"),
+    ]
+    p = run_sized(analytics, history, "out")
+    kept = p["input_messages"]
+    assert p["input_truncated"] is True
+    assert kept[0]["parts"][0]["content"] == "SYSTEM"
+    assert kept[-1]["parts"][0]["content"] == "LAST"
+    middle = [int(m["parts"][0]["content"].split(":")[0]) for m in kept[1:-1]]
+    assert 0 < len(middle) < 9
+    assert middle == list(range(9 - len(middle), 9))
+    assert size(p) <= _core.MAX_PROPERTIES_BYTES
+
+
+def test_shortening_cuts_only_the_excess_bytes(analytics: Any) -> None:
+    p = run_sized(analytics, [text("system", "S"), text("user", "a" * 40_000)])
+    assert size(p) == _core.MAX_PROPERTIES_BYTES
+    assert p["input_truncated"] is True
+
+
+def test_multibyte_text_is_cut_by_its_encoded_size(analytics: Any) -> None:
+    p = run_sized(analytics, [text("system", "S"), text("user", "€" * 20_000)])
+    assert _core.MAX_PROPERTIES_BYTES - 3 < size(p) <= _core.MAX_PROPERTIES_BYTES
+
+
+def test_the_system_prompt_is_shortened_last(analytics: Any) -> None:
+    p = run_sized(analytics, [text("system", "s" * 25_000), text("user", "u" * 25_000)])
+    system, user = p["input_messages"]
+    assert len(system["parts"][0]["content"]) == 25_000
+    assert len(user["parts"][0]["content"]) < 5_000
+
+
+def test_output_text_goes_before_the_input_is_sacrificed(analytics: Any) -> None:
+    p = run_sized(analytics, [text("system", "S"), text("user", "U")], "x" * 31_000)
+    assert "output_text" not in p
+    assert len(p["input_messages"]) == 2
+    assert "input_truncated" not in p
+
+
+def test_a_string_over_the_masking_cap_is_shortened(analytics: Any) -> None:
+    p = run_sized(analytics, [text("user", "y" * 40_000)])
+    assert p["input_truncated"] is True
+    assert 0 < len(p["input_messages"][0]["parts"][0]["content"]) <= 32_000
+
+
+def test_data_uris_never_reach_the_event(analytics: Any) -> None:
+    configure(emit_llm_calls=True, capture_content=True)
+    parts = [
+        {"type": "uri", "modality": "image", "uri": "data:image/png;base64,SECRETBYTES"},
+        {
+            "type": "uri",
+            "modality": "image",
+            "uri": "DATA:image/jpeg;base64,MORESECRET",
+            "mime_type": "image/x",
+        },
+        {"type": "blob", "modality": "image", "mime_type": "image/png", "content": "BLOBSECRET"},
+        {"type": "uri", "modality": "image", "uri": "https://example.com/a.png"},
+    ]
+    with ai_interaction(user_id="u") as i:
+        i.record_call(**CALL, input_messages=[{"role": "user", "parts": parts}])
+    out = json.dumps(analytics.events, separators=(",", ":"))
+    for leaked in ("SECRETBYTES", "MORESECRET", "BLOBSECRET", "base64"):
+        assert leaked not in out
+    assert '"type":"blob","modality":"image","mime_type":"image/png"' in out
+    assert '"mime_type":"image/x"' in out
+    assert "https://example.com/a.png" in out
+
+
+@pytest.mark.parametrize(
+    ("uri", "expected"),
+    [
+        ("data:image/png;base64,AAAA", [{"type": "blob", "modality": "image", "mime_type": "image/png"}]),
+        ("https://x/y.png", [{"type": "uri", "modality": "image", "uri": "https://x/y.png"}]),
+    ],
+)
+def test_uri_part_turns_a_data_uri_into_a_blob(uri: str, expected: list[dict[str, Any]]) -> None:
+    assert uri_part("image", uri) == expected

@@ -53,6 +53,18 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import ToolMessage
 
 from ._bounded import BoundedDict
+from ._call_content import (
+    blob_part,
+    message,
+    messages,
+    other_part,
+    parse_tool_value,
+    reasoning_part,
+    text_part,
+    tool_call_part,
+    tool_response_part,
+    uri_part,
+)
 from ._core import (
     AnalyticsClient,
     Interaction,
@@ -158,9 +170,141 @@ def _as_dict(message: BaseMessage) -> dict[str, Any]:
     return {"role": _ROLES.get(message.type, message.type), "content": message.content}
 
 
+_CONTENT_ROLES = {
+    "human": "user",
+    "user": "user",
+    "ai": "assistant",
+    "assistant": "assistant",
+    "system": "system",
+    "developer": "system",
+    "tool": "tool",
+    "function": "tool",
+}
+
+
+def _mapping(value: Any) -> dict[str, Any] | None:
+    return value if isinstance(value, dict) else None
+
+
+def _media_part(block: dict[str, Any]) -> list[dict[str, Any]]:
+    """A media content block (``image_url``, ``image``, ``audio``, ``file``) as a ``uri`` or ``blob`` part."""
+    kind = block.get("type")
+    modality = "image" if kind == "image_url" else str(kind)
+    source = _mapping(block.get("source")) or {}
+    mime = _text(block.get("mime_type")) or _text(block.get("mimeType")) or _text(source.get("media_type"))
+    if kind == "image_url":
+        image = block.get("image_url")
+        url = _text(image.get("url") if isinstance(image, dict) else image)
+    else:
+        url = _text(block.get("url"))
+    if url:
+        return uri_part(modality, url, mime)  # a data: URL becomes a blob part
+    return [blob_part(modality, mime)]  # inline base64 / bytes: the kind only
+
+
+def _content_parts(content: Any, calls_listed: bool) -> list[dict[str, Any]]:
+    """Parts of a message's ``content`` (a string or content blocks); its tool calls are listed apart."""
+    if isinstance(content, str):
+        return text_part(content)
+    if not isinstance(content, list):
+        return []
+    parts: list[dict[str, Any]] = []
+    for raw in content:
+        block = _mapping(raw)
+        if block is None:
+            parts += text_part(raw)
+            continue
+        kind = block.get("type")
+        if kind == "text":
+            parts += text_part(block.get("text"))
+        elif kind in ("thinking", "reasoning"):
+            parts += reasoning_part(
+                block.get("thinking")
+                if block.get("thinking") is not None
+                else block.get("reasoning") or block.get("text")
+            )
+        elif kind in ("image_url", "image", "audio", "file"):
+            parts += _media_part(block)
+        elif kind in ("tool_use", "tool_call", "function_call"):
+            if not calls_listed:
+                args = block.get("input")
+                args = args if args is not None else block.get("args", block.get("arguments"))
+                parts += tool_call_part(block.get("id"), block.get("name"), args)
+        elif kind == "tool_result":
+            parts.append(tool_response_part(block.get("tool_use_id"), block.get("content")))
+        else:
+            parts += other_part(kind)
+    return parts
+
+
+def _message_tool_calls(msg: Any) -> list[dict[str, Any]]:
+    """Tool calls an AI message carries: LangChain's ``tool_calls``, else the OpenAI-shaped kwargs."""
+    own = getattr(msg, "tool_calls", None)
+    if isinstance(own, list) and own:
+        parts: list[dict[str, Any]] = []
+        for c in own:
+            c = _mapping(c) or {}
+            parts += tool_call_part(c.get("id"), c.get("name"), c.get("args"))
+        return parts
+    raw = (getattr(msg, "additional_kwargs", None) or {}).get("tool_calls")
+    parts = []
+    for c in raw if isinstance(raw, list) else []:
+        c = _mapping(c) or {}
+        fn = _mapping(c.get("function")) or {}
+        parts += tool_call_part(c.get("id"), fn.get("name"), fn.get("arguments"))
+    return parts
+
+
+def _chat_messages(prompt: Any) -> list[dict[str, Any]]:
+    """One prompt's chat messages (LangChain message objects) as GenAI messages."""
+    if not isinstance(prompt, list):
+        return []
+    out: list[dict[str, Any] | None] = []
+    for msg in prompt:
+        kind = _text(getattr(msg, "type", None))
+        # A generic ChatMessage carries its own role.
+        role = _CONTENT_ROLES.get(kind or "") or _text(getattr(msg, "role", None)) or kind or "user"
+        content = getattr(msg, "content", None)
+        if role == "tool":
+            out.append(message("tool", [tool_response_part(getattr(msg, "tool_call_id", None), content)]))
+            continue
+        calls = _message_tool_calls(msg) if role == "assistant" else []
+        out.append(message(role, [*_content_parts(content, bool(calls)), *calls]))
+    return messages(out)
+
+
+def _generation_tool_calls(msg: Any) -> list[dict[str, Any]]:
+    """Tool calls a generation requested."""
+    return [
+        {"name": p["name"], **({"arguments": p["arguments"]} if "arguments" in p else {})}
+        for p in _message_tool_calls(msg)
+    ]
+
+
+def _streamed_tool_calls(chunks: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Streamed tool-call chunks of one run: the name and the arguments' JSON so far."""
+    return [
+        {"name": c["name"], **({"arguments": parse_tool_value(c["args"])} if c["args"] else {})}
+        for c in chunks.values()
+        if c.get("name")
+    ]
+
+
+class _Content:
+    """A model run's per-call content, kept only while its interaction captures it."""
+
+    __slots__ = ("input", "text", "tool_chunks")
+
+    def __init__(self) -> None:
+        self.input: list[dict[str, Any]] | None = None
+        self.text = ""
+        self.tool_chunks: dict[int, dict[str, Any]] = {}
+
+
 class _RunInfo:
     __slots__ = (
         "agent_name",
+        "content",
         "first_token_ns",
         "interaction",
         "model",
@@ -190,6 +334,7 @@ class _RunInfo:
         self.parent_tool: str | None = None  # the nearest enclosing tool run's (a Deep Agents task)
         self.usage: dict[str, int] = {}  # a model run's usage streamed so far
         self.open_call: _OpenModelCall | None = None
+        self.content: _Content | None = None
         self.seen = _clock()  # the last callback for this run
 
 
@@ -294,6 +439,7 @@ def _sum_usage(usages: list[Any]) -> dict[str, Any]:
 
 def _call_fields(info: _RunInfo) -> dict[str, Any]:
     """``record_call`` arguments known before the model run ends, with the usage streamed so far."""
+    content = info.content
     return {
         "provider": info.provider,
         "model": info.model,
@@ -306,6 +452,16 @@ def _call_fields(info: _RunInfo) -> dict[str, Any]:
         "cached_input_tokens": info.usage.get("cache_read", 0),
         "cache_write_tokens": info.usage.get("cache_write", 0),
         "cache_write_1h_tokens": info.usage.get("cache_write_1h", 0),
+        # What a call that never finished (error, cancel) sent and what had streamed in by then.
+        **(
+            {
+                "input_messages": content.input,
+                "output_text": content.text or None,
+                "output_tool_calls": _streamed_tool_calls(content.tool_chunks),
+            }
+            if content
+            else {}
+        ),
     }
 
 
@@ -522,6 +678,8 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         info = self._runs.get(run_id)
         if info is not None and messages:
             safe_call(info.interaction._note_request, [_as_dict(m) for m in messages[0]])
+            if info.content is not None:
+                info.content.input = safe_call(_chat_messages, messages[0])
 
     def on_llm_start(
         self,
@@ -538,6 +696,9 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         safe_call(
             self._on_model_start, run_id, parent_run_id, tags, metadata, kwargs.get("invocation_params")
         )
+        info = self._runs.get(run_id)
+        if info is not None and info.content is not None and prompts:
+            info.content.input = messages([message("user", text_part(prompts[0]))])
 
     def _on_model_start(
         self,
@@ -560,6 +721,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         )
         info.interaction.resume()
         info.started_ns = time.time_ns()
+        info.content = _Content() if info.interaction.captures_call_content else None
         info.open_call = _OpenModelCall(self, run_id)
         info.interaction.track_stream(info.open_call)
         info.interaction.flush_prompt()  # a model call is starting
@@ -586,11 +748,27 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             return
         info.seen = _clock()
         message = getattr(chunk, "message", None)
+        if info.content is not None:
+            safe_call(self._add_content, info.content, token, getattr(message, "tool_call_chunks", None))
         if token or getattr(message, "tool_call_chunks", None):
             if info.first_token_ns is None:
                 info.first_token_ns = time.time_ns()
             safe_call(info.interaction.mark_first_token)
         safe_call(self._add_usage, info, getattr(message, "usage_metadata", None))
+
+    @staticmethod
+    def _add_content(content: _Content, token: Any, tool_chunks: Any) -> None:
+        """Streamed text and tool-call chunks (by index), so a stream that breaks keeps what arrived."""
+        if isinstance(token, str):
+            content.text += token
+        for raw in tool_chunks if isinstance(tool_chunks, list) else []:
+            c = _mapping(raw) or {}
+            index: int = c["index"] if isinstance(c.get("index"), int) else 0
+            call = content.tool_chunks.setdefault(index, {"args": ""})
+            if not call.get("name") and _text(c.get("name")):
+                call["name"] = c["name"]
+            if isinstance(c.get("args"), str):
+                call["args"] += c["args"]
 
     @staticmethod
     def _add_usage(info: _RunInfo, usage: Any) -> None:
@@ -667,6 +845,15 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         message_id = _text(getattr(message, "id", None))
         if message_id and message_id.startswith(("run-", "lc_run-")):
             message_id = None
+        content_fields: dict[str, Any] = (
+            {
+                "input_messages": info.content.input,
+                "output_text": _text(getattr(generation, "text", None)),
+                "output_tool_calls": _generation_tool_calls(message),
+            }
+            if info.content is not None
+            else {}
+        )
         info.interaction.record_call(
             provider=info.provider,
             model=_text(metadata.get("model_name"))
@@ -689,6 +876,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             usage_known=usage is not None,
             started_ns=info.started_ns,
             first_token_ns=info.first_token_ns,
+            **content_fields,
         )
 
     # ------------------------------------------------------------ tools

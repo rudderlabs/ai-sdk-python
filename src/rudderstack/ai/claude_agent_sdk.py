@@ -49,9 +49,9 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, WeakSet
 
 from claude_agent_sdk import AssistantMessage, ResultMessage, query
 from claude_agent_sdk.types import (
@@ -65,6 +65,21 @@ from claude_agent_sdk.types import (
 )
 
 from ._bounded import BoundedDict, BoundedSet, limits
+from ._call_content import (
+    blob_part,
+    other_part,
+    reasoning_part,
+    text_part,
+    tool_call_part,
+    tool_response_part,
+    uri_part,
+)
+from ._call_content import (
+    message as genai_message,
+)
+from ._call_content import (
+    messages as genai_messages,
+)
 from ._classify import warn_once
 from ._core import (
     AnalyticsClient,
@@ -194,6 +209,149 @@ _PRICE_WEIGHTS = {"input": 1, "cache_read": 0.1, "cache_write": 1.25, "output": 
 
 
 @dataclass
+class _Draft:
+    """What the message stream shows of one API call: the conversation up to it and the model's answer."""
+
+    input: list[dict[str, Any]]
+    parts: list[dict[str, Any]] = field(default_factory=list)
+    text: str = ""
+    tools: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class _Msg:
+    """One observed API call's usage and, with per-call content captured, its draft."""
+
+    input: int
+    output: int
+    cache_read: int
+    cache_write: int
+    draft: _Draft | None = None
+
+
+@dataclass
+class _Thread:
+    """One conversation: the main loop, or a subagent (its launching tool-use ID)."""
+
+    history: list[dict[str, Any]] = field(default_factory=list)
+    pending: _Draft | None = None  # the latest call, added to the history once something follows it
+
+
+# The prompt each turn's interaction was started with: the first user message of its history.
+_turn_prompts: WeakKeyDictionary[Interaction, str] = WeakKeyDictionary()
+
+
+def _block_type(block: Any) -> str | None:
+    if isinstance(block, Mapping):
+        kind = block.get("type")
+        return kind if isinstance(kind, str) else None
+    return {
+        "TextBlock": "text",
+        "ThinkingBlock": "thinking",
+        "ToolUseBlock": "tool_use",
+        "ServerToolUseBlock": "server_tool_use",
+        "ToolResultBlock": "tool_result",
+        "ServerToolResultBlock": "advisor_tool_result",
+    }.get(type(block).__name__)
+
+
+def _source_part(modality: str, block: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """An image or document block: its kind, URL or media type, never the bytes."""
+    source = block.get("source")
+    source = source if isinstance(source, Mapping) else {}
+    if source.get("type") == "url":
+        return uri_part(modality, source.get("url"))
+    if source.get("type") == "text":
+        return text_part(source.get("data"))
+    if source.get("type") == "base64" or source.get("data") is not None:
+        return [blob_part(modality, source.get("media_type"))]
+    return other_part(block.get("type"))
+
+
+def _without_bytes(content: Any) -> Any:
+    """A tool result as the CLI sent it, with inline image and file bytes left out."""
+    if not isinstance(content, list):
+        return content
+    out = []
+    for block in content:
+        source = block.get("source") if isinstance(block, Mapping) else None
+        if isinstance(source, Mapping) and source.get("data") is not None:
+            block = {**block, "source": {k: v for k, v in source.items() if k != "data"}}
+        out.append(block)
+    return out
+
+
+def _user_messages(content: Any) -> list[dict[str, Any]]:
+    """User-side blocks as GenAI messages: tool results become ``tool`` messages, the rest ``user``."""
+    if isinstance(content, str):
+        return genai_messages([genai_message("user", text_part(content))])
+    out: list[dict[str, Any] | None] = []
+    parts: list[dict[str, Any]] = []
+
+    def flush() -> None:
+        out.append(genai_message("user", list(parts)))
+        parts.clear()
+
+    for block in content if isinstance(content, list) else []:
+        kind = _block_type(block)
+        if kind == "tool_result":
+            flush()
+            out.append(
+                genai_message(
+                    "tool",
+                    [tool_response_part(get(block, "tool_use_id"), _without_bytes(get(block, "content")))],
+                )
+            )
+        elif kind == "text":
+            parts.extend(text_part(get(block, "text")))
+        elif kind == "image" and isinstance(block, Mapping):
+            parts.extend(_source_part("image", block))
+        elif kind == "document" and isinstance(block, Mapping):
+            parts.extend(_source_part("file", block))
+        else:
+            parts.extend(other_part(kind))
+    flush()
+    return genai_messages(out)
+
+
+def _draft_blocks(draft: _Draft, content: Any) -> None:
+    """Adds an assistant message's blocks to the call's answer."""
+    for block in content if isinstance(content, list) else []:
+        kind = _block_type(block)
+        if kind == "text":
+            text = get(block, "text")
+            if isinstance(text, str):
+                draft.text += text
+            draft.parts.extend(text_part(text))
+        elif kind == "thinking":
+            draft.parts.extend(reasoning_part(get(block, "thinking")))
+        elif kind in ("tool_use", "server_tool_use", "mcp_tool_use"):
+            name = get(block, "name")
+            if isinstance(name, str) and name:
+                draft.tools.append({"name": name, "arguments": get(block, "input")})
+            draft.parts.extend(tool_call_part(get(block, "id"), name, get(block, "input")))
+        else:
+            draft.parts.extend(other_part(kind))
+
+
+def _draft_content(draft: _Draft | None) -> dict[str, Any]:
+    """A call's content for ``record_call``; nothing for a call the stream did not show."""
+    if draft is None:
+        return {}
+    return {
+        "input_messages": draft.input or None,
+        "output_text": draft.text or None,
+        "output_tool_calls": draft.tools or None,
+    }
+
+
+def _system_prompt_text(value: Any) -> str | None:
+    """The system prompt the app gave the CLI, when it is plain text (a preset's text is not exposed)."""
+    prompt = value.get("prompt") if isinstance(value, Mapping) and value.get("type") == "custom" else value
+    return prompt if isinstance(prompt, str) and prompt else None
+
+
+@dataclass
 class _Group:
     """This turn's assistant messages of one agent, loop (main or subagent) and model."""
 
@@ -206,6 +364,7 @@ class _Group:
     cache_write: int = 0
     calls: int = 0
     exact: bool = False  # tokens known exactly (the main loop's, from result.usage)
+    msgs: list[_Msg] = field(default_factory=list)  # the calls this group adds up, in order
 
 
 def _price_weight(group: _Group) -> float:
@@ -513,7 +672,9 @@ class _Recorder:
         standalone: bool = False,
         agent_name: str | None = None,
         env: Mapping[str, str] | None = None,
+        system_prompt: str | None = None,
     ) -> None:
+        self.system = genai_messages([genai_message("system", text_part(system_prompt))])
         self.selection: tuple[str, str] | None = None
         self.primary_selection: tuple[str, str] | None = None
         self.env = dict(os.environ if env is None else env)
@@ -537,6 +698,13 @@ class _Recorder:
         self.turn_calls: BoundedDict[str, tuple[str, bool, dict[str, Any], str | None]] = BoundedDict(
             "claude-agent-sdk.turnMessages"
         )
+        # Per-call content (only while captured): the draft of each call by message ID, the conversations
+        # seen on the stream (main loop "", subagents by launching tool-use ID) and the prompts
+        # subagents were launched with.
+        self.drafts: BoundedDict[str, _Draft] = BoundedDict("claude-agent-sdk.callDrafts")
+        self.threads: BoundedDict[str, _Thread] = BoundedDict("claude-agent-sdk.threads")
+        self.task_prompts: BoundedDict[str, str] = BoundedDict("claude-agent-sdk.taskPrompts")
+        self.prompted: WeakSet[Interaction] = WeakSet()
         # This turn's subagent tool calls, those whose model is known, and the models they ran on.
         self.subagent_launches: BoundedSet[str] = BoundedSet("claude-agent-sdk.subagentLaunches")
         self.subagents_resolved: BoundedSet[str] = BoundedSet("claude-agent-sdk.subagentsResolved")
@@ -599,6 +767,10 @@ class _Recorder:
             # A detached call is still running; its result arrives in a later turn. An MCP tool's
             # tool_use_result is its content list, not a mapping.
             detail = message.tool_use_result if isinstance(message.tool_use_result, Mapping) else {}
+            if interaction.captures_call_content and not detail.get("detachedToolCall"):
+                thread = self._thread(message.parent_tool_use_id)
+                self._commit(thread)
+                thread.history.extend(_user_messages(message.content))
             if isinstance(message.content, list) and not detail.get("detachedToolCall"):
                 # A finished subagent's result names the model it ran on; its calls are not streamed.
                 resolved = detail.get("resolvedModel")
@@ -646,12 +818,17 @@ class _Recorder:
                 usage,
                 agent_name,
             )
+            if interaction.captures_call_content:
+                self.drafts[message_id] = self._start_draft(interaction, parent_tool_use_id)
         elif message_id and message_id in self.turn_calls:
             # Streamed messages carry the stream-start usage: keep the highest output count seen.
             seen = self.turn_calls[message_id][2]
             if message.usage is not None and seen.pop("usage_known", None) is False:
                 seen.update({field: _int(get(message.usage, key)) for key, field in _USAGE_KEYS.items()})
             seen["outputTokens"] = max(seen["outputTokens"], _int(get(message.usage, "output_tokens")))
+        draft = self.drafts.get(message_id) if message_id else None
+        if draft is not None:
+            _draft_blocks(draft, message.content)
         if message.parent_tool_use_id is not None:
             self.subagents_resolved.add(message.parent_tool_use_id)
             if message_id:
@@ -675,6 +852,9 @@ class _Recorder:
                         self.tool_started[tool_call_id] = time.monotonic_ns()
                     if isinstance(block, ToolUseBlock) and block.name in _SUBAGENT_TOOLS:
                         self.subagent_launches.add(tool_call_id)
+                        launched = get(inputs, "prompt")
+                        if isinstance(launched, str):
+                            self.task_prompts[tool_call_id] = launched
                     if tool_name := _string(name):
                         self.tool_names[tool_call_id] = tool_name
                     subagent = (
@@ -688,6 +868,37 @@ class _Recorder:
                         self.task_agents[tool_call_id] = subagent
             elif isinstance(block, TextBlock) and block.text:
                 interaction.mark_first_token()
+
+    def _start_draft(self, interaction: Interaction, parent_id: str | None) -> _Draft:
+        """A call starts: its input is the conversation so far, led by the system prompt on the main loop."""
+        thread = self._thread(parent_id)
+        self._commit(thread)
+        if parent_id is None and interaction not in self.prompted:
+            self.prompted.add(interaction)
+            if prompt := _turn_prompts.get(interaction):
+                thread.history.extend(genai_messages([genai_message("user", text_part(prompt))]))
+        elif parent_id is not None and not thread.history:
+            if launched := self.task_prompts.get(parent_id):
+                thread.history.extend(genai_messages([genai_message("user", text_part(launched))]))
+        draft = _Draft(input=[*([] if parent_id else self.system), *thread.history])
+        thread.pending = draft
+        return draft
+
+    def _thread(self, parent_id: str | None) -> _Thread:
+        key = parent_id or ""
+        thread = self.threads.get(key)
+        if thread is None:
+            thread = self.threads[key] = _Thread()
+        return thread
+
+    def _commit(self, thread: _Thread) -> None:
+        """The latest call joins the history once something follows it."""
+        pending, thread.pending = thread.pending, None
+        if pending is not None:
+            thread.history.extend(genai_messages([genai_message("assistant", pending.parts)]))
+        extra = len(thread.history) - limits().max_map_entries
+        if extra > 0:
+            del thread.history[:extra]
 
     def _subagent_answer(self, tool_use_id: str, resolved_model: str, detail: Mapping[str, Any]) -> None:
         """A finished subagent's last call (its answer) is not streamed; its tool result has its usage.
@@ -780,6 +991,7 @@ class _Recorder:
         self.previous_cost = None if cost is None else _number(cost)
         self.calls.clear()
         self.turn_calls.clear()
+        self.drafts.clear()
         self.subagent_launches.clear()
         self.subagents_resolved.clear()
         self.subagent_models.clear()
@@ -810,7 +1022,8 @@ class _Recorder:
         Each API response is its own call, its usage counted once (by message ID) and priced with
         registered prices; one that reported no usage stays unpriced.
         """
-        for model, _main, usage, agent_name in self.turn_calls.values():
+        capture = interaction.captures_call_content
+        for message_id, (model, _main, usage, agent_name) in self.turn_calls.items():
             cache_read, cache_write = usage["cacheReadInputTokens"], usage["cacheCreationInputTokens"]
             interaction.record_call(
                 provider=self._provider(None, model),
@@ -821,6 +1034,7 @@ class _Recorder:
                 cache_write_tokens=cache_write,
                 agent_name=agent_name,
                 usage_known=any(usage.values()),
+                **(_draft_content(self.drafts.get(message_id)) if capture else {}),
             )
         if self.main_model:
             interaction.set_primary_model(self.main_model, self._provider(None, self.main_model))
@@ -832,6 +1046,7 @@ class _Recorder:
             _forget(self.session_id)
         self.calls.clear()
         self.turn_calls.clear()
+        self.drafts.clear()
         self.main_model = None
 
     def _includes_baseline(self, result: Any, alias: str, model_usage: Mapping[str, Any]) -> bool:
@@ -936,19 +1151,25 @@ class _Recorder:
                         cost_usd = round_cost(share)
                     if cost_usd is not None:
                         allocated = round_cost(allocated + cost_usd)
-                    interaction.record_call(
-                        provider=self._provider(get(usage, "provider"), group.model),
-                        model=group.model,
-                        input_tokens=group.input + group.cache_read + group.cache_write,
-                        output_tokens=group.output,
-                        reasoning_tokens=None if thinking is None else min(thinking[index], group.output),
-                        cached_input_tokens=group.cache_read,
-                        cache_write_tokens=group.cache_write,
-                        cost_usd=cost_usd,
-                        call_count=group.calls,
-                        agent_name=group.agent_name,
-                        finish_reason=stop_reason if group.main and alias == primary_alias else None,
-                        **extras.get(id(group), {}),
+                    _record_group(
+                        interaction,
+                        {
+                            "provider": self._provider(get(usage, "provider"), group.model),
+                            "model": group.model,
+                            "input_tokens": group.input + group.cache_read + group.cache_write,
+                            "output_tokens": group.output,
+                            "reasoning_tokens": None
+                            if thinking is None
+                            else min(thinking[index], group.output),
+                            "cached_input_tokens": group.cache_read,
+                            "cache_write_tokens": group.cache_write,
+                            "cost_usd": cost_usd,
+                            "call_count": group.calls,
+                            "agent_name": group.agent_name,
+                            "finish_reason": stop_reason if group.main and alias == primary_alias else None,
+                            **extras.get(id(group), {}),
+                        },
+                        group,
                     )
                 continue
             cache_read, cache_write = round_half_up(delta["cache_read"]), round_half_up(delta["cache_write"])
@@ -1023,17 +1244,23 @@ class _Recorder:
         }
         stop_reason = get(result, "stop_reason")
         for group in sorted(groups, key=lambda g: g is main):
-            interaction.record_call(
-                provider=self._provider(providers.get(_canonical_model_base(group.model)), group.model),
-                model=group.model,
-                input_tokens=group.input + group.cache_read + group.cache_write,
-                output_tokens=group.output,
-                cached_input_tokens=group.cache_read,
-                cache_write_tokens=group.cache_write,
-                call_count=group.calls,
-                agent_name=group.agent_name,
-                finish_reason=stop_reason if group is main else None,
-                **extras.get(id(group), {}),
+            _record_group(
+                interaction,
+                {
+                    "provider": self._provider(
+                        providers.get(_canonical_model_base(group.model)), group.model
+                    ),
+                    "model": group.model,
+                    "input_tokens": group.input + group.cache_read + group.cache_write,
+                    "output_tokens": group.output,
+                    "cached_input_tokens": group.cache_read,
+                    "cache_write_tokens": group.cache_write,
+                    "call_count": group.calls,
+                    "agent_name": group.agent_name,
+                    "finish_reason": stop_reason if group is main else None,
+                    **extras.get(id(group), {}),
+                },
+                group,
             )
         if primary:
             self._select_primary(
@@ -1043,7 +1270,7 @@ class _Recorder:
     def _message_groups(self, result: Any) -> tuple[list[_Group], _Group | None]:
         """This turn's messages by agent, loop and model; the main loop's tokens from ``result.usage``."""
         groups: dict[tuple[str, bool, str], _Group] = {}
-        for model, main, usage, agent_name in self.turn_calls.values():
+        for message_id, (model, main, usage, agent_name) in self.turn_calls.items():
             # Price and credit deployed IDs before Interaction groups emitted canonical names.
             key = (agent_name or "", main, model)
             group = groups.get(key)
@@ -1054,6 +1281,15 @@ class _Recorder:
             group.cache_read += usage["cacheReadInputTokens"]
             group.cache_write += usage["cacheCreationInputTokens"]
             group.calls += 1
+            group.msgs.append(
+                _Msg(
+                    usage["inputTokens"],
+                    usage["outputTokens"],
+                    usage["cacheReadInputTokens"],
+                    usage["cacheCreationInputTokens"],
+                    self.drafts.get(message_id),
+                )
+            )
         main_groups = [
             g for g in groups.values() if g.main and _model_ids_match(g.model, self.main_model or "")
         ]
@@ -1077,6 +1313,76 @@ class _Recorder:
                 group.cache_write = allocation.cache_write
                 group.exact = True
         return list(groups.values()), main_group
+
+
+def _record_group(interaction: Interaction, call: dict[str, Any], group: _Group) -> None:
+    """Records a group's call; with per-call content captured, as the calls it adds up.
+
+    The SDK reports totals per model: each call's share follows its own streamed usage and the shares add
+    up to the group's totals, so every call carries its own input and output.
+    """
+    calls = group.msgs
+    if not interaction.captures_call_content or not calls:
+        interaction.record_call(**call)
+        return
+    if len(calls) == 1:
+        interaction.record_call(**call, **_draft_content(calls[0].draft))
+        return
+    even = [1] * len(calls)
+    cache_read = _allocate(call.get("cached_input_tokens") or 0, [c.cache_read for c in calls], even)
+    cache_write = _allocate(call.get("cache_write_tokens") or 0, [c.cache_write for c in calls], even)
+    fresh = _allocate(
+        max(
+            (call.get("input_tokens") or 0)
+            - (call.get("cached_input_tokens") or 0)
+            - (call.get("cache_write_tokens") or 0),
+            0,
+        ),
+        [c.input for c in calls],
+        even,
+    )
+    output = _allocate(call.get("output_tokens") or 0, [c.output for c in calls], even)
+    reasoning = call.get("reasoning_tokens")
+    thinking = None if reasoning is None else _allocate(reasoning, output, even)
+    one_hour = _allocate(call.get("cache_write_1h_tokens") or 0, cache_write, even)
+    weights = [
+        c.input * _PRICE_WEIGHTS["input"]
+        + c.cache_read * _PRICE_WEIGHTS["cache_read"]
+        + c.cache_write * _PRICE_WEIGHTS["cache_write"]
+        + c.output * _PRICE_WEIGHTS["output"]
+        for c in calls
+    ]
+    total_weight = sum(weights)
+    cost = call.get("cost_usd")
+    allocated = 0.0
+    for i, c in enumerate(calls):
+        last = i == len(calls) - 1
+        cost_usd: float | None
+        if cost is None:
+            cost_usd = None
+        elif last:
+            cost_usd = round_cost(max(cost - allocated, 0.0))
+        else:
+            cost_usd = round_cost(cost * weights[i] / total_weight if total_weight else 0.0)
+        if cost_usd is not None:
+            allocated = round_cost(allocated + cost_usd)
+        interaction.record_call(
+            **{
+                **call,
+                "input_tokens": fresh[i] + cache_read[i] + cache_write[i],
+                "output_tokens": output[i],
+                "reasoning_tokens": None if thinking is None else min(thinking[i], output[i]),
+                "cached_input_tokens": cache_read[i],
+                "cache_write_tokens": cache_write[i],
+                "cache_write_1h_tokens": one_hour[i],
+                "cost_usd": cost_usd,
+                "call_count": 1,
+                # the SDK reports hosted tool runs per turn, not per call: the first call carries them
+                "server_tool_calls": call.get("server_tool_calls") if i == 0 else None,
+                "finish_reason": call.get("finish_reason") if last else None,
+                **_draft_content(c.draft),
+            }
+        )
 
 
 def _conclude(interaction: Interaction, result: Any, end: bool) -> dict[str, Any] | None:
@@ -1342,6 +1648,7 @@ async def _track_run(
     primary: bool = False,
     primary_order: int = 0,
     env: Mapping[str, str] | None = None,
+    system_prompt: str | None = None,
 ) -> AsyncGenerator[Message]:
     outer = current_interaction()
     owned = outer is None or outer.ended
@@ -1352,6 +1659,7 @@ async def _track_run(
         calls_by_model={},
         agent_name=agent_name,
         env=env,
+        system_prompt=system_prompt,
     )
 
     def mark_primary(interaction: Interaction) -> None:
@@ -1368,14 +1676,17 @@ async def _track_run(
 
     def start(sent: _SentPrompt | None = None, trigger: Trigger = "user") -> Interaction:
         nonlocal first
+        turn_prompt = sent.text if sent is not None else (prompt_text if first else None)
         started = start_interaction(
             # A turn's own user message text, else the first turn's known prompt.
-            prompt_text=sent.text if sent is not None else (prompt_text if first else None),
+            prompt_text=turn_prompt,
             analytics=analytics,
             integration=INTEGRATION,
             **{**options, "trigger": options.get("trigger", "user") if trigger == "user" else "system"},
         )
         first = False
+        if turn_prompt and started.captures_call_content:
+            _turn_prompts[started] = turn_prompt
         if sent is not None:
             # A prompt read before listening started has an earlier start than this call.
             started._started, started._started_ns = sent.started, sent.started_ns
@@ -1407,6 +1718,8 @@ async def _track_run(
         assert outer is not None
         outer.note_integration(INTEGRATION)
         outer.adopt_analytics(analytics)
+        if prompt_text and outer.captures_call_content:
+            _turn_prompts[outer] = prompt_text
         safe_call(outer.resume)  # the query is the work starting again after a pause
     try:
         async for message in messages:
@@ -1638,6 +1951,7 @@ def tracked_query(
             primary=primary,
             primary_order=primary_order,
             env=options.env if options is not None else None,
+            system_prompt=_system_prompt_text(options.system_prompt if options is not None else None),
         )
         # aclosing: an early `break` by the caller closes the tracker (cancelled) and the CLI stream.
         async with contextlib.aclosing(tracked) as messages:
