@@ -92,7 +92,7 @@ The SDK emits specVersion `0.4.0`; the migration checker accepts both 0.3.0 and 
 Pass `agent_version` and `variant` to `ai_context`, interactions, tasks, actions, or scores.
 Use `interaction.end(status="blocked", block_reason="policy")` to decline an answer,
 `interaction.set_confidence("high")` for app confidence, and `interaction.record_compaction()`
-to count context compactions. A human handoff uses `outcome="escalated"` and a declared tool event.
+to count context compactions. `interaction.accept_output()` marks the latest call's output as accepted although it stopped at the output token cap, so that cap no longer makes the answer `incomplete` or turns a later `app_error` into `length`; the call keeps its `finish_reason`, and a later call that hits the cap counts again. A human handoff uses `outcome="escalated"` and a declared tool event.
 The default outcomes also include `unsupported`.
 
 `configure(credits=price_call)` accepts a function taking `CreditCall` and returning a finite
