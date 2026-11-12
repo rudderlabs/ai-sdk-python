@@ -2016,6 +2016,10 @@ class Interaction:
         """
         with self._lock:
             self._accepted_call = self._last_call
+            # An adapter may have reported the same cap as a hint for this call.
+            hint = self._outcome_hint
+            if hint is not None and hint[1] == "length" and hint[2] == self._call_count:
+                self._outcome_hint = None
 
     def _finish_outcome(self, call: _Call) -> tuple[ResponseStatus, str] | None:
         """What the call's finish reason makes of the answer; an accepted length cap makes nothing."""

@@ -1287,6 +1287,28 @@ async def test_a_last_answer_cut_off_at_max_tokens_is_incomplete_owned_or_enclos
         assert p["finish_reason"] == "max_tokens"
 
 
+async def test_accept_output_clears_the_cap_the_adapter_reported(analytics):
+    script = [*SCRIPT[:1], result_frame(stop_reason="max_tokens")]
+    with ai_interaction(user_id="u") as interaction:
+        async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script)):
+            pass
+        interaction.accept_output()
+    with ai_interaction(user_id="u") as interaction:
+        async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script)):
+            pass
+        interaction.accept_output()
+        interaction.end(status="error", error_type="app_error")
+    with ai_interaction(user_id="u") as interaction:
+        async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script)):
+            pass
+        interaction.note_outcome("error", "rate_limit")
+        interaction.accept_output()
+    success, app_error, unrelated = (e["properties"] for e in analytics.named("ai_response_received"))
+    assert (success["response_status"], success["finish_reason"]) == ("success", "max_tokens")
+    assert (app_error["response_status"], app_error["error_type"]) == ("error", "app_error")
+    assert (unrelated["response_status"], unrelated["error_type"]) == ("error", "rate_limit")
+
+
 async def test_a_budget_cap_is_incomplete(analytics):
     script = [*SCRIPT[:1], result_frame(is_error=True, subtype="error_max_budget_usd")]
     async for _ in tracked_query(prompt="q", transport=ScriptedCLITransport(script), user_id="u"):
