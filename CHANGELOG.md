@@ -10,6 +10,25 @@
 - SDK-5992: per-event sampling with stable interaction draws and `sample_rate` on kept events; answers remain unsampled by default.
 - SDK-5991: repeated pause/resume segments, JSON snapshot restoration and optional `ai_task_started` for new background runs.
 
+## [0.12.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.11.0...v0.12.0) (2026-11-12)
+
+
+### Features
+
+* add track_classification for app-sent classifications ([#80](https://github.com/rudderlabs/ai-sdk-python/issues/80)) ([d85ad14](https://github.com/rudderlabs/ai-sdk-python/commit/d85ad145c47fc0fdc5dc97d3a152d2dab7502061))
+* **mcp:** add OAuth client and remembered client name to MCP events ([#78](https://github.com/rudderlabs/ai-sdk-python/issues/78)) ([c6a311e](https://github.com/rudderlabs/ai-sdk-python/commit/c6a311ed94bf8ab8ff2d8c80f965f299e626de79))
+* **mcp:** add opt-in submit_feedback tool and deprecate request_capability ([#84](https://github.com/rudderlabs/ai-sdk-python/issues/84)) ([eea2407](https://github.com/rudderlabs/ai-sdk-python/commit/eea2407f49d3689059cf5488dc2c18637ce29955))
+* **spec:** add per-call content and wrapper span contract ([#79](https://github.com/rudderlabs/ai-sdk-python/issues/79)) ([bfdbd71](https://github.com/rudderlabs/ai-sdk-python/commit/bfdbd7134b10db65928c28b823dcd7eef08e48b6))
+
+
+### Bug Fixes
+
+* **deps:** bump the github-actions-version group with 2 updates ([#75](https://github.com/rudderlabs/ai-sdk-python/issues/75)) ([74aa096](https://github.com/rudderlabs/ai-sdk-python/commit/74aa096da86f4f28e7b53316d3060ccee10107b8))
+* **mcp:** give the request_capability tool a title and full annotations ([#76](https://github.com/rudderlabs/ai-sdk-python/issues/76)) ([9ced45c](https://github.com/rudderlabs/ai-sdk-python/commit/9ced45cf7a9558b4897a7020be12aedfafdf8c3a))
+* **mcp:** keep client-controlled text out of MCP events ([#81](https://github.com/rudderlabs/ai-sdk-python/issues/81)) ([ea481fb](https://github.com/rudderlabs/ai-sdk-python/commit/ea481fbef42c5f76f47c8089ca1a9819f889cd2a))
+* **tracing:** mask strings inside structured content attributes ([#83](https://github.com/rudderlabs/ai-sdk-python/issues/83)) ([9bd1168](https://github.com/rudderlabs/ai-sdk-python/commit/9bd1168c20e08c0c6c827879058e73cde5def0e7))
+* **tracing:** strip error text and content keys from all attribute locations ([#82](https://github.com/rudderlabs/ai-sdk-python/issues/82)) ([a7c8e83](https://github.com/rudderlabs/ai-sdk-python/commit/a7c8e833cea2b609d8c1210c2df47ec68cb65d03))
+
 ## [0.11.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.10.0...v0.11.0) (2026-11-05)
 
 
