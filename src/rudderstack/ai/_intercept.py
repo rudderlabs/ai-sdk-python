@@ -355,7 +355,19 @@ def _handle_scoped(result: Any, call: _Call, is_stream: bool, state: Any, make_o
             interaction,
             call.ephemeral,
         )
-    safe_call(call.on_response, interaction, result, call.model, call.started, call.kwargs)
+
+    def record_response() -> None:
+        try:
+            call.on_response(interaction, result, call.model, call.started, call.kwargs)
+        except Exception as exc:
+            # Raw parsers run only for observation: retain the provider's raw response
+            # and existing product events, but never report its failed parse as success.
+            handle = call.details.get("wrapper_span")
+            if call.raw_response and handle is not None:
+                handle.error_type = safe_call(error_type_for_exception, exc) or "api_error"
+            raise
+
+    safe_call(record_response)
     if call.raw_response:
         _finish_raw(call, result)
     if call.ephemeral:

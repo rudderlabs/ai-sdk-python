@@ -1027,9 +1027,237 @@ def test_typed_containers_count_one_depth_level(kind: str, levels: int) -> None:
     assert strip_binary(value) == expected
 
 
-def test_tracing_otlp_only_reexports_shared_encoder() -> None:
-    from rudderstack.ai import _span_otlp
-    from rudderstack.ai.tracing import _otlp
+@pytest.mark.parametrize("async_call", [False, True])
+async def test_raw_response_identity_stays_with_alice(analytics: Any, async_call: bool) -> None:
+    import httpx
+    import openai
 
-    assert _otlp.encode_span is _span_otlp.encode_span
-    assert not any(hasattr(_otlp, name) for name in ("_hex", "_masked", "_attributes"))
+    from rudderstack.ai.openai import wrap_openai
+
+    ai.configure(emit_spans=True)
+    response = {"id": "r", "model": "m", "choices": [], "usage": {"prompt_tokens": 2, "completion_tokens": 1}}
+    http = (httpx.AsyncClient if async_call else httpx.Client)(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=response))
+    )
+    client = wrap_openai(
+        (openai.AsyncOpenAI if async_call else openai.OpenAI)(api_key="test", http_client=http)
+    )
+    with ai.ai_context(anonymous_id="alice"), ai.ai_interaction():
+        call = client.chat.completions.with_raw_response.create(model="m", messages=[])
+        raw = await call if async_call else call
+    with ai.ai_context(user_id="bob", anonymous_id="bob"):
+        assert raw.parse().id == "r"
+    event = analytics.one("ai_otel_span")
+    assert event["anonymousId"] == "alice"
+    assert not event.get("userId")
+    assert attrs(event)["rudderstack.anonymous_id"] == "alice"
+    assert "user.id" not in attrs(event)
+    if async_call:
+        await client.close()
+    else:
+        client.close()
+
+
+@pytest.mark.parametrize("wrapper", [False, True])
+def test_span_identity_is_captured_at_start(analytics: Any, wrapper: bool) -> None:
+    from rudderstack.ai._span import begin_wrapper, finish_wrapper
+
+    ai.configure(emit_spans=True)
+    interaction = ai.start_interaction(anonymous_id="alice", conversation_id="alice-conversation")
+    with interaction.activate():
+        scope = ai.span(name="manual", operation="retrieval")
+        handle = begin_wrapper(interaction, 1) if wrapper else scope.__enter__()
+    interaction.user_id = "bob"
+    interaction.anonymous_id = "bob"
+    interaction.conversation_id = "bob-conversation"
+    interaction.end()
+    with ai.ai_context(user_id="bob", anonymous_id="bob"):
+        if wrapper:
+            finish_wrapper(handle, interaction, {"provider": "openai", "model": "m"})
+        else:
+            scope.__exit__(None, None, None)
+    event = analytics.one("ai_otel_span")
+    assert event["anonymousId"] == "alice"
+    assert not event.get("userId")
+    assert attrs(event)["gen_ai.conversation.id"] == "alice-conversation"
+
+
+def test_ownerless_manual_span_never_uses_finishing_context(analytics: Any) -> None:
+    ai.configure(emit_spans=True)
+    with ai.ai_context(user_id="alice", anonymous_id="alice"):
+        scope = ai.span(name="ownerless", operation="retrieval")
+        scope.__enter__()
+    with ai.ai_context(user_id="bob", anonymous_id="bob"):
+        scope.__exit__(None, None, None)
+    event = analytics.one("ai_otel_span")
+    assert not event.get("userId")
+    assert event["anonymousId"] == event["properties"]["trace_id"]
+    assert "user.id" not in attrs(event)
+    assert "rudderstack.anonymous_id" not in attrs(event)
+
+
+@pytest.mark.parametrize("wrapper", [False, True])
+@pytest.mark.parametrize("unrelated_task", [False, True])
+def test_cross_interaction_spans_do_not_inherit_parent_or_anonymous_trace(
+    analytics: Any, wrapper: bool, unrelated_task: bool
+) -> None:
+    ai.configure(emit_spans=True)
+    with ai.ai_interaction() as alice, ai.span(name="alice", operation="retrieval") as parent:
+        scope = (
+            ai.ai_task("unrelated", parent_interaction_id=None, flush=False)
+            if unrelated_task
+            else ai.ai_interaction(user_id="bob")
+        )
+        with scope as bob:
+            if unrelated_task:
+                assert bob.parent_interaction_id is None
+            if wrapper:
+                intercepted(lambda **kwargs: {})(model="bob")
+            else:
+                with ai.span(name="bob", operation="retrieval"):
+                    pass
+        with ai.span(name="alice-again", operation="retrieval") as sibling:
+            assert sibling.trace_id == parent.trace_id
+    events = {e["properties"]["span_name"]: e for e in analytics.named("ai_otel_span")}
+    child = events["chat bob" if wrapper else "bob"]
+    assert child["properties"]["parent_span_id"] is None
+    assert child["properties"]["trace_id"] == bob.sdk_trace_id
+    assert bob.sdk_trace_id != alice.sdk_trace_id == parent.trace_id
+    assert child["anonymousId"] != events["alice"]["anonymousId"]
+    assert events["alice-again"]["properties"]["parent_span_id"] == parent.span_id
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("async_stream", [False, True])
+async def test_iterator_error_never_invokes_rejecting_or_hanging_cleanup(
+    analytics: Any, enabled: bool, async_stream: bool
+) -> None:
+    ai.configure(emit_spans=enabled, emit_llm_calls=True)
+    error = RuntimeError("provider failed")
+    closed = []
+
+    class SyncStream:
+        def __iter__(self) -> Any:
+            return self
+
+        def __next__(self) -> Any:
+            raise error
+
+        def close(self) -> None:
+            closed.append(True)
+            raise RuntimeError("cleanup failed")
+
+    class AsyncStream:
+        def __aiter__(self) -> Any:
+            return self
+
+        async def __anext__(self) -> Any:
+            raise error
+
+        async def close(self) -> None:
+            closed.append(True)
+            await asyncio.Event().wait()
+
+    with ai.ai_interaction():
+        stream = intercepted(lambda **kwargs: AsyncStream() if async_stream else SyncStream())(
+            model="m", stream=True
+        )
+        if async_stream:
+            async with asyncio.timeout(1):
+                with pytest.raises(RuntimeError, match="provider failed") as caught:
+                    await anext(stream)
+        else:
+            with pytest.raises(RuntimeError, match="provider failed") as caught:
+                next(stream)
+        assert caught.value is error
+    assert closed == []
+    assert len(analytics.named("ai_otel_span")) == int(enabled)
+    assert analytics.one("ai_llm_response_received")["properties"]["error_type"] == "api_error"
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("raw_response", [False, True])
+@pytest.mark.parametrize("async_call", [False, True])
+async def test_invalid_json_finishes_wrapper_once_without_changing_product_events(
+    analytics: Any, enabled: bool, raw_response: bool, async_call: bool
+) -> None:
+    import httpx
+    import openai
+
+    from rudderstack.ai.openai import wrap_openai
+
+    ai.configure(emit_spans=enabled, emit_llm_calls=True)
+    http = (httpx.AsyncClient if async_call else httpx.Client)(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200, content=b"{invalid", headers={"content-type": "application/json"}
+            )
+        )
+    )
+    client = wrap_openai(
+        (openai.AsyncOpenAI if async_call else openai.OpenAI)(api_key="test", http_client=http, max_retries=0)
+    )
+    with ai.ai_interaction():
+        endpoint = client.chat.completions
+        if raw_response:
+            endpoint = endpoint.with_raw_response
+            call = endpoint.create(model="m", messages=[])
+            raw = await call if async_call else call
+            with pytest.raises(json.JSONDecodeError):
+                raw.parse()
+        else:
+            if async_call:
+                with pytest.raises(json.JSONDecodeError):
+                    await endpoint.create(model="m", messages=[])
+            else:
+                with pytest.raises(json.JSONDecodeError):
+                    endpoint.create(model="m", messages=[])
+    products = analytics.named("ai_llm_response_received")
+    assert len(products) == int(not raw_response)
+    if products:
+        assert products[0]["properties"]["error_type"] == "api_error"
+    assert len(analytics.named("ai_otel_span")) == int(enabled)
+    if enabled:
+        assert analytics.one("ai_otel_span")["properties"]["status_code"] == "error"
+    if async_call:
+        await client.close()
+    else:
+        client.close()
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_bedrock_middleware_manual_span_is_child_of_wrapper(
+    analytics: Any, server: Any, streaming: bool
+) -> None:
+    import boto3
+    from botocore import UNSIGNED
+    from botocore.config import Config
+
+    from rudderstack.ai.bedrock import wrap_bedrock
+
+    ai.configure(emit_spans=True)
+    raw = boto3.client(
+        "bedrock-runtime",
+        region_name="us-east-1",
+        endpoint_url=server.url,
+        aws_access_key_id="test",
+        aws_secret_access_key="test",
+        config=Config(signature_version=UNSIGNED, retries={"max_attempts": 0}),
+    )
+
+    def middleware(**kwargs: Any) -> None:
+        with ai.span(name="middleware", operation="retrieval"):
+            pass
+
+    raw.meta.events.register("before-call.bedrock-runtime", middleware)
+    client = wrap_bedrock(raw)
+    with ai.ai_interaction():
+        response = (client.converse_stream if streaming else client.converse)(
+            modelId="m", messages=[{"role": "user", "content": [{"text": "hello"}]}]
+        )
+        if streaming:
+            list(response["stream"])
+    events = {e["properties"]["span_name"]: e["properties"] for e in analytics.named("ai_otel_span")}
+    assert events["middleware"]["parent_span_id"] == events["chat m"]["span_id"]
+    assert events["middleware"]["trace_id"] == events["chat m"]["trace_id"]
+    raw.close()

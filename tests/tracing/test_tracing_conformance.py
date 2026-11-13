@@ -206,7 +206,7 @@ def test_matches_node_sdk(case: dict[str, Any]) -> None:
         validate_event({"type": "track", **message})
     expected = copy.deepcopy(case["expected"])
     if not supports_scope_attributes():
-        # OTel 1.30.0 omits scope attributes from OTLP; encoding starts in 1.31.0.
+        # Only adapt for SDKs that cannot store scope attributes.
         for resource in expected["properties"]["otlp"]["resourceSpans"]:
             for scope in resource["scopeSpans"]:
                 scope["scope"].pop("attributes", None)
@@ -219,3 +219,40 @@ def test_matches_node_sdk(case: dict[str, Any]) -> None:
         assert message_size(message) <= options["max_event_bytes"]
         for key in ("event", "anonymousId", "messageId", "timestamp"):
             assert actual.get(key) == expected.get(key)
+
+
+def test_tracing_otlp_only_reexports_shared_encoder() -> None:
+    from rudderstack.ai import _span_otlp
+    from rudderstack.ai.tracing import _otlp
+
+    assert _otlp.encode_span is _span_otlp.encode_span
+    assert not any(hasattr(_otlp, name) for name in ("_hex", "_masked", "_attributes"))
+
+
+@pytest.mark.parametrize("wrapper", [False, True])
+@pytest.mark.parametrize("unrelated_task", [False, True])
+def test_cross_interaction_parent_falls_back_to_active_otel(
+    analytics: Any, wrapper: bool, unrelated_task: bool
+) -> None:
+    from opentelemetry.trace import NonRecordingSpan, use_span
+
+    import rudderstack.ai as ai
+    from test_emit_spans import intercepted
+
+    ai.configure(emit_spans=True)
+    with ai.ai_interaction(), ai.span(name="alice", operation="retrieval") as alice:
+        context = SpanContext(0x123, 0x456, True)
+        scope = (
+            ai.ai_task("unrelated", parent_interaction_id=None, flush=False)
+            if unrelated_task
+            else ai.ai_interaction(user_id="bob")
+        )
+        with use_span(NonRecordingSpan(context)), scope:
+            if wrapper:
+                intercepted(lambda **kwargs: {})(model="bob")
+            else:
+                with ai.span(name="bob", operation="retrieval"):
+                    pass
+    event = next(e for e in analytics.named("ai_otel_span") if e["properties"]["span_name"] != "alice")
+    assert event["properties"]["trace_id"] == f"{0x123:032x}" != alice.trace_id
+    assert event["properties"]["parent_span_id"] == f"{0x456:016x}"

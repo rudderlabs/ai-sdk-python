@@ -395,7 +395,7 @@ def test_exception_attributes_follow_capture_in_every_location(
     make_harness: Any, capture: bool, location: str
 ) -> None:
     if location == "scope" and not supports_scope_attributes():
-        pytest.skip("OTel scope attribute encoding requires 1.31.0; 1.30.0 omits them")
+        pytest.skip("OTel SDK does not retain scope attributes")
     h = make_harness(capture_content=capture)
     attributes = {
         "exception.type": "ValueError",
@@ -523,7 +523,7 @@ def test_resource_scope_and_link_attribute_privacy(make_harness: Any, mode: str)
     if supports_scope_attributes():
         holders.append(scope)
     else:
-        # OTel 1.30.0 stores scope attributes but does not encode them until 1.31.0.
+        # No scope attributes were retained by this SDK.
         assert "attributes" not in scope
     for holder in holders:
         assert {kv["key"]: kv["value"] for kv in holder["attributes"]} == expected
@@ -605,7 +605,7 @@ def test_structured_redaction_and_caller_values_are_preserved(
     if not supports_structured_attributes():
         pytest.skip("This OTel version cannot record and encode structured attributes including null leaves")
     if location == "scope" and not supports_scope_attributes():
-        pytest.skip("OTel scope attribute encoding requires 1.31.0; 1.30.0 omits them")
+        pytest.skip("OTel SDK does not retain scope attributes")
     value = {"nested": [7, False, None, {"text": "jane@example.com"}], "empty": {}}
     original = copy.deepcopy(value)
     attributes = {"input.value": value}

@@ -87,6 +87,8 @@ class SpanHandle:
     parent: SpanHandle | None = None
     ended: bool = False
     interaction: Any = None
+    identity: Any = None
+    conversation_id: str | None = None
     name: str = ""
     attributes: Any = None
     content: Any = None
@@ -131,6 +133,8 @@ def _begin(interaction: Any, started_ns: int, *, wrapper: bool) -> SpanHandle:
     active = _active.get()
     while active is not None and active.ended:
         active = active.parent
+    if active is not None and active.interaction is not interaction:
+        active = None
     parent = active or _otel_parent()
     return SpanHandle(
         trace_id=parent.trace_id if parent else interaction.sdk_trace_id if interaction else new_trace_id(),
@@ -139,6 +143,11 @@ def _begin(interaction: Any, started_ns: int, *, wrapper: bool) -> SpanHandle:
         parent_span_id=parent.span_id if parent else None,
         parent=active,
         interaction=interaction,
+        identity={
+            "user_id": interaction.user_id if interaction else None,
+            "anonymous_id": interaction.anonymous_id if interaction else None,
+        },
+        conversation_id=interaction.conversation_id if interaction else None,
         attributes={},
     )
 
@@ -231,14 +240,16 @@ def _send(handle: SpanHandle, error: Any, failed: bool, content_masked: bool) ->
     attributes = dict(handle.attributes)
     if i:
         attributes["rudderstack.interaction_id"] = i.id
-        if i.conversation_id:
-            attributes["gen_ai.conversation.id"] = i.conversation_id
+        if handle.conversation_id:
+            attributes["gen_ai.conversation.id"] = handle.conversation_id
     for key, value in (
-        ("user.id", i.user_id if i else scope.user_id if scope else None),
-        ("rudderstack.anonymous_id", i.anonymous_id if i else scope.anonymous_id if scope else None),
+        ("user.id", handle.identity.get("user_id")),
+        ("rudderstack.anonymous_id", handle.identity.get("anonymous_id")),
     ):
         if value:
             attributes[key] = value
+        else:
+            attributes.pop(key, None)
     end = max(handle.started_ns, time.time_ns())
     error_message = str(error) if isinstance(error, BaseException | str) else None
     error_type = (
@@ -283,6 +294,7 @@ def _send(handle: SpanHandle, error: Any, failed: bool, content_masked: bool) ->
         normalized,
         capture_content=i.capture_content if i else _config.capture_content,
         content_masked=content_masked,
+        identity=handle.identity,
     )
     if message:
         note_client(analytics)
