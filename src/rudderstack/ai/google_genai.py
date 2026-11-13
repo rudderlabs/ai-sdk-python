@@ -572,7 +572,7 @@ def _chat_method(analytics: AnalyticsClient | None, provider: str, chat: Any, *,
             before[0] = safe_call(lambda: len(chat.get_history(curated=False))) or 0
             return tracked(*args, **kwargs)
 
-        call.__wrapped__ = original  # type: ignore[attr-defined]
+        call.__wrapped__ = tracked  # type: ignore[attr-defined]
         call.__doc__ = original.__doc__
         return call
 

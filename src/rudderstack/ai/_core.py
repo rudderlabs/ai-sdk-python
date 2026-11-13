@@ -457,6 +457,9 @@ def flush(timeout: float | None = None) -> bool:
         seconds = _seconds(timeout, CLIENT_FLUSH_TIMEOUT)
         deadline = time.monotonic() + seconds
         _mark_flushed()
+        from ._span import finish_pending_wrappers
+
+        finish_pending_wrappers()
         done = _classify.wait(min(seconds, _default_wait()))  # later results are dropped anyway
         failures = _Failures("flush")
         drained = _drain_clients(remembered_clients(), deadline, failures)
@@ -473,6 +476,9 @@ async def aflush(timeout: float | None = None) -> bool:  # noqa: ASYNC109 - same
         seconds = _seconds(timeout, CLIENT_FLUSH_TIMEOUT)
         deadline = time.monotonic() + seconds
         _mark_flushed()
+        from ._span import finish_pending_wrappers
+
+        finish_pending_wrappers()
         done = await _classify.await_pending(min(seconds, _default_wait()))
         failures = _Failures("flush")
         try:

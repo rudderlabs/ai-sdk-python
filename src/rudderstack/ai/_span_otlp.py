@@ -23,11 +23,16 @@ def _any_value(value: Any) -> JsonDict:
     if isinstance(value, str):
         return {"stringValue": value}
     if isinstance(value, int):
-        return {"intValue": str(value)}
+        if -(2**63) <= value < 2**63:
+            return {"intValue": str(value)}
+        try:
+            return _any_value(float(value))
+        except OverflowError:
+            return {"doubleValue": "Infinity" if value > 0 else "-Infinity"}
     if isinstance(value, float):
         if not math.isfinite(value):
             return {"doubleValue": "NaN" if math.isnan(value) else "Infinity" if value > 0 else "-Infinity"}
-        return {"intValue": str(int(value))} if value.is_integer() else {"doubleValue": value}
+        return {"doubleValue": value}
     if isinstance(value, list | tuple):
         return {"arrayValue": {"values": [_any_value(v) for v in value]}}
     if isinstance(value, Mapping):

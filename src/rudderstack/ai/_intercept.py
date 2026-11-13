@@ -265,7 +265,10 @@ class _Call:
         self.kwargs = kwargs
         self.on_response = on_response
         self.started = started
-        self.details = {**(_call_details.get() or {}), "wrapper_span": begin_wrapper(interaction, started)}
+        self.details = {
+            **(_call_details.get() or {}),
+            "wrapper_span": begin_wrapper(interaction, started, provider=provider, model=model),
+        }
         if raw_response and ephemeral and interaction is not None:
             interaction._untracked = True
 
@@ -382,12 +385,13 @@ def _handle_scoped(result: Any, call: _Call, is_stream: bool, state: Any, make_o
                     "usage_known": False,
                 },
             )
-            if call.ephemeral:
+            handle = call.details.get("wrapper_span")
+            if call.ephemeral and handle is not None and handle.span_id:
                 safe_call(interaction.end)
             return result
         if isinstance(observer, BaseStreamObserver):
             observer.started_ns = call.started
-            safe_call(observer.on_stream, result)
+            observer.setup_stream(result)
         return guarded_stream(
             lambda: wrap_stream(result, observer, interaction, call.ephemeral),
             result,
@@ -441,6 +445,11 @@ def guarded_stream(make: Callable[[], Any], raw: Any, interaction: Interaction, 
     proxy = safe_call(make)
     if proxy is not None:
         return proxy
+    handle = (_call_details.get() or {}).get("wrapper_span") or (_call_details.get() or {}).get(
+        "invocation_span"
+    )
+    if handle is not None:
+        handle._end("span_capture_error", failed=True)
     if ephemeral:
         safe_call(interaction.end)
     return raw
@@ -502,7 +511,7 @@ def _record_error(
                 "input_messages": input_messages,
             },
         )
-        if ephemeral:
+        if ephemeral and handle is not None and handle.span_id:
             safe_call(interaction.end, status=status_for_exception(exc), error_type=kind)
         return
     safe_call(
@@ -614,6 +623,7 @@ class _StreamManagerProxy:
             logger.debug(
                 "rudderstack.ai: %s stream helper has no _raw_stream; call untracked", self._provider
             )
+            self._finish_setup(unknown=True)
             return stream  # not observed, so nothing is emitted for it
         observer = safe_call(
             self._make_observer, self._interaction, self._ephemeral, self._model, self._state, self._kwargs
@@ -622,14 +632,47 @@ class _StreamManagerProxy:
             if isinstance(observer, BaseStreamObserver):
                 observer.started_ns = self._started
                 observer.details = dict(self._details)
-                safe_call(observer.on_stream, raw)
+                observer.setup_stream(raw)
             stream._raw_stream = wrap_stream(raw, observer, self._interaction, self._ephemeral)
+            return stream
+        self._finish_setup()
         return stream
+
+    def _finish_setup(self, *, unknown: bool = False) -> None:
+        finish_wrapper(
+            self._details.get("wrapper_span"),
+            self._interaction,
+            {
+                "provider": self._provider,
+                "model": self._model,
+                "error_type": None if unknown else "span_capture_error",
+                "usage_known": False,
+            },
+        )
+
+    def _observe_safely(self, stream: Any) -> Any:
+        observed = safe_call(self._observe, stream)
+        if observed is None:
+            self._finish_setup()
+        return stream
+
+    def _begin_entry(self) -> None:
+        from ._core import _config
+
+        # A helper's invocation starts on enter, which may be after its captured
+        # interaction ended. Keep the legacy product path when spans are disabled.
+        if _config.emit_spans and self._interaction.ended:
+            resolved = safe_call(resolve_interaction_for_call, None, self._provider)
+            if resolved is not None:
+                self._interaction, self._ephemeral = resolved
+        self._started = time.time_ns()
+        self._details["wrapper_span"] = begin_wrapper(
+            self._interaction, self._started, provider=self._provider, model=self._model
+        )
 
     def __enter__(self) -> Any:
         with call_details(self._details):
-            self._started = time.time_ns()
-            self._details["wrapper_span"] = begin_wrapper(self._interaction, self._started)
+            self._begin_entry()
             with wrapper_details(self._details):
                 return self._enter_scoped()
 
@@ -647,7 +690,7 @@ class _StreamManagerProxy:
                 request_input(self._interaction, self._input_messages, self._kwargs),
             )
             raise
-        return safe_call(self._observe, stream) or stream
+        return self._observe_safely(stream)
 
     def _enter(self) -> Any:
         try:
@@ -678,8 +721,7 @@ class _StreamManagerProxy:
 
     async def __aenter__(self) -> Any:
         with call_details(self._details):
-            self._started = time.time_ns()
-            self._details["wrapper_span"] = begin_wrapper(self._interaction, self._started)
+            self._begin_entry()
             with wrapper_details(self._details):
                 return await self._aenter_scoped()
 
@@ -697,7 +739,7 @@ class _StreamManagerProxy:
                 request_input(self._interaction, self._input_messages, self._kwargs),
             )
             raise
-        return safe_call(self._observe, stream) or stream
+        return self._observe_safely(stream)
 
     async def __aexit__(self, *exc_info: Any) -> Any:
         return await self._manager.__aexit__(*exc_info)
@@ -767,6 +809,25 @@ class BaseStreamObserver(StreamObserver):
 
     def on_stream(self, stream: Any) -> None:
         """See the provider's stream object before its first chunk (e.g. its HTTP response headers)."""
+
+    def setup_stream(self, stream: Any) -> None:
+        """Contain setup failures and finish only the invocation span with error status."""
+
+        def setup() -> bool:
+            self.on_stream(stream)
+            return True
+
+        if safe_call(setup) is None:
+            finish_wrapper(
+                self.details.get("wrapper_span"),
+                self.interaction,
+                {
+                    "provider": self.provider,
+                    "model": self.model,
+                    "usage_known": False,
+                    "error_type": "span_capture_error",
+                },
+            )
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
         handle = self.details.get("wrapper_span")

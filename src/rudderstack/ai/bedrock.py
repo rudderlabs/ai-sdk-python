@@ -40,7 +40,7 @@ from ._intercept import (
     wrap_stream,
 )
 from ._proxy import ClientProxy, Interceptor, Path
-from ._span import begin_wrapper, wrapper_details
+from ._span import begin_wrapper, finish_wrapper, wrapper_details
 
 __all__ = ["wrap_bedrock"]
 
@@ -282,7 +282,7 @@ class _ConverseStreamObserver(BaseStreamObserver):
 def _interceptor(analytics: AnalyticsClient | None, *, stream: bool) -> Interceptor:
     def interceptor(original: Callable[..., Any]) -> Callable[..., Any]:
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            from ._core import current_interaction
+            from ._core import _config, current_interaction
             from ._span import _active
 
             inherited = _call_details.get() or {}
@@ -312,7 +312,7 @@ def _interceptor(analytics: AnalyticsClient | None, *, stream: bool) -> Intercep
                 details["input_messages"] = input_messages  # read by record_call, error path included
             model = kwargs.get("modelId")
             started = time.time_ns()
-            details["wrapper_span"] = begin_wrapper(interaction, started)
+            details["wrapper_span"] = begin_wrapper(interaction, started, provider=PROVIDER, model=model)
             methods = []
             method: Any = original
             while method is not None and id(method) not in methods:
@@ -328,12 +328,43 @@ def _interceptor(analytics: AnalyticsClient | None, *, stream: bool) -> Intercep
                 if interaction is None:
                     return response
                 if not stream:
+
+                    def record() -> bool:
+                        _record_response(interaction, response, model, started)
+                        return True
+
                     with wrapper_details(details, completion=True):
-                        safe_call(_record_response, interaction, response, model, started)
+                        recorded = safe_call(record)
+                        finish_wrapper(
+                            details["wrapper_span"],
+                            interaction,
+                            {
+                                "provider": PROVIDER,
+                                "model": model,
+                                "usage_known": False,
+                                "error_type": None
+                                if recorded and response is not None
+                                else "response_extraction_error",
+                            },
+                        )
                     if ephemeral:
                         safe_call(interaction.end)
                     return response
-                if not isinstance(response, dict) or "stream" not in response:
+                if (
+                    not isinstance(response, dict)
+                    or "stream" not in response
+                    or (_config.emit_spans and response["stream"] is None)
+                ):
+                    finish_wrapper(
+                        details["wrapper_span"],
+                        interaction,
+                        {
+                            "provider": PROVIDER,
+                            "model": model,
+                            "usage_known": False,
+                            "error_type": "response_extraction_error",
+                        },
+                    )
                     return response
 
                 def observed() -> Any:

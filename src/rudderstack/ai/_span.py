@@ -7,6 +7,7 @@ import contextvars
 import functools
 import importlib
 import secrets
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -20,6 +21,8 @@ from ._span_normalized import span_message
 from ._version import __version__
 
 Operation = Literal["execute_tool", "retrieval", "invoke_agent"]
+_pending_wrappers: dict[str, SpanHandle] = {}
+_pending_lock = threading.RLock()
 _active: contextvars.ContextVar[SpanHandle | None] = contextvars.ContextVar(
     "rudderstack_ai_span", default=None
 )
@@ -128,9 +131,11 @@ class SpanHandle:
         self._end()
 
     def _end(self, error: Any = None, *, failed: bool = False, content_masked: bool = False) -> None:
-        if not self.span_id or self.ended:
-            return
-        self.ended = True
+        with _pending_lock:
+            if not self.span_id or self.ended:
+                return
+            self.ended = True
+            _pending_wrappers.pop(self.span_id, None)
         from ._core import safe_call
 
         safe_call(_send, self, error, failed, content_masked)
@@ -146,11 +151,14 @@ def _begin(interaction: Any, started_ns: int, *, wrapper: bool) -> SpanHandle:
         tracking_suppressed,
     )
 
+    ended_owner = interaction is not None and interaction.ended
+    if ended_owner:
+        interaction = None
     if (
         not _config.emit_spans
         or tracking_suppressed()
         or (interaction is not None and interaction._untracked)
-        or (wrapper and (interaction is None or interaction.ended))
+        or (wrapper and interaction is None and not ended_owner)
     ):
         return SpanHandle()
     active = _active.get()
@@ -195,11 +203,32 @@ def _begin(interaction: Any, started_ns: int, *, wrapper: bool) -> SpanHandle:
     )
 
 
-def begin_wrapper(interaction: Any, started_ns: int) -> SpanHandle:
+def begin_wrapper(
+    interaction: Any, started_ns: int, *, provider: str | None = None, model: str | None = None
+) -> SpanHandle:
     """Allocate one invocation span before calling the provider."""
     from ._core import safe_call
 
-    return safe_call(_begin, interaction, started_ns, wrapper=True) or SpanHandle()
+    handle = safe_call(_begin, interaction, started_ns, wrapper=True) or SpanHandle()
+    if handle.span_id:
+        handle.name = f"chat {model}" if model else "chat"
+        handle.attributes = {
+            "gen_ai.operation.name": "chat",
+            "rudderstack.span_source": "wrapper",
+            **({"gen_ai.provider.name": provider} if provider else {}),
+            **({"gen_ai.request.model": model} if model else {}),
+        }
+        with _pending_lock:
+            _pending_wrappers[handle.span_id] = handle
+    return handle
+
+
+def finish_pending_wrappers() -> None:
+    """Settle every still-pending invocation as unread/cancelled without touching its body."""
+    with _pending_lock:
+        pending = list(_pending_wrappers.values())
+    for handle in pending:
+        handle._end("cancelled", failed=True)
 
 
 @contextlib.contextmanager
@@ -276,7 +305,7 @@ def _finish_wrapper(
         }.items()
         if v is not None
     }
-    if content is None and not handle.content_captured and interaction.captures_wrapper_content:
+    if content is None and not handle.content_captured and handle.capture_content:
         content = capture_call_content(
             get("input_messages"), get("output_text"), get("output_tool_calls"), mask_text
         )
