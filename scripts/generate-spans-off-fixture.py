@@ -18,6 +18,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _unversioned(value: object) -> object:
+    # Release-please bumps the package version; tests substitute the running one for this placeholder.
+    if isinstance(value, dict):
+        out = {k: _unversioned(v) for k, v in value.items()}
+        if out.get("name") == "rudderstack-ai" and "version" in out:
+            out["version"] = "<sdk-version>"
+        return out
+    if isinstance(value, list):
+        return [_unversioned(v) for v in value]
+    return value
+
+
 def main() -> None:
     """Extract main's source and run the deterministic provider matrix against it."""
     archive = subprocess.run(
@@ -63,7 +75,9 @@ def main() -> None:
             "outputs": outputs,
             **json.loads(compatibility.stdout),
         }
-        (ROOT / "tests/fixtures/emit-spans-off-main.json").write_text(json.dumps(fixture, indent=2) + "\n")
+        (ROOT / "tests/fixtures/emit-spans-off-main.json").write_text(
+            json.dumps(_unversioned(fixture), indent=2) + "\n"
+        )
 
 
 if __name__ == "__main__":

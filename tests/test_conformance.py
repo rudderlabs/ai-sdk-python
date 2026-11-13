@@ -39,6 +39,7 @@ from rudderstack.ai import (
     track_limit_reached,
     track_score,
 )
+from rudderstack.ai._version import __version__
 from rudderstack.ai.anthropic import wrap_anthropic
 from rudderstack.ai.bedrock import wrap_bedrock
 from rudderstack.ai.google_genai import wrap_google_genai
@@ -1080,7 +1081,9 @@ async def test_conformance(server, scenario):
     if scenario["name"] == "per_call_content_binary_never_sent" and not config.get("emit_spans"):
         # D25 preserves main's numeric byte-object treatment with spans disabled.
         expected = json.loads(
-            (pathlib.Path(__file__).parent / "fixtures/emit-spans-off-main.json").read_text()
+            (pathlib.Path(__file__).parent / "fixtures/emit-spans-off-main.json")
+            .read_text()
+            .replace("<sdk-version>", __version__)
         )["conformance"]
     diffs = differences(
         normalise(

@@ -292,7 +292,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -338,7 +338,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -385,7 +385,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -412,7 +412,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -458,7 +458,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -485,7 +485,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -532,7 +532,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -570,7 +570,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -616,7 +616,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -654,7 +654,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -701,7 +701,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -746,7 +746,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -792,7 +792,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -817,7 +817,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -861,7 +861,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -888,7 +888,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -913,7 +913,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -959,7 +959,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -989,7 +989,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -1033,7 +1033,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -1065,7 +1065,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -1095,7 +1095,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -1141,115 +1141,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_llm_response_received",
-          "properties": {
-            "cache_write_tokens": 0,
-            "cached_input_tokens": 0,
-            "call_index": 1,
-            "conversation_id": "fixed",
-            "input_tokens": 0,
-            "interaction_id": "fixed",
-            "model": "m",
-            "output_tokens": 0,
-            "output_tool_calls": [
-              {
-                "arguments": "namespace(answer='value')",
-                "name": "tool"
-              }
-            ],
-            "provider": "anthropic",
-            "total_tokens": 0
-          },
-          "user_id": "u"
-        },
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "manual",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_response_received",
-          "properties": {
-            "conversation_id": "fixed",
-            "interaction_id": "fixed",
-            "latency_ms": 0,
-            "llm_call_count": 1,
-            "primary_model": "m",
-            "primary_provider": "anthropic",
-            "response_status": "success",
-            "tool_call_count": 0,
-            "total_cache_write_tokens": 0,
-            "total_cached_input_tokens": 0,
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
-            "total_tokens": 0,
-            "trigger": "user",
-            "usage_breakdown": [
-              {
-                "cache_write_tokens": 0,
-                "cached_input_tokens": 0,
-                "call_count": 1,
-                "error_count": 0,
-                "input_tokens": 0,
-                "model": "m",
-                "output_tokens": 0,
-                "provider": "anthropic",
-                "total_tokens": 0
-              }
-            ]
-          },
-          "user_id": "u"
-        }
-      ],
-      "before_end": [
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "manual",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_llm_response_received",
-          "properties": {
-            "cache_write_tokens": 0,
-            "cached_input_tokens": 0,
-            "call_index": 1,
-            "conversation_id": "fixed",
-            "input_tokens": 0,
-            "interaction_id": "fixed",
-            "model": "m",
-            "output_tokens": 0,
-            "output_tool_calls": [
-              {
-                "arguments": "namespace(answer='value')",
-                "name": "tool"
-              }
-            ],
-            "provider": "anthropic",
-            "total_tokens": 0
-          },
-          "user_id": "u"
-        }
-      ],
-      "before_flush": [
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "manual",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -1280,7 +1172,115 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_response_received",
+          "properties": {
+            "conversation_id": "fixed",
+            "interaction_id": "fixed",
+            "latency_ms": 0,
+            "llm_call_count": 1,
+            "primary_model": "m",
+            "primary_provider": "anthropic",
+            "response_status": "success",
+            "tool_call_count": 0,
+            "total_cache_write_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "trigger": "user",
+            "usage_breakdown": [
+              {
+                "cache_write_tokens": 0,
+                "cached_input_tokens": 0,
+                "call_count": 1,
+                "error_count": 0,
+                "input_tokens": 0,
+                "model": "m",
+                "output_tokens": 0,
+                "provider": "anthropic",
+                "total_tokens": 0
+              }
+            ]
+          },
+          "user_id": "u"
+        }
+      ],
+      "before_end": [
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "manual",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_llm_response_received",
+          "properties": {
+            "cache_write_tokens": 0,
+            "cached_input_tokens": 0,
+            "call_index": 1,
+            "conversation_id": "fixed",
+            "input_tokens": 0,
+            "interaction_id": "fixed",
+            "model": "m",
+            "output_tokens": 0,
+            "output_tool_calls": [
+              {
+                "arguments": "namespace(answer='value')",
+                "name": "tool"
+              }
+            ],
+            "provider": "anthropic",
+            "total_tokens": 0
+          },
+          "user_id": "u"
+        }
+      ],
+      "before_flush": [
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "manual",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_llm_response_received",
+          "properties": {
+            "cache_write_tokens": 0,
+            "cached_input_tokens": 0,
+            "call_index": 1,
+            "conversation_id": "fixed",
+            "input_tokens": 0,
+            "interaction_id": "fixed",
+            "model": "m",
+            "output_tokens": 0,
+            "output_tool_calls": [
+              {
+                "arguments": "namespace(answer='value')",
+                "name": "tool"
+              }
+            ],
+            "provider": "anthropic",
+            "total_tokens": 0
+          },
+          "user_id": "u"
+        },
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "manual",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -1326,7 +1326,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -1372,7 +1372,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -1419,7 +1419,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -1446,7 +1446,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -1491,7 +1491,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -1520,7 +1520,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -1547,7 +1547,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -1594,7 +1594,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -1632,7 +1632,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -1677,7 +1677,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -1717,7 +1717,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -1755,7 +1755,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -1802,7 +1802,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -1848,7 +1848,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -1895,7 +1895,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -1923,7 +1923,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -1968,7 +1968,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -1998,7 +1998,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -2026,7 +2026,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -2073,7 +2073,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -2102,7 +2102,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -2147,7 +2147,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -2178,7 +2178,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -2207,7 +2207,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -2254,7 +2254,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -2293,7 +2293,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -2338,7 +2338,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -2379,7 +2379,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -2418,7 +2418,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -2465,7 +2465,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -2511,7 +2511,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -2558,7 +2558,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -2586,7 +2586,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -2632,7 +2632,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -2660,7 +2660,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -2707,7 +2707,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -2746,7 +2746,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -2792,7 +2792,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -2831,7 +2831,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -2878,7 +2878,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -2908,7 +2908,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -2939,7 +2939,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -2979,7 +2979,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -3024,7 +3024,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -3066,7 +3066,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -3106,7 +3106,7 @@
               "integration": "anthropic",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -3153,7 +3153,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -3199,7 +3199,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -3246,7 +3246,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -3273,7 +3273,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -3319,7 +3319,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -3346,7 +3346,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -3393,7 +3393,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -3431,7 +3431,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -3477,7 +3477,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -3515,7 +3515,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -3562,7 +3562,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -3607,7 +3607,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -3653,7 +3653,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -3678,7 +3678,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -3722,7 +3722,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -3749,7 +3749,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -3774,7 +3774,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -3820,7 +3820,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -3850,7 +3850,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -3894,7 +3894,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -3926,7 +3926,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -3956,7 +3956,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -4002,7 +4002,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -4033,7 +4033,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -4077,7 +4077,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -4110,7 +4110,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -4141,7 +4141,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -4187,7 +4187,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -4233,7 +4233,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -4280,7 +4280,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -4307,7 +4307,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -4352,7 +4352,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -4381,7 +4381,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -4408,7 +4408,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -4455,7 +4455,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -4493,7 +4493,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -4538,7 +4538,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -4578,7 +4578,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -4616,7 +4616,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -4663,7 +4663,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -4709,7 +4709,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -4756,7 +4756,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -4783,7 +4783,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -4828,7 +4828,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -4857,7 +4857,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -4884,7 +4884,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -4931,7 +4931,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -4970,7 +4970,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -5015,7 +5015,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -5056,7 +5056,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -5095,7 +5095,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -5147,7 +5147,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -5194,7 +5194,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -5242,7 +5242,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -5270,7 +5270,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -5317,7 +5317,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -5345,7 +5345,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -5393,7 +5393,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -5433,7 +5433,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -5480,7 +5480,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -5520,7 +5520,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -5568,7 +5568,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -5615,7 +5615,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -5663,7 +5663,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -5691,7 +5691,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -5737,7 +5737,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -5767,7 +5767,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -5795,7 +5795,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -5843,7 +5843,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -5883,7 +5883,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -5929,7 +5929,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -5971,7 +5971,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -6011,7 +6011,7 @@
               "integration": "bedrock",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -6059,7 +6059,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -6105,7 +6105,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -6152,7 +6152,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -6179,7 +6179,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -6225,7 +6225,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -6252,7 +6252,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -6299,7 +6299,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -6337,7 +6337,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -6383,7 +6383,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -6421,7 +6421,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -6468,7 +6468,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -6513,174 +6513,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_response_received",
-          "properties": {
-            "conversation_id": "fixed",
-            "interaction_id": "fixed",
-            "latency_ms": 0,
-            "llm_call_count": 1,
-            "primary_model": "m",
-            "primary_provider": "google",
-            "response_status": "success",
-            "tool_call_count": 0,
-            "total_cache_write_tokens": 0,
-            "total_cached_input_tokens": 0,
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
-            "total_tokens": 0,
-            "trigger": "user",
-            "usage_breakdown": [
-              {
-                "cache_write_tokens": 0,
-                "cached_input_tokens": 0,
-                "call_count": 1,
-                "error_count": 0,
-                "input_tokens": 0,
-                "model": "m",
-                "output_tokens": 0,
-                "provider": "google",
-                "total_tokens": 0
-              }
-            ]
-          },
-          "user_id": "u"
-        }
-      ]
-    },
-    {
-      "after_flush": [
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "manual",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_llm_response_received",
-          "properties": {
-            "cache_write_tokens": 0,
-            "cached_input_tokens": 0,
-            "call_index": 1,
-            "conversation_id": "fixed",
-            "input_tokens": 0,
-            "interaction_id": "fixed",
-            "model": "m",
-            "output_tokens": 0,
-            "provider": "google",
-            "total_tokens": 0
-          },
-          "user_id": "u"
-        },
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "manual",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_response_received",
-          "properties": {
-            "conversation_id": "fixed",
-            "interaction_id": "fixed",
-            "latency_ms": 0,
-            "llm_call_count": 1,
-            "primary_model": "m",
-            "primary_provider": "google",
-            "response_status": "success",
-            "tool_call_count": 0,
-            "total_cache_write_tokens": 0,
-            "total_cached_input_tokens": 0,
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
-            "total_tokens": 0,
-            "trigger": "user",
-            "usage_breakdown": [
-              {
-                "cache_write_tokens": 0,
-                "cached_input_tokens": 0,
-                "call_count": 1,
-                "error_count": 0,
-                "input_tokens": 0,
-                "model": "m",
-                "output_tokens": 0,
-                "provider": "google",
-                "total_tokens": 0
-              }
-            ]
-          },
-          "user_id": "u"
-        }
-      ],
-      "before_end": [
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "manual",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_llm_response_received",
-          "properties": {
-            "cache_write_tokens": 0,
-            "cached_input_tokens": 0,
-            "call_index": 1,
-            "conversation_id": "fixed",
-            "input_tokens": 0,
-            "interaction_id": "fixed",
-            "model": "m",
-            "output_tokens": 0,
-            "provider": "google",
-            "total_tokens": 0
-          },
-          "user_id": "u"
-        }
-      ],
-      "before_flush": [
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "manual",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_llm_response_received",
-          "properties": {
-            "cache_write_tokens": 0,
-            "cached_input_tokens": 0,
-            "call_index": 1,
-            "conversation_id": "fixed",
-            "input_tokens": 0,
-            "interaction_id": "fixed",
-            "model": "m",
-            "output_tokens": 0,
-            "provider": "google",
-            "total_tokens": 0
-          },
-          "user_id": "u"
-        },
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "manual",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -6726,7 +6559,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -6739,11 +6572,6 @@
             "interaction_id": "fixed",
             "model": "m",
             "output_tokens": 0,
-            "output_tool_calls": [
-              {
-                "name": "tool"
-              }
-            ],
             "provider": "google",
             "total_tokens": 0
           },
@@ -6756,7 +6584,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -6800,7 +6628,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -6813,11 +6641,6 @@
             "interaction_id": "fixed",
             "model": "m",
             "output_tokens": 0,
-            "output_tool_calls": [
-              {
-                "name": "tool"
-              }
-            ],
             "provider": "google",
             "total_tokens": 0
           },
@@ -6832,7 +6655,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -6845,11 +6668,6 @@
             "interaction_id": "fixed",
             "model": "m",
             "output_tokens": 0,
-            "output_tool_calls": [
-              {
-                "name": "tool"
-              }
-            ],
             "provider": "google",
             "total_tokens": 0
           },
@@ -6862,7 +6680,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -6908,7 +6726,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -6923,7 +6741,6 @@
             "output_tokens": 0,
             "output_tool_calls": [
               {
-                "arguments": "namespace(answer='value')",
                 "name": "tool"
               }
             ],
@@ -6939,7 +6756,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -6983,7 +6800,190 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_llm_response_received",
+          "properties": {
+            "cache_write_tokens": 0,
+            "cached_input_tokens": 0,
+            "call_index": 1,
+            "conversation_id": "fixed",
+            "input_tokens": 0,
+            "interaction_id": "fixed",
+            "model": "m",
+            "output_tokens": 0,
+            "output_tool_calls": [
+              {
+                "name": "tool"
+              }
+            ],
+            "provider": "google",
+            "total_tokens": 0
+          },
+          "user_id": "u"
+        }
+      ],
+      "before_flush": [
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "manual",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_llm_response_received",
+          "properties": {
+            "cache_write_tokens": 0,
+            "cached_input_tokens": 0,
+            "call_index": 1,
+            "conversation_id": "fixed",
+            "input_tokens": 0,
+            "interaction_id": "fixed",
+            "model": "m",
+            "output_tokens": 0,
+            "output_tool_calls": [
+              {
+                "name": "tool"
+              }
+            ],
+            "provider": "google",
+            "total_tokens": 0
+          },
+          "user_id": "u"
+        },
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "manual",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_response_received",
+          "properties": {
+            "conversation_id": "fixed",
+            "interaction_id": "fixed",
+            "latency_ms": 0,
+            "llm_call_count": 1,
+            "primary_model": "m",
+            "primary_provider": "google",
+            "response_status": "success",
+            "tool_call_count": 0,
+            "total_cache_write_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "trigger": "user",
+            "usage_breakdown": [
+              {
+                "cache_write_tokens": 0,
+                "cached_input_tokens": 0,
+                "call_count": 1,
+                "error_count": 0,
+                "input_tokens": 0,
+                "model": "m",
+                "output_tokens": 0,
+                "provider": "google",
+                "total_tokens": 0
+              }
+            ]
+          },
+          "user_id": "u"
+        }
+      ]
+    },
+    {
+      "after_flush": [
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "manual",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_llm_response_received",
+          "properties": {
+            "cache_write_tokens": 0,
+            "cached_input_tokens": 0,
+            "call_index": 1,
+            "conversation_id": "fixed",
+            "input_tokens": 0,
+            "interaction_id": "fixed",
+            "model": "m",
+            "output_tokens": 0,
+            "output_tool_calls": [
+              {
+                "arguments": "namespace(answer='value')",
+                "name": "tool"
+              }
+            ],
+            "provider": "google",
+            "total_tokens": 0
+          },
+          "user_id": "u"
+        },
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "manual",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_response_received",
+          "properties": {
+            "conversation_id": "fixed",
+            "interaction_id": "fixed",
+            "latency_ms": 0,
+            "llm_call_count": 1,
+            "primary_model": "m",
+            "primary_provider": "google",
+            "response_status": "success",
+            "tool_call_count": 0,
+            "total_cache_write_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "trigger": "user",
+            "usage_breakdown": [
+              {
+                "cache_write_tokens": 0,
+                "cached_input_tokens": 0,
+                "call_count": 1,
+                "error_count": 0,
+                "input_tokens": 0,
+                "model": "m",
+                "output_tokens": 0,
+                "provider": "google",
+                "total_tokens": 0
+              }
+            ]
+          },
+          "user_id": "u"
+        }
+      ],
+      "before_end": [
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "manual",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -7016,7 +7016,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -7047,7 +7047,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -7093,7 +7093,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -7139,7 +7139,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -7186,7 +7186,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -7213,7 +7213,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -7258,7 +7258,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -7287,7 +7287,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -7314,7 +7314,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -7361,7 +7361,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -7399,7 +7399,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -7444,7 +7444,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -7484,7 +7484,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -7522,7 +7522,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -7569,7 +7569,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -7615,7 +7615,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -7662,7 +7662,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -7690,7 +7690,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -7735,7 +7735,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -7765,7 +7765,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -7793,7 +7793,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -7840,7 +7840,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -7880,7 +7880,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -7925,7 +7925,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -7967,7 +7967,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -8007,7 +8007,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -8054,7 +8054,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -8100,7 +8100,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -8147,7 +8147,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -8175,7 +8175,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -8220,7 +8220,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -8250,7 +8250,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -8278,7 +8278,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -8325,7 +8325,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -8365,7 +8365,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -8410,7 +8410,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -8452,7 +8452,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -8492,7 +8492,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -8539,7 +8539,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -8584,7 +8584,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -8630,7 +8630,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -8656,7 +8656,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -8701,7 +8701,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -8727,7 +8727,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -8773,90 +8773,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_llm_response_received",
-          "properties": {
-            "cache_write_tokens": 0,
-            "cached_input_tokens": 0,
-            "call_index": 1,
-            "conversation_id": "fixed",
-            "input_messages": [
-              {
-                "parts": [
-                  {
-                    "content": "question",
-                    "type": "text"
-                  }
-                ],
-                "role": "user"
-              }
-            ],
-            "input_tokens": 0,
-            "interaction_id": "fixed",
-            "latency_ms": 0,
-            "model": "m",
-            "output_text": "answer",
-            "output_tokens": 0,
-            "provider": "gcp.gemini",
-            "total_tokens": 0
-          },
-          "user_id": "u"
-        },
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "google-genai",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_response_received",
-          "properties": {
-            "conversation_id": "fixed",
-            "interaction_id": "fixed",
-            "latency_ms": 0,
-            "llm_call_count": 1,
-            "primary_model": "m",
-            "primary_provider": "gcp.gemini",
-            "response_status": "success",
-            "tool_call_count": 0,
-            "total_cache_write_tokens": 0,
-            "total_cached_input_tokens": 0,
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
-            "total_tokens": 0,
-            "trigger": "user",
-            "usage_breakdown": [
-              {
-                "cache_write_tokens": 0,
-                "cached_input_tokens": 0,
-                "call_count": 1,
-                "error_count": 0,
-                "input_tokens": 0,
-                "model": "m",
-                "output_tokens": 0,
-                "provider": "gcp.gemini",
-                "total_tokens": 0
-              }
-            ]
-          },
-          "user_id": "u"
-        }
-      ],
-      "before_end": [],
-      "before_flush": [
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "google-genai",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -8894,7 +8811,90 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_response_received",
+          "properties": {
+            "conversation_id": "fixed",
+            "interaction_id": "fixed",
+            "latency_ms": 0,
+            "llm_call_count": 1,
+            "primary_model": "m",
+            "primary_provider": "gcp.gemini",
+            "response_status": "success",
+            "tool_call_count": 0,
+            "total_cache_write_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "trigger": "user",
+            "usage_breakdown": [
+              {
+                "cache_write_tokens": 0,
+                "cached_input_tokens": 0,
+                "call_count": 1,
+                "error_count": 0,
+                "input_tokens": 0,
+                "model": "m",
+                "output_tokens": 0,
+                "provider": "gcp.gemini",
+                "total_tokens": 0
+              }
+            ]
+          },
+          "user_id": "u"
+        }
+      ],
+      "before_end": [],
+      "before_flush": [
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "google-genai",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_llm_response_received",
+          "properties": {
+            "cache_write_tokens": 0,
+            "cached_input_tokens": 0,
+            "call_index": 1,
+            "conversation_id": "fixed",
+            "input_messages": [
+              {
+                "parts": [
+                  {
+                    "content": "question",
+                    "type": "text"
+                  }
+                ],
+                "role": "user"
+              }
+            ],
+            "input_tokens": 0,
+            "interaction_id": "fixed",
+            "latency_ms": 0,
+            "model": "m",
+            "output_text": "answer",
+            "output_tokens": 0,
+            "provider": "gcp.gemini",
+            "total_tokens": 0
+          },
+          "user_id": "u"
+        },
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "google-genai",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -8940,7 +8940,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -8987,7 +8987,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -9035,7 +9035,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -9064,7 +9064,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -9111,7 +9111,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -9140,7 +9140,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -9188,7 +9188,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -9229,7 +9229,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -9276,7 +9276,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -9317,7 +9317,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -9365,7 +9365,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -9412,7 +9412,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -9460,7 +9460,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -9489,202 +9489,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_response_received",
-          "properties": {
-            "conversation_id": "fixed",
-            "finish_reason": "stop",
-            "interaction_id": "fixed",
-            "latency_ms": 0,
-            "llm_call_count": 1,
-            "primary_model": "m",
-            "primary_provider": "gcp.gemini",
-            "response_status": "success",
-            "time_to_first_token_ms": 0,
-            "tool_call_count": 0,
-            "total_cache_write_tokens": 0,
-            "total_cached_input_tokens": 0,
-            "total_input_tokens": 7,
-            "total_output_tokens": 3,
-            "total_tokens": 10,
-            "trigger": "user",
-            "usage_breakdown": [
-              {
-                "cache_write_tokens": 0,
-                "cached_input_tokens": 0,
-                "call_count": 1,
-                "error_count": 0,
-                "input_tokens": 7,
-                "model": "m",
-                "output_tokens": 3,
-                "provider": "gcp.gemini",
-                "total_tokens": 10
-              }
-            ]
-          },
-          "user_id": "u"
-        }
-      ],
-      "before_end": [
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "google-genai",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_llm_response_received",
-          "properties": {
-            "cache_write_tokens": 0,
-            "cached_input_tokens": 0,
-            "call_index": 1,
-            "conversation_id": "fixed",
-            "finish_reason": "stop",
-            "input_tokens": 7,
-            "interaction_id": "fixed",
-            "latency_ms": 0,
-            "model": "m",
-            "output_tokens": 3,
-            "provider": "gcp.gemini",
-            "response_id": "r",
-            "time_to_first_token_ms": 0,
-            "total_tokens": 10
-          },
-          "user_id": "u"
-        }
-      ],
-      "before_flush": [
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "google-genai",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_llm_response_received",
-          "properties": {
-            "cache_write_tokens": 0,
-            "cached_input_tokens": 0,
-            "call_index": 1,
-            "conversation_id": "fixed",
-            "finish_reason": "stop",
-            "input_tokens": 7,
-            "interaction_id": "fixed",
-            "latency_ms": 0,
-            "model": "m",
-            "output_tokens": 3,
-            "provider": "gcp.gemini",
-            "response_id": "r",
-            "time_to_first_token_ms": 0,
-            "total_tokens": 10
-          },
-          "user_id": "u"
-        },
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "google-genai",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_response_received",
-          "properties": {
-            "conversation_id": "fixed",
-            "finish_reason": "stop",
-            "interaction_id": "fixed",
-            "latency_ms": 0,
-            "llm_call_count": 1,
-            "primary_model": "m",
-            "primary_provider": "gcp.gemini",
-            "response_status": "success",
-            "time_to_first_token_ms": 0,
-            "tool_call_count": 0,
-            "total_cache_write_tokens": 0,
-            "total_cached_input_tokens": 0,
-            "total_input_tokens": 7,
-            "total_output_tokens": 3,
-            "total_tokens": 10,
-            "trigger": "user",
-            "usage_breakdown": [
-              {
-                "cache_write_tokens": 0,
-                "cached_input_tokens": 0,
-                "call_count": 1,
-                "error_count": 0,
-                "input_tokens": 7,
-                "model": "m",
-                "output_tokens": 3,
-                "provider": "gcp.gemini",
-                "total_tokens": 10
-              }
-            ]
-          },
-          "user_id": "u"
-        }
-      ]
-    },
-    {
-      "after_flush": [
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "google-genai",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_llm_response_received",
-          "properties": {
-            "cache_write_tokens": 0,
-            "cached_input_tokens": 0,
-            "call_index": 1,
-            "conversation_id": "fixed",
-            "finish_reason": "stop",
-            "input_messages": [
-              {
-                "parts": [
-                  {
-                    "content": "question",
-                    "type": "text"
-                  }
-                ],
-                "role": "user"
-              }
-            ],
-            "input_tokens": 7,
-            "interaction_id": "fixed",
-            "latency_ms": 0,
-            "model": "m",
-            "output_text": "answer",
-            "output_tokens": 3,
-            "provider": "gcp.gemini",
-            "response_id": "r",
-            "time_to_first_token_ms": 0,
-            "total_tokens": 10
-          },
-          "user_id": "u"
-        },
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "google-genai",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -9730,7 +9535,202 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_llm_response_received",
+          "properties": {
+            "cache_write_tokens": 0,
+            "cached_input_tokens": 0,
+            "call_index": 1,
+            "conversation_id": "fixed",
+            "finish_reason": "stop",
+            "input_tokens": 7,
+            "interaction_id": "fixed",
+            "latency_ms": 0,
+            "model": "m",
+            "output_tokens": 3,
+            "provider": "gcp.gemini",
+            "response_id": "r",
+            "time_to_first_token_ms": 0,
+            "total_tokens": 10
+          },
+          "user_id": "u"
+        }
+      ],
+      "before_flush": [
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "google-genai",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_llm_response_received",
+          "properties": {
+            "cache_write_tokens": 0,
+            "cached_input_tokens": 0,
+            "call_index": 1,
+            "conversation_id": "fixed",
+            "finish_reason": "stop",
+            "input_tokens": 7,
+            "interaction_id": "fixed",
+            "latency_ms": 0,
+            "model": "m",
+            "output_tokens": 3,
+            "provider": "gcp.gemini",
+            "response_id": "r",
+            "time_to_first_token_ms": 0,
+            "total_tokens": 10
+          },
+          "user_id": "u"
+        },
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "google-genai",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_response_received",
+          "properties": {
+            "conversation_id": "fixed",
+            "finish_reason": "stop",
+            "interaction_id": "fixed",
+            "latency_ms": 0,
+            "llm_call_count": 1,
+            "primary_model": "m",
+            "primary_provider": "gcp.gemini",
+            "response_status": "success",
+            "time_to_first_token_ms": 0,
+            "tool_call_count": 0,
+            "total_cache_write_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_input_tokens": 7,
+            "total_output_tokens": 3,
+            "total_tokens": 10,
+            "trigger": "user",
+            "usage_breakdown": [
+              {
+                "cache_write_tokens": 0,
+                "cached_input_tokens": 0,
+                "call_count": 1,
+                "error_count": 0,
+                "input_tokens": 7,
+                "model": "m",
+                "output_tokens": 3,
+                "provider": "gcp.gemini",
+                "total_tokens": 10
+              }
+            ]
+          },
+          "user_id": "u"
+        }
+      ]
+    },
+    {
+      "after_flush": [
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "google-genai",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_llm_response_received",
+          "properties": {
+            "cache_write_tokens": 0,
+            "cached_input_tokens": 0,
+            "call_index": 1,
+            "conversation_id": "fixed",
+            "finish_reason": "stop",
+            "input_messages": [
+              {
+                "parts": [
+                  {
+                    "content": "question",
+                    "type": "text"
+                  }
+                ],
+                "role": "user"
+              }
+            ],
+            "input_tokens": 7,
+            "interaction_id": "fixed",
+            "latency_ms": 0,
+            "model": "m",
+            "output_text": "answer",
+            "output_tokens": 3,
+            "provider": "gcp.gemini",
+            "response_id": "r",
+            "time_to_first_token_ms": 0,
+            "total_tokens": 10
+          },
+          "user_id": "u"
+        },
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "google-genai",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_response_received",
+          "properties": {
+            "conversation_id": "fixed",
+            "finish_reason": "stop",
+            "interaction_id": "fixed",
+            "latency_ms": 0,
+            "llm_call_count": 1,
+            "primary_model": "m",
+            "primary_provider": "gcp.gemini",
+            "response_status": "success",
+            "time_to_first_token_ms": 0,
+            "tool_call_count": 0,
+            "total_cache_write_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_input_tokens": 7,
+            "total_output_tokens": 3,
+            "total_tokens": 10,
+            "trigger": "user",
+            "usage_breakdown": [
+              {
+                "cache_write_tokens": 0,
+                "cached_input_tokens": 0,
+                "call_count": 1,
+                "error_count": 0,
+                "input_tokens": 7,
+                "model": "m",
+                "output_tokens": 3,
+                "provider": "gcp.gemini",
+                "total_tokens": 10
+              }
+            ]
+          },
+          "user_id": "u"
+        }
+      ],
+      "before_end": [
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "google-genai",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -9773,7 +9773,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -9814,7 +9814,7 @@
               "integration": "google-genai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -9862,7 +9862,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -9908,154 +9908,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_response_received",
-          "properties": {
-            "conversation_id": "fixed",
-            "error_type": "cancelled",
-            "interaction_id": "fixed",
-            "latency_ms": 0,
-            "llm_call_count": 1,
-            "primary_model": "m",
-            "primary_provider": "openai",
-            "response_status": "cancelled",
-            "tool_call_count": 0,
-            "total_cache_write_tokens": 0,
-            "total_cached_input_tokens": 0,
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
-            "total_tokens": 0,
-            "trigger": "user",
-            "usage_breakdown": [
-              {
-                "cache_write_tokens": 0,
-                "cached_input_tokens": 0,
-                "call_count": 1,
-                "error_count": 1,
-                "input_tokens": 0,
-                "model": "m",
-                "output_tokens": 0,
-                "provider": "openai",
-                "total_tokens": 0
-              }
-            ]
-          },
-          "user_id": "u"
-        }
-      ]
-    },
-    {
-      "after_flush": [
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "openai",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_llm_response_received",
-          "properties": {
-            "cache_write_tokens": 0,
-            "cached_input_tokens": 0,
-            "call_index": 1,
-            "conversation_id": "fixed",
-            "error_type": "cancelled",
-            "input_tokens": 0,
-            "interaction_id": "fixed",
-            "latency_ms": 0,
-            "model": "m",
-            "output_tokens": 0,
-            "provider": "openai",
-            "total_tokens": 0
-          },
-          "user_id": "u"
-        },
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "openai",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_response_received",
-          "properties": {
-            "conversation_id": "fixed",
-            "error_type": "cancelled",
-            "interaction_id": "fixed",
-            "latency_ms": 0,
-            "llm_call_count": 1,
-            "primary_model": "m",
-            "primary_provider": "openai",
-            "response_status": "cancelled",
-            "tool_call_count": 0,
-            "total_cache_write_tokens": 0,
-            "total_cached_input_tokens": 0,
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
-            "total_tokens": 0,
-            "trigger": "user",
-            "usage_breakdown": [
-              {
-                "cache_write_tokens": 0,
-                "cached_input_tokens": 0,
-                "call_count": 1,
-                "error_count": 1,
-                "input_tokens": 0,
-                "model": "m",
-                "output_tokens": 0,
-                "provider": "openai",
-                "total_tokens": 0
-              }
-            ]
-          },
-          "user_id": "u"
-        }
-      ],
-      "before_end": [],
-      "before_flush": [
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "openai",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_llm_response_received",
-          "properties": {
-            "cache_write_tokens": 0,
-            "cached_input_tokens": 0,
-            "call_index": 1,
-            "conversation_id": "fixed",
-            "error_type": "cancelled",
-            "input_tokens": 0,
-            "interaction_id": "fixed",
-            "latency_ms": 0,
-            "model": "m",
-            "output_tokens": 0,
-            "provider": "openai",
-            "total_tokens": 0
-          },
-          "user_id": "u"
-        },
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "openai",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -10102,7 +9955,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -10112,17 +9965,6 @@
             "call_index": 1,
             "conversation_id": "fixed",
             "error_type": "cancelled",
-            "input_messages": [
-              {
-                "parts": [
-                  {
-                    "content": "question",
-                    "type": "text"
-                  }
-                ],
-                "role": "user"
-              }
-            ],
             "input_tokens": 0,
             "interaction_id": "fixed",
             "latency_ms": 0,
@@ -10140,7 +9982,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -10186,7 +10028,81 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_llm_response_received",
+          "properties": {
+            "cache_write_tokens": 0,
+            "cached_input_tokens": 0,
+            "call_index": 1,
+            "conversation_id": "fixed",
+            "error_type": "cancelled",
+            "input_tokens": 0,
+            "interaction_id": "fixed",
+            "latency_ms": 0,
+            "model": "m",
+            "output_tokens": 0,
+            "provider": "openai",
+            "total_tokens": 0
+          },
+          "user_id": "u"
+        },
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "openai",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_response_received",
+          "properties": {
+            "conversation_id": "fixed",
+            "error_type": "cancelled",
+            "interaction_id": "fixed",
+            "latency_ms": 0,
+            "llm_call_count": 1,
+            "primary_model": "m",
+            "primary_provider": "openai",
+            "response_status": "cancelled",
+            "tool_call_count": 0,
+            "total_cache_write_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "trigger": "user",
+            "usage_breakdown": [
+              {
+                "cache_write_tokens": 0,
+                "cached_input_tokens": 0,
+                "call_count": 1,
+                "error_count": 1,
+                "input_tokens": 0,
+                "model": "m",
+                "output_tokens": 0,
+                "provider": "openai",
+                "total_tokens": 0
+              }
+            ]
+          },
+          "user_id": "u"
+        }
+      ]
+    },
+    {
+      "after_flush": [
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "openai",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -10224,7 +10140,91 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_response_received",
+          "properties": {
+            "conversation_id": "fixed",
+            "error_type": "cancelled",
+            "interaction_id": "fixed",
+            "latency_ms": 0,
+            "llm_call_count": 1,
+            "primary_model": "m",
+            "primary_provider": "openai",
+            "response_status": "cancelled",
+            "tool_call_count": 0,
+            "total_cache_write_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "trigger": "user",
+            "usage_breakdown": [
+              {
+                "cache_write_tokens": 0,
+                "cached_input_tokens": 0,
+                "call_count": 1,
+                "error_count": 1,
+                "input_tokens": 0,
+                "model": "m",
+                "output_tokens": 0,
+                "provider": "openai",
+                "total_tokens": 0
+              }
+            ]
+          },
+          "user_id": "u"
+        }
+      ],
+      "before_end": [],
+      "before_flush": [
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "openai",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_llm_response_received",
+          "properties": {
+            "cache_write_tokens": 0,
+            "cached_input_tokens": 0,
+            "call_index": 1,
+            "conversation_id": "fixed",
+            "error_type": "cancelled",
+            "input_messages": [
+              {
+                "parts": [
+                  {
+                    "content": "question",
+                    "type": "text"
+                  }
+                ],
+                "role": "user"
+              }
+            ],
+            "input_tokens": 0,
+            "interaction_id": "fixed",
+            "latency_ms": 0,
+            "model": "m",
+            "output_tokens": 0,
+            "provider": "openai",
+            "total_tokens": 0
+          },
+          "user_id": "u"
+        },
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "openai",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -10271,7 +10271,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -10316,7 +10316,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -10362,7 +10362,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -10387,7 +10387,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -10431,7 +10431,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -10458,7 +10458,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -10483,7 +10483,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -10529,7 +10529,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -10559,7 +10559,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -10603,7 +10603,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -10635,7 +10635,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -10665,7 +10665,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -10711,115 +10711,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_llm_response_received",
-          "properties": {
-            "cache_write_tokens": 0,
-            "cached_input_tokens": 0,
-            "call_index": 1,
-            "conversation_id": "fixed",
-            "input_tokens": 0,
-            "interaction_id": "fixed",
-            "model": "m",
-            "output_tokens": 0,
-            "output_tool_calls": [
-              {
-                "arguments": "namespace(answer='value')",
-                "name": "tool"
-              }
-            ],
-            "provider": "openai",
-            "total_tokens": 0
-          },
-          "user_id": "u"
-        },
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "manual",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_response_received",
-          "properties": {
-            "conversation_id": "fixed",
-            "interaction_id": "fixed",
-            "latency_ms": 0,
-            "llm_call_count": 1,
-            "primary_model": "m",
-            "primary_provider": "openai",
-            "response_status": "success",
-            "tool_call_count": 0,
-            "total_cache_write_tokens": 0,
-            "total_cached_input_tokens": 0,
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
-            "total_tokens": 0,
-            "trigger": "user",
-            "usage_breakdown": [
-              {
-                "cache_write_tokens": 0,
-                "cached_input_tokens": 0,
-                "call_count": 1,
-                "error_count": 0,
-                "input_tokens": 0,
-                "model": "m",
-                "output_tokens": 0,
-                "provider": "openai",
-                "total_tokens": 0
-              }
-            ]
-          },
-          "user_id": "u"
-        }
-      ],
-      "before_end": [
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "manual",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_llm_response_received",
-          "properties": {
-            "cache_write_tokens": 0,
-            "cached_input_tokens": 0,
-            "call_index": 1,
-            "conversation_id": "fixed",
-            "input_tokens": 0,
-            "interaction_id": "fixed",
-            "model": "m",
-            "output_tokens": 0,
-            "output_tool_calls": [
-              {
-                "arguments": "namespace(answer='value')",
-                "name": "tool"
-              }
-            ],
-            "provider": "openai",
-            "total_tokens": 0
-          },
-          "user_id": "u"
-        }
-      ],
-      "before_flush": [
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "manual",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -10850,7 +10742,115 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_response_received",
+          "properties": {
+            "conversation_id": "fixed",
+            "interaction_id": "fixed",
+            "latency_ms": 0,
+            "llm_call_count": 1,
+            "primary_model": "m",
+            "primary_provider": "openai",
+            "response_status": "success",
+            "tool_call_count": 0,
+            "total_cache_write_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "trigger": "user",
+            "usage_breakdown": [
+              {
+                "cache_write_tokens": 0,
+                "cached_input_tokens": 0,
+                "call_count": 1,
+                "error_count": 0,
+                "input_tokens": 0,
+                "model": "m",
+                "output_tokens": 0,
+                "provider": "openai",
+                "total_tokens": 0
+              }
+            ]
+          },
+          "user_id": "u"
+        }
+      ],
+      "before_end": [
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "manual",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_llm_response_received",
+          "properties": {
+            "cache_write_tokens": 0,
+            "cached_input_tokens": 0,
+            "call_index": 1,
+            "conversation_id": "fixed",
+            "input_tokens": 0,
+            "interaction_id": "fixed",
+            "model": "m",
+            "output_tokens": 0,
+            "output_tool_calls": [
+              {
+                "arguments": "namespace(answer='value')",
+                "name": "tool"
+              }
+            ],
+            "provider": "openai",
+            "total_tokens": 0
+          },
+          "user_id": "u"
+        }
+      ],
+      "before_flush": [
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "manual",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_llm_response_received",
+          "properties": {
+            "cache_write_tokens": 0,
+            "cached_input_tokens": 0,
+            "call_index": 1,
+            "conversation_id": "fixed",
+            "input_tokens": 0,
+            "interaction_id": "fixed",
+            "model": "m",
+            "output_tokens": 0,
+            "output_tool_calls": [
+              {
+                "arguments": "namespace(answer='value')",
+                "name": "tool"
+              }
+            ],
+            "provider": "openai",
+            "total_tokens": 0
+          },
+          "user_id": "u"
+        },
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "manual",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -10896,7 +10896,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -10942,7 +10942,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -10989,7 +10989,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -11016,7 +11016,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -11061,7 +11061,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -11090,7 +11090,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -11117,215 +11117,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_response_received",
-          "properties": {
-            "conversation_id": "fixed",
-            "error_type": "api_error",
-            "interaction_id": "fixed",
-            "latency_ms": 0,
-            "llm_call_count": 1,
-            "primary_model": "m",
-            "primary_provider": "openai",
-            "response_status": "error",
-            "tool_call_count": 0,
-            "total_cache_write_tokens": 0,
-            "total_cached_input_tokens": 0,
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
-            "total_tokens": 0,
-            "trigger": "user",
-            "usage_breakdown": [
-              {
-                "cache_write_tokens": 0,
-                "cached_input_tokens": 0,
-                "call_count": 1,
-                "error_count": 1,
-                "input_tokens": 0,
-                "model": "m",
-                "output_tokens": 0,
-                "provider": "openai",
-                "total_tokens": 0
-              }
-            ]
-          },
-          "user_id": "u"
-        }
-      ]
-    },
-    {
-      "after_flush": [
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "openai",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_llm_response_received",
-          "properties": {
-            "cache_write_tokens": 0,
-            "cached_input_tokens": 0,
-            "call_index": 1,
-            "conversation_id": "fixed",
-            "error_type": "api_error",
-            "input_messages": [
-              {
-                "parts": [
-                  {
-                    "content": "question",
-                    "type": "text"
-                  }
-                ],
-                "role": "user"
-              }
-            ],
-            "input_tokens": 0,
-            "interaction_id": "fixed",
-            "latency_ms": 0,
-            "model": "m",
-            "output_tokens": 0,
-            "provider": "openai",
-            "total_tokens": 0
-          },
-          "user_id": "u"
-        },
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "openai",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_response_received",
-          "properties": {
-            "conversation_id": "fixed",
-            "error_type": "api_error",
-            "interaction_id": "fixed",
-            "latency_ms": 0,
-            "llm_call_count": 1,
-            "primary_model": "m",
-            "primary_provider": "openai",
-            "response_status": "error",
-            "tool_call_count": 0,
-            "total_cache_write_tokens": 0,
-            "total_cached_input_tokens": 0,
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
-            "total_tokens": 0,
-            "trigger": "user",
-            "usage_breakdown": [
-              {
-                "cache_write_tokens": 0,
-                "cached_input_tokens": 0,
-                "call_count": 1,
-                "error_count": 1,
-                "input_tokens": 0,
-                "model": "m",
-                "output_tokens": 0,
-                "provider": "openai",
-                "total_tokens": 0
-              }
-            ]
-          },
-          "user_id": "u"
-        }
-      ],
-      "before_end": [
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "openai",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_llm_response_received",
-          "properties": {
-            "cache_write_tokens": 0,
-            "cached_input_tokens": 0,
-            "call_index": 1,
-            "conversation_id": "fixed",
-            "error_type": "api_error",
-            "input_messages": [
-              {
-                "parts": [
-                  {
-                    "content": "question",
-                    "type": "text"
-                  }
-                ],
-                "role": "user"
-              }
-            ],
-            "input_tokens": 0,
-            "interaction_id": "fixed",
-            "latency_ms": 0,
-            "model": "m",
-            "output_tokens": 0,
-            "provider": "openai",
-            "total_tokens": 0
-          },
-          "user_id": "u"
-        }
-      ],
-      "before_flush": [
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "openai",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
-            }
-          },
-          "event": "ai_llm_response_received",
-          "properties": {
-            "cache_write_tokens": 0,
-            "cached_input_tokens": 0,
-            "call_index": 1,
-            "conversation_id": "fixed",
-            "error_type": "api_error",
-            "input_messages": [
-              {
-                "parts": [
-                  {
-                    "content": "question",
-                    "type": "text"
-                  }
-                ],
-                "role": "user"
-              }
-            ],
-            "input_tokens": 0,
-            "interaction_id": "fixed",
-            "latency_ms": 0,
-            "model": "m",
-            "output_tokens": 0,
-            "provider": "openai",
-            "total_tokens": 0
-          },
-          "user_id": "u"
-        },
-        {
-          "anonymous_id": null,
-          "context": {
-            "wrapperLibrary": {
-              "integration": "openai",
-              "name": "rudderstack-ai",
-              "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -11372,7 +11164,215 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_llm_response_received",
+          "properties": {
+            "cache_write_tokens": 0,
+            "cached_input_tokens": 0,
+            "call_index": 1,
+            "conversation_id": "fixed",
+            "error_type": "api_error",
+            "input_messages": [
+              {
+                "parts": [
+                  {
+                    "content": "question",
+                    "type": "text"
+                  }
+                ],
+                "role": "user"
+              }
+            ],
+            "input_tokens": 0,
+            "interaction_id": "fixed",
+            "latency_ms": 0,
+            "model": "m",
+            "output_tokens": 0,
+            "provider": "openai",
+            "total_tokens": 0
+          },
+          "user_id": "u"
+        },
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "openai",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_response_received",
+          "properties": {
+            "conversation_id": "fixed",
+            "error_type": "api_error",
+            "interaction_id": "fixed",
+            "latency_ms": 0,
+            "llm_call_count": 1,
+            "primary_model": "m",
+            "primary_provider": "openai",
+            "response_status": "error",
+            "tool_call_count": 0,
+            "total_cache_write_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "trigger": "user",
+            "usage_breakdown": [
+              {
+                "cache_write_tokens": 0,
+                "cached_input_tokens": 0,
+                "call_count": 1,
+                "error_count": 1,
+                "input_tokens": 0,
+                "model": "m",
+                "output_tokens": 0,
+                "provider": "openai",
+                "total_tokens": 0
+              }
+            ]
+          },
+          "user_id": "u"
+        }
+      ],
+      "before_end": [
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "openai",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_llm_response_received",
+          "properties": {
+            "cache_write_tokens": 0,
+            "cached_input_tokens": 0,
+            "call_index": 1,
+            "conversation_id": "fixed",
+            "error_type": "api_error",
+            "input_messages": [
+              {
+                "parts": [
+                  {
+                    "content": "question",
+                    "type": "text"
+                  }
+                ],
+                "role": "user"
+              }
+            ],
+            "input_tokens": 0,
+            "interaction_id": "fixed",
+            "latency_ms": 0,
+            "model": "m",
+            "output_tokens": 0,
+            "provider": "openai",
+            "total_tokens": 0
+          },
+          "user_id": "u"
+        }
+      ],
+      "before_flush": [
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "openai",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_llm_response_received",
+          "properties": {
+            "cache_write_tokens": 0,
+            "cached_input_tokens": 0,
+            "call_index": 1,
+            "conversation_id": "fixed",
+            "error_type": "api_error",
+            "input_messages": [
+              {
+                "parts": [
+                  {
+                    "content": "question",
+                    "type": "text"
+                  }
+                ],
+                "role": "user"
+              }
+            ],
+            "input_tokens": 0,
+            "interaction_id": "fixed",
+            "latency_ms": 0,
+            "model": "m",
+            "output_tokens": 0,
+            "provider": "openai",
+            "total_tokens": 0
+          },
+          "user_id": "u"
+        },
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "openai",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
+            }
+          },
+          "event": "ai_response_received",
+          "properties": {
+            "conversation_id": "fixed",
+            "error_type": "api_error",
+            "interaction_id": "fixed",
+            "latency_ms": 0,
+            "llm_call_count": 1,
+            "primary_model": "m",
+            "primary_provider": "openai",
+            "response_status": "error",
+            "tool_call_count": 0,
+            "total_cache_write_tokens": 0,
+            "total_cached_input_tokens": 0,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "total_tokens": 0,
+            "trigger": "user",
+            "usage_breakdown": [
+              {
+                "cache_write_tokens": 0,
+                "cached_input_tokens": 0,
+                "call_count": 1,
+                "error_count": 1,
+                "input_tokens": 0,
+                "model": "m",
+                "output_tokens": 0,
+                "provider": "openai",
+                "total_tokens": 0
+              }
+            ]
+          },
+          "user_id": "u"
+        }
+      ]
+    },
+    {
+      "after_flush": [
+        {
+          "anonymous_id": null,
+          "context": {
+            "wrapperLibrary": {
+              "integration": "openai",
+              "name": "rudderstack-ai",
+              "specVersion": "0.4.0",
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -11418,7 +11418,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -11465,7 +11465,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -11493,7 +11493,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -11538,7 +11538,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -11568,7 +11568,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -11596,7 +11596,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -11643,7 +11643,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -11672,7 +11672,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -11717,7 +11717,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -11748,7 +11748,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -11777,7 +11777,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -11824,7 +11824,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -11871,7 +11871,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -11919,7 +11919,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -11948,7 +11948,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -11994,7 +11994,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -12025,7 +12025,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -12054,7 +12054,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -12102,7 +12102,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -12143,7 +12143,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -12189,7 +12189,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -12232,7 +12232,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -12273,7 +12273,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -12321,7 +12321,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -12367,7 +12367,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -12414,7 +12414,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -12442,7 +12442,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -12487,7 +12487,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -12517,7 +12517,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -12545,7 +12545,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -12592,7 +12592,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -12632,7 +12632,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -12677,7 +12677,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -12719,7 +12719,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -12759,7 +12759,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -12806,7 +12806,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -12846,7 +12846,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -12891,7 +12891,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -12933,7 +12933,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -12973,7 +12973,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -13020,7 +13020,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -13067,7 +13067,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -13115,7 +13115,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -13144,7 +13144,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -13191,7 +13191,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -13220,7 +13220,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -13268,7 +13268,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -13309,7 +13309,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -13356,7 +13356,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -13397,7 +13397,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -13445,7 +13445,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -13490,7 +13490,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -13536,7 +13536,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -13561,7 +13561,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -13605,7 +13605,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -13632,7 +13632,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -13657,7 +13657,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -13703,7 +13703,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -13733,7 +13733,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -13777,7 +13777,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -13809,7 +13809,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -13839,7 +13839,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -13885,7 +13885,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -13916,7 +13916,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -13960,7 +13960,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -13993,7 +13993,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -14024,7 +14024,7 @@
               "integration": "manual",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -14070,7 +14070,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -14117,7 +14117,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -14165,7 +14165,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -14193,7 +14193,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -14240,7 +14240,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -14268,7 +14268,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -14316,7 +14316,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -14356,7 +14356,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -14403,7 +14403,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -14443,7 +14443,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -14491,7 +14491,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -14537,7 +14537,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -14584,7 +14584,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -14612,7 +14612,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -14658,7 +14658,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -14686,7 +14686,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -14733,7 +14733,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -14772,7 +14772,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
@@ -14818,7 +14818,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_llm_response_received",
@@ -14857,7 +14857,7 @@
               "integration": "openai",
               "name": "rudderstack-ai",
               "specVersion": "0.4.0",
-              "version": "0.12.0"
+              "version": "<sdk-version>"
             }
           },
           "event": "ai_response_received",
