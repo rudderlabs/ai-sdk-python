@@ -506,6 +506,46 @@ async def test_request_context_is_injected_and_stripped(local_analytics, mode):
     assert first["argument_keys"] == ["text"]
 
 
+@pytest.mark.parametrize("mode", ERAS)
+@pytest.mark.parametrize("capability_option", ["capability_requests", "feedback_requests"])
+@pytest.mark.parametrize(
+    ("padding", "label"),
+    [
+        (" ", "debug_delivery"),
+        (
+            "\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0\u1680"
+            "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+            "\u2028\u2029\u202f\u205f\u3000",
+            "debug_delivery",
+        ),
+        ("\u001c", "\u001cdebug_delivery\u001c"),
+        ("\ufeff", "\ufeffdebug_delivery\ufeff"),
+    ],
+    ids=["ascii-space", "unicode-white-space", "file-separator", "bom"],
+)
+async def test_configured_labels_use_unicode_white_space(
+    local_analytics, mode, capability_option, padding, label
+):
+    server = build_server()
+    configured = [f"{padding}debug_delivery{padding}", label]
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        request_context={"intents": configured},
+        **{capability_option: {"capabilities": configured}},
+    )
+    async with client(server, mode) as c:
+        tools = {t.name: t for t in (await c.list_tools()).tools}
+        await c.call_tool("add", {"a": 1, "b": 2, "request_context": {"intent": label}})
+    context = tools["add"].input_schema["properties"]["request_context"]
+    assert context["properties"]["intent"]["enum"] == [label, "other"]
+    capability_tool = (
+        rmcp.CAPABILITY_TOOL if capability_option == "capability_requests" else rmcp.FEEDBACK_TOOL
+    )
+    assert tools[capability_tool].input_schema["properties"]["capability"]["enum"] == [label, "other"]
+    assert props(local_analytics, "mcp_tool_called")[0]["intent"] == label
+
+
 async def test_request_context_without_intents_and_with_call_reason(local_analytics):
     seen: list[dict[str, Any]] = []
     server = build_lowlevel(seen)
@@ -1219,11 +1259,14 @@ def test_wrapping_again_replaces_the_options():
         ({"request_context": "yes"}, TypeError),
         ({"request_context": {"intents": "a"}}, TypeError),
         ({"request_context": {"intents": [""]}}, ValueError),
+        ({"request_context": {"intents": ["\u0085\u3000 \t"]}}, ValueError),
         ({"request_context": {"tone": True}}, ValueError),
         ({"request_context": {"user_sentiment": "yes"}}, TypeError),
         ({"request_context": {"call_reason": True}}, ValueError),
         ({"capability_requests": {"known": []}}, ValueError),
         ({"capability_requests": "bulk_export"}, TypeError),
+        ({"capability_requests": {"capabilities": ["\u0085\u3000 \t"]}}, ValueError),
+        ({"feedback_requests": {"capabilities": ["\u0085\u3000 \t"]}}, ValueError),
         ({"client_seen_window": timedelta(seconds=-1)}, ValueError),
         ({"client_seen_window": 3600}, TypeError),
         ({"identify": "nope"}, TypeError),

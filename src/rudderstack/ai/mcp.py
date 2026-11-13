@@ -313,10 +313,10 @@ def _labels(name: str, values: Any) -> tuple[str, ...]:
         raise TypeError(f"{name} must be a list of strings")
     out: list[str] = []
     for value in values:
-        if not isinstance(value, str) or not value.strip():
+        if not isinstance(value, str) or not value.strip(_WHITE_SPACE):
             raise ValueError(f"{name} must hold non-empty strings")
-        if value.strip() not in out:
-            out.append(value.strip())
+        if value.strip(_WHITE_SPACE) not in out:
+            out.append(value.strip(_WHITE_SPACE))
     return tuple(out)
 
 
