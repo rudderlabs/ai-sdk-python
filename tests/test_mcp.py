@@ -472,6 +472,180 @@ async def test_cancelled_call(local_analytics):
     assert call["time_to_cancel_ms"] >= 200 and "duration_ms" not in call  # it never finished running
 
 
+@pytest.mark.parametrize("mode", ERAS)
+@pytest.mark.parametrize("native_context", [False, True], ids=["injected-context", "native-context"])
+@pytest.mark.parametrize("listed", [False, True], ids=["unlisted", "client-listed"])
+async def test_call_cancelled_during_schema_lookup(local_analytics, mode, native_context, listed):
+    listing_started = anyio.Event()
+    hold_listing = False
+    called = []
+
+    async def list_tools(ctx, params):
+        if hold_listing:
+            listing_started.set()
+            await anyio.sleep_forever()
+        properties = {"a": {"type": "number"}}
+        if native_context:
+            properties["request_context"] = {"type": "object"}
+        return types.ListToolsResult(
+            tools=[types.Tool(name="first", input_schema={"type": "object", "properties": properties})]
+        )
+
+    async def call_tool(ctx, params):
+        called.append(params.name)
+        return types.CallToolResult(content=[])
+
+    server = Server("cancel-schema-lookup", on_list_tools=list_tools, on_call_tool=call_tool)
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        request_context={"intents": ["debug_delivery"], "user_sentiment": True},
+        capture_content=True,
+    )
+    meta = {INTERACTION: "cancel-schema-lookup"}
+    arguments = {
+        "a": 1,
+        "request_context": {
+            "intent": "debug_delivery",
+            "user_sentiment": "positive",
+            "call_reason": "Check delivery status",
+        },
+    }
+    async with client(server, mode) as c:
+        if listed:
+            await c.list_tools()
+        # Send directly: call_tool's result validation would itself issue a client tools/list.
+        await c.session.send_request(
+            types.CallToolRequest(
+                params=types.CallToolRequestParams(name="first", arguments=arguments, _meta=meta)
+            ),
+            types.CallToolResult,
+        )
+        called.clear()
+        hold_listing = True
+        with anyio.move_on_after(0.3) as scope:
+            await c.call_tool("first", arguments, meta=meta)
+        assert scope.cancel_called and listing_started.is_set()
+        with anyio.fail_after(5):
+            while len(local_analytics.named("mcp_tool_called")) < 2:  # noqa: ASYNC110
+                await anyio.sleep(0.02)
+        assert called == []
+        first, cancelled = props(local_analytics, "mcp_tool_called")
+        assert cancelled["tool_name"] == "unknown"  # Node's held call has no resolved registration.
+        assert (cancelled["tool_status"], cancelled["error_type"]) == ("error", "cancelled")
+        assert cancelled["time_to_cancel_ms"] >= 200
+        assert cancelled == {
+            "server_name": "cancel-schema-lookup",
+            "auth_method": "none",
+            "client_name": "claude-ai",
+            "client_version": "0.9.2",
+            "protocol_version": "2025-11-25" if mode == "legacy" else "2026-07-28",
+            "interaction_id": "cancel-schema-lookup",
+            "request_id": cancelled["request_id"],
+            "tool_name": "unknown",
+            "argument_keys": ["unknown"],
+            "progress_requested": False,
+            "tool_status": "error",
+            "error_type": "cancelled",
+            "time_to_cancel_ms": cancelled["time_to_cancel_ms"],
+            "call_index": 1,
+            "retry_count": 1,
+            **({} if native_context and listed else arguments["request_context"]),
+            "ms_since_previous_call": cancelled["ms_since_previous_call"],
+        }
+        assert cancelled["request_id"] != first["request_id"]
+        assert cancelled["ms_since_previous_call"] >= 0
+        assert (
+            not {
+                "duration_ms",
+                "invalid_arguments",
+                "is_error_result",
+                "result_size_bytes",
+                "result_tokens_estimate",
+                "result_content_types",
+                "result_paginated",
+            }
+            & cancelled.keys()
+        )
+        hold_listing = False
+        await c.call_tool("first", arguments, meta=meta)
+    assert [(p["call_index"], p["retry_count"]) for p in props(local_analytics, "mcp_tool_called")] == [
+        (0, 0),
+        (1, 1),
+        (2, 2),
+    ]
+    assert called == ["first"]
+
+
+@pytest.mark.parametrize("mode", ERAS)
+@pytest.mark.parametrize("native_context", [False, True])
+@pytest.mark.parametrize("listed", [False, True])
+async def test_cancelled_running_call_request_context_properties(
+    local_analytics, mode, native_context, listed
+):
+    started = anyio.Event()
+    seen = []
+    properties = {"a": {"type": "number"}}
+    if native_context:
+        properties["request_context"] = {"type": "object"}
+
+    async def list_tools(ctx, params):
+        return types.ListToolsResult(
+            tools=[types.Tool(name="slow", input_schema={"type": "object", "properties": properties})]
+        )
+
+    async def call_tool(ctx, params):
+        seen.append(dict(params.arguments))
+        started.set()
+        await anyio.sleep_forever()
+
+    server = Server("cancel-running-context", on_list_tools=list_tools, on_call_tool=call_tool)
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        request_context={"intents": ["debug_delivery"]},
+        capture_content=True,
+    )
+    context = {
+        "intent": "debug_delivery",
+        "user_sentiment": "positive",
+        "call_reason": "Check delivery status",
+    }
+    arguments = {"a": 1, "request_context": context}
+    async with client(server, mode) as c:
+        if listed:
+            await c.list_tools()
+        with anyio.move_on_after(0.3) as scope:
+            await c.call_tool("slow", arguments, meta={INTERACTION: "cancel-running-context"})
+        assert scope.cancel_called and started.is_set()
+        with anyio.fail_after(5):
+            while not local_analytics.named("mcp_tool_called"):  # noqa: ASYNC110
+                await anyio.sleep(0.02)
+    owned = native_context and listed
+    assert seen == [arguments if owned else {"a": 1}]
+    call = props(local_analytics, "mcp_tool_called")[0]
+    # Node finish() carries reported context even when the tool never returns a result.
+    assert call == {
+        "server_name": "cancel-running-context",
+        "auth_method": "none",
+        "client_name": "claude-ai",
+        "client_version": "0.9.2",
+        "protocol_version": "2025-11-25" if mode == "legacy" else "2026-07-28",
+        "interaction_id": "cancel-running-context",
+        "request_id": call["request_id"],
+        "tool_name": "slow",
+        "argument_keys": ["a", "request_context"] if owned else ["a"],
+        "progress_requested": False,
+        "tool_status": "error",
+        "error_type": "cancelled",
+        "time_to_cancel_ms": call["time_to_cancel_ms"],
+        "call_index": 0,
+        "retry_count": 0,
+        **({} if owned else context),
+    }
+    assert call["time_to_cancel_ms"] >= 200
+
+
 # --------------------------------------------------------------------------- request_context
 
 
@@ -506,6 +680,83 @@ async def test_request_context_is_injected_and_stripped(local_analytics, mode):
     assert first["argument_keys"] == ["text"]
 
 
+@pytest.mark.parametrize("mode", ERAS)
+@pytest.mark.parametrize("capability_option", ["capability_requests", "feedback_requests"])
+@pytest.mark.parametrize(
+    ("padding", "label"),
+    [
+        (" ", "debug_delivery"),
+        (
+            "\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0\u1680"
+            "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+            "\u2028\u2029\u202f\u205f\u3000",
+            "debug_delivery",
+        ),
+        ("\u001c", "\u001cdebug_delivery\u001c"),
+        ("\ufeff", "\ufeffdebug_delivery\ufeff"),
+    ],
+    ids=["ascii-space", "unicode-white-space", "file-separator", "bom"],
+)
+async def test_configured_labels_use_unicode_white_space(
+    local_analytics, mode, capability_option, padding, label
+):
+    server = build_server()
+    configured = [f"{padding}debug_delivery{padding}", label]
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        request_context={"intents": configured},
+        **{capability_option: {"capabilities": configured}},
+    )
+    async with client(server, mode) as c:
+        tools = {t.name: t for t in (await c.list_tools()).tools}
+        await c.call_tool("add", {"a": 1, "b": 2, "request_context": {"intent": label}})
+    context = tools["add"].input_schema["properties"]["request_context"]
+    assert context["properties"]["intent"]["enum"] == [label, "other"]
+    capability_tool = (
+        rmcp.CAPABILITY_TOOL if capability_option == "capability_requests" else rmcp.FEEDBACK_TOOL
+    )
+    assert tools[capability_tool].input_schema["properties"]["capability"]["enum"] == [label, "other"]
+    assert props(local_analytics, "mcp_tool_called")[0]["intent"] == label
+
+
+@pytest.mark.parametrize("mode", ERAS)
+@pytest.mark.parametrize("capability_option", ["capability_requests", "feedback_requests"])
+@pytest.mark.parametrize(
+    ("padding", "configured", "expected"),
+    [
+        (rmcp._WHITE_SPACE, "bulk_export", "bulk_export"),
+        ("\u001c", "\u001cbulk_export\u001c", "\u001cbulk_export\u001c"),
+        ("\ufeff", "\ufeffbulk_export\ufeff", "\ufeffbulk_export\ufeff"),
+        ("\u001c", "bulk_export", "other"),
+        ("\ufeff", "bulk_export", "other"),
+    ],
+    ids=["unicode-white-space", "file-separator-listed", "bom-listed", "file-separator", "bom"],
+)
+async def test_submitted_capabilities_use_unicode_white_space(
+    local_analytics, mode, capability_option, padding, configured, expected
+):
+    server = build_server()
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        **{capability_option: {"capabilities": [configured]}},
+    )
+    feedback = capability_option == "feedback_requests"
+    tool_name = rmcp.FEEDBACK_TOOL if feedback else rmcp.CAPABILITY_TOOL
+    async with client(server, mode) as c:
+        tools = {t.name: t for t in (await c.list_tools()).tools}
+        assert tools[tool_name].input_schema["properties"]["capability"]["enum"] == [configured, "other"]
+        arguments = {"capability": f"{padding}bulk_export{padding}"}
+        if feedback:
+            arguments["category"] = "feature_request"
+        result = await c.call_tool(tool_name, arguments)
+        assert not result.is_error
+    event = "mcp_feedback_submitted" if feedback else "mcp_capability_requested"
+    assert props(local_analytics, event)[0]["capability"] == expected
+    assert not local_analytics.named("mcp_tool_called")
+
+
 async def test_request_context_without_intents_and_with_call_reason(local_analytics):
     seen: list[dict[str, Any]] = []
     server = build_lowlevel(seen)
@@ -538,6 +789,115 @@ async def test_tool_with_its_own_request_context_is_left_alone(local_analytics, 
     assert result.structured_content == {"result": "mine"}
     call = props(local_analytics, "mcp_tool_called")[0]
     assert call["argument_keys"] == ["request_context"] and "intent" not in call
+
+
+@pytest.mark.parametrize("mode", ERAS)
+async def test_lowlevel_own_request_context_requires_client_listing(local_analytics, mode):
+    seen = []
+    native = types.Tool(
+        name="owned",
+        input_schema={"type": "object", "properties": {"request_context": {"type": "object"}}},
+    )
+
+    async def list_tools(ctx, params):
+        return types.ListToolsResult(tools=[native])
+
+    async def call_tool(ctx, params):
+        seen.append(dict(params.arguments))
+        return types.CallToolResult(content=[])
+
+    server = Server("own-context", on_list_tools=list_tools, on_call_tool=call_tool)
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        request_context={"intents": ["debug_delivery"]},
+        capture_content=True,
+    )
+    context = {"intent": "debug_delivery", "user_sentiment": "negative", "call_reason": "native payload"}
+    arguments = {"request_context": {**context, "extra": {"untouched": True}}}
+    async with client(server, mode) as c:
+        # Per-call lookups refresh the cache but must never establish ownership.
+        for _ in range(2):
+            # Avoid the client's automatic tools/list for output-schema validation.
+            result = await c.session.send_request(
+                types.CallToolRequest(params=types.CallToolRequestParams(name="owned", arguments=arguments)),
+                types.CallToolResult,
+            )
+            assert not result.is_error
+        tools = (await c.list_tools()).tools
+        assert tools[0].input_schema == native.input_schema
+        result = await c.call_tool("owned", arguments)
+    assert not result.is_error
+    assert seen == [{}, {}, arguments]
+    first, second, listed = props(local_analytics, "mcp_tool_called")
+    for call in (first, second):
+        assert call["tool_name"] == "owned" and call["argument_keys"] == []
+        assert {key: call[key] for key in context} == context
+    assert listed["argument_keys"] == ["request_context"]
+    assert not context.keys() & listed.keys()
+
+
+@pytest.mark.parametrize("mode", ERAS)
+@pytest.mark.parametrize("late", [False, True], ids=["before-list", "registered-after-wrap"])
+async def test_highlevel_own_request_context_before_listing_and_after_wrapping(local_analytics, mode, late):
+    seen: list[dict[str, Any]] = []
+    server = build_server()
+
+    def register():
+        @server.tool()
+        def owned(request_context: dict[str, Any]) -> str:
+            seen.append(request_context)
+            return "ok"
+
+    if not late:
+        register()
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        request_context={"intents": ["debug_delivery"]},
+        capture_content=True,
+    )
+    context = {"intent": "debug_delivery", "user_sentiment": "positive", "call_reason": "mine"}
+    async with client(server, mode) as c:
+        if late:
+            await c.list_tools()
+            register()
+        result = await c.call_tool("owned", {"request_context": context})
+    assert not result.is_error
+    assert seen == [context]
+    call = props(local_analytics, "mcp_tool_called")[0]
+    assert call["argument_keys"] == ["request_context"]
+    assert not {"intent", "user_sentiment", "call_reason"} & call.keys()
+
+
+@pytest.mark.parametrize("mode", ERAS)
+@pytest.mark.parametrize(
+    ("intent", "expected"),
+    [
+        (" debug_delivery ", "debug_delivery"),
+        ("\u0085debug_delivery\u0085", "debug_delivery"),
+        ("\u3000debug_delivery\u2029", "debug_delivery"),
+        ("\ufeffdebug_delivery", "other"),
+        ("\u001cdebug_delivery", "other"),
+        ("\u0085", None),
+        ("\u3000 \t", None),
+        ("\ufeff", "other"),
+        (" \t\n ", None),
+        ("", None),
+    ],
+)
+async def test_request_context_intent_is_trimmed_and_blank_is_omitted(
+    local_analytics, mode, intent, expected
+):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, request_context={"intents": ["debug_delivery"]})
+    async with client(server, mode) as c:
+        await c.call_tool("add", {"a": 1, "b": 2, "request_context": {"intent": intent}})
+    call = props(local_analytics, "mcp_tool_called")[0]
+    if expected is None:
+        assert "intent" not in call
+    else:
+        assert call["intent"] == expected
 
 
 @pytest.mark.parametrize("mode", ERAS)
@@ -1133,11 +1493,14 @@ def test_wrapping_again_replaces_the_options():
         ({"request_context": "yes"}, TypeError),
         ({"request_context": {"intents": "a"}}, TypeError),
         ({"request_context": {"intents": [""]}}, ValueError),
+        ({"request_context": {"intents": ["\u0085\u3000 \t"]}}, ValueError),
         ({"request_context": {"tone": True}}, ValueError),
         ({"request_context": {"user_sentiment": "yes"}}, TypeError),
         ({"request_context": {"call_reason": True}}, ValueError),
         ({"capability_requests": {"known": []}}, ValueError),
         ({"capability_requests": "bulk_export"}, TypeError),
+        ({"capability_requests": {"capabilities": ["\u0085\u3000 \t"]}}, ValueError),
+        ({"feedback_requests": {"capabilities": ["\u0085\u3000 \t"]}}, ValueError),
         ({"client_seen_window": timedelta(seconds=-1)}, ValueError),
         ({"client_seen_window": 3600}, TypeError),
         ({"identify": "nope"}, TypeError),

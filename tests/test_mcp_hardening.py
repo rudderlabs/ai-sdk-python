@@ -85,6 +85,95 @@ async def test_registration_checked_at_call_time(wrapped):
     assert [p["tool_name"] for p in analytics.properties("mcp_tool_called")] == ["echo", "unknown"]
 
 
+@pytest.mark.parametrize("name", ["echo", rmcp.CAPABILITY_TOOL, rmcp.FEEDBACK_TOOL])
+async def test_schema_lookup_cancellation_propagates_without_running_tool(wrapped, name):
+    _, mw, analytics, _ = wrapped
+    mw.capabilities = ("bulk_export",)
+    mw.feedback_capabilities = ("bulk_export",)
+    listing_started = asyncio.Event()
+    called = []
+
+    async def slow_listing(*args):
+        listing_started.set()
+        await asyncio.Future()
+
+    async def run_tool(ctx):
+        called.append(ctx)
+        return {"content": []}
+
+    mw._list = slow_listing
+    task = asyncio.create_task(mw(context(name, session="cancel-schema"), run_tool))
+    try:
+        await asyncio.wait_for(listing_started.wait(), timeout=5)
+    finally:
+        task.cancel("schema lookup cancelled")
+        with pytest.raises(asyncio.CancelledError, match="schema lookup cancelled"):
+            await task
+    assert called == []
+    calls = analytics.properties("mcp_tool_called")
+    if name == "echo":
+        (call,) = calls
+        assert (call["tool_name"], call["tool_status"], call["error_type"]) == (
+            "unknown",
+            "error",
+            "cancelled",
+        )
+        assert (call["call_index"], call["retry_count"]) == (0, 0)
+        assert "time_to_cancel_ms" in call and "duration_ms" not in call
+    else:
+        assert calls == []  # SDK-handled tools do not become ordinary counted calls.
+
+
+@pytest.mark.parametrize("name", [rmcp.CAPABILITY_TOOL, rmcp.FEEDBACK_TOOL])
+@pytest.mark.parametrize("has_schema", [False, True], ids=["no-schema", "schema"])
+async def test_native_tool_schema_lookup_cancellation_counts_between_successes(wrapped, name, has_schema):
+    _, mw, analytics, tools = wrapped
+    mw.capabilities = ("bulk_export",)
+    mw.feedback_capabilities = ("bulk_export",)
+    tool = {"name": name}
+    if has_schema:
+        tool["inputSchema"] = {"type": "object", "properties": {}}
+    tools.append(tool)
+    listing = mw._list
+    listing_started = asyncio.Event()
+    called = []
+
+    async def run_tool(ctx):
+        called.append(ctx.params["name"])
+        return {"content": []}
+
+    async def slow_listing(*args):
+        listing_started.set()
+        await asyncio.Future()
+
+    await mw(context(name, request_id="first", session="native-cancel"), run_tool)
+    mw._list = slow_listing
+    task = asyncio.create_task(mw(context(name, request_id="cancelled", session="native-cancel"), run_tool))
+    try:
+        await asyncio.wait_for(listing_started.wait(), timeout=5)
+    finally:
+        task.cancel("native schema lookup cancelled")
+        with pytest.raises(asyncio.CancelledError, match="native schema lookup cancelled"):
+            await task
+    mw._list = listing
+    await mw(context(name, request_id="last", session="native-cancel"), run_tool)
+
+    assert called == [name, name]
+    calls = analytics.properties("mcp_tool_called")
+    assert [(p["tool_status"], p["call_index"], p["retry_count"]) for p in calls] == [
+        ("success", 0, 0),
+        ("error", 1, 1),
+        ("success", 2, 2),
+    ]
+    first, cancelled, last = calls
+    assert (first["tool_name"], cancelled["tool_name"], last["tool_name"]) == (name, "unknown", name)
+    assert cancelled["error_type"] == "cancelled"
+    assert "time_to_cancel_ms" in cancelled and "duration_ms" not in cancelled
+    assert cancelled["ms_since_previous_call"] >= 0
+    assert analytics.properties("mcp_feedback_submitted") == []
+    assert analytics.properties("mcp_capability_requested") == []
+
+
 async def test_tool_listing_reads_all_pages_and_stops_repeated_cursors():
     cursors = []
 

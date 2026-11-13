@@ -164,7 +164,7 @@ The server never sees the user's prompt. Agent-reported context is **off by defa
 - `user_sentiment`: `negative`, `neutral` or `positive`. `{"user_sentiment": False}` drops it.
 - `call_reason`: one sentence on why the agent made the call; offered and sent only with content capture, masked like other opt-in text, capped at 200 characters and withheld if it still matches a sensitive pattern.
 
-A tool that already has a `request_context` argument keeps its own and receives it unchanged. The schema is added to copies of the tool definitions, never the server's own objects. Cost: a few tokens in every tool definition and a few output tokens per call, paid by whoever runs the agent. `request_context=False` turns it off.
+A high-level `MCPServer` (2.x) or `FastMCP` (1.x) tool that already has a `request_context` argument keeps its own and receives it unchanged. On a low-level `Server`, `request_context` is a reserved argument name: a tool's own `request_context` is kept only once the SDK has seen the tool in a `tools/list`; name tool arguments something else. The schema is added to copies of the tool definitions, never the server's own objects. Cost: a few tokens in every tool definition and a few output tokens per call, paid by whoever runs the agent. `request_context=False` turns it off.
 
 ## Declared tool events
 

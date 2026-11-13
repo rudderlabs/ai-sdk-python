@@ -49,8 +49,8 @@ from ._core import (
     _tool_rules,
     error_type_for_exception,
     fit_tool_event_properties,
-    mask_text,
     note_client,
+    redact_text,
     safe_call,
 )
 from ._errors import guard, guarded, report, report_sdk
@@ -70,6 +70,12 @@ logger = logging.getLogger("rudderstack.ai")
 INTEGRATION: Integration = "mcp"
 REQUEST_CONTEXT = "request_context"
 """The optional argument added to every tool's input schema, stripped before the tool runs."""
+# Unicode White_Space, matching Go's strings.TrimSpace and Node's \p{White_Space}.
+_WHITE_SPACE = (
+    "\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
 CAPABILITY_TOOL = "request_capability"
 """Deprecated tool injected with ``capability_requests``; use ``feedback_requests``."""
 CAPABILITY_TITLE = "Request a missing capability"
@@ -307,10 +313,10 @@ def _labels(name: str, values: Any) -> tuple[str, ...]:
         raise TypeError(f"{name} must be a list of strings")
     out: list[str] = []
     for value in values:
-        if not isinstance(value, str) or not value.strip():
+        if not isinstance(value, str) or not value.strip(_WHITE_SPACE):
             raise ValueError(f"{name} must hold non-empty strings")
-        if value.strip() not in out:
-            out.append(value.strip())
+        if value.strip(_WHITE_SPACE) not in out:
+            out.append(value.strip(_WHITE_SPACE))
     return tuple(out)
 
 
@@ -616,6 +622,8 @@ class _Listing:
 
     def __init__(self) -> None:
         self._tools: BoundedDict[str, Any] = BoundedDict("mcp.toolSchemas")
+        # Ownership learned from client-visible listings or the high-level registry, never lookups.
+        self._native_context: BoundedDict[str, bool] = BoundedDict("mcp.nativeContext")
         self._resources: BoundedDict[str, str] = BoundedDict("mcp.resources")
         # uri_template -> parsed template (or None)
         self._templates: BoundedDict[str, Any] = BoundedDict("mcp.resourceTemplates")
@@ -638,6 +646,12 @@ class _Listing:
             if tool.get("name") == name:
                 return _mapping(tool.get("inputSchema"))
         return None
+
+    def remember_context(self, name: str, schema: Any) -> None:
+        if REQUEST_CONTEXT in _mapping(_mapping(schema).get("properties")):
+            self._native_context[name] = True
+        else:
+            self._native_context.pop(name, None)
 
     async def prompt_name(self, fetch: _Fetch, name: str) -> str:
         """The prompt's name when the server's own prompt listing has it, else ``unknown``."""
@@ -1226,6 +1240,9 @@ class _Middleware:
         tools: list[Any] = []
         for tool in result["tools"]:
             schema = _mapping(tool).get("inputSchema")
+            name = _mapping(tool).get("name")
+            if isinstance(name, str):
+                self.listing.remember_context(name, schema)
             props = _mapping(_mapping(schema).get("properties"))
             if rc_schema is None or not isinstance(schema, Mapping) or REQUEST_CONTEXT in props:
                 tools.append(tool)
@@ -1352,19 +1369,41 @@ class _Middleware:
 
     # ------------------------------------------------------------------ tools/call
 
+    def _owns_request_context(self, name: str) -> bool:
+        # MCPServer (2.x) and FastMCP (1.x) both expose their current tools through this registry.
+        manager = getattr(self.server, "_tool_manager", None)
+        if manager is not None:
+            tool = manager.get_tool(name)
+            schema = getattr(tool, "parameters", None)
+            if isinstance(schema, Mapping):
+                self.listing.remember_context(name, schema)
+        return name in self.listing._native_context
+
     async def _tools_call(self, ctx: Any, call_next: Callable[[Any], Awaitable[Any]], req: _Request) -> Any:
         try:
             raw_name = req.params.get("name")
             name = raw_name if isinstance(raw_name, str) else "unknown"
+            defines_context = self._owns_request_context(name)
             schema = await self.listing.tool_schema(functools.partial(self._list, ctx), name)
             if self.capabilities is not None and name == CAPABILITY_TOOL and schema is None:
                 return self._capability_requested(req)
             if self.feedback_capabilities is not None and name == FEEDBACK_TOOL and schema is None:
                 return await self._feedback_submitted(ctx, req)
-            ctx, call = self._tool_call(ctx, req, name, schema)
+            ctx, call = self._tool_call(ctx, req, name, schema, defines_context=defines_context)
         except Exception:
             logger.debug("rudderstack.ai: could not read the tool call", exc_info=True)
             return await call_next(ctx)
+        except BaseException as exc:
+            sdk_handled = name not in self.listing._tools and (
+                (self.capabilities is not None and name == CAPABILITY_TOOL)
+                or (self.feedback_capabilities is not None and name == FEEDBACK_TOOL)
+            )
+            if _is_cancel(exc) and not sdk_handled:
+                # The listing never resolved: count the cancelled call without authorizing its name.
+                prepared = safe_call(self._tool_call, ctx, req, name, None, defines_context=defines_context)
+                if prepared is not None:
+                    safe_call(self._tool_failed, req, prepared[1], exc)
+            raise
         self._watch_elicitation(ctx, req, call.event_name)
         try:
             result = await call_next(ctx)
@@ -1375,11 +1414,16 @@ class _Middleware:
         return result
 
     def _tool_call(
-        self, ctx: Any, req: _Request, name: str, schema: Mapping[str, Any] | None
+        self,
+        ctx: Any,
+        req: _Request,
+        name: str,
+        schema: Mapping[str, Any] | None,
+        *,
+        defines_context: bool = False,
     ) -> tuple[Any, _ToolCall]:
         args = dict(_mapping(req.params.get("arguments")))
         context: Mapping[str, Any] | None = None
-        defines_context = REQUEST_CONTEXT in _mapping(_mapping(schema).get("properties"))
         if self.rc is not None and not defines_context and REQUEST_CONTEXT in args:
             raw = args.pop(REQUEST_CONTEXT)
             context = raw if isinstance(raw, Mapping) else None
@@ -1523,8 +1567,10 @@ class _Middleware:
             return {}
         out: dict[str, Any] = {}
         intent = raw.get("intent")
-        if rc.intents and isinstance(intent, str) and intent.strip():
-            out["intent"] = intent.strip() if intent.strip() in rc.intents else "other"
+        if isinstance(intent, str):
+            intent = intent.strip(_WHITE_SPACE)
+            if rc.intents and intent:
+                out["intent"] = intent if intent in rc.intents else "other"
         if rc.user_sentiment and raw.get("user_sentiment") in _SENTIMENTS:
             out["user_sentiment"] = raw["user_sentiment"]
         if self.capture_content:
@@ -1536,7 +1582,7 @@ class _Middleware:
         """Agent-written text: masked, capped, withheld when it still looks sensitive."""
         if not isinstance(text, str) or not text.strip():
             return None
-        masked = mask_text(text.strip()[: max_chars * 10])
+        masked = redact_text(text.strip()[: max_chars * 10])
         if masked is None or has_sensitive(masked):
             return None
         return masked[:max_chars].strip() or None
@@ -1601,7 +1647,8 @@ class _Middleware:
         args = _mapping(req.params.get("arguments"))
         known = self.capabilities or ()
         raw = args.get("capability")
-        capability = raw.strip() if isinstance(raw, str) and raw.strip() in known else "other"
+        normalized = raw.strip(_WHITE_SPACE) if isinstance(raw, str) else None
+        capability = normalized if normalized in known else "other"
         props = self._common(req)
         props["capability"] = capability
         if capability == "other" and self.capture_content:
@@ -1663,7 +1710,7 @@ class _Middleware:
         if "tool_name" in args:
             props["feedback_tool_name"] = args["tool_name"]
         if args["category"] == "feature_request" and "capability" in args:
-            raw = args["capability"].strip()
+            raw = args["capability"].strip(_WHITE_SPACE)
             props["capability"] = raw if raw in (self.feedback_capabilities or ()) else "other"
         if self.capture_content:
             _put(props, "feedback_text", self._masked(args.get("feedback"), FEEDBACK_MAX_CHARS))
@@ -2193,8 +2240,8 @@ def wrap_mcp_server[S](
             ``{}``) enables the optional ``request_context`` argument added to each tool's input schema
             and stripped before the tool runs: ``{"intents": [...], "user_sentiment": True}``. ``intent``
             is offered only with ``intents`` (plus ``other``); ``call_reason`` only with content capture.
-            When off, schemas and arguments are unchanged. A tool with its own ``request_context``
-            argument is always left alone.
+            When off, schemas and arguments are unchanged. A high-level tool with its own
+            ``request_context`` keeps it; a low-level tool keeps it only after a client ``tools/list``.
         client_seen_window: ``mcp_client_seen`` fires once per client name, OAuth client and user in
             this window. Like the call counters, kept in memory per server name, per process: servers
             wrapped under one name share it, so give each distinct server a unique name. Each replica
