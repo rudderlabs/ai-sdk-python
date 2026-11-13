@@ -250,7 +250,7 @@ def _wire(value: Any) -> Any:
 
 
 class ClientInfo(TypedDict, total=False):
-    """Client name and version returned by ``resolve_client``."""
+    """Client name and version returned by ``resolve_client`` or ``client_info_fallback``."""
 
     name: str
     version: str
@@ -893,6 +893,7 @@ class _Middleware:
         analytics: AnalyticsClient | None,
         identify: Callable[..., Any] | None,
         resolve_client: Callable[[Any], ClientInfo | None] | None,
+        client_info_fallback: Callable[[Any], ClientInfo | None] | None,
         classify_tool_error: Callable[[str, Mapping[str, Any]], str | None] | None,
         event_rules: dict[str, ToolRule] | None,
         use_global_rules: bool,
@@ -908,6 +909,7 @@ class _Middleware:
         self.identify = identify
         self.identify_context = _takes_context(identify)
         self.resolve_client = resolve_client
+        self.client_info_fallback = client_info_fallback
         self.classify_tool_error = classify_tool_error
         self.rules = event_rules
         self.use_global_rules = use_global_rules
@@ -1047,6 +1049,11 @@ class _Middleware:
                     if found is not None and _now() < found.expires_at:
                         info = {"name": found.name, "version": found.version}
                         remembered = True
+        if not _has_client_label(info) and self.client_info_fallback is not None:
+            try:
+                info = _mapping(self.client_info_fallback(ctx))
+            except Exception as exc:
+                report("user_callback", "mcp.client_info_fallback", exc)
         return _Request(
             method=ctx.method,
             request_id=_request_id(ctx.request_id),
@@ -2127,6 +2134,7 @@ def wrap_mcp_server[S](
     analytics: AnalyticsClient | None = None,
     identify: Callable[..., Mapping[str, Any] | Awaitable[Mapping[str, Any] | None] | None] | None = None,
     resolve_client: Callable[[Any], ClientInfo | None] | None = None,
+    client_info_fallback: Callable[[Any], ClientInfo | None] | None = None,
     classify_tool_error: Callable[[str, Mapping[str, Any]], str | None] | None = None,
     event_rules: Mapping[str, Any] | None = None,
     request_context: Mapping[str, Any] | bool | None = None,
@@ -2159,6 +2167,10 @@ def wrap_mcp_server[S](
         resolve_client: ``(ctx) -> {"name", "version"} | None``, called only when initialize params,
             per-request client metadata and session state supply no client info. Exceptions are swallowed.
             Receives the same context as a two-argument ``identify``. Wins over the remembered client.
+        client_info_fallback: Same signature and context as ``resolve_client``, called only when
+            every earlier source, including ``resolve_client`` and the remembered client, supplies
+            no client name, title or version. Exceptions are swallowed. Its result also supplies client
+            details to ``mcp_client_seen`` on eligible requests, just like ``resolve_client``.
         classify_tool_error: ``(tool_name, result) -> error_type | None`` for ``isError: true`` results.
             Only spec MCP error categories are accepted. Otherwise numeric HTTP status in result metadata
             or structured content is used, then schema-invalid arguments, then ``api_error``.
@@ -2218,6 +2230,7 @@ def wrap_mcp_server[S](
     for name, callback in (
         ("identify", identify),
         ("resolve_client", resolve_client),
+        ("client_info_fallback", client_info_fallback),
         ("classify_tool_error", classify_tool_error),
     ):
         if callback is not None and not callable(callback):
@@ -2233,6 +2246,7 @@ def wrap_mcp_server[S](
         "analytics": analytics,
         "identify": identify,
         "resolve_client": resolve_client,
+        "client_info_fallback": client_info_fallback,
         "classify_tool_error": classify_tool_error,
         "event_rules": rules,
         "use_global_rules": event_rules is None,

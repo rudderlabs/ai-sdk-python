@@ -78,15 +78,116 @@ async def initialize(local_analytics, **options):
     return server
 
 
+@pytest.mark.parametrize("resolved", [None, {}, {"name": "\n", "version": " "}])
+async def test_client_info_fallback_used_when_no_earlier_source_resolves(local_analytics, resolved):
+    calls = []
+
+    def fallback(ctx):
+        calls.append(ctx)
+        return {"name": ctx.request.headers["user-agent"], "version": "2"}
+
+    mw = installed(build(local_analytics, resolve_client=lambda ctx: resolved, client_info_fallback=fallback))
+    ctx = context(
+        "tools/call",
+        {
+            "name": "add",
+            "arguments": {"a": 1, "b": 2},
+            "_meta": {rmcp.META_PROTOCOL_VERSION: "2026-07-28"},
+        },
+    )
+    ctx.request.headers["user-agent"] = "fallback-client"
+
+    async def handled(ctx):
+        return {"content": []}
+
+    assert await mw(ctx, handled) == {"content": []}
+    assert calls == [ctx]
+    for name in ("mcp_tool_called", "mcp_client_seen"):
+        props = local_analytics.one(name)["properties"]
+        assert (props["client_name"], props["client_version"]) == ("fallback-client", "2")
+
+
+@pytest.mark.parametrize("resolve", [False, True], ids=["remembered-wins", "resolve-client-wins"])
+async def test_client_info_fallback_runs_after_resolver_and_remembered_client(local_analytics, resolve):
+    calls = []
+
+    def fallback(ctx):
+        calls.append(ctx)
+        return {"name": "fallback"}
+
+    options = {"client_info_fallback": fallback}
+    if resolve:
+        options["resolve_client"] = lambda ctx: {"name": "resolved"}
+    await initialize(local_analytics, **options)
+    mw = installed(build(local_analytics, **options))
+
+    async def handled(ctx):
+        return {"content": []}
+
+    await mw(context("tools/call", {"name": "add", "arguments": {"a": 1, "b": 2}}), handled)
+    props = local_analytics.one("mcp_tool_called")["properties"]
+    assert props["client_name"] == ("resolved" if resolve else "initial")
+    assert props.get("client_version") == (None if resolve else "1")
+    assert calls == []
+
+
+async def test_throwing_client_info_fallback_does_not_break_call(local_analytics):
+    import rudderstack.ai
+
+    errors = []
+    rudderstack.ai.configure(on_error=lambda error, info: errors.append((error, info)))
+    calls = []
+
+    def fallback(ctx):
+        calls.append(ctx)
+        raise RuntimeError("fallback failed")
+
+    mw = installed(build(local_analytics, client_info_fallback=fallback))
+    ctx = context("tools/call", {"name": "add", "arguments": {"a": 1, "b": 2}})
+
+    async def handled(ctx):
+        return {"content": []}
+
+    assert await mw(ctx, handled) == {"content": []}
+    assert calls == [ctx]
+    assert "client_name" not in local_analytics.one("mcp_tool_called")["properties"]
+    assert {"kind": "user_callback", "where": "mcp.client_info_fallback"} in [info for _, info in errors]
+
+
+@pytest.mark.parametrize("source", ["initialize", "meta", "session", "resolver"])
+@pytest.mark.parametrize("label", ["name", "title", "version"])
+async def test_known_client_skips_client_info_fallback(local_analytics, source, label):
+    calls = []
+    options = {"client_info_fallback": lambda ctx: calls.append(ctx) or {"name": "fallback"}}
+    info = {label: "known"}
+    if source == "resolver":
+        options["resolve_client"] = lambda ctx: info
+    mw = installed(build(local_analytics, **options))
+    ctx = context("initialize" if source == "initialize" else "tools/call", {})
+    if source == "initialize":
+        ctx.params["clientInfo"] = info
+    elif source == "meta":
+        ctx.params["_meta"] = {rmcp.META_CLIENT_INFO: info}
+    elif source == "session":
+        ctx.session = SimpleNamespace(client_params=SimpleNamespace(clientInfo=info))
+    req = await mw._request(ctx)
+    assert getattr(req, f"client_{label}") == "known"
+    assert calls == []
+
+
 @pytest.mark.parametrize("protocol", ["2025-06-18", "2025-11-25"])
 async def test_rebuilt_stateless_server_remembers_client(local_analytics, protocol):
     """Separate HTTP requests and server instances share only their per-name state."""
     headers = {"accept": "application/json, text/event-stream", "mcp-protocol-version": protocol}
+    fallback_calls = []
     for method, params in [
         ("initialize", {**INITIALIZE, "protocolVersion": protocol}),
         ("tools/call", {"name": "add", "arguments": {"a": 1, "b": 2}}),
     ]:
-        server = build(local_analytics)
+        server = build(
+            local_analytics,
+            client_info_fallback=lambda ctx: fallback_calls.append(ctx) or {"name": "fallback"},
+        )
         app = (
             server.streamable_http_app()
             if V1
@@ -113,6 +214,7 @@ async def test_rebuilt_stateless_server_remembers_client(local_analytics, protoc
     assert "mcp_session_id" not in call
     assert not {"token_scopes", "country"} & call.keys()
     assert len(local_analytics.named("mcp_client_seen")) == 1
+    assert fallback_calls == []
 
 
 @pytest.mark.parametrize(
