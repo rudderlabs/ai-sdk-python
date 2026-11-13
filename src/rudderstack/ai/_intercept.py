@@ -522,6 +522,8 @@ def _record_error(
     started_ns: int | None,
     input_messages: list[dict[str, Any]] | None = None,
 ) -> None:
+    from ._core import _config
+
     if interaction is None:
         return
     handle = (_call_details.get() or {}).get("wrapper_span")
@@ -548,7 +550,8 @@ def _record_error(
         provider=provider,
         model=model,
         error_type=kind,
-        usage_known=False,
+        # Unknown usage holds timed calls for a twin; preserve main's immediate spans-off event.
+        usage_known=not _config.emit_spans,
         started_ns=started_ns,
         input_messages=input_messages,
     )

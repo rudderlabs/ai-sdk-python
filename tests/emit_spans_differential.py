@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import json
 import sys
 from pathlib import Path
@@ -145,7 +146,7 @@ def retry_target(provider: str, response: Any) -> tuple[Any, Any, list[int]]:
     return wrap_bedrock(raw), raw.close, attempts
 
 
-def run(provider: str, scenario: str, capture: bool, calls: bool) -> list[Any]:
+def run(provider: str, scenario: str, capture: bool, calls: bool) -> dict[str, list[Any]]:
     events: list[Any] = []
     client = SimpleNamespace(track=lambda **event: events.append(event), flush=lambda: None)
     config = {
@@ -296,6 +297,7 @@ def run(provider: str, scenario: str, capture: bool, calls: bool) -> list[Any]:
         pass
 
     attempts = []
+    before_end: list[Any] | None = None
     if scenario == "retry":
         target, close, attempts = retry_target(provider, response)
         if provider == "anthropic":
@@ -313,7 +315,7 @@ def run(provider: str, scenario: str, capture: bool, calls: bool) -> list[Any]:
                 )
             elif scenario in ("raw", "raw_stream", "helper", "content_keys", "content_object"):
                 if provider in ("bedrock", "google"):
-                    return []
+                    return {"before_end": [], "before_flush": [], "after_flush": []}
                 result = (
                     target.stream(**request)
                     if scenario == "helper"
@@ -341,17 +343,21 @@ def run(provider: str, scenario: str, capture: bool, calls: bool) -> list[Any]:
                     if scenario == "close":
                         result.close()
                     elif scenario == "end":
+                        before_end = copy.deepcopy(events)
                         owner.end()
                     else:
                         list(result)
         except (ValueError, AttributeError):
             pass
+        if before_end is None:
+            before_end = copy.deepcopy(events)
+    before_flush = copy.deepcopy(events)
     close()
     if scenario == "retry":
         assert attempts == [503, 200], attempts
     ai.flush()
     _core._clients.clear()
-    return events
+    return {"before_end": before_end, "before_flush": before_flush, "after_flush": events}
 
 
 def matrix() -> dict[str, Any]:
