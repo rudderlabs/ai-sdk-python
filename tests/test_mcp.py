@@ -472,6 +472,66 @@ async def test_cancelled_call(local_analytics):
     assert call["time_to_cancel_ms"] >= 200 and "duration_ms" not in call  # it never finished running
 
 
+@pytest.mark.parametrize("mode", ERAS)
+async def test_call_cancelled_during_schema_lookup(local_analytics, mode):
+    listing_started = anyio.Event()
+    hold_listing = False
+    called = []
+
+    async def list_tools(ctx, params):
+        if hold_listing:
+            listing_started.set()
+            await anyio.sleep_forever()
+        return types.ListToolsResult(tools=[types.Tool(name="first", input_schema={"type": "object"})])
+
+    async def call_tool(ctx, params):
+        called.append(params.name)
+        return types.CallToolResult(content=[])
+
+    server = Server("cancel-schema-lookup", on_list_tools=list_tools, on_call_tool=call_tool)
+    wrap_mcp_server(server, analytics=local_analytics.client, request_context=True)
+    meta = {INTERACTION: "cancel-schema-lookup"}
+    arguments = {"request_context": {"intent": "other"}}
+    async with client(server, mode) as c:
+        await c.call_tool("first", arguments, meta=meta)
+        called.clear()
+        hold_listing = True
+        with anyio.move_on_after(0.3) as scope:
+            await c.call_tool("first", arguments, meta=meta)
+        assert scope.cancel_called and listing_started.is_set()
+        with anyio.fail_after(5):
+            while len(local_analytics.named("mcp_tool_called")) < 2:  # noqa: ASYNC110
+                await anyio.sleep(0.02)
+        assert called == []
+        first, cancelled = props(local_analytics, "mcp_tool_called")
+        assert cancelled["tool_name"] == "unknown"  # Node's held call has no resolved registration.
+        assert (cancelled["tool_status"], cancelled["error_type"]) == ("error", "cancelled")
+        assert cancelled["time_to_cancel_ms"] >= 200
+        assert cancelled["progress_requested"] is False and cancelled["argument_keys"] == []
+        assert cancelled["request_id"] != first["request_id"]
+        assert cancelled["ms_since_previous_call"] >= 0
+        assert (
+            not {
+                "duration_ms",
+                "invalid_arguments",
+                "is_error_result",
+                "result_size_bytes",
+                "result_tokens_estimate",
+                "result_content_types",
+                "result_paginated",
+            }
+            & cancelled.keys()
+        )
+        hold_listing = False
+        await c.call_tool("first", arguments, meta=meta)
+    assert [(p["call_index"], p["retry_count"]) for p in props(local_analytics, "mcp_tool_called")] == [
+        (0, 0),
+        (1, 1),
+        (2, 2),
+    ]
+    assert called == ["first"]
+
+
 # --------------------------------------------------------------------------- request_context
 
 

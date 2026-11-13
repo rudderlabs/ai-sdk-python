@@ -1371,6 +1371,16 @@ class _Middleware:
         except Exception:
             logger.debug("rudderstack.ai: could not read the tool call", exc_info=True)
             return await call_next(ctx)
+        except BaseException as exc:
+            sdk_handled = (self.capabilities is not None and name == CAPABILITY_TOOL) or (
+                self.feedback_capabilities is not None and name == FEEDBACK_TOOL
+            )
+            if _is_cancel(exc) and not sdk_handled:
+                # The listing never resolved: count the cancelled call without authorizing its name.
+                prepared = safe_call(self._tool_call, ctx, req, name, None)
+                if prepared is not None:
+                    safe_call(self._tool_failed, req, prepared[1], exc)
+            raise
         self._watch_elicitation(ctx, req, call.event_name)
         try:
             result = await call_next(ctx)
