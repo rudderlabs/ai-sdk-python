@@ -31,7 +31,7 @@ from ._core import (
 )
 from ._proxy import AsyncStreamProxy, Interceptor, StreamObserver, SyncStreamProxy, is_async_stream
 from ._redact import MAX_CHARS
-from ._span import begin_wrapper
+from ._span import begin_wrapper, finish_wrapper, wrapper_details
 
 # on_response(interaction, response, requested_model, started_ns, request_kwargs)
 OnResponse = Callable[[Interaction, Any, str | None, int, dict[str, Any]], None]
@@ -185,7 +185,7 @@ def build_interceptor(
             )
             refusal: str | None = None
             try:
-                with call_details(call.details):
+                with wrapper_details(call.details):
                     result = original(*args, **kwargs)
             except BaseException as exc:
                 # A host that rejects a parameter we added gets the request again as the caller wrote it.
@@ -196,7 +196,7 @@ def build_interceptor(
             if refusal is not None and fallback is not None:
                 state, call.kwargs = fallback.fallback_state, fallback.fallback_kwargs
                 try:
-                    with call_details(call.details):
+                    with wrapper_details(call.details):
                         result = original(*args, **fallback.fallback_kwargs)
                 except BaseException as exc:
                     call.failed(exc)
@@ -258,7 +258,7 @@ class _Call:
         handle = self.details.get("wrapper_span")
         if handle is not None:
             handle.error_type = kind
-        with call_details(self.details):
+        with wrapper_details(self.details):
             safe_call(self._failed, exc)
             finish_wrapper(
                 handle,
@@ -308,7 +308,7 @@ async def _finish_async(
 ) -> Any:
     retry = False
     try:
-        with call_details(call.details):
+        with wrapper_details(call.details):
             result = await awaitable
     except BaseException as exc:
         if resend is None or (refusal := _refusal(fallback, exc)) is None:
@@ -318,7 +318,7 @@ async def _finish_async(
     if retry and resend is not None and fallback is not None:
         state, call.kwargs = fallback.fallback_state, fallback.fallback_kwargs
         try:
-            with call_details(call.details):
+            with wrapper_details(call.details):
                 result = await resend()
         except BaseException as exc:
             call.failed(exc)
@@ -329,7 +329,7 @@ async def _finish_async(
 
 
 def _handle(result: Any, call: _Call, is_stream: bool, state: Any, make_observer: MakeObserver) -> Any:
-    with call_details(call.details):
+    with wrapper_details(call.details):
         return _handle_scoped(result, call, is_stream, state, make_observer)
 
 
@@ -415,14 +415,30 @@ def _record_error(
     started_ns: int | None,
     input_messages: list[dict[str, Any]] | None = None,
 ) -> None:
-    if interaction is None or was_recorded(exc):
+    if interaction is None:
         return
     kind = error_type_for_exception(exc)
+    if was_recorded(exc):
+        finish_wrapper(
+            (_call_details.get() or {}).get("wrapper_span"),
+            interaction,
+            {
+                "provider": provider,
+                "model": model,
+                "error_type": kind,
+                "usage_known": False,
+                "input_messages": input_messages,
+            },
+        )
+        if ephemeral:
+            safe_call(interaction.end, status=status_for_exception(exc), error_type=kind)
+        return
     safe_call(
         interaction.record_call,
         provider=provider,
         model=model,
         error_type=kind,
+        usage_known=False,
         started_ns=started_ns,
         input_messages=input_messages,
     )
@@ -540,7 +556,7 @@ class _StreamManagerProxy:
         with call_details(self._details):
             self._started = time.time_ns()
             self._details["wrapper_span"] = begin_wrapper(self._interaction, self._started)
-            with call_details(self._details):
+            with wrapper_details(self._details):
                 return self._enter_scoped()
 
     def _enter_scoped(self) -> Any:
@@ -590,7 +606,7 @@ class _StreamManagerProxy:
         with call_details(self._details):
             self._started = time.time_ns()
             self._details["wrapper_span"] = begin_wrapper(self._interaction, self._started)
-            with call_details(self._details):
+            with wrapper_details(self._details):
                 return await self._aenter_scoped()
 
     async def _aenter_scoped(self) -> Any:
@@ -706,6 +722,19 @@ class BaseStreamObserver(StreamObserver):
                         output_tool_calls=self.output_tool_calls(),
                     )
                     mark_recorded(exc)
+                else:
+                    finish_wrapper(
+                        self.details.get("wrapper_span"),
+                        self.interaction,
+                        {
+                            "provider": self.provider,
+                            "model": self.model,
+                            "requested_model": self.requested_model,
+                            "error_type": kind,
+                            "usage_known": False,
+                            "input_messages": self.input_messages,
+                        },
+                    )
                 if self.tool_call_ids:  # tools the model invoked before the stream failed
                     self.interaction.record_tool_call(
                         tool_call_ids=self.tool_call_ids,
@@ -876,7 +905,7 @@ class _RawResponseManager:
 
     def __enter__(self) -> Any:
         call = self._begin()
-        with call_details(self.details):
+        with wrapper_details(self.details):
             try:
                 result = self.manager.__enter__()
             except BaseException as exc:
@@ -886,7 +915,7 @@ class _RawResponseManager:
 
     async def __aenter__(self) -> Any:
         call = self._begin()
-        with call_details(self.details):
+        with wrapper_details(self.details):
             try:
                 result = await self.manager.__aenter__()
             except BaseException as exc:

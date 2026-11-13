@@ -12,7 +12,8 @@ import inspect
 from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any, cast
 
-from ._core import Interaction, call_details, logger, safe_call
+from ._core import Interaction, logger, safe_call
+from ._span import wrapper_details
 
 Path = tuple[str, ...]
 Interceptor = Callable[[Callable[..., Any]], Callable[..., Any]]
@@ -116,7 +117,7 @@ class _StreamProxyBase:
             self._done = True
             if self._interaction is not None:
                 safe_call(self._interaction.untrack_stream, self)
-            with call_details(getattr(self._observer, "details", None)):
+            with wrapper_details(getattr(self._observer, "details", None)):
                 safe_call(self._observer.finish, status, exc)
 
     def finish_cancelled(self) -> None:
@@ -138,10 +139,10 @@ class SyncStreamProxy(_StreamProxyBase):
         # A fresh generator: CPython closes it as soon as a `for` loop breaks, so an
         # abandoned stream is reported as cancelled right away.
         try:
-            with call_details(getattr(self._observer, "details", None)):
+            with wrapper_details(getattr(self._observer, "details", None)):
                 iterator = iter(self._stream)
             while True:
-                with call_details(getattr(self._observer, "details", None)):
+                with wrapper_details(getattr(self._observer, "details", None)):
                     try:
                         chunk = next(iterator)
                     except StopIteration:
@@ -154,7 +155,7 @@ class SyncStreamProxy(_StreamProxyBase):
             # The caller stopped early: release the HTTP response too.
             closer = getattr(self._stream, "close", None)
             if closer is not None:
-                with call_details(getattr(self._observer, "details", None)):
+                with wrapper_details(getattr(self._observer, "details", None)):
                     safe_call(closer)
             raise
         except BaseException as exc:
@@ -179,7 +180,7 @@ class SyncStreamProxy(_StreamProxyBase):
         try:
             closer = getattr(self._stream, "close", None)
             if closer is not None:
-                with call_details(getattr(self._observer, "details", None)):
+                with wrapper_details(getattr(self._observer, "details", None)):
                     closer()
         finally:
             self._finish("cancelled")
@@ -194,10 +195,10 @@ class AsyncStreamProxy(_StreamProxyBase):
 
     async def _iterate(self) -> AsyncIterator[Any]:
         try:
-            with call_details(getattr(self._observer, "details", None)):
+            with wrapper_details(getattr(self._observer, "details", None)):
                 iterator = aiter(self._stream)
             while True:
-                with call_details(getattr(self._observer, "details", None)):
+                with wrapper_details(getattr(self._observer, "details", None)):
                     try:
                         chunk = await anext(iterator)
                     except StopAsyncIteration:
@@ -211,7 +212,7 @@ class AsyncStreamProxy(_StreamProxyBase):
             closer = getattr(self._stream, "close", None)
             if closer is not None:
                 try:
-                    with call_details(getattr(self._observer, "details", None)):
+                    with wrapper_details(getattr(self._observer, "details", None)):
                         result = closer()
                         if inspect.isawaitable(result):
                             await result
@@ -243,7 +244,7 @@ class AsyncStreamProxy(_StreamProxyBase):
         try:
             closer = getattr(self._stream, "close", None)
             if closer is not None:
-                with call_details(getattr(self._observer, "details", None)):
+                with wrapper_details(getattr(self._observer, "details", None)):
                     result = closer()
                     if inspect.isawaitable(result):
                         await result

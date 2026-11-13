@@ -159,6 +159,15 @@ def activate(handle: SpanHandle | None) -> Any:
             _active.reset(token)
 
 
+@contextlib.contextmanager
+def wrapper_details(details: dict[str, Any] | None) -> Any:
+    """Scope invocation metadata and activate its span only during provider execution."""
+    from ._core import call_details
+
+    with call_details(details), activate((details or {}).get("wrapper_span")):
+        yield
+
+
 def finish_wrapper(
     handle: SpanHandle | None,
     interaction: Any,
@@ -338,12 +347,20 @@ def complete_wrapper_call[F: Callable[..., Any]](fn: F) -> F:
 
     @functools.wraps(fn)
     def run(interaction: Any, **call: Any) -> Any:
-        from ._core import _call_details
+        from ._core import _call_details, _text_or_none
+        from ._providers import routed_model, router_vendor
 
         handle = (_call_details.get() or {}).get("wrapper_span")
         try:
             return fn(interaction, **call)
         finally:
-            finish_wrapper(handle, interaction, call)
+            model = _text_or_none(call.get("model"))
+            normalized = {
+                **call,
+                "provider": router_vendor(_text_or_none(call.get("provider")), model),
+                "model": model,
+                "requested_model": routed_model(_text_or_none(call.get("requested_model")), model),
+            }
+            finish_wrapper(handle, interaction, normalized)
 
     return cast(F, run)

@@ -27,7 +27,6 @@ from ._core import (
     AnalyticsClient,
     Interaction,
     _call_details,
-    call_details,
     resolve_interaction_for_call,
     safe_call,
 )
@@ -41,7 +40,7 @@ from ._intercept import (
     wrap_stream,
 )
 from ._proxy import ClientProxy, Interceptor, Path
-from ._span import begin_wrapper
+from ._span import begin_wrapper, wrapper_details
 
 __all__ = ["wrap_bedrock"]
 
@@ -299,7 +298,7 @@ def _interceptor(analytics: AnalyticsClient | None, *, stream: bool) -> Intercep
             model = kwargs.get("modelId")
             started = time.time_ns()
             details["wrapper_span"] = begin_wrapper(interaction, started)
-            with call_details(details):
+            with wrapper_details(details):
                 try:
                     response = original(*args, **kwargs)
                 except BaseException as exc:

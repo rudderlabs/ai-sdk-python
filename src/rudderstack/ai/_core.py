@@ -5741,12 +5741,9 @@ _call_details: contextvars.ContextVar[dict[str, Any] | None] = contextvars.Conte
 @contextlib.contextmanager
 def call_details(details: dict[str, Any] | None) -> Iterator[None]:
     """Scope app call metadata and the first streamed token timestamp (internal)."""
-    from ._span import activate
-
     token = _call_details.set(details)
     try:
-        with activate((details or {}).get("wrapper_span")):
-            yield
+        yield
     finally:
         _call_details.reset(token)
 

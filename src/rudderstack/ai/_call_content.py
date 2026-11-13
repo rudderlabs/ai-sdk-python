@@ -14,6 +14,7 @@ import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import fields, is_dataclass
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -85,6 +86,14 @@ def _plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> An
     """Portable container tree: byte buffers and cyclic edges never become text."""
     if value is None or isinstance(value, str | bool | int | float):
         return value
+    if isinstance(value, datetime | date | time):
+        from ._core import _config
+
+        if not _config.emit_spans:
+            return str(value)  # preserve origin/main's date serialization for product events
+        if isinstance(value, datetime) and value.utcoffset() == timedelta(0):
+            return value.isoformat(timespec="milliseconds").removesuffix("+00:00") + "Z"
+        return value.isoformat()
     if isinstance(value, _BYTES) or id(value) in path or depth >= MAX_DEPTH:
         return _DROP
     inner = path | {id(value)}
@@ -103,21 +112,24 @@ def _plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> An
     if isinstance(value, Sequence | set | frozenset):
         out_list = []
         for item in value:
-            if isinstance(item, _BYTES) or id(item) in inner:
+            if _is_bytes(item) or id(item) in inner:
                 continue
             plain = _plain(item, inner, depth + 1)
-            out_list.append(None if plain is _DROP else plain)
+            if plain is not _DROP:
+                out_list.append(plain)
+            elif depth + 1 < MAX_DEPTH:
+                out_list.append(None)
         return out_list
     if is_dataclass(value) and not isinstance(value, type):
-        return _plain({f.name: getattr(value, f.name) for f in fields(value)}, inner, depth + 1)
+        return _plain({f.name: getattr(value, f.name) for f in fields(value)}, inner, depth)
     dump = getattr(value, "model_dump", None)
     if callable(dump):
         try:
-            return _plain(dump(), inner, depth + 1)
+            return _plain(dump(), inner, depth)
         except Exception:
             return _DROP
     if not callable(value) and hasattr(value, "__dict__"):
-        return _plain(vars(value), inner, depth + 1)
+        return _plain(vars(value), inner, depth)
     return _DROP
 
 

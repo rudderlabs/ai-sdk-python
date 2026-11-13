@@ -114,6 +114,7 @@ def test_shared_fixture(case: Any, analytics: Any, monkeypatch: Any) -> None:
         user_id="u", interaction_id="fixture-interaction", conversation_id="fixture-conversation"
     )
     sequence = [0]
+    completed: list[tuple[Any, int]] = []
 
     def run(step: Any) -> None:
         def advance() -> None:
@@ -153,6 +154,7 @@ def test_shared_fixture(case: Any, analytics: Any, monkeypatch: Any) -> None:
                 provider_fixture_call(step["provider"], respond, step.get("afc_turns", 0))
         except RuntimeError as exc:
             assert exc is error  # noqa: PT017 - identity parity for recursive fixture failures
+        completed.append((step, sequence[0]))
 
     with i.activate():
         for step in case["steps"]:
@@ -163,11 +165,42 @@ def test_shared_fixture(case: Any, analytics: Any, monkeypatch: Any) -> None:
     for event in actual:
         Draft202012Validator(schema).validate(event)
     assert len(actual) == len(case["expected_spans"])
-    for event, expected in zip(actual, case["expected_spans"], strict=True):
+    for event, expected, (step, response_number) in zip(
+        actual, case["expected_spans"], completed if case["config"]["emit_spans"] else [], strict=True
+    ):
         assert {k: event["properties"][k] for k in expected if k != "attributes"} == {
             k: v for k, v in expected.items() if k != "attributes"
         }
-        assert {k: attrs(event)[k] for k in expected["attributes"]} == expected["attributes"]
+        # The shared fixture lists core attributes; the driver adds these explicit fields.
+        expected_attributes = {
+            **expected["attributes"],
+            "rudderstack.interaction_id": "fixture-interaction",
+            "gen_ai.conversation.id": "fixture-conversation",
+            "user.id": "u",
+        }
+        if step["kind"] == "chat":
+            if not step.get("error"):
+                expected_attributes.update(
+                    {
+                        "gen_ai.response.id": f"response-{response_number}",
+                        "gen_ai.response.finish_reasons": [
+                            "end_turn" if step["provider"] == "anthropic" else "stop"
+                        ],
+                    }
+                )
+                if not step.get("afc_turns"):
+                    expected_attributes.update(
+                        {"gen_ai.usage.input_tokens": 2, "gen_ai.usage.output_tokens": 1}
+                    )
+            if case["config"].get("capture_content"):
+                expected_attributes["gen_ai.input.messages"] = [
+                    {"role": "user", "parts": [{"type": "text", "content": "hello"}]}
+                ]
+                if not step.get("error"):
+                    expected_attributes["gen_ai.output.messages"] = [
+                        {"role": "assistant", "parts": [{"type": "text", "content": "answer"}]}
+                    ]
+        assert attrs(event) == expected_attributes
     assert [e["properties"].get("span_id") for e in analytics.named("ai_llm_response_received")] == case[
         "expected_call_span_ids"
     ]
@@ -743,3 +776,227 @@ def test_billed_parse_exception_span_is_error(analytics: Any) -> None:
     span = analytics.one("ai_otel_span")
     assert span["properties"]["status_code"] == "error"
     assert attrs(span)["gen_ai.usage.input_tokens"] == 3
+
+
+def test_nested_provider_uses_nearest_manual_span(analytics: Any) -> None:
+    ai.configure(emit_spans=True)
+    from rudderstack.ai._intercept import scoped_interceptor
+
+    inner = scoped_interceptor(lambda fn: intercepted(fn), {"call_purpose": "tool"})(lambda **k: {})
+
+    def outer(**kwargs: Any) -> Any:
+        with ai.span(name="tool", operation="execute_tool"):
+            inner(model="inner")
+        return {}
+
+    with ai.ai_interaction():
+        intercepted(outer)(model="outer")
+    events = {e["properties"]["span_name"]: e["properties"] for e in analytics.named("ai_otel_span")}
+    assert events["chat inner"]["parent_span_id"] == events["tool"]["span_id"]
+    assert events["tool"]["parent_span_id"] == events["chat outer"]["span_id"]
+
+
+@pytest.mark.parametrize("pending", [False, True])
+async def test_retained_metadata_does_not_restore_trace_with_real_openai(
+    analytics: Any, pending: bool
+) -> None:
+    import httpx
+    import openai
+
+    from rudderstack.ai._core import _call_details
+    from rudderstack.ai._intercept import scoped_interceptor
+    from rudderstack.ai.openai import wrap_openai
+
+    ai.configure(emit_spans=True)
+    retained = []
+    first = ai.start_interaction()
+    ready, release = asyncio.Event(), asyncio.Event()
+
+    async def retain(**kwargs: Any) -> Any:
+        retained.append(dict(_call_details.get() or {}))
+        ready.set()
+        await release.wait()
+        return {}
+
+    with first.activate():
+        original = asyncio.create_task(intercepted(retain)(model="outer"))
+        await ready.wait()
+    if not pending:
+        release.set()
+        await original
+    first.end()
+    response = {"id": "r", "model": "m", "choices": [], "usage": {"prompt_tokens": 2, "completion_tokens": 1}}
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=response))
+    ) as http:
+        with openai.OpenAI(api_key="test", http_client=http, max_retries=0) as raw:
+            client = wrap_openai(raw)
+            call = scoped_interceptor(lambda fn: fn, retained[0])(client.chat.completions.create)
+            second = ai.start_interaction()
+            with second.activate(), ai.span(name="new tool", operation="execute_tool") as tool:
+                call(model="m", messages=[])
+            second.end()
+    release.set()
+    await original
+    event = next(e for e in analytics.named("ai_otel_span") if e["properties"]["span_name"] == "chat m")
+    assert event["properties"]["trace_id"] == second.sdk_trace_id == tool.trace_id
+    assert event["properties"]["parent_span_id"] == tool.span_id
+    assert event["properties"]["trace_id"] != first.sdk_trace_id
+
+
+def test_failure_without_usage_omits_token_attributes(analytics: Any) -> None:
+    ai.configure(emit_spans=True)
+
+    def fail(**kwargs: Any) -> None:
+        raise RuntimeError("provider")
+
+    with ai.ai_interaction(), pytest.raises(RuntimeError, match="provider"):
+        intercepted(fail)(model="m")
+    assert not any(k.startswith("gen_ai.usage.") for k in attrs(analytics.one("ai_otel_span")))
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_openrouter_duplicate_and_late_use_normalized_provider(analytics: Any, late: bool) -> None:
+    import time
+
+    from rudderstack.ai._core import call_details
+    from rudderstack.ai._span import begin_wrapper
+
+    ai.configure(emit_spans=True)
+    i = ai.start_interaction()
+    call = intercepted(lambda **k: {"response_id": "same"}, provider="openrouter")
+    with i.activate():
+        call(model="anthropic/claude-sonnet-4-5")
+        if late:
+            handle = begin_wrapper(i, time.time_ns())
+            i.end()
+            with call_details({"wrapper_span": handle}):
+                i.record_call(provider="openrouter", model="anthropic/claude-sonnet-4-5", response_id="same")
+        else:
+            call(model="anthropic/claude-sonnet-4-5")
+    i.end()
+    assert [attrs(e)["gen_ai.provider.name"] for e in analytics.named("ai_otel_span")] == [
+        "anthropic",
+        "anthropic",
+    ]
+
+
+@pytest.mark.parametrize("path", ["bedrock", "helper", "iteration"])
+def test_reused_exception_finishes_each_path(analytics: Any, path: str) -> None:
+    from rudderstack.ai._intercept import build_stream_helper_interceptor
+    from rudderstack.ai.bedrock import wrap_bedrock
+
+    ai.configure(emit_spans=True, emit_llm_calls=True)
+    error = RuntimeError("provider")
+
+    def fail(**kwargs: Any) -> Any:
+        raise error
+
+    def stream() -> Any:
+        raise error
+        yield
+
+    class Manager:
+        def __enter__(self) -> Any:
+            raise error
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+    helper = build_stream_helper_interceptor(
+        provider="openai",
+        integration="openai",
+        analytics=None,
+        make_observer=lambda i, e, m, s, k: BaseStreamObserver(i, e, m, "openai"),
+    )(lambda **kwargs: Manager())
+    bedrock = wrap_bedrock(SimpleNamespace(converse=fail))
+    call = intercepted(lambda **kwargs: stream())
+
+    def invoke() -> None:
+        if path == "bedrock":
+            bedrock.converse(modelId="m", messages=[])
+        elif path == "helper":
+            with helper(model="m"):
+                pass
+        else:
+            list(call(model="m", stream=True))
+
+    with ai.ai_interaction():
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match="provider") as caught:
+                invoke()
+            assert caught.value is error
+    assert len(analytics.named("ai_otel_span")) == 2
+    assert len(analytics.named("ai_llm_response_received")) == 1
+
+
+def test_serialized_buffer_in_list_is_removed() -> None:
+    assert strip_binary([{"type": "Buffer", "data": [1, 2]}, "keep", lambda: None]) == ["keep", None]
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_dates_preserved_and_disabled_matches_main(enabled: bool) -> None:
+    from datetime import UTC, date, datetime, time, timedelta, timezone
+
+    ai.configure(emit_spans=enabled)
+    values = [
+        datetime(2026, 1, 1, tzinfo=UTC),
+        datetime(2026, 1, 1),
+        datetime(2026, 1, 1, tzinfo=timezone(timedelta(hours=5, minutes=30))),
+        date(2026, 1, 1),
+        time(12, 30, 45),
+    ]
+    expected = (
+        [
+            "2026-01-01T00:00:00.000Z",
+            "2026-01-01T00:00:00",
+            "2026-01-01T00:00:00+05:30",
+            "2026-01-01",
+            "12:30:45",
+        ]
+        if enabled
+        else [str(v) for v in values]
+    )
+    assert strip_binary(values) == expected
+
+
+@pytest.mark.parametrize("kind", ["dataclass", "object", "model", "tuple", "mapping"])
+@pytest.mark.parametrize("levels", [40, 64, 65])
+def test_typed_containers_count_one_depth_level(kind: str, levels: int) -> None:
+    @dataclass
+    class Link:
+        child: Any
+
+    class Model:
+        def __init__(self, child: Any) -> None:
+            self.child = child
+
+        def model_dump(self) -> Any:
+            return {"child": self.child}
+
+    value: Any = "leaf"
+    for _ in range(levels):
+        if kind == "tuple":
+            value = (value,)
+        elif kind == "mapping":
+            value = PortableMap([("child", value)])
+        else:
+            value = {"dataclass": Link, "object": lambda child: SimpleNamespace(child=child), "model": Model}[
+                kind
+            ](value)
+    # At the depth boundary the entire edge disappears, including in arrays.
+    expected: Any = "leaf"
+    for n in range(min(levels, 64)):
+        if levels > 64 and n == 0:
+            expected = [] if kind == "tuple" else {}
+        else:
+            expected = [expected] if kind == "tuple" else {"child": expected}
+    assert strip_binary(value) == expected
+
+
+def test_tracing_otlp_only_reexports_shared_encoder() -> None:
+    from rudderstack.ai import _span_otlp
+    from rudderstack.ai.tracing import _otlp
+
+    assert _otlp.encode_span is _span_otlp.encode_span
+    assert not any(hasattr(_otlp, name) for name in ("_hex", "_masked", "_attributes"))

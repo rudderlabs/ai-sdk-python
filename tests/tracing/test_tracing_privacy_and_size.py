@@ -14,6 +14,7 @@ from opentelemetry.trace import Link, SpanContext, Status, StatusCode, TraceFlag
 from rudderstack.analytics.request import DatetimeSerializer
 
 import rudderstack.ai
+from rudderstack.ai._span_otlp import encode_span
 from rudderstack.ai.tracing import (
     CONTENT_ATTRIBUTE_KEYS,
     CONTENT_ATTRIBUTE_PREFIXES,
@@ -23,7 +24,6 @@ from rudderstack.ai.tracing import (
 )
 from rudderstack.ai.tracing._content import NEVER_EXPORTED_ATTRIBUTE_KEYS
 from rudderstack.ai.tracing._event import TRUNCATION_SUFFIX, as_count, as_string, message_size
-from rudderstack.ai.tracing._otlp import _attributes
 from tracing_support import (
     GEN_AI_ATTRS,
     supports_scope_attributes,
@@ -572,18 +572,11 @@ def test_span_content_withheld_by_the_redact_hook_is_removed(make_harness: Any) 
 
 @pytest.mark.parametrize("containers", ["mapping", "array_mapping", "mapping_array_mapping"])
 def test_nested_withholding_drops_whole_attribute_without_mutation(containers: str) -> None:
-    value: dict[str, Any] = {
-        "kvlistValue": {
-            "values": [
-                {"key": "first", "value": {"stringValue": "keep"}},
-                {"key": "second", "value": {"stringValue": "withhold"}},
-            ]
-        }
-    }
+    value: Any = {"first": "keep", "second": "withhold"}
     if containers != "mapping":
-        value = {"arrayValue": {"values": [{"intValue": "7"}, value]}}
+        value = [7, value]
     if containers == "mapping_array_mapping":
-        value = {"kvlistValue": {"values": [{"key": "nested", "value": value}]}}
+        value = {"nested": value}
     original = copy.deepcopy(value)
     seen: list[str] = []
 
@@ -591,11 +584,15 @@ def test_nested_withholding_drops_whole_attribute_without_mutation(containers: s
         seen.append(text)
         return None if text == "withhold" else "masked"
 
-    holder = {
-        "attributes": [{"key": "input.value", "value": value}, {"key": "count", "value": {"intValue": "1"}}]
-    }
-    _attributes(holder, strip=False, mask=mask)
-    assert holder["attributes"] == [{"key": "count", "value": {"intValue": "1"}}]
+    span = ReadableSpan(
+        name="test",
+        context=SpanContext(1, 2, False),
+        attributes={"input.value": value, "count": 1},
+    )
+    encoded = encode_span(span, capture_content=True, mask=mask)
+    assert encoded["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["attributes"] == [
+        {"key": "count", "value": {"intValue": "1"}}
+    ]
     assert seen == ["keep", "withhold"]
     assert value == original
 
