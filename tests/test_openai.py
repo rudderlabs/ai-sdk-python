@@ -557,7 +557,7 @@ def test_invalid_openrouter_cost_falls_back_to_registered_price(analytics, serve
     assert analytics.one("ai_response_received")["properties"]["total_cost_usd"] == 0.00124
 
 
-def test_litellm_proxy_raw_response_leaves_header_cost_untracked(analytics, server):
+def test_litellm_proxy_raw_response_header_cost(analytics, server):
     server.script("chat", {"json": CHAT_RESPONSE, "headers": {"x-litellm-response-cost": "0.42"}})
     client = wrap_openai(
         openai.OpenAI(api_key="t", base_url=f"{server.url}/v1", max_retries=0), provider="litellm"
@@ -566,7 +566,7 @@ def test_litellm_proxy_raw_response_leaves_header_cost_untracked(analytics, serv
     parsed = raw.parse()
     assert parsed.id == "chatcmpl-abc"
     assert "additional_headers" not in (getattr(parsed, "_hidden_params", None) or {})
-    assert not analytics.events
+    assert analytics.one("ai_response_received")["properties"]["total_cost_usd"] == 0.42
 
 
 def test_streamed_reported_cost_wins_over_registered_price(analytics, server):
@@ -1246,21 +1246,21 @@ def test_streamed_response_preserves_requested_model_after_routing(analytics, cl
 # ------------------------------------------------------------------ other entry points
 
 
-def test_with_raw_response_does_not_record_calls(analytics, client, chat):
+def test_with_raw_response_is_tracked(analytics, client, chat):
     chat({"json": CHAT_RESPONSE})
     with ai_interaction(user_id="u"):
         raw = client.chat.completions.with_raw_response.create(model="gpt-4o-mini", messages=[])
     assert raw.parse().id == "chatcmpl-abc" and raw.http_response.status_code == 200
     p = analytics.one("ai_response_received")["properties"]
-    assert p["llm_call_count"] == 0 and p["total_input_tokens"] == 0
+    assert p["llm_call_count"] == 1 and p["total_input_tokens"] == 1200
 
 
-async def test_async_with_raw_response_does_not_record_calls(analytics, async_client, chat):
+async def test_async_with_raw_response_is_tracked(analytics, async_client, chat):
     chat({"json": CHAT_RESPONSE})
     with ai_interaction(user_id="u"):
         raw = await async_client.chat.completions.with_raw_response.create(model="gpt-4o-mini", messages=[])
     assert raw.parse().id == "chatcmpl-abc"
-    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 0
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
 
 
 def test_beta_chat_completions_are_tracked(analytics, client, chat):

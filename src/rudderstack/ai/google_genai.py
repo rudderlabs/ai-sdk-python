@@ -459,6 +459,10 @@ class _GoogleStreamObserver(BaseStreamObserver):
             self.cached_input_tokens = total.cached_input_tokens
         return True
 
+    def stream_complete(self) -> bool:
+        """Only the current AFC request's terminal can complete the stream."""
+        return self._request_finished
+
     def finish(self, status: str | None, exc: BaseException | None) -> None:
         unseen = len(self._history_turns) + 1 - self.call_count
         if unseen > 0:

@@ -979,7 +979,7 @@ def test_captured_dates_match_in_product_events_and_spans(analytics: Any, enable
                 "output_tool_calls": [{"name": "lookup", "arguments": {"at": occurred}}],
             }
         )(model="m")
-    expected = "2026-01-01T00:00:00.123Z"
+    expected = "2026-01-01T00:00:00.123Z" if enabled else str(occurred)
     product = analytics.one("ai_llm_response_received")["properties"]
     assert product["input_messages"][0]["parts"][0]["content"] == expected
     assert product["input_messages"][1]["parts"][0]["arguments"] == {"at": expected}
@@ -1440,8 +1440,9 @@ async def test_raw_response_only_finishes_span(
         model="m", messages=[], **({"max_tokens": 10} if provider == "anthropic" else {})
     )
     raw = await result if async_call else result
-    assert not analytics.named("ai_llm_response_received")
-    assert not analytics.named("ai_response_received")
+    legacy_raw = provider == "openai" and not enabled
+    assert len(analytics.named("ai_llm_response_received")) == int(legacy_raw)
+    assert len(analytics.named("ai_response_received")) == int(legacy_raw)
     assert len(analytics.named("ai_otel_span")) == int(enabled)
     parsed = raw.parse()
     if hasattr(parsed, "__await__"):

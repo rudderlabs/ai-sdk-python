@@ -299,6 +299,10 @@ def _interceptor(analytics: AnalyticsClient | None, *, stream: bool) -> Intercep
                 return original(*args, **kwargs)
             resolved = safe_call(resolve_interaction_for_call, analytics, INTEGRATION)
             interaction, ephemeral = resolved if resolved else (None, False)
+            if _config.emit_spans:
+                model = kwargs.get("modelId")
+                started = time.time_ns()
+                handle = begin_wrapper(interaction, started, provider=PROVIDER, model=model)
             if interaction is not None:
                 safe_call(interaction._note_request, kwargs.get("messages"))
                 safe_call(_record_tool_results, interaction, kwargs)
@@ -310,9 +314,11 @@ def _interceptor(analytics: AnalyticsClient | None, *, stream: bool) -> Intercep
             details = dict(_call_details.get() or {})
             if input_messages is not None and details is not None:
                 details["input_messages"] = input_messages  # read by record_call, error path included
-            model = kwargs.get("modelId")
-            started = time.time_ns()
-            details["wrapper_span"] = begin_wrapper(interaction, started, provider=PROVIDER, model=model)
+            if not _config.emit_spans:
+                model = kwargs.get("modelId")
+                started = time.time_ns()
+                handle = begin_wrapper(interaction, started, provider=PROVIDER, model=model)
+            details["wrapper_span"] = handle
             methods = []
             method: Any = original
             while method is not None and id(method) not in methods:

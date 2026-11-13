@@ -459,11 +459,13 @@ def flush(timeout: float | None = None) -> bool:
         _mark_flushed()
         from ._span import finish_pending_wrappers
 
-        finish_pending_wrappers()
-        done = _classify.wait(min(seconds, _default_wait()))  # later results are dropped anyway
+        settled = _finish_by_deadline(finish_pending_wrappers, deadline) if _config.emit_spans else True
+        done = _classify.wait(
+            min(max(0, deadline - time.monotonic()), _default_wait())
+        )  # later results are dropped anyway
         failures = _Failures("flush")
         drained = _drain_clients(remembered_clients(), deadline, failures)
-        in_time = _flushed(drained and done, seconds)
+        in_time = _flushed(drained and done and settled, seconds)
         return failures.finish() and in_time  # both reported, whichever happened
     except Exception as exc:
         report("internal", "flush", exc)
@@ -478,15 +480,19 @@ async def aflush(timeout: float | None = None) -> bool:  # noqa: ASYNC109 - same
         _mark_flushed()
         from ._span import finish_pending_wrappers
 
-        finish_pending_wrappers()
-        done = await _classify.await_pending(min(seconds, _default_wait()))
+        settled = (
+            await asyncio.to_thread(_finish_by_deadline, finish_pending_wrappers, deadline)
+            if _config.emit_spans
+            else True
+        )
+        done = await _classify.await_pending(min(max(0, deadline - time.monotonic()), _default_wait()))
         failures = _Failures("flush")
         try:
             drained = await asyncio.to_thread(_drain_clients, remembered_clients(), deadline, failures)
         except BaseException:  # cancelled: still pass on errors collected so far, and later ones as they come
             failures.finish()
             raise
-        in_time = _flushed(drained and done, seconds)
+        in_time = _flushed(drained and done and settled, seconds)
         return failures.finish() and in_time  # both reported, whichever happened
     except Exception as exc:
         report("internal", "flush", exc)
@@ -507,14 +513,34 @@ def shutdown(timeout: float | None = None) -> bool:
     Returns:
         What :func:`flush` returns.
     """
+    if _config.emit_spans:
+        seconds = _seconds(timeout, CLIENT_FLUSH_TIMEOUT)
+        deadline = time.monotonic() + seconds
+        ended = _finish_by_deadline(_end_open_interactions, deadline)
+        drained = flush(max(0, deadline - time.monotonic()))
+        return ended and drained
     _end_open_interactions()
     return flush(timeout)
 
 
 async def ashutdown(timeout: float | None = None) -> bool:  # noqa: ASYNC109 - same signature as shutdown()
     """Async :func:`shutdown`: end open interactions, then :func:`aflush`."""
+    if _config.emit_spans:
+        seconds = _seconds(timeout, CLIENT_FLUSH_TIMEOUT)
+        deadline = time.monotonic() + seconds
+        ended = await asyncio.to_thread(_finish_by_deadline, _end_open_interactions, deadline)
+        drained = await aflush(max(0, deadline - time.monotonic()))
+        return ended and drained
     _end_open_interactions()
     return await aflush(timeout)
+
+
+def _finish_by_deadline(work: Callable[[], None], deadline: float) -> bool:
+    """Hand off SDK completion so a blocking analytics enqueue cannot consume the deadline."""
+    context = contextvars.copy_context()
+    worker = _flush_in_thread(lambda: context.run(work))
+    worker.join(max(0, deadline - time.monotonic()))
+    return not worker.is_alive()
 
 
 def _end_open_interactions() -> None:

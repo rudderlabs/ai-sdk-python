@@ -1076,13 +1076,19 @@ async def test_conformance(server, scenario):
     emitted = [e for e in server.events if e.get("_write_key") == write_key]
     invalid = [(e["event"], errs) for e in emitted if (errs := conformance_errors(e))]
     assert not invalid, invalid
+    expected = scenario["expected"]
+    if scenario["name"] == "per_call_content_binary_never_sent" and not config.get("emit_spans"):
+        # D25 preserves main's numeric byte-object treatment with spans disabled.
+        expected = json.loads(
+            (pathlib.Path(__file__).parent / "fixtures/emit-spans-off-main.json").read_text()
+        )["conformance"]
     diffs = differences(
         normalise(
             emitted,
             exact_call_timing=scenario.get("exact_call_timing", False),
             per_call_content=scenario.get("per_call_content", False),
         ),
-        scenario["expected"],
+        expected,
         exact=scenario.get("exact_numbers", False),
     )
     assert not diffs, "\n".join(diffs)

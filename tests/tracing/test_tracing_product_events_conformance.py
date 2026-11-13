@@ -104,8 +104,14 @@ def test_matches_node_sdk(server: MockServer, case: dict[str, Any]) -> None:
     emitted = [e for e in server.events if e.get("_write_key") == write_key and e["event"] != "ai_otel_span"]
     invalid = [(e["event"], errs) for e in emitted if (errs := conformance_errors(e))]
     assert not invalid, invalid
+    expected = case["expected"]
+    if case["name"] == "per_call_content_data_uri_never_sent":
+        # D25: spans-off product content retains the output recorded on main.
+        expected = json.loads((Path(__file__).parents[1] / "fixtures/emit-spans-off-main.json").read_text())[
+            "tracing_product"
+        ]
     diffs = differences(
         normalise(emitted, exact_durations=True, per_call_content=config.get("perCallContent", False)),
-        case["expected"],
+        expected,
     )
     assert not diffs, "\n".join(diffs)

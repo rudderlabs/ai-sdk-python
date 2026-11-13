@@ -108,6 +108,7 @@ class SpanHandle:
     content_captured: bool = False
     error_type: str | None = None
     error: BaseException | None = None
+    pending_completion: Callable[[], None] | None = None
 
     def set_attributes(self, attributes: dict[str, Any]) -> None:
         """Add attributes while retaining the operation and source chosen at entry."""
@@ -135,6 +136,7 @@ class SpanHandle:
             if not self.span_id or self.ended:
                 return
             self.ended = True
+            self.pending_completion = None
             _pending_wrappers.pop(self.span_id, None)
         from ._core import safe_call
 
@@ -152,7 +154,7 @@ def _begin(interaction: Any, started_ns: int, *, wrapper: bool) -> SpanHandle:
     )
 
     ended_owner = interaction is not None and interaction.ended
-    if ended_owner:
+    if ended_owner and not wrapper:
         interaction = None
     if (
         not _config.emit_spans
@@ -227,7 +229,11 @@ def finish_pending_wrappers() -> None:
     """Settle every still-pending invocation as unread/cancelled without touching its body."""
     with _pending_lock:
         pending = list(_pending_wrappers.values())
+    from ._core import safe_call
+
     for handle in pending:
+        if handle.pending_completion is not None:
+            safe_call(handle.pending_completion)
         handle._end("cancelled", failed=True)
 
 

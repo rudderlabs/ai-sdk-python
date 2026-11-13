@@ -134,6 +134,83 @@ def _plain_or_none(value: Any) -> Any:
     return None if plain is _DROP else plain
 
 
+def _product_plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
+    """JSON-compatible copy: provider SDK objects become dicts, anything else its string.
+
+    Left out (:data:`_DROP`; a mapping or list simply loses the entry): native bytes at any depth, a
+    value that contains itself, anything nested deeper than :data:`MAX_DEPTH`, and a mapping with a key
+    that is neither a string nor an integer (an integer key becomes its decimal string).
+    """
+    if value is None or isinstance(value, str | bool | int | float):
+        return value
+    if isinstance(value, _BYTES):
+        return _DROP
+    if id(value) in path or depth >= MAX_DEPTH:
+        return _DROP
+    inner = path | {id(value)}
+    if isinstance(value, Mapping):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            if isinstance(k, bool) or not isinstance(k, str | int):
+                return _DROP
+            plain = _product_plain(v, inner, depth + 1)
+            if plain is not _DROP:
+                out[str(k)] = plain
+        return out
+    if isinstance(value, Sequence):
+        return [v for v in (_product_plain(item, inner, depth + 1) for item in value) if v is not _DROP]
+    dump = getattr(value, "model_dump", None)
+    if callable(dump):
+        try:
+            return _product_plain(
+                dump(), inner, depth + 1
+            )  # python mode keeps bytes as bytes: dropped, not decoded
+        except Exception:  # noqa: S110 - not dumpable: fall back to its string
+            pass
+    return str(value)
+
+
+def _product_plain_or_none(value: Any) -> Any:
+    plain = _product_plain(value)
+    return None if plain is _DROP else plain
+
+
+def _product_is_bytes(v: Any) -> bool:
+    """Native byte buffers, ``{"0": 1, "1": 2}`` byte objects and ``{"type": "Buffer", "data": [...]}``."""
+    if isinstance(v, bytes | bytearray | memoryview):
+        return True
+    if not isinstance(v, dict) or not v:
+        return False
+    if v.get("type") == "Buffer" and isinstance(v.get("data"), list):
+        return all(_is_byte(n) for n in v["data"])
+    return all(isinstance(k, str) and k.isascii() and k.isdigit() and _is_byte(n) for k, n in v.items())
+
+
+def _product_strip_binary(value: Any) -> Any:
+    """Removes inline binary from any value.
+
+    Byte arrays are deleted (from their object or list), a ``data:`` URI string becomes
+    ``data:<media type>``, and an object that looks like media (a ``mime_type``, ``mimeType``,
+    ``media_type``, ``mediaType`` or ``source_type`` key, or a media ``type``) loses its ``data``,
+    ``bytes``, ``base64`` and ``b64_json`` keys.
+    """
+    if isinstance(value, str):
+        uri = _DATA_URI.match(value)
+        return f"data:{uri[1] or ''}" if uri else value
+    if isinstance(value, list | tuple):
+        return [_product_strip_binary(v) for v in value if not _product_is_bytes(v)]
+    if isinstance(value, dict):
+        media = any(k in _MEDIA_KEYS for k in value) or (
+            isinstance(value.get("type"), str) and value["type"] in _MEDIA_TYPES
+        )
+        return {
+            k: _product_strip_binary(v)
+            for k, v in value.items()
+            if not _product_is_bytes(v) and not (media and k in _PAYLOAD_KEYS)
+        }
+    return value
+
+
 def _cap_strings(value: Any, hit: list[bool]) -> Any:
     """Shortens every string longer than the masking cap, so masking never withholds a long message."""
     if isinstance(value, str):
@@ -245,18 +322,20 @@ def _well_formed(messages: Any) -> list[GenAiMessage]:
     return out
 
 
-def _tool_calls_of(output_tool_calls: Any) -> list[GenAiToolCall]:
+def _tool_calls_of(
+    output_tool_calls: Any, plain: Callable[[Any], Any] = _plain_or_none
+) -> list[GenAiToolCall]:
     calls: list[GenAiToolCall] = []
     if not isinstance(output_tool_calls, list | tuple):
         return calls
     for t in output_tool_calls:
         if not isinstance(t, Mapping) or not isinstance(t.get("name"), str) or t["name"] == "":
             continue
-        arguments = _plain_or_none(t.get("arguments"))
+        arguments = plain(t.get("arguments"))
         if arguments is None:
             calls.append({"name": t["name"]})
         else:
-            parsed = _plain_or_none(parse_tool_value(arguments))  # parsed JSON is capped too
+            parsed = plain(parse_tool_value(arguments))  # parsed JSON is capped too
             calls.append({"name": t["name"], **({} if parsed is None else {"arguments": parsed})})
     return calls
 
@@ -269,13 +348,17 @@ def capture_call_content(
     Strings past the masking cap are shortened, then every string is masked like ``prompt_text``. A field
     with a withheld string (hook failure) is left out whole.
     """
+    from ._core import _config
+
+    plain = _plain_or_none if _config.emit_spans else _product_plain_or_none
+    strip = strip_binary if _config.emit_spans else _product_strip_binary
     content: CallContent = {}
     # Content must never break the call: a field that fails to build is left out.
     try:
-        messages = _well_formed(_plain_or_none(input_messages))
+        messages = _well_formed(plain(input_messages))
         if messages:
             hit = [False]
-            masked = mask_value(_cap_strings(strip_binary(messages), hit), mask)
+            masked = mask_value(_cap_strings(strip(messages), hit), mask)
             if masked is not None:
                 content["input_messages"] = masked
                 if hit[0]:
@@ -290,9 +373,9 @@ def capture_call_content(
     except Exception:
         logger.debug("rudderstack.ai: output_text left out (could not be built)", exc_info=True)
     try:
-        calls = _tool_calls_of(output_tool_calls)
+        calls = _tool_calls_of(output_tool_calls, plain)
         if calls:
-            masked_calls = mask_value(_cap_strings(strip_binary(calls), [False]), mask)
+            masked_calls = mask_value(_cap_strings(strip(calls), [False]), mask)
             if masked_calls is not None:
                 content["output_tool_calls"] = masked_calls
     except Exception:

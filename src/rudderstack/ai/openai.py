@@ -701,6 +701,22 @@ def _is_stream(kwargs: dict[str, Any]) -> bool:
     return kwargs.get("stream") is True
 
 
+def _parsed(on_response: Callable[..., None]) -> Callable[..., None]:
+    """``on_response`` for ``with_raw_response``: ``parse()`` is cached, so the app's own call is free."""
+
+    def record(
+        interaction: Interaction, raw: Any, requested_model: str | None, started_ns: int, request: Any = None
+    ) -> None:
+        parsed = raw.parse()
+        if inspect.isawaitable(parsed):  # a future SDK's async parse: not read here
+            if inspect.iscoroutine(parsed):
+                parsed.close()
+            return
+        on_response(interaction, parsed, requested_model, started_ns, request, get(raw, "headers") or {})
+
+    return record
+
+
 # ------------------------------------------------------------------ public API
 
 
@@ -773,7 +789,7 @@ def _wrap[ClientT](
         )
         for method in ("create", "parse"):
             interceptors[(*chat, "with_raw_response", method)] = build_interceptor(
-                **chat_options, on_response=lambda *args: None, untracked=_is_stream, raw_response=True
+                **chat_options, on_response=_parsed(on_chat), untracked=_is_stream, raw_response=True
             )
     responses_options = {
         **common,
@@ -797,11 +813,11 @@ def _wrap[ClientT](
     interceptors[("responses", "with_raw_response", "create")] = build_interceptor(
         **responses_options,
         untracked=lambda kwargs: _is_stream(kwargs) or _is_background(kwargs),
-        on_response=lambda *args: None,
+        on_response=_parsed(on_response),
         raw_response=True,
     )
     interceptors[("responses", "with_raw_response", "parse")] = build_interceptor(
-        **responses_options, untracked=_is_stream, on_response=lambda *args: None, raw_response=True
+        **responses_options, untracked=_is_stream, on_response=_parsed(on_response), raw_response=True
     )
 
     from ._intercept import build_raw_streaming_interceptor

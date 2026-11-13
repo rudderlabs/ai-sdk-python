@@ -412,7 +412,7 @@ def test_values_nested_deeper_than_64_levels_are_cut_off(analytics: Any) -> None
 
 
 def test_primitive_dict_keys_are_stringified_and_other_keys_are_dropped(analytics: Any) -> None:
-    configure(emit_llm_calls=True, capture_content=True)
+    configure(emit_spans=True, emit_llm_calls=True, capture_content=True)
     with ai_interaction(user_id="u") as i:
         i.record_call(
             **CALL,

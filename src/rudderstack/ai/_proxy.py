@@ -9,6 +9,7 @@ instrumentation on the same SDK keeps working.
 from __future__ import annotations
 
 import asyncio
+import builtins
 import contextlib
 import inspect
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -19,6 +20,10 @@ from ._span import finish_wrapper, wrapper_details
 
 Path = tuple[str, ...]
 Interceptor = Callable[[Callable[..., Any]], Callable[..., Any]]
+
+# Python's import cache covers normal aliases; independently vendored packages share
+# this interpreter registry so the outer wrapper can unwrap their proxy safely.
+_proxy_types: set[type[Any]] = vars(builtins).setdefault("_rudderstack_ai_proxy_types", set())
 
 _REWRAP = ("with_options", "copy")  # these return a new client: keep it instrumented
 
@@ -35,6 +40,11 @@ class ClientProxy:
         path: Path = (),
         rewrap: Callable[[Any], Any] | None = None,
     ) -> None:
+        from ._core import _config
+
+        if _config.emit_spans:
+            while isinstance(target, tuple(_proxy_types)):
+                target = object.__getattribute__(target, "_target")
         object.__setattr__(self, "_target", target)
         object.__setattr__(self, "_path", path)
         object.__setattr__(self, "_interceptors", interceptors)
@@ -81,9 +91,16 @@ class ClientProxy:
         return self._target
 
 
+_proxy_types.add(ClientProxy)
+
+
 def unwrap[T](client: T) -> T:
     """Return the original client of a wrapped one (or the client itself)."""
-    return cast(T, client.unwrapped) if isinstance(client, ClientProxy) else client
+    return (
+        cast(T, object.__getattribute__(client, "_target"))
+        if isinstance(client, tuple(_proxy_types))
+        else client
+    )
 
 
 def _rewrapping(method: Callable[..., Any], rewrap: Callable[[Any], Any]) -> Callable[..., Any]:
@@ -112,11 +129,23 @@ class _StreamProxyBase:
         self._done = False
         self._owner_task: asyncio.Task[Any] | None = None
         self._interaction = interaction
+        handle = (getattr(observer, "details", None) or {}).get("wrapper_span")
+        if handle is not None and handle.span_id:
+            handle.pending_completion = self.finish_cancelled
         if interaction is not None:
             interaction.track_stream(self)
 
     def _finish(self, status: str | None, exc: BaseException | None = None) -> None:
         if not self._done:
+            handle = (getattr(self._observer, "details", None) or {}).get("wrapper_span")
+            cancelled = status == "cancelled" or isinstance(exc, asyncio.CancelledError)
+            if (
+                handle is not None
+                and handle.span_id
+                and cancelled
+                and safe_call(getattr(self._observer, "stream_complete", lambda: False))
+            ):
+                status, exc = None, None
             self._done = True
             if self._owner_task is not None:
                 self._owner_task.remove_done_callback(self._task_done)
@@ -134,10 +163,7 @@ class _StreamProxyBase:
     def _task_done(self, task: asyncio.Task[Any]) -> None:
         self._owner_task = None
         if task.cancelled() and not self._done:
-            handle = (getattr(self._observer, "details", None) or {}).get("wrapper_span")
-            if handle is not None and not handle.ended:
-                safe_call(self._finish_span, handle, "cancelled")
-                handle._end("cancelled", failed=True)
+            self._finish("cancelled")
 
     def _finish_span(self, handle: Any, error_type: str = "span_capture_error") -> None:
         finish_wrapper(
@@ -223,6 +249,7 @@ class AsyncStreamProxy(_StreamProxyBase):
     def __init__(self, stream: Any, observer: StreamObserver, interaction: Interaction | None = None) -> None:
         super().__init__(stream, observer, interaction)
         self._iterator: AsyncIterator[Any] | None = None
+        self._reader_task: asyncio.Task[Any] | None = None
         handle = (getattr(observer, "details", None) or {}).get("wrapper_span")
         if handle is not None and handle.span_id:
             with contextlib.suppress(RuntimeError):
@@ -237,7 +264,13 @@ class AsyncStreamProxy(_StreamProxyBase):
             while True:
                 with wrapper_details(getattr(self._observer, "details", None)):
                     try:
-                        chunk = await anext(iterator)
+                        handle = (getattr(self._observer, "details", None) or {}).get("wrapper_span")
+                        if handle is not None and handle.span_id:
+                            self._reader_task = asyncio.current_task()
+                        try:
+                            chunk = await anext(iterator)
+                        finally:
+                            self._reader_task = None
                     except StopAsyncIteration:
                         break
                     visible = safe_call(self._observer.on_chunk, chunk) is not False
@@ -257,7 +290,12 @@ class AsyncStreamProxy(_StreamProxyBase):
                     logger.debug("rudderstack.ai: failed to close stream", exc_info=True)
             raise
         except BaseException as exc:
+            handle = (getattr(self._observer, "details", None) or {}).get("wrapper_span")
             self._finish("error", exc)
+            if isinstance(exc, asyncio.CancelledError) and handle is not None and handle.span_id:
+                # Cancellation must release the provider even if its decoder was blocked.
+                with contextlib.suppress(Exception):
+                    await self.close()
             raise
         else:
             self._finish(None)
@@ -277,7 +315,13 @@ class AsyncStreamProxy(_StreamProxyBase):
         await self.close()
 
     async def close(self) -> None:
-        """Close the underlying stream; reports it as cancelled if unfinished."""
+        """Close the provider and cancel a blocked read, settling its span immediately."""
+        handle = (getattr(self._observer, "details", None) or {}).get("wrapper_span")
+        if handle is not None and handle.span_id:
+            self._finish("cancelled")
+            reader = self._reader_task
+            if reader is not None and reader is not asyncio.current_task():
+                reader.cancel()
         try:
             closer = getattr(self._stream, "close", None)
             if closer is not None:

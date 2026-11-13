@@ -393,6 +393,12 @@ def _tool_runner(interceptors: dict[Path, Interceptor]) -> Interceptor:
     return interceptor
 
 
+def _spans_enabled() -> bool:
+    from ._core import _config
+
+    return _config.emit_spans
+
+
 def wrap_anthropic[ClientT](
     client: ClientT,
     *,
@@ -445,7 +451,7 @@ def wrap_anthropic[ClientT](
                 input_messages=_input_messages,
                 on_request=_record_tool_results,
                 raw_response=True,
-                untracked=lambda kwargs: kwargs.get("stream") is True,
+                untracked=lambda kwargs: kwargs.get("stream") is True or not _spans_enabled(),
             )
         interceptors[(*prefix, "stream")] = build_stream_helper_interceptor(
             provider=provider,
