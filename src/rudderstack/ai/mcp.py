@@ -70,6 +70,12 @@ logger = logging.getLogger("rudderstack.ai")
 INTEGRATION: Integration = "mcp"
 REQUEST_CONTEXT = "request_context"
 """The optional argument added to every tool's input schema, stripped before the tool runs."""
+# Unicode White_Space, matching Go's strings.TrimSpace and Node's \p{White_Space}.
+_WHITE_SPACE = (
+    "\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
 CAPABILITY_TOOL = "request_capability"
 """Deprecated tool injected with ``capability_requests``; use ``feedback_requests``."""
 CAPABILITY_TITLE = "Request a missing capability"
@@ -1523,8 +1529,10 @@ class _Middleware:
             return {}
         out: dict[str, Any] = {}
         intent = raw.get("intent")
-        if rc.intents and isinstance(intent, str) and intent.strip():
-            out["intent"] = intent.strip() if intent.strip() in rc.intents else "other"
+        if isinstance(intent, str):
+            intent = intent.strip(_WHITE_SPACE)
+            if rc.intents and intent:
+                out["intent"] = intent if intent in rc.intents else "other"
         if rc.user_sentiment and raw.get("user_sentiment") in _SENTIMENTS:
             out["user_sentiment"] = raw["user_sentiment"]
         if self.capture_content:

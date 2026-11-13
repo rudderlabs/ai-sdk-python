@@ -598,7 +598,19 @@ async def test_own_request_context_before_listing_and_after_wrapping(local_analy
 
 @pytest.mark.parametrize("mode", ERAS)
 @pytest.mark.parametrize(
-    ("intent", "expected"), [(" debug_delivery ", "debug_delivery"), (" \t\n ", None), ("", None)]
+    ("intent", "expected"),
+    [
+        (" debug_delivery ", "debug_delivery"),
+        ("\u0085debug_delivery\u0085", "debug_delivery"),
+        ("\u3000debug_delivery\u2029", "debug_delivery"),
+        ("\ufeffdebug_delivery", "other"),
+        ("\u001cdebug_delivery", "other"),
+        ("\u0085", None),
+        ("\u3000 \t", None),
+        ("\ufeff", "other"),
+        (" \t\n ", None),
+        ("", None),
+    ],
 )
 async def test_request_context_intent_is_trimmed_and_blank_is_omitted(
     local_analytics, mode, intent, expected
