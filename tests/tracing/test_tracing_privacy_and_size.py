@@ -684,3 +684,19 @@ def test_request_headers_are_never_exported(make_harness: Any, capture: bool) ->
     strings = _attr_strings(event)
     assert "ai.request.headers.authorization" not in strings
     assert ("ai.response.providerMetadata" in strings) is capture
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_binary_finish_reasons_never_reach_summary_or_otlp(capture: bool) -> None:
+    span = _readable(
+        attributes={
+            **GEN_AI_ATTRS,
+            "gen_ai.response.finish_reasons": [b"secret", "stop", {"type": "Buffer", "data": [1, 2]}],
+        }
+    )
+    message = RudderStackSpanExporter(_Recorder(), capture_content=capture).to_message(span)
+    assert message is not None
+    assert message["properties"]["gen_ai"]["finish_reasons"] == ["stop"]
+    assert "secret" not in json.dumps(message)
+    assert "Buffer" not in json.dumps(message)
+    assert "bytesValue" not in json.dumps(message)

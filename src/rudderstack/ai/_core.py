@@ -2409,6 +2409,8 @@ class Interaction:
             else None
         )
         handle = (_call_details.get() or {}).get("wrapper_span") if not from_span else None
+        if handle is not None and handle.interaction is not self:
+            handle = None
         if handle is not None:
             handle.content = content
             handle.content_captured = True

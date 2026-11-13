@@ -149,8 +149,22 @@ def build_interceptor(
 
     def interceptor(original: Callable[..., Any]) -> Callable[..., Any]:
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            from ._core import _config
+            from ._core import _config, current_interaction
+            from ._span import _active
 
+            inherited = _call_details.get() or {}
+            handle = inherited.get("wrapper_span")
+            owner = current_interaction()
+            if (
+                handle is not None
+                and not handle.ended
+                and (owner is None or handle.interaction is owner)
+                and _active.get() is handle
+                and id(wrapper) in inherited.get("wrapper_methods", ())
+            ):
+                return original(*args, **kwargs)
+            if raw_response and not _config.emit_spans:
+                return original(*args, **kwargs)
             if (
                 untracked is not None
                 and safe_call(untracked, kwargs)
@@ -163,7 +177,7 @@ def build_interceptor(
             state, fallback = _prepared(prepare_stream if stream_call else None, kwargs)
             resolved = safe_call(resolve_interaction_for_call, analytics, integration)
             interaction, ephemeral = resolved if resolved else (None, False)
-            if interaction is not None:
+            if interaction is not None and not raw_response:
                 request_value = (
                     safe_call(request, kwargs) if request is not None else request_messages(kwargs)
                 )
@@ -183,6 +197,12 @@ def build_interceptor(
                 input_messages,
                 raw_response,
             )
+            methods = []
+            method: Any = original
+            while method is not None and id(method) not in methods:
+                methods.append(id(method))
+                method = getattr(method, "__wrapped__", None)
+            call.details["wrapper_methods"] = tuple(methods)
             refusal: str | None = None
             try:
                 with wrapper_details(call.details):
@@ -246,6 +266,8 @@ class _Call:
         self.on_response = on_response
         self.started = started
         self.details = {**(_call_details.get() or {}), "wrapper_span": begin_wrapper(interaction, started)}
+        if raw_response and ephemeral and interaction is not None:
+            interaction._untracked = True
 
     def failed(self, exc: BaseException) -> None:
         """Record failure and complete its span without replacing the provider exception."""
@@ -258,6 +280,7 @@ class _Call:
         handle = self.details.get("wrapper_span")
         if handle is not None:
             handle.error_type = kind
+            handle.error = exc
         with wrapper_details(self.details):
             safe_call(self._failed, exc)
             finish_wrapper(
@@ -274,6 +297,10 @@ class _Call:
             )
 
     def _failed(self, exc: BaseException) -> None:
+        if self.raw_response:
+            if self.ephemeral and self.interaction is not None:
+                safe_call(self.interaction.end)
+            return
         completion = getattr(exc, "completion", None)
         if self.interaction is not None and completion is not None and not was_recorded(exc):
             # The OpenAI SDK's parse helpers raise on a completed (billed) call cut off or filtered:
@@ -337,7 +364,7 @@ def _handle_scoped(result: Any, call: _Call, is_stream: bool, state: Any, make_o
     interaction = call.interaction
     if interaction is None:
         return result
-    if call.raw_response and is_stream:
+    if call.raw_response:
         _finish_raw(call, result)
         if call.ephemeral:
             safe_call(interaction.end)
@@ -356,20 +383,7 @@ def _handle_scoped(result: Any, call: _Call, is_stream: bool, state: Any, make_o
             call.ephemeral,
         )
 
-    def record_response() -> None:
-        try:
-            call.on_response(interaction, result, call.model, call.started, call.kwargs)
-        except Exception as exc:
-            # Raw parsers run only for observation: retain the provider's raw response
-            # and existing product events, but never report its failed parse as success.
-            handle = call.details.get("wrapper_span")
-            if call.raw_response and handle is not None:
-                handle.error_type = safe_call(error_type_for_exception, exc) or "api_error"
-            raise
-
-    safe_call(record_response)
-    if call.raw_response:
-        _finish_raw(call, result)
+    safe_call(call.on_response, interaction, result, call.model, call.started, call.kwargs)
     if call.ephemeral:
         safe_call(interaction.end)
     return result
@@ -429,6 +443,9 @@ def _record_error(
 ) -> None:
     if interaction is None:
         return
+    handle = (_call_details.get() or {}).get("wrapper_span")
+    if handle is not None and handle.interaction is interaction:
+        handle.error = exc
     kind = error_type_for_exception(exc)
     if was_recorded(exc):
         finish_wrapper(
@@ -481,6 +498,8 @@ def build_stream_helper_interceptor(
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             state, fallback = _prepared(prepare_stream, kwargs)
             manager = original(*args, **kwargs)
+            if isinstance(manager, _StreamManagerProxy):
+                return manager
             resolved = safe_call(resolve_interaction_for_call, analytics, integration)
             if resolved is None:
                 return manager
@@ -705,6 +724,9 @@ class BaseStreamObserver(StreamObserver):
         """See the provider's stream object before its first chunk (e.g. its HTTP response headers)."""
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
+        handle = self.details.get("wrapper_span")
+        if handle is not None and exc is not None:
+            handle.error = exc
         if status == "error" and exc is not None:
             kind = error_type_for_exception(exc)
             if kind != "cancelled":  # a task cancelled mid-stream is the consumer going away: see below
@@ -842,20 +864,6 @@ def _finish_raw(call: _Call, result: Any) -> None:
         },
         http_status=status,
     )
-
-
-def parsed_response(on_response: OnResponse) -> OnResponse:
-    """Record cached raw-response data; leave future asynchronous parsers unread."""
-
-    def record(interaction: Interaction, raw: Any, model: str | None, started: int, kwargs: Any) -> None:
-        result = raw.parse()
-        if inspect.isawaitable(result):
-            if inspect.iscoroutine(result):
-                result.close()
-            return
-        on_response(interaction, result, model, started, kwargs)
-
-    return record
 
 
 def build_raw_streaming_interceptor(

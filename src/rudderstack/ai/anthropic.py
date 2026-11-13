@@ -435,14 +435,12 @@ def wrap_anthropic[ClientT](
                 on_request=_record_tool_results,
                 input_messages=_input_messages,
             )
-        from ._intercept import parsed_response
-
         for method in ("create", "parse"):
             interceptors[(*prefix, "with_raw_response", method)] = build_interceptor(
                 provider=provider,
                 integration=INTEGRATION,
                 analytics=analytics,
-                on_response=parsed_response(on_response),
+                on_response=lambda *args: None,
                 make_observer=make_observer,
                 input_messages=_input_messages,
                 on_request=_record_tool_results,

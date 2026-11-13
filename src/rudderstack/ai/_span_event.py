@@ -10,6 +10,8 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from ._call_content import strip_binary
+
 if TYPE_CHECKING:
     from .tracing._types import Identity
 
@@ -112,7 +114,7 @@ def _string_list(value: object) -> list[str] | None:
 
 def gen_ai_summary(span: Any) -> JsonDict:
     """``properties.gen_ai`` from OpenTelemetry GenAI semantic-convention attributes."""
-    a = span.attributes or {}
+    a = strip_binary(span.attributes or {})
     fields: dict[str, object] = {
         "provider_name": as_string(a.get("gen_ai.provider.name")) or as_string(a.get("gen_ai.system")),
         "operation_name": as_string(a.get("gen_ai.operation.name")),
@@ -158,7 +160,7 @@ def summary_properties(span: Any) -> JsonDict:
     session_id = span_or_resource_string(span, "session.id")
     if session_id:
         props["session_id"] = session_id
-    attributes = span.attributes or {}
+    attributes = strip_binary(span.attributes or {})
     interaction_id = as_string(attributes.get(INTERACTION_ID_ATTRIBUTE))
     if interaction_id:
         props["interaction_id"] = interaction_id

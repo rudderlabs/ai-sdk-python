@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import copy
 import functools
 import importlib
 import secrets
@@ -88,12 +89,17 @@ class SpanHandle:
     ended: bool = False
     interaction: Any = None
     identity: Any = None
+    analytics: Any = None
+    track_context: Any = None
+    capture_content: bool = False
+    interaction_id: str | None = None
     conversation_id: str | None = None
     name: str = ""
     attributes: Any = None
     content: Any = None
     content_captured: bool = False
     error_type: str | None = None
+    error: BaseException | None = None
 
     def set_attributes(self, attributes: dict[str, Any]) -> None:
         """Add attributes while retaining the operation and source chosen at entry."""
@@ -121,7 +127,14 @@ class SpanHandle:
 
 
 def _begin(interaction: Any, started_ns: int, *, wrapper: bool) -> SpanHandle:
-    from ._core import _config, tracking_suppressed
+    from ._core import (
+        AIContext,
+        _config,
+        _cookie_identity,
+        _cookie_user,
+        current_context,
+        tracking_suppressed,
+    )
 
     if (
         not _config.emit_spans
@@ -136,17 +149,37 @@ def _begin(interaction: Any, started_ns: int, *, wrapper: bool) -> SpanHandle:
     if active is not None and active.interaction is not interaction:
         active = None
     parent = active or _otel_parent()
+    if interaction is not None:
+        with interaction._lock:
+            if interaction._sdk_trace_id is None:
+                interaction._sdk_trace_id = parent.trace_id if parent else new_trace_id()
+            trace_id = interaction._sdk_trace_id
+    else:
+        trace_id = parent.trace_id if parent else new_trace_id()
+    if parent and parent.trace_id != trace_id:
+        parent = None
+        active = None
+    scope = current_context() or AIContext()
+    cookie = _cookie_identity(scope.cookies, scope.identity_from_cookies)
     return SpanHandle(
-        trace_id=parent.trace_id if parent else interaction.sdk_trace_id if interaction else new_trace_id(),
+        trace_id=trace_id,
         span_id=new_span_id(),
         started_ns=started_ns,
         parent_span_id=parent.span_id if parent else None,
         parent=active,
         interaction=interaction,
         identity={
-            "user_id": interaction.user_id if interaction else None,
-            "anonymous_id": interaction.anonymous_id if interaction else None,
+            "user_id": interaction.user_id
+            if interaction
+            else scope.user_id or _cookie_user(cookie, scope.anonymous_id),
+            "anonymous_id": interaction.anonymous_id
+            if interaction
+            else scope.anonymous_id or cookie.anonymous_id,
         },
+        analytics=interaction.analytics if interaction else scope.analytics or _config.analytics,
+        track_context=copy.deepcopy(interaction._track_context if interaction else scope.context),
+        capture_content=interaction.capture_content if interaction else _config.capture_content,
+        interaction_id=interaction.id if interaction else None,
         conversation_id=interaction.conversation_id if interaction else None,
         attributes={},
     )
@@ -185,7 +218,7 @@ def finish_wrapper(
     http_status: int | None = None,
 ) -> None:
     """Complete independently of product-call admission and retention."""
-    if handle is None or handle.ended or not handle.span_id:
+    if handle is None or handle.interaction is not interaction or handle.ended or not handle.span_id:
         return
     from ._call_content import capture_call_content
     from ._core import mask_text
@@ -226,20 +259,19 @@ def finish_wrapper(
             parts.extend({"type": "tool_call", **t} for t in content.get("output_tool_calls", []))
             handle.attributes["gen_ai.output.messages"] = [{"role": "assistant", "parts": parts}]
     error = get("error_type") or handle.error_type
-    handle._end(error, failed=error is not None, content_masked=True)
+    handle._end(handle.error or error, failed=error is not None, content_masked=True)
 
 
 def _send(handle: SpanHandle, error: Any, failed: bool, content_masked: bool) -> None:
-    from ._core import _config, current_context, note_client
+    from ._core import note_client
 
     i = handle.interaction
-    scope = current_context()
-    analytics = (i.analytics if i else None) or (scope.analytics if scope else None) or _config.analytics
+    analytics = handle.analytics
     if analytics is None:
         return
     attributes = dict(handle.attributes)
     if i:
-        attributes["rudderstack.interaction_id"] = i.id
+        attributes["rudderstack.interaction_id"] = handle.interaction_id
         if handle.conversation_id:
             attributes["gen_ai.conversation.id"] = handle.conversation_id
     for key, value in (
@@ -292,15 +324,17 @@ def _send(handle: SpanHandle, error: Any, failed: bool, content_masked: bool) ->
     )
     message = span_message(
         normalized,
-        capture_content=i.capture_content if i else _config.capture_content,
+        capture_content=handle.capture_content,
         content_masked=content_masked,
         identity=handle.identity,
+        sdk_identity=True,
     )
     if message:
+        message["context"] = {**(handle.track_context or {}), **message["context"]}
         note_client(analytics)
         analytics.track(
             user_id=message.get("userId"),
-            anonymous_id=message["anonymousId"],
+            anonymous_id=message.get("anonymousId"),
             event=message["event"],
             properties=message["properties"],
             context=message["context"],

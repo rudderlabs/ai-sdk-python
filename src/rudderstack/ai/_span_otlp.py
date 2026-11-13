@@ -42,7 +42,9 @@ def any_value(value: Any) -> JsonDict:
     return _any_value(strip_binary(value))
 
 
-def encode_span(span: Any, *, capture_content: bool, mask: Mask | None = None) -> JsonDict:
+def encode_span(
+    span: Any, *, capture_content: bool, mask: Mask | None = None, content_masked: bool = False
+) -> JsonDict:
     """Encode a normalised span or a ReadableSpan with the same content policy."""
 
     def attributes(raw: Any, all_content: bool = False) -> list[JsonDict]:
@@ -54,7 +56,7 @@ def encode_span(span: Any, *, capture_content: bool, mask: Mask | None = None) -
             if content and not capture_content:
                 continue
             clean = strip_binary(value)
-            if content and mask is not None:
+            if content and mask is not None and (not content_masked or key.startswith("exception.")):
                 clean = mask_value(clean, mask)
                 if clean is None and value is not None:
                     continue
