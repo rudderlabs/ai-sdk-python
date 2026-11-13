@@ -1049,7 +1049,10 @@ class _Middleware:
                     if found is not None and _now() < found.expires_at:
                         info = {"name": found.name, "version": found.version}
                         remembered = True
-        if not _has_client_label(info) and self.client_info_fallback is not None:
+        if (
+            not any(_client_label(info.get(key)) for key in ("name", "version"))
+            and self.client_info_fallback is not None
+        ):
             try:
                 info = _mapping(self.client_info_fallback(ctx))
             except Exception as exc:
@@ -2169,8 +2172,8 @@ def wrap_mcp_server[S](
             Receives the same context as a two-argument ``identify``. Wins over the remembered client.
         client_info_fallback: Same signature and context as ``resolve_client``, called only when
             every earlier source, including ``resolve_client`` and the remembered client, supplies
-            no client name, title or version. Exceptions are swallowed. Its result also supplies client
-            details to ``mcp_client_seen`` on eligible requests, just like ``resolve_client``.
+            no client name or version (a title alone is unknown). Exceptions are swallowed. Its result
+            supplies client details to ``mcp_client_seen`` on eligible requests, just like ``resolve_client``.
         classify_tool_error: ``(tool_name, result) -> error_type | None`` for ``isError: true`` results.
             Only spec MCP error categories are accepted. Otherwise numeric HTTP status in result metadata
             or structured content is used, then schema-invalid arguments, then ``api_error``.

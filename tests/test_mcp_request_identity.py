@@ -155,7 +155,7 @@ async def test_throwing_client_info_fallback_does_not_break_call(local_analytics
 
 
 @pytest.mark.parametrize("source", ["initialize", "meta", "session", "resolver"])
-@pytest.mark.parametrize("label", ["name", "title", "version"])
+@pytest.mark.parametrize("label", ["name", "version"])
 async def test_known_client_skips_client_info_fallback(local_analytics, source, label):
     calls = []
     options = {"client_info_fallback": lambda ctx: calls.append(ctx) or {"name": "fallback"}}
@@ -173,6 +173,29 @@ async def test_known_client_skips_client_info_fallback(local_analytics, source, 
     req = await mw._request(ctx)
     assert getattr(req, f"client_{label}") == "known"
     assert calls == []
+
+
+@pytest.mark.parametrize("source", ["initialize", "meta", "session", "resolver"])
+async def test_title_only_client_runs_client_info_fallback(local_analytics, source):
+    calls = []
+    resolver_calls = []
+    info = {"title": "known"}
+    options = {
+        "client_info_fallback": lambda ctx: calls.append(ctx) or {"name": "fallback", "version": "2"},
+        "resolve_client": lambda ctx: resolver_calls.append(ctx) or info,
+    }
+    mw = installed(build(local_analytics, **options))
+    ctx = context("initialize" if source == "initialize" else "tools/call", {})
+    if source == "initialize":
+        ctx.params["clientInfo"] = info
+    elif source == "meta":
+        ctx.params["_meta"] = {rmcp.META_CLIENT_INFO: info}
+    elif source == "session":
+        ctx.session = SimpleNamespace(client_params=SimpleNamespace(clientInfo=info))
+    req = await mw._request(ctx)
+    assert (req.client_name, req.client_title, req.client_version) == ("fallback", None, "2")
+    assert calls == [ctx]
+    assert resolver_calls == ([ctx] if source == "resolver" else [])
 
 
 @pytest.mark.parametrize("protocol", ["2025-06-18", "2025-11-25"])
