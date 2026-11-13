@@ -473,7 +473,8 @@ async def test_cancelled_call(local_analytics):
 
 
 @pytest.mark.parametrize("mode", ERAS)
-async def test_call_cancelled_during_schema_lookup(local_analytics, mode):
+@pytest.mark.parametrize("native_context", [False, True], ids=["injected-context", "native-context"])
+async def test_call_cancelled_during_schema_lookup(local_analytics, mode, native_context):
     listing_started = anyio.Event()
     hold_listing = False
     called = []
@@ -482,16 +483,33 @@ async def test_call_cancelled_during_schema_lookup(local_analytics, mode):
         if hold_listing:
             listing_started.set()
             await anyio.sleep_forever()
-        return types.ListToolsResult(tools=[types.Tool(name="first", input_schema={"type": "object"})])
+        properties = {"a": {"type": "number"}}
+        if native_context:
+            properties["request_context"] = {"type": "object"}
+        return types.ListToolsResult(
+            tools=[types.Tool(name="first", input_schema={"type": "object", "properties": properties})]
+        )
 
     async def call_tool(ctx, params):
         called.append(params.name)
         return types.CallToolResult(content=[])
 
     server = Server("cancel-schema-lookup", on_list_tools=list_tools, on_call_tool=call_tool)
-    wrap_mcp_server(server, analytics=local_analytics.client, request_context=True)
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        request_context={"intents": ["debug_delivery"], "user_sentiment": True},
+        capture_content=True,
+    )
     meta = {INTERACTION: "cancel-schema-lookup"}
-    arguments = {"request_context": {"intent": "other"}}
+    arguments = {
+        "a": 1,
+        "request_context": {
+            "intent": "debug_delivery",
+            "user_sentiment": "positive",
+            "call_reason": "Check delivery status",
+        },
+    }
     async with client(server, mode) as c:
         await c.call_tool("first", arguments, meta=meta)
         called.clear()
@@ -507,7 +525,24 @@ async def test_call_cancelled_during_schema_lookup(local_analytics, mode):
         assert cancelled["tool_name"] == "unknown"  # Node's held call has no resolved registration.
         assert (cancelled["tool_status"], cancelled["error_type"]) == ("error", "cancelled")
         assert cancelled["time_to_cancel_ms"] >= 200
-        assert cancelled["progress_requested"] is False and cancelled["argument_keys"] == []
+        assert cancelled == {
+            "server_name": "cancel-schema-lookup",
+            "auth_method": "none",
+            "client_name": "claude-ai",
+            "client_version": "0.9.2",
+            "protocol_version": "2025-11-25" if mode == "legacy" else "2026-07-28",
+            "interaction_id": "cancel-schema-lookup",
+            "request_id": cancelled["request_id"],
+            "tool_name": "unknown",
+            "argument_keys": ["unknown"],
+            "progress_requested": False,
+            "tool_status": "error",
+            "error_type": "cancelled",
+            "time_to_cancel_ms": cancelled["time_to_cancel_ms"],
+            "call_index": 1,
+            "retry_count": 0 if native_context else 1,
+            "ms_since_previous_call": cancelled["ms_since_previous_call"],
+        }
         assert cancelled["request_id"] != first["request_id"]
         assert cancelled["ms_since_previous_call"] >= 0
         assert (
@@ -526,8 +561,8 @@ async def test_call_cancelled_during_schema_lookup(local_analytics, mode):
         await c.call_tool("first", arguments, meta=meta)
     assert [(p["call_index"], p["retry_count"]) for p in props(local_analytics, "mcp_tool_called")] == [
         (0, 0),
-        (1, 1),
-        (2, 2),
+        (1, 0 if native_context else 1),
+        (2, 1 if native_context else 2),
     ]
     assert called == ["first"]
 
@@ -604,6 +639,43 @@ async def test_configured_labels_use_unicode_white_space(
     )
     assert tools[capability_tool].input_schema["properties"]["capability"]["enum"] == [label, "other"]
     assert props(local_analytics, "mcp_tool_called")[0]["intent"] == label
+
+
+@pytest.mark.parametrize("mode", ERAS)
+@pytest.mark.parametrize("capability_option", ["capability_requests", "feedback_requests"])
+@pytest.mark.parametrize(
+    ("padding", "configured", "expected"),
+    [
+        (rmcp._WHITE_SPACE, "bulk_export", "bulk_export"),
+        ("\u001c", "\u001cbulk_export\u001c", "\u001cbulk_export\u001c"),
+        ("\ufeff", "\ufeffbulk_export\ufeff", "\ufeffbulk_export\ufeff"),
+        ("\u001c", "bulk_export", "other"),
+        ("\ufeff", "bulk_export", "other"),
+    ],
+    ids=["unicode-white-space", "file-separator-listed", "bom-listed", "file-separator", "bom"],
+)
+async def test_submitted_capabilities_use_unicode_white_space(
+    local_analytics, mode, capability_option, padding, configured, expected
+):
+    server = build_server()
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        **{capability_option: {"capabilities": [configured]}},
+    )
+    feedback = capability_option == "feedback_requests"
+    tool_name = rmcp.FEEDBACK_TOOL if feedback else rmcp.CAPABILITY_TOOL
+    async with client(server, mode) as c:
+        tools = {t.name: t for t in (await c.list_tools()).tools}
+        assert tools[tool_name].input_schema["properties"]["capability"]["enum"] == [configured, "other"]
+        arguments = {"capability": f"{padding}bulk_export{padding}"}
+        if feedback:
+            arguments["category"] = "feature_request"
+        result = await c.call_tool(tool_name, arguments)
+        assert not result.is_error
+    event = "mcp_feedback_submitted" if feedback else "mcp_capability_requested"
+    assert props(local_analytics, event)[0]["capability"] == expected
+    assert not local_analytics.named("mcp_tool_called")
 
 
 async def test_request_context_without_intents_and_with_call_reason(local_analytics):

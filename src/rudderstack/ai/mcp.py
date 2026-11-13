@@ -1377,7 +1377,7 @@ class _Middleware:
             )
             if _is_cancel(exc) and not sdk_handled:
                 # The listing never resolved: count the cancelled call without authorizing its name.
-                prepared = safe_call(self._tool_call, ctx, req, name, None)
+                prepared = safe_call(self._tool_call, ctx, req, name, None, schema_resolved=False)
                 if prepared is not None:
                     safe_call(self._tool_failed, req, prepared[1], exc)
             raise
@@ -1391,14 +1391,21 @@ class _Middleware:
         return result
 
     def _tool_call(
-        self, ctx: Any, req: _Request, name: str, schema: Mapping[str, Any] | None
+        self,
+        ctx: Any,
+        req: _Request,
+        name: str,
+        schema: Mapping[str, Any] | None,
+        *,
+        schema_resolved: bool = True,
     ) -> tuple[Any, _ToolCall]:
         args = dict(_mapping(req.params.get("arguments")))
         context: Mapping[str, Any] | None = None
         defines_context = REQUEST_CONTEXT in _mapping(_mapping(schema).get("properties"))
         if self.rc is not None and not defines_context and REQUEST_CONTEXT in args:
             raw = args.pop(REQUEST_CONTEXT)
-            context = raw if isinstance(raw, Mapping) else None
+            # An interrupted lookup cannot establish ownership of request_context.
+            context = raw if schema_resolved and isinstance(raw, Mapping) else None
             ctx = replace(ctx, params={**req.params, "arguments": args})
         # A 2026-07-28 retry with the client's answers continues its first request at that position;
         # one whose first request this process never saw is counted as a new call.
@@ -1619,7 +1626,8 @@ class _Middleware:
         args = _mapping(req.params.get("arguments"))
         known = self.capabilities or ()
         raw = args.get("capability")
-        capability = raw.strip() if isinstance(raw, str) and raw.strip() in known else "other"
+        normalized = raw.strip(_WHITE_SPACE) if isinstance(raw, str) else None
+        capability = normalized if normalized in known else "other"
         props = self._common(req)
         props["capability"] = capability
         if capability == "other" and self.capture_content:
@@ -1681,7 +1689,7 @@ class _Middleware:
         if "tool_name" in args:
             props["feedback_tool_name"] = args["tool_name"]
         if args["category"] == "feature_request" and "capability" in args:
-            raw = args["capability"].strip()
+            raw = args["capability"].strip(_WHITE_SPACE)
             props["capability"] = raw if raw in (self.feedback_capabilities or ()) else "other"
         if self.capture_content:
             _put(props, "feedback_text", self._masked(args.get("feedback"), FEEDBACK_MAX_CHARS))
