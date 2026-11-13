@@ -200,6 +200,41 @@ async def test_title_only_client_runs_client_info_fallback(local_analytics, sour
 
 @pytest.mark.parametrize("source", ["meta", "session", "resolver"])
 @pytest.mark.parametrize("fallback_enabled", [False, True])
+async def test_version_only_client_keeps_attribution_with_remembered_client(
+    local_analytics, source, fallback_enabled
+):
+    await initialize(local_analytics)
+    fallback_calls = []
+    resolver_calls = []
+    info = {"version": "known"}
+    options = {"resolve_client": lambda ctx: resolver_calls.append(ctx) or info}
+    if fallback_enabled:
+        options["client_info_fallback"] = lambda ctx: (
+            fallback_calls.append(ctx) or {"name": "fallback", "version": "2"}
+        )
+    mw = installed(build(local_analytics, **options))
+    ctx = context("tools/call", {"name": "add", "arguments": {"a": 1, "b": 2}})
+    if source == "meta":
+        ctx.params["_meta"] = {rmcp.META_CLIENT_INFO: info}
+    elif source == "session":
+        ctx.session = SimpleNamespace(client_params=SimpleNamespace(clientInfo=info))
+
+    async def handled(ctx):
+        return {"content": []}
+
+    req = await mw._request(ctx)
+    assert (req.client_name, req.client_title, req.client_version) == (None, None, "known")
+    assert not req.client_remembered
+    resolver_calls.clear()
+    await mw(ctx, handled)
+    props = local_analytics.one("mcp_tool_called")["properties"]
+    assert (props.get("client_name"), props.get("client_version")) == (None, "known")
+    assert fallback_calls == []
+    assert resolver_calls == ([ctx] if source == "resolver" else [])
+
+
+@pytest.mark.parametrize("source", ["meta", "session", "resolver"])
+@pytest.mark.parametrize("fallback_enabled", [False, True])
 async def test_title_only_client_prefers_remembered_client_with_fallback(
     local_analytics, source, fallback_enabled
 ):

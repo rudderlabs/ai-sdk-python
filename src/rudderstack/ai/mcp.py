@@ -1040,7 +1040,10 @@ class _Middleware:
         remembered = False
         if ctx.method != "initialize" and (
             not _has_client_label(info)
-            or (self.client_info_fallback is not None and not _client_label(info.get("name")))
+            or (
+                self.client_info_fallback is not None
+                and not any(_client_label(info.get(key)) for key in ("name", "version"))
+            )
         ):
             who = (identity.oauth_client_id, identity.state_user or identity.anonymous_id)
             key = self._key(identity, *who)
