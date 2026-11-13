@@ -153,7 +153,7 @@ def build_interceptor(
             from ._span import _active
 
             inherited = _call_details.get() or {}
-            handle = inherited.get("wrapper_span")
+            handle = inherited.get("invocation_span") or inherited.get("wrapper_span")
             owner = current_interaction()
             if (
                 handle is not None
@@ -281,7 +281,7 @@ class _Call:
         if handle is not None:
             handle.error_type = kind
             handle.error = exc
-        with wrapper_details(self.details):
+        with wrapper_details(self.details, completion=True):
             safe_call(self._failed, exc)
             finish_wrapper(
                 handle,
@@ -356,7 +356,7 @@ async def _finish_async(
 
 
 def _handle(result: Any, call: _Call, is_stream: bool, state: Any, make_observer: MakeObserver) -> Any:
-    with wrapper_details(call.details):
+    with wrapper_details(call.details, completion=True):
         return _handle_scoped(result, call, is_stream, state, make_observer)
 
 
@@ -372,6 +372,18 @@ def _handle_scoped(result: Any, call: _Call, is_stream: bool, state: Any, make_o
     if is_stream:
         observer = safe_call(make_observer, interaction, call.ephemeral, call.model, state, call.kwargs)
         if observer is None:
+            finish_wrapper(
+                call.details.get("wrapper_span"),
+                interaction,
+                {
+                    "provider": call.provider,
+                    "model": call.model,
+                    "error_type": "span_capture_error",
+                    "usage_known": False,
+                },
+            )
+            if call.ephemeral:
+                safe_call(interaction.end)
             return result
         if isinstance(observer, BaseStreamObserver):
             observer.started_ns = call.started
@@ -383,7 +395,35 @@ def _handle_scoped(result: Any, call: _Call, is_stream: bool, state: Any, make_o
             call.ephemeral,
         )
 
-    safe_call(call.on_response, interaction, result, call.model, call.started, call.kwargs)
+    handle = call.details.get("wrapper_span")
+    if result is None and handle is not None:
+        handle.error_type = "response_extraction_error"
+    try:
+        call.on_response(interaction, result, call.model, call.started, call.kwargs)
+    except Exception as exc:
+        from ._errors import report
+
+        report("internal", "response_extraction", exc)
+        finish_wrapper(
+            call.details.get("wrapper_span"),
+            interaction,
+            {
+                "provider": call.provider,
+                "model": call.model,
+                "error_type": "response_extraction_error",
+                "usage_known": False,
+            },
+        )
+    else:
+        finish_wrapper(
+            call.details.get("wrapper_span"),
+            interaction,
+            {
+                "provider": call.provider,
+                "model": call.model,
+                "usage_known": False,
+            },
+        )
     if call.ephemeral:
         safe_call(interaction.end)
     return result
@@ -429,7 +469,10 @@ def record_error(
 
     Never raises, so the caller always gets its own exception.
     """
-    safe_call(_record_error, interaction, ephemeral, provider, model, exc, started_ns, input_messages)
+    details = dict(_call_details.get() or {})
+    details["wrapper_span"] = details.get("wrapper_span") or details.get("invocation_span")
+    with call_details(details):
+        safe_call(_record_error, interaction, ephemeral, provider, model, exc, started_ns, input_messages)
 
 
 def _record_error(
@@ -696,6 +739,8 @@ class BaseStreamObserver(StreamObserver):
         self.input_messages: list[dict[str, Any]] | None = None  # set by the integration, for input_messages
         self.started_ns: int | None = None  # set by the interceptor
         self.details = dict(_call_details.get() or {})
+        if "wrapper_span" not in self.details:
+            self.details["wrapper_span"] = self.details.get("invocation_span")
 
     def note_first_token(self) -> None:
         """Record the first streamed output for this call and the answer."""
@@ -877,7 +922,7 @@ def build_raw_streaming_interceptor(
             from ._core import _config
 
             manager = original(*args, **kwargs)
-            if not _config.emit_spans:
+            if not _config.emit_spans or isinstance(manager, _RawResponseManager):
                 return manager
             return _RawResponseManager(manager, provider, integration, analytics, kwargs)
 
@@ -901,7 +946,7 @@ class _RawResponseManager:
         self.call: _Call | None = None
 
     def _begin(self) -> _Call:
-        resolved = resolve_interaction_for_call(self.analytics, self.integration)
+        resolved = safe_call(resolve_interaction_for_call, self.analytics, self.integration)
         interaction, ephemeral = resolved if resolved else (None, False)
         self.call = _Call(
             interaction,

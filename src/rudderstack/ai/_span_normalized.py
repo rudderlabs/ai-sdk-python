@@ -19,6 +19,7 @@ def span_message(
     max_event_bytes: int = 32_000,
     identity: Any = None,
     sdk_identity: bool = False,
+    track_context: Any = None,
     extra_properties: Any = None,
 ) -> dict[str, Any] | None:
     """One normalized span through the shared encoding, masking and size policy."""
@@ -41,7 +42,8 @@ def span_message(
         "timestamp": props["end_time"],
         "properties": props,
         "context": {
-            "wrapperLibrary": {"name": WRAPPER_NAME, "version": __version__, "integration": "tracing"}
+            **(track_context or {}),
+            "wrapperLibrary": {"name": WRAPPER_NAME, "version": __version__, "integration": "tracing"},
         },
     }
     if ids.get("user_id"):

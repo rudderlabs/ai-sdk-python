@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
-import copy
 import functools
 import importlib
 import secrets
@@ -16,12 +15,18 @@ from enum import Enum
 from types import SimpleNamespace
 from typing import Any, Literal
 
+from ._call_content import strip_binary
 from ._span_normalized import span_message
 from ._version import __version__
 
 Operation = Literal["execute_tool", "retrieval", "invoke_agent"]
 _active: contextvars.ContextVar[SpanHandle | None] = contextvars.ContextVar(
     "rudderstack_ai_span", default=None
+)
+
+
+_completing: contextvars.ContextVar[SpanHandle | None] = contextvars.ContextVar(
+    "rudderstack_ai_completing_span", default=None
 )
 
 
@@ -103,6 +108,11 @@ class SpanHandle:
 
     def set_attributes(self, attributes: dict[str, Any]) -> None:
         """Add attributes while retaining the operation and source chosen at entry."""
+        from ._core import safe_call
+
+        safe_call(self._set_attributes, attributes)
+
+    def _set_attributes(self, attributes: dict[str, Any]) -> None:
         if self.span_id and not self.ended:
             operation = self.attributes["gen_ai.operation.name"]
             source = self.attributes["rudderstack.span_source"]
@@ -177,7 +187,7 @@ def _begin(interaction: Any, started_ns: int, *, wrapper: bool) -> SpanHandle:
             else scope.anonymous_id or cookie.anonymous_id,
         },
         analytics=interaction.analytics if interaction else scope.analytics or _config.analytics,
-        track_context=copy.deepcopy(interaction._track_context if interaction else scope.context),
+        track_context=strip_binary(interaction._track_context if interaction else scope.context),
         capture_content=interaction.capture_content if interaction else _config.capture_content,
         interaction_id=interaction.id if interaction else None,
         conversation_id=interaction.conversation_id if interaction else None,
@@ -187,7 +197,9 @@ def _begin(interaction: Any, started_ns: int, *, wrapper: bool) -> SpanHandle:
 
 def begin_wrapper(interaction: Any, started_ns: int) -> SpanHandle:
     """Allocate one invocation span before calling the provider."""
-    return _begin(interaction, started_ns, wrapper=True)
+    from ._core import safe_call
+
+    return safe_call(_begin, interaction, started_ns, wrapper=True) or SpanHandle()
 
 
 @contextlib.contextmanager
@@ -202,15 +214,35 @@ def activate(handle: SpanHandle | None) -> Any:
 
 
 @contextlib.contextmanager
-def wrapper_details(details: dict[str, Any] | None) -> Any:
+def wrapper_details(details: dict[str, Any] | None, *, completion: bool = False) -> Any:
     """Scope invocation metadata and activate its span only during provider execution."""
     from ._core import call_details
 
-    with call_details(details), activate((details or {}).get("wrapper_span")):
+    handle = (details or {}).get("wrapper_span") or (details or {}).get("invocation_span")
+    effective = dict(details or {})
+    if not completion:
+        effective["invocation_span"] = handle
+        effective.pop("wrapper_span", None)
+    with call_details(effective), activate(handle):
         yield
 
 
 def finish_wrapper(
+    handle: SpanHandle | None,
+    interaction: Any,
+    call: Any,
+    content: Any = None,
+    http_status: int | None = None,
+) -> None:
+    """Contain capture/normalization failures and settle the invocation once."""
+    from ._core import safe_call
+
+    safe_call(_finish_wrapper, handle, interaction, call, content, http_status)
+    if handle is not None and handle.interaction is interaction and not handle.ended:
+        handle._end("span_capture_error", failed=True)
+
+
+def _finish_wrapper(
     handle: SpanHandle | None,
     interaction: Any,
     call: Any,
@@ -328,9 +360,9 @@ def _send(handle: SpanHandle, error: Any, failed: bool, content_masked: bool) ->
         content_masked=content_masked,
         identity=handle.identity,
         sdk_identity=True,
+        track_context=handle.track_context,
     )
     if message:
-        message["context"] = {**(handle.track_context or {}), **message["context"]}
         note_client(analytics)
         analytics.track(
             user_id=message.get("userId"),
@@ -350,15 +382,15 @@ class _SpanScope:
         self.token: contextvars.Token[SpanHandle | None] | None = None
 
     def __enter__(self) -> SpanHandle:
-        from ._core import current_interaction
+        from ._core import current_interaction, safe_call
 
-        self.handle = _begin(current_interaction(), time.time_ns(), wrapper=False)
+        self.handle = safe_call(_begin, current_interaction(), time.time_ns(), wrapper=False) or SpanHandle()
         self.handle.name = self.name
         self.handle.attributes = {
-            **(self.attributes or {}),
             "gen_ai.operation.name": self.operation,
             "rudderstack.span_source": "manual",
         }
+        self.handle.set_attributes(self.attributes or {})
         if self.handle.span_id:
             self.token = _active.set(self.handle)
         return self.handle
@@ -393,20 +425,31 @@ def complete_wrapper_call[F: Callable[..., Any]](fn: F) -> F:
 
     @functools.wraps(fn)
     def run(interaction: Any, **call: Any) -> Any:
-        from ._core import _call_details, _text_or_none
+        from ._core import _call_details, _text_or_none, call_details
         from ._providers import routed_model, router_vendor
 
-        handle = (_call_details.get() or {}).get("wrapper_span")
+        details = dict(_call_details.get() or {})
+        handle = details.pop("wrapper_span", None)
+        if handle is not None and handle.ended:
+            handle = None
+        token = _completing.set(handle)
         try:
-            return fn(interaction, **call)
+            with call_details(details):
+                return fn(interaction, **call)
         finally:
-            model = _text_or_none(call.get("model"))
-            normalized = {
-                **call,
-                "provider": router_vendor(_text_or_none(call.get("provider")), model),
-                "model": model,
-                "requested_model": routed_model(_text_or_none(call.get("requested_model")), model),
-            }
-            finish_wrapper(handle, interaction, normalized)
+            _completing.reset(token)
+            from ._core import safe_call
+
+            def finish() -> None:
+                model = _text_or_none(call.get("model"))
+                normalized = {
+                    **call,
+                    "provider": router_vendor(_text_or_none(call.get("provider")), model),
+                    "model": model,
+                    "requested_model": routed_model(_text_or_none(call.get("requested_model")), model),
+                }
+                finish_wrapper(handle, interaction, normalized)
+
+            safe_call(finish)
 
     return cast(F, run)

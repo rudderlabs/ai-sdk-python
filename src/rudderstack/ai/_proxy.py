@@ -8,12 +8,14 @@ instrumentation on the same SDK keeps working.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import inspect
 from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any, cast
 
 from ._core import Interaction, logger, safe_call
-from ._span import wrapper_details
+from ._span import finish_wrapper, wrapper_details
 
 Path = tuple[str, ...]
 Interceptor = Callable[[Callable[..., Any]], Callable[..., Any]]
@@ -108,6 +110,7 @@ class _StreamProxyBase:
         self._stream = stream
         self._observer = observer
         self._done = False
+        self._owner_task: asyncio.Task[Any] | None = None
         self._interaction = interaction
         if interaction is not None:
             interaction.track_stream(self)
@@ -115,10 +118,38 @@ class _StreamProxyBase:
     def _finish(self, status: str | None, exc: BaseException | None = None) -> None:
         if not self._done:
             self._done = True
+            if self._owner_task is not None:
+                self._owner_task.remove_done_callback(self._task_done)
+                self._owner_task = None
             if self._interaction is not None:
                 safe_call(self._interaction.untrack_stream, self)
-            with wrapper_details(getattr(self._observer, "details", None)):
+            details = getattr(self._observer, "details", None) or {}
+            with wrapper_details(details, completion=True):
                 safe_call(self._observer.finish, status, exc)
+            handle = details.get("wrapper_span")
+            if handle is not None and not handle.ended:
+                safe_call(self._finish_span, handle)
+                handle._end("span_capture_error", failed=True)
+
+    def _task_done(self, task: asyncio.Task[Any]) -> None:
+        self._owner_task = None
+        if task.cancelled() and not self._done:
+            handle = (getattr(self._observer, "details", None) or {}).get("wrapper_span")
+            if handle is not None and not handle.ended:
+                safe_call(self._finish_span, handle, "cancelled")
+                handle._end("cancelled", failed=True)
+
+    def _finish_span(self, handle: Any, error_type: str = "span_capture_error") -> None:
+        finish_wrapper(
+            handle,
+            handle.interaction,
+            {
+                "provider": getattr(self._observer, "provider", None),
+                "model": getattr(self._observer, "model", None),
+                "error_type": error_type,
+                "usage_known": False,
+            },
+        )
 
     def finish_cancelled(self) -> None:
         """Report the stream as cancelled if it hasn't finished (called when its interaction ends)."""
@@ -192,6 +223,12 @@ class AsyncStreamProxy(_StreamProxyBase):
     def __init__(self, stream: Any, observer: StreamObserver, interaction: Interaction | None = None) -> None:
         super().__init__(stream, observer, interaction)
         self._iterator: AsyncIterator[Any] | None = None
+        handle = (getattr(observer, "details", None) or {}).get("wrapper_span")
+        if handle is not None and handle.span_id:
+            with contextlib.suppress(RuntimeError):
+                self._owner_task = asyncio.current_task()
+            if self._owner_task is not None:
+                self._owner_task.add_done_callback(self._task_done)
 
     async def _iterate(self) -> AsyncIterator[Any]:
         try:

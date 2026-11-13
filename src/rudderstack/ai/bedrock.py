@@ -282,6 +282,21 @@ class _ConverseStreamObserver(BaseStreamObserver):
 def _interceptor(analytics: AnalyticsClient | None, *, stream: bool) -> Interceptor:
     def interceptor(original: Callable[..., Any]) -> Callable[..., Any]:
         def wrapper(*args: Any, **kwargs: Any) -> Any:
+            from ._core import current_interaction
+            from ._span import _active
+
+            inherited = _call_details.get() or {}
+            handle = inherited.get("invocation_span") or inherited.get("wrapper_span")
+            active = _active.get()
+            owner = current_interaction()
+            if (
+                handle is not None
+                and not handle.ended
+                and (owner is None or owner is handle.interaction)
+                and active is handle
+                and id(wrapper) in inherited.get("wrapper_methods", ())
+            ):
+                return original(*args, **kwargs)
             resolved = safe_call(resolve_interaction_for_call, analytics, INTEGRATION)
             interaction, ephemeral = resolved if resolved else (None, False)
             if interaction is not None:
@@ -298,6 +313,12 @@ def _interceptor(analytics: AnalyticsClient | None, *, stream: bool) -> Intercep
             model = kwargs.get("modelId")
             started = time.time_ns()
             details["wrapper_span"] = begin_wrapper(interaction, started)
+            methods = []
+            method: Any = original
+            while method is not None and id(method) not in methods:
+                methods.append(id(method))
+                method = getattr(method, "__wrapped__", None)
+            details["wrapper_methods"] = tuple(methods)
             with wrapper_details(details):
                 try:
                     response = original(*args, **kwargs)
@@ -307,7 +328,8 @@ def _interceptor(analytics: AnalyticsClient | None, *, stream: bool) -> Intercep
                 if interaction is None:
                     return response
                 if not stream:
-                    safe_call(_record_response, interaction, response, model, started)
+                    with wrapper_details(details, completion=True):
+                        safe_call(_record_response, interaction, response, model, started)
                     if ephemeral:
                         safe_call(interaction.end)
                     return response

@@ -2381,6 +2381,10 @@ class Interaction:
         output_tool_calls: list[dict[str, Any]] | None = None,
         publish: Callable[[], None] | None = None,
     ) -> bool:
+        from ._span import _completing
+
+        handle = _completing.get() if not from_span else None
+        _completing.set(None)
         if self._untracked:
             return False
         # Bad input is dropped, never raised: a non-string field is left out, the call still counts.
@@ -2408,7 +2412,6 @@ class Interaction:
             if (self.captures_wrapper_content and not from_span) or self.captures_call_content
             else None
         )
-        handle = (_call_details.get() or {}).get("wrapper_span") if not from_span else None
         if handle is not None and handle.interaction is not self:
             handle = None
         if handle is not None:
