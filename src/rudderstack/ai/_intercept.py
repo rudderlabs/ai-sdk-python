@@ -294,8 +294,10 @@ class _Call:
             **(_call_details.get() or {}),
             "wrapper_span": begin_wrapper(interaction, started, provider=provider, model=model),
         }
-        if raw_response and ephemeral and interaction is not None:
-            interaction._untracked = True
+        if raw_response:
+            self.details["wrapper_span"].capture_content = False
+            if ephemeral and interaction is not None:
+                interaction._untracked = True
 
     def failed(self, exc: BaseException) -> None:
         """Record failure and complete its span without replacing the provider exception."""
@@ -304,12 +306,12 @@ class _Call:
     def _complete_failure(self, exc: BaseException) -> None:
         from ._span import finish_wrapper
 
-        kind = safe_call(error_type_for_exception, exc) or "api_error"
-        handle = self.details.get("wrapper_span")
-        if handle is not None:
-            handle.error_type = kind
-            handle.error = exc
         with wrapper_details(self.details, completion=True):
+            kind = safe_call(error_type_for_exception, exc) or "api_error"
+            handle = self.details.get("wrapper_span")
+            if handle is not None:
+                handle.error_type = kind
+                handle.error = exc
             safe_call(self._failed, exc)
             finish_wrapper(
                 handle,
@@ -320,7 +322,9 @@ class _Call:
                     "requested_model": self.model,
                     "error_type": kind,
                     "usage_known": False,
-                    "input_messages": request_input(self.interaction, self.input_messages, self.kwargs),
+                    "input_messages": None
+                    if self.raw_response
+                    else request_input(self.interaction, self.input_messages, self.kwargs),
                 },
             )
 

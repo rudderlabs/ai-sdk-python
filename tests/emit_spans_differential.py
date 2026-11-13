@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import json
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -362,5 +364,57 @@ def matrix() -> dict[str, Any]:
     }
 
 
+def compatibility_outputs() -> dict[str, Any]:
+    """Record the two spans-off content conformance exceptions using main's implementation."""
+    import asyncio
+
+    import conftest
+    from mock_server import MockServer
+
+    configure = ai.configure
+
+    def main_configure(**kwargs: Any) -> None:
+        kwargs.pop("emit_spans", None)
+        configure(**kwargs)
+
+    ai.configure = main_configure
+
+    def reset() -> None:
+        configure(analytics=None, capture_content=False, emit_llm_calls=False, redact=None)
+        _core._open_interactions.clear()
+        _core._paused_interactions.clear()
+        _core._clients.clear()
+        ai.clear_prices()
+
+    conftest.reset = reset
+    sys.path.insert(0, str(Path(__file__).parent / "tracing"))
+    import test_tracing_product_events_conformance as tracing
+
+    import test_conformance
+
+    outputs: dict[str, Any] = {}
+
+    def record(actual: Any, expected: Any, **kwargs: Any) -> list[Any]:
+        outputs[key] = actual
+        return []
+
+    test_conformance.differences = record
+    tracing.differences = record
+    with MockServer() as server:
+        key = "conformance"
+        scenario = next(
+            s
+            for s in test_conformance.FIXTURE["scenarios"]
+            if s["name"] == "per_call_content_binary_never_sent"
+        )
+        asyncio.run(test_conformance.test_conformance(server, {**scenario, "name": "record_main"}))
+        server.reset()
+        key = "tracing_product"
+        case = next(s for s in tracing.CASES if s["name"] == "per_call_content_data_uri_never_sent")
+        tracing.test_matches_node_sdk(server, {**case, "name": "record_main"})
+    return outputs
+
+
 if __name__ == "__main__":
-    print(json.dumps(matrix(), sort_keys=True, default=str))
+    result = compatibility_outputs() if "--compatibility" in sys.argv else matrix()
+    print(json.dumps(result, sort_keys="--compatibility" not in sys.argv, default=str))

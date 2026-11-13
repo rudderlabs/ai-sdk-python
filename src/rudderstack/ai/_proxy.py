@@ -12,6 +12,7 @@ import asyncio
 import builtins
 import contextlib
 import inspect
+import threading
 from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any, cast
 
@@ -127,15 +128,29 @@ class _StreamProxyBase:
         self._stream = stream
         self._observer = observer
         self._done = False
+        self._finishing = False
+        self._completion_lock = threading.RLock()
         self._owner_task: asyncio.Task[Any] | None = None
         self._interaction = interaction
         handle = (getattr(observer, "details", None) or {}).get("wrapper_span")
         if handle is not None and handle.span_id:
+            self._completion_lock = handle.completion_lock
             handle.pending_completion = self.finish_cancelled
         if interaction is not None:
             interaction.track_stream(self)
 
     def _finish(self, status: str | None, exc: BaseException | None = None) -> None:
+        with self._completion_lock:
+            if self._done or self._finishing:
+                return
+            self._finishing = True
+            try:
+                self._finish_once(status, exc)
+            finally:
+                self._done = True
+                self._finishing = False
+
+    def _finish_once(self, status: str | None, exc: BaseException | None = None) -> None:
         if not self._done:
             handle = (getattr(self._observer, "details", None) or {}).get("wrapper_span")
             cancelled = status == "cancelled" or isinstance(exc, asyncio.CancelledError)
@@ -146,7 +161,6 @@ class _StreamProxyBase:
                 and safe_call(getattr(self._observer, "stream_complete", lambda: False))
             ):
                 status, exc = None, None
-            self._done = True
             if self._owner_task is not None:
                 self._owner_task.remove_done_callback(self._task_done)
                 self._owner_task = None

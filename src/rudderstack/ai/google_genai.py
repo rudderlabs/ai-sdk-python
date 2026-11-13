@@ -414,6 +414,7 @@ class _GoogleStreamObserver(BaseStreamObserver):
         self._current: _Usage | None = None
         self._request_finished = False
         self._request_called_tool = False
+        self.afc_enabled = True
         self._open: int | None = None  # the tool call whose arguments are still streaming
         self._history_turns: list[tuple[Any, Any]] = []
 
@@ -461,9 +462,12 @@ class _GoogleStreamObserver(BaseStreamObserver):
 
     def stream_complete(self) -> bool:
         """Only the current AFC request's terminal can complete the stream."""
-        return self._request_finished
+        return self._request_finished and not (self.afc_enabled and self._request_called_tool)
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
+        handle = self.details.get("wrapper_span")
+        if status is None and not self.stream_complete() and handle is not None and handle.span_id:
+            status, exc = "error", RuntimeError("incomplete stream: no final response")
         unseen = len(self._history_turns) + 1 - self.call_count
         if unseen > 0:
             for content, _ in self._history_turns[:unseen]:
@@ -515,6 +519,12 @@ def _make_observer(
         _kwargs: dict[str, Any] | None = None,
     ) -> _GoogleStreamObserver:
         observer = _GoogleStreamObserver(interaction, ephemeral, model, provider)
+        config = get(_kwargs, "config")
+        afc = _field(config, "automatic_function_calling", "automaticFunctionCalling")
+        tools = get(config, "tools")
+        observer.afc_enabled = not get(afc, "disable", False) and (
+            tools is None or any(callable(tool) for tool in tools)
+        )
         observer.input_messages = (_call_details.get() or {}).get("input_messages")
         return observer
 

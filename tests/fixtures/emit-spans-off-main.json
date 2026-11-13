@@ -1,5 +1,5 @@
 {
-  "origin_main": "893dc0d47a3d21bd8cf087c913c55b3d61f3d7df",
+  "origin_main": "bda760d9bded7848f5df02750084c6f86339e181",
   "cases": {
     "anthropic/close/False/False": 0,
     "anthropic/close/False/True": 1,
@@ -6725,21 +6725,20 @@
   "conformance": [
     {
       "event": "ai_user_prompt_created",
-      "userId": "u1",
       "properties": {
         "conversation_id": "conv_binary",
         "interaction_id": "$int1"
       },
       "context": {
         "wrapperLibrary": {
-          "specVersion": "0.4.0",
-          "integration": "manual"
+          "integration": "manual",
+          "specVersion": "0.4.0"
         }
-      }
+      },
+      "userId": "u1"
     },
     {
       "event": "ai_llm_response_received",
-      "userId": "u1",
       "properties": {
         "conversation_id": "conv_binary",
         "interaction_id": "$int1",
@@ -6803,8 +6802,8 @@
             "role": "user",
             "parts": [
               {
-                "type": "blob",
                 "modality": "image",
+                "type": "blob",
                 "mime_type": "image/jpeg"
               },
               {
@@ -6819,14 +6818,14 @@
       },
       "context": {
         "wrapperLibrary": {
-          "specVersion": "0.4.0",
-          "integration": "manual"
+          "integration": "manual",
+          "specVersion": "0.4.0"
         }
-      }
+      },
+      "userId": "u1"
     },
     {
       "event": "ai_response_received",
-      "userId": "u1",
       "properties": {
         "conversation_id": "conv_binary",
         "interaction_id": "$int1",
@@ -6849,25 +6848,25 @@
             "call_count": 1,
             "input_tokens": 10,
             "output_tokens": 2,
-            "total_tokens": 12,
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
-            "error_count": 0
+            "error_count": 0,
+            "total_tokens": 12
           }
         ]
       },
       "context": {
         "wrapperLibrary": {
-          "specVersion": "0.4.0",
-          "integration": "manual"
+          "integration": "manual",
+          "specVersion": "0.4.0"
         }
-      }
+      },
+      "userId": "u1"
     }
   ],
   "tracing_product": [
     {
       "event": "ai_user_prompt_created",
-      "userId": "user_1",
       "properties": {
         "conversation_id": "conv_fixture_1",
         "interaction_id": "int_fixture_1",
@@ -6876,14 +6875,14 @@
       },
       "context": {
         "wrapperLibrary": {
-          "specVersion": "0.4.0",
-          "integration": "tracing"
+          "integration": "tracing",
+          "specVersion": "0.4.0"
         }
-      }
+      },
+      "userId": "user_1"
     },
     {
       "event": "ai_llm_response_received",
-      "userId": "user_1",
       "properties": {
         "conversation_id": "conv_fixture_1",
         "interaction_id": "int_fixture_1",
@@ -6924,14 +6923,14 @@
       },
       "context": {
         "wrapperLibrary": {
-          "specVersion": "0.4.0",
-          "integration": "tracing"
+          "integration": "tracing",
+          "specVersion": "0.4.0"
         }
-      }
+      },
+      "userId": "user_1"
     },
     {
       "event": "ai_llm_response_received",
-      "userId": "user_1",
       "properties": {
         "conversation_id": "conv_fixture_1",
         "interaction_id": "int_fixture_1",
@@ -6968,14 +6967,14 @@
       },
       "context": {
         "wrapperLibrary": {
-          "specVersion": "0.4.0",
-          "integration": "tracing"
+          "integration": "tracing",
+          "specVersion": "0.4.0"
         }
-      }
+      },
+      "userId": "user_1"
     },
     {
       "event": "ai_llm_response_received",
-      "userId": "user_1",
       "properties": {
         "conversation_id": "conv_fixture_1",
         "interaction_id": "int_fixture_1",
@@ -7014,14 +7013,14 @@
       },
       "context": {
         "wrapperLibrary": {
-          "specVersion": "0.4.0",
-          "integration": "tracing"
+          "integration": "tracing",
+          "specVersion": "0.4.0"
         }
-      }
+      },
+      "userId": "user_1"
     },
     {
       "event": "ai_response_received",
-      "userId": "user_1",
       "properties": {
         "conversation_id": "conv_fixture_1",
         "interaction_id": "int_fixture_1",
@@ -7047,20 +7046,21 @@
             "call_count": 3,
             "input_tokens": 3600,
             "output_tokens": 900,
-            "total_tokens": 4500,
             "cached_input_tokens": 0,
             "cache_write_tokens": 0,
             "error_count": 0,
-            "cost_usd": 0.0135
+            "cost_usd": 0.0135,
+            "total_tokens": 4500
           }
         ]
       },
       "context": {
         "wrapperLibrary": {
-          "specVersion": "0.4.0",
-          "integration": "tracing"
+          "integration": "tracing",
+          "specVersion": "0.4.0"
         }
-      }
+      },
+      "userId": "user_1"
     }
   ]
 }

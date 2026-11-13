@@ -10,7 +10,7 @@ import secrets
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from types import SimpleNamespace
@@ -109,6 +109,9 @@ class SpanHandle:
     error_type: str | None = None
     error: BaseException | None = None
     pending_completion: Callable[[], None] | None = None
+    completion_lock: Any = field(default_factory=threading.RLock, repr=False, compare=False)
+    completion_depth: int = 0
+    sending: bool = False
 
     def set_attributes(self, attributes: dict[str, Any]) -> None:
         """Add attributes while retaining the operation and source chosen at entry."""
@@ -132,15 +135,20 @@ class SpanHandle:
         self._end()
 
     def _end(self, error: Any = None, *, failed: bool = False, content_masked: bool = False) -> None:
-        with _pending_lock:
-            if not self.span_id or self.ended:
-                return
-            self.ended = True
-            self.pending_completion = None
-            _pending_wrappers.pop(self.span_id, None)
         from ._core import safe_call
 
-        safe_call(_send, self, error, failed, content_masked)
+        with self.completion_lock:
+            if not self.span_id or self.ended or self.sending:
+                return
+            self.sending = True
+            try:
+                safe_call(_send, self, error, failed, content_masked)
+            finally:
+                self.ended = True
+                self.sending = False
+                self.pending_completion = None
+                with _pending_lock:
+                    _pending_wrappers.pop(self.span_id, None)
 
 
 def _begin(interaction: Any, started_ns: int, *, wrapper: bool) -> SpanHandle:
@@ -232,9 +240,14 @@ def finish_pending_wrappers() -> None:
     from ._core import safe_call
 
     for handle in pending:
-        if handle.pending_completion is not None:
-            safe_call(handle.pending_completion)
-        handle._end("cancelled", failed=True)
+        with handle.completion_lock:
+            # Another thread's completion has finished before this lock is acquired.
+            # A callback reentering on this thread must leave its own completion alone.
+            if handle.ended or handle.completion_depth:
+                continue
+            if handle.pending_completion is not None:
+                safe_call(handle.pending_completion)
+            handle._end("cancelled", failed=True)
 
 
 @contextlib.contextmanager
@@ -258,8 +271,22 @@ def wrapper_details(details: dict[str, Any] | None, *, completion: bool = False)
     if not completion:
         effective["invocation_span"] = handle
         effective.pop("wrapper_span", None)
-    with call_details(effective), activate(handle):
+    with completion_scope(handle if completion else None), call_details(effective), activate(handle):
         yield
+
+
+@contextlib.contextmanager
+def completion_scope(handle: SpanHandle | None) -> Any:
+    """Serialize reporting, span mutation and flush settlement for one invocation."""
+    if handle is None:
+        yield
+        return
+    with handle.completion_lock:
+        handle.completion_depth += 1
+        try:
+            yield
+        finally:
+            handle.completion_depth -= 1
 
 
 def finish_wrapper(
@@ -272,9 +299,10 @@ def finish_wrapper(
     """Contain capture/normalization failures and settle the invocation once."""
     from ._core import safe_call
 
-    safe_call(_finish_wrapper, handle, interaction, call, content, http_status)
-    if handle is not None and handle.interaction is interaction and not handle.ended:
-        handle._end("span_capture_error", failed=True)
+    with completion_scope(handle):
+        safe_call(_finish_wrapper, handle, interaction, call, content, http_status)
+        if handle is not None and handle.interaction is interaction and not handle.ended:
+            handle._end("span_capture_error", failed=True)
 
 
 def _finish_wrapper(
@@ -288,7 +316,7 @@ def _finish_wrapper(
     if handle is None or handle.interaction is not interaction or handle.ended or not handle.span_id:
         return
     from ._call_content import capture_call_content
-    from ._core import mask_text
+    from ._core import redact_text
 
     def get(key: str, default: Any = None) -> Any:
         return call.get(key, default) if isinstance(call, dict) else getattr(call, key, default)
@@ -313,7 +341,7 @@ def _finish_wrapper(
     }
     if content is None and not handle.content_captured and handle.capture_content:
         content = capture_call_content(
-            get("input_messages"), get("output_text"), get("output_tool_calls"), mask_text
+            get("input_messages"), get("output_text"), get("output_tool_calls"), redact_text
         )
     content = content or handle.content
     if content:
@@ -460,6 +488,13 @@ def complete_wrapper_call[F: Callable[..., Any]](fn: F) -> F:
 
     @functools.wraps(fn)
     def run(interaction: Any, **call: Any) -> Any:
+        from ._core import _call_details
+
+        handle = (_call_details.get() or {}).get("wrapper_span")
+        with completion_scope(handle):
+            return complete(interaction, **call)
+
+    def complete(interaction: Any, **call: Any) -> Any:
         from ._core import _call_details, _text_or_none, call_details
         from ._providers import routed_model, router_vendor
 
