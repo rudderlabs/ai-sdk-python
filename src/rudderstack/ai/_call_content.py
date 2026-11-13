@@ -87,10 +87,6 @@ def _plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> An
     if value is None or isinstance(value, str | bool | int | float):
         return value
     if isinstance(value, datetime | date | time):
-        from ._core import _config
-
-        if not _config.emit_spans:
-            return str(value)  # preserve origin/main's date serialization for product events
         if isinstance(value, datetime) and value.utcoffset() == timedelta(0):
             return value.isoformat(timespec="milliseconds").removesuffix("+00:00") + "Z"
         return value.isoformat()

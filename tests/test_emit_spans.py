@@ -935,29 +935,62 @@ def test_serialized_buffer_in_list_is_removed() -> None:
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_dates_preserved_and_disabled_matches_main(enabled: bool) -> None:
+def test_dates_serialize_independently_of_emit_spans(enabled: bool) -> None:
     from datetime import UTC, date, datetime, time, timedelta, timezone
 
     ai.configure(emit_spans=enabled)
     values = [
         datetime(2026, 1, 1, tzinfo=UTC),
+        datetime(2026, 1, 1, microsecond=123456, tzinfo=UTC),
         datetime(2026, 1, 1),
         datetime(2026, 1, 1, tzinfo=timezone(timedelta(hours=5, minutes=30))),
         date(2026, 1, 1),
         time(12, 30, 45),
     ]
-    expected = (
-        [
-            "2026-01-01T00:00:00.000Z",
-            "2026-01-01T00:00:00",
-            "2026-01-01T00:00:00+05:30",
-            "2026-01-01",
-            "12:30:45",
-        ]
-        if enabled
-        else [str(v) for v in values]
-    )
+    expected = [
+        "2026-01-01T00:00:00.000Z",
+        "2026-01-01T00:00:00.123Z",
+        "2026-01-01T00:00:00",
+        "2026-01-01T00:00:00+05:30",
+        "2026-01-01",
+        "12:30:45",
+    ]
     assert strip_binary(values) == expected
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_captured_dates_match_in_product_events_and_spans(analytics: Any, enabled: bool) -> None:
+    from datetime import UTC, datetime
+
+    ai.configure(emit_spans=enabled, emit_llm_calls=True, capture_content=True)
+    occurred = datetime(2026, 1, 1, microsecond=123456, tzinfo=UTC)
+    messages = [
+        {"role": "user", "parts": [{"type": "text", "content": occurred}]},
+        {
+            "role": "assistant",
+            "parts": [{"type": "tool_call", "name": "lookup", "arguments": {"at": occurred}}],
+        },
+    ]
+    with ai.ai_interaction():
+        intercepted(
+            lambda **kwargs: {
+                "input_messages": messages,
+                "output_text": "Checking.",
+                "output_tool_calls": [{"name": "lookup", "arguments": {"at": occurred}}],
+            }
+        )(model="m")
+    expected = "2026-01-01T00:00:00.123Z"
+    product = analytics.one("ai_llm_response_received")["properties"]
+    assert product["input_messages"][0]["parts"][0]["content"] == expected
+    assert product["input_messages"][1]["parts"][0]["arguments"] == {"at": expected}
+    assert product["output_tool_calls"][0]["arguments"] == {"at": expected}
+    if enabled:
+        span = attrs(analytics.one("ai_otel_span"))
+        assert span["gen_ai.input.messages"] == product["input_messages"]
+        assert span["gen_ai.output.messages"][0]["parts"][0]["content"] == "Checking."
+        assert span["gen_ai.output.messages"][0]["parts"][1]["arguments"] == {"at": expected}
+    else:
+        assert not analytics.named("ai_otel_span")
 
 
 @pytest.mark.parametrize("kind", ["dataclass", "object", "model", "tuple", "mapping"])
