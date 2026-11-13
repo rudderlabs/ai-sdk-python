@@ -1,0 +1,349 @@
+"""Wrapper and manual spans, independent of the OpenTelemetry SDK."""
+
+from __future__ import annotations
+
+import contextlib
+import contextvars
+import functools
+import importlib
+import secrets
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import Enum
+from types import SimpleNamespace
+from typing import Any, Literal
+
+from ._span_normalized import span_message
+from ._version import __version__
+
+Operation = Literal["execute_tool", "retrieval", "invoke_agent"]
+_active: contextvars.ContextVar[SpanHandle | None] = contextvars.ContextVar(
+    "rudderstack_ai_span", default=None
+)
+
+
+class _Kind(Enum):
+    INTERNAL = 0
+    CLIENT = 2
+
+
+class _Status(Enum):
+    OK = 1
+    ERROR = 2
+
+
+def _random_id(size: int) -> str:
+    value = "0" * (size * 2)
+    while not int(value, 16):
+        value = secrets.token_hex(size)
+    return value
+
+
+def new_trace_id() -> str:
+    """Allocate a nonzero W3C trace ID."""
+    return _random_id(16)
+
+
+def new_span_id() -> str:
+    """Allocate a nonzero W3C span ID."""
+    return _random_id(8)
+
+
+def valid_trace_id(value: Any) -> bool:
+    """Whether a persisted ID is a nonzero lowercase W3C trace ID."""
+    return (
+        isinstance(value, str)
+        and len(value) == 32
+        and all(c in "0123456789abcdef" for c in value)
+        and int(value, 16) != 0
+    )
+
+
+def _otel_parent() -> Any:
+    try:
+        api = importlib.import_module("opentelemetry.trace")
+        ctx = api.get_current_span().get_span_context()
+        if ctx.is_valid:
+            return SimpleNamespace(trace_id=f"{ctx.trace_id:032x}", span_id=f"{ctx.span_id:016x}")
+    except Exception:
+        return None
+    return None
+
+
+@dataclass
+class SpanHandle:
+    """Manual span handle; IDs are empty when emission is disabled.
+
+    ``set_attributes`` updates unfinished spans. ``end`` is idempotent, including
+    when the enclosing sync or async context exits later.
+    """
+
+    trace_id: str = ""
+    span_id: str = ""
+    started_ns: int = 0
+    parent_span_id: str | None = None
+    parent: SpanHandle | None = None
+    ended: bool = False
+    interaction: Any = None
+    name: str = ""
+    attributes: Any = None
+    content: Any = None
+    content_captured: bool = False
+    error_type: str | None = None
+
+    def set_attributes(self, attributes: dict[str, Any]) -> None:
+        """Add attributes while retaining the operation and source chosen at entry."""
+        if self.span_id and not self.ended:
+            operation = self.attributes["gen_ai.operation.name"]
+            source = self.attributes["rudderstack.span_source"]
+            self.attributes = {
+                **self.attributes,
+                **attributes,
+                "gen_ai.operation.name": operation,
+                "rudderstack.span_source": source,
+            }
+
+    def end(self) -> None:
+        """Finish once; a later context exit does not emit again."""
+        self._end()
+
+    def _end(self, error: Any = None, *, failed: bool = False, content_masked: bool = False) -> None:
+        if not self.span_id or self.ended:
+            return
+        self.ended = True
+        from ._core import safe_call
+
+        safe_call(_send, self, error, failed, content_masked)
+
+
+def _begin(interaction: Any, started_ns: int, *, wrapper: bool) -> SpanHandle:
+    from ._core import _config, tracking_suppressed
+
+    if (
+        not _config.emit_spans
+        or tracking_suppressed()
+        or (interaction is not None and interaction._untracked)
+        or (wrapper and (interaction is None or interaction.ended))
+    ):
+        return SpanHandle()
+    active = _active.get()
+    while active is not None and active.ended:
+        active = active.parent
+    parent = active or _otel_parent()
+    return SpanHandle(
+        trace_id=parent.trace_id if parent else interaction.sdk_trace_id if interaction else new_trace_id(),
+        span_id=new_span_id(),
+        started_ns=started_ns,
+        parent_span_id=parent.span_id if parent else None,
+        parent=active,
+        interaction=interaction,
+        attributes={},
+    )
+
+
+def begin_wrapper(interaction: Any, started_ns: int) -> SpanHandle:
+    """Allocate one invocation span before calling the provider."""
+    return _begin(interaction, started_ns, wrapper=True)
+
+
+@contextlib.contextmanager
+def activate(handle: SpanHandle | None) -> Any:
+    """Activate only for provider execution, never across a caller's stream yield."""
+    token = _active.set(handle) if handle and handle.span_id else None
+    try:
+        yield
+    finally:
+        if token is not None:
+            _active.reset(token)
+
+
+def finish_wrapper(
+    handle: SpanHandle | None,
+    interaction: Any,
+    call: Any,
+    content: Any = None,
+    http_status: int | None = None,
+) -> None:
+    """Complete independently of product-call admission and retention."""
+    if handle is None or handle.ended or not handle.span_id:
+        return
+    from ._call_content import capture_call_content
+    from ._core import mask_text
+
+    def get(key: str, default: Any = None) -> Any:
+        return call.get(key, default) if isinstance(call, dict) else getattr(call, key, default)
+
+    model = get("raw_model") or get("model")
+    handle.name = f"chat {get('requested_model') or model or ''}".strip()
+    handle.attributes = {
+        k: v
+        for k, v in {
+            "gen_ai.operation.name": "chat",
+            "rudderstack.span_source": "wrapper",
+            "gen_ai.provider.name": get("provider"),
+            "gen_ai.request.model": get("requested_model") or model,
+            "gen_ai.response.model": model,
+            "gen_ai.response.id": get("response_id"),
+            "gen_ai.usage.input_tokens": get("input_tokens", 0) if get("usage_known", True) else None,
+            "gen_ai.usage.output_tokens": get("output_tokens", 0) if get("usage_known", True) else None,
+            "gen_ai.response.finish_reasons": [get("finish_reason")] if get("finish_reason") else None,
+            "http.response.status_code": http_status,
+        }.items()
+        if v is not None
+    }
+    if content is None and not handle.content_captured and interaction.captures_wrapper_content:
+        content = capture_call_content(
+            get("input_messages"), get("output_text"), get("output_tool_calls"), mask_text
+        )
+    content = content or handle.content
+    if content:
+        if content.get("input_messages"):
+            handle.attributes["gen_ai.input.messages"] = content["input_messages"]
+        if content.get("output_text") is not None or content.get("output_tool_calls"):
+            parts = []
+            if content.get("output_text") is not None:
+                parts.append({"type": "text", "content": content["output_text"]})
+            parts.extend({"type": "tool_call", **t} for t in content.get("output_tool_calls", []))
+            handle.attributes["gen_ai.output.messages"] = [{"role": "assistant", "parts": parts}]
+    error = get("error_type") or handle.error_type
+    handle._end(error, failed=error is not None, content_masked=True)
+
+
+def _send(handle: SpanHandle, error: Any, failed: bool, content_masked: bool) -> None:
+    from ._core import _config, current_context, note_client
+
+    i = handle.interaction
+    scope = current_context()
+    analytics = (i.analytics if i else None) or (scope.analytics if scope else None) or _config.analytics
+    if analytics is None:
+        return
+    attributes = dict(handle.attributes)
+    if i:
+        attributes["rudderstack.interaction_id"] = i.id
+        if i.conversation_id:
+            attributes["gen_ai.conversation.id"] = i.conversation_id
+    for key, value in (
+        ("user.id", i.user_id if i else scope.user_id if scope else None),
+        ("rudderstack.anonymous_id", i.anonymous_id if i else scope.anonymous_id if scope else None),
+    ):
+        if value:
+            attributes[key] = value
+    end = max(handle.started_ns, time.time_ns())
+    error_message = str(error) if isinstance(error, BaseException | str) else None
+    error_type = (
+        type(error).__name__
+        if isinstance(error, BaseException)
+        else "string"
+        if isinstance(error, str)
+        else type(error).__name__
+    )
+    ctx = SimpleNamespace(trace_id=int(handle.trace_id, 16), span_id=int(handle.span_id, 16))
+    normalized = SimpleNamespace(
+        name=handle.name,
+        kind=_Kind.CLIENT if attributes.get("gen_ai.operation.name") == "chat" else _Kind.INTERNAL,
+        get_span_context=lambda: ctx,
+        parent=SimpleNamespace(span_id=int(handle.parent_span_id, 16)) if handle.parent_span_id else None,
+        start_time=handle.started_ns,
+        end_time=end,
+        attributes=attributes,
+        status=SimpleNamespace(
+            status_code=_Status.ERROR if failed else _Status.OK, description=error_message
+        ),
+        events=[
+            SimpleNamespace(
+                name="exception",
+                timestamp=end,
+                attributes={
+                    "exception.type": error_type,
+                    **({"exception.message": error_message} if error_message else {}),
+                },
+            )
+        ]
+        if failed
+        else [],
+        links=[],
+        resource=SimpleNamespace(attributes={}),
+        instrumentation_scope=SimpleNamespace(
+            name="rudderstack-ai",
+            version=__version__,
+        ),
+    )
+    message = span_message(
+        normalized,
+        capture_content=i.capture_content if i else _config.capture_content,
+        content_masked=content_masked,
+    )
+    if message:
+        note_client(analytics)
+        analytics.track(
+            user_id=message.get("userId"),
+            anonymous_id=message["anonymousId"],
+            event=message["event"],
+            properties=message["properties"],
+            context=message["context"],
+            message_id=message["messageId"],
+            timestamp=datetime.fromtimestamp(end // 1_000_000 / 1000, UTC),
+        )
+
+
+class _SpanScope:
+    def __init__(self, name: str, operation: Operation, attributes: dict[str, Any] | None) -> None:
+        self.name, self.operation, self.attributes = name, operation, attributes
+        self.handle = SpanHandle()
+        self.token: contextvars.Token[SpanHandle | None] | None = None
+
+    def __enter__(self) -> SpanHandle:
+        from ._core import current_interaction
+
+        self.handle = _begin(current_interaction(), time.time_ns(), wrapper=False)
+        self.handle.name = self.name
+        self.handle.attributes = {
+            **(self.attributes or {}),
+            "gen_ai.operation.name": self.operation,
+            "rudderstack.span_source": "manual",
+        }
+        if self.handle.span_id:
+            self.token = _active.set(self.handle)
+        return self.handle
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        try:
+            self.handle._end(exc, failed=exc_type is not None)
+        finally:
+            if self.token is not None:
+                _active.reset(self.token)
+                self.token = None
+
+    async def __aenter__(self) -> SpanHandle:
+        return self.__enter__()
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.__exit__(exc_type, exc, tb)
+
+
+def span(*, name: str, operation: Operation, attributes: dict[str, Any] | None = None) -> _SpanScope:
+    """Time a tool, retrieval or agent operation using ``with`` or ``async with``.
+
+    Errors are recorded and propagate unchanged. Emission requires ``emit_spans=True``;
+    content follows ``capture_content``. No OpenTelemetry installation is required.
+    """
+    return _SpanScope(name, operation, attributes)
+
+
+def complete_wrapper_call[F: Callable[..., Any]](fn: F) -> F:
+    """Finish late/duplicate wrapper reports while preserving the public signature."""
+    from typing import cast
+
+    @functools.wraps(fn)
+    def run(interaction: Any, **call: Any) -> Any:
+        from ._core import _call_details
+
+        handle = (_call_details.get() or {}).get("wrapper_span")
+        try:
+            return fn(interaction, **call)
+        finally:
+            finish_wrapper(handle, interaction, call)
+
+    return cast(F, run)

@@ -113,6 +113,7 @@ def reset() -> None:
     rudderstack.ai.configure(
         analytics=None,
         capture_content=False,
+        emit_spans=False,
         emit_llm_calls=False,
         emit_task_started=False,
         tool_breakdown=False,

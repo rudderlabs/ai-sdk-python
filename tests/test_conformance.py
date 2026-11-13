@@ -836,8 +836,46 @@ def normalise(
         return aliases[(key, value)]
 
     out = []
+    span_ids: dict[str, str] = {}
+    trace_ids: dict[str, str] = {}
+
+    def span_symbol(value: Any) -> Any:
+        if value is None:
+            return None
+        return span_ids.setdefault(value, f"$span{len(span_ids) + 1}")
+
     for event in events:
         props = dict(event["properties"])
+        if event["event"] == "ai_otel_span":
+            trace = trace_ids.setdefault(props["trace_id"], f"$trace{len(trace_ids) + 1}")
+            encoded = props["otlp"]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+            source = next(
+                a["value"]["stringValue"]
+                for a in encoded["attributes"]
+                if a["key"] == "rudderstack.span_source"
+            )
+            out.append(
+                {
+                    "event": event["event"],
+                    **({"userId": event["userId"]} if event.get("userId") else {}),
+                    "properties": {
+                        "interaction_id": alias("interaction_id", props["interaction_id"]),
+                        "conversation_id": alias("conversation_id", props["conversation_id"]),
+                        "trace_id": trace,
+                        "span_id": span_symbol(props["span_id"]),
+                        "parent_span_id": span_symbol(props["parent_span_id"]),
+                        "span_name": props["span_name"],
+                        "span_kind": props["span_kind"],
+                        "status_code": props["status_code"],
+                        "duration_ms": "<number>",
+                        "gen_ai": props["gen_ai"],
+                        "span_source": source,
+                    },
+                }
+            )
+            continue
+        if props.get("span_id"):
+            props["span_id"] = span_symbol(props["span_id"])
         for key, kind in ALIASED.items():
             if key in props:
                 props[key] = alias(kind, props[key])
@@ -1015,6 +1053,7 @@ async def test_conformance(server, scenario):
         analytics=client,
         credits=credits_config(config),
         capture_content=config.get("capture_content", False),
+        emit_spans=config.get("emit_spans", False),
         emit_llm_calls=config.get("emit_llm_calls", False),
         emit_task_started=config.get("emit_task_started", False),
         tool_breakdown=config.get("tool_breakdown", False),

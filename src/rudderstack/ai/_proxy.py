@@ -138,7 +138,8 @@ class SyncStreamProxy(_StreamProxyBase):
         # A fresh generator: CPython closes it as soon as a `for` loop breaks, so an
         # abandoned stream is reported as cancelled right away.
         try:
-            iterator = iter(self._stream)
+            with call_details(getattr(self._observer, "details", None)):
+                iterator = iter(self._stream)
             while True:
                 with call_details(getattr(self._observer, "details", None)):
                     try:
@@ -193,7 +194,8 @@ class AsyncStreamProxy(_StreamProxyBase):
 
     async def _iterate(self) -> AsyncIterator[Any]:
         try:
-            iterator = aiter(self._stream)
+            with call_details(getattr(self._observer, "details", None)):
+                iterator = aiter(self._stream)
             while True:
                 with call_details(getattr(self._observer, "details", None)):
                     try:

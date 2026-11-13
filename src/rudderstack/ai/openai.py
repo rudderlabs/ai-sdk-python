@@ -8,8 +8,9 @@ Example:
 Tracked: ``chat.completions.create`` / ``parse`` / ``stream`` (also under ``beta.chat``),
 ``responses.create`` / ``parse`` / ``stream`` and ``beta.responses.create``, on sync and async
 clients, streaming or not, and their non-streamed ``with_raw_response`` forms. Everything else
-passes straight through to the real client untracked (``with_streaming_response``, a streamed
-``with_raw_response`` call). Works with ``AzureOpenAI`` and any OpenAI-compatible endpoint
+passes straight through to the real client. With ``emit_spans``, raw streaming-response
+managers and streamed ``with_raw_response`` calls emit spans without reading the body.
+Works with ``AzureOpenAI`` and any OpenAI-compatible endpoint
 (OpenRouter, vLLM, LiteLLM proxy...): pass ``provider=`` to label it.
 """
 
@@ -297,7 +298,7 @@ def _content(
     calls: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Per-call content for ``record_call``: nothing unless the call's content is captured."""
-    if not interaction.captures_call_content:
+    if not interaction.captures_wrapper_content:
         return {}
     return {
         "input_messages": request_input(interaction, build, request) if isinstance(request, dict) else None,
@@ -788,7 +789,7 @@ def _wrap[ClientT](
         )
         for method in ("create", "parse"):
             interceptors[(*chat, "with_raw_response", method)] = build_interceptor(
-                **chat_options, on_response=_parsed(on_chat), untracked=_is_stream
+                **chat_options, on_response=_parsed(on_chat), untracked=_is_stream, raw_response=True
             )
     responses_options = {
         **common,
@@ -813,10 +814,26 @@ def _wrap[ClientT](
         **responses_options,
         untracked=lambda kwargs: _is_stream(kwargs) or _is_background(kwargs),
         on_response=_parsed(on_response),
+        raw_response=True,
     )
     interceptors[("responses", "with_raw_response", "parse")] = build_interceptor(
-        **responses_options, untracked=_is_stream, on_response=_parsed(on_response)
+        **responses_options, untracked=_is_stream, on_response=_parsed(on_response), raw_response=True
     )
+
+    from ._intercept import build_raw_streaming_interceptor
+
+    for prefix in [
+        ("chat", "completions"),
+        ("beta", "chat", "completions"),
+        ("responses",),
+        ("beta", "responses"),
+    ]:
+        for method in ("create", "parse"):
+            interceptors[(*prefix, "with_streaming_response", method)] = build_raw_streaming_interceptor(
+                provider=provider,
+                integration=INTEGRATION,
+                analytics=analytics,
+            )
 
     def rewrap(copy: Any) -> Any:
         # A with_options() / copy() client (often one per request) shares what its hosts rejected.

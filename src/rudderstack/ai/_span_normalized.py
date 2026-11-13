@@ -1,0 +1,56 @@
+"""Build span track messages without importing the OpenTelemetry runtime."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from ._span_event import default_resolve_identity, summary_properties, truncate_to_fit
+from ._span_otlp import encode_span
+from ._version import __version__
+
+
+def span_message(
+    span: Any,
+    *,
+    capture_content: bool,
+    content_masked: bool = False,
+    event_name: str = "ai_otel_span",
+    max_event_bytes: int = 32_000,
+    identity: Any = None,
+    extra_properties: Any = None,
+) -> dict[str, Any] | None:
+    """One normalized span through the shared encoding, masking and size policy."""
+    from ._core import WRAPPER_NAME, redact_text
+
+    props = summary_properties(span)
+    props["otlp"] = encode_span(
+        span, capture_content=capture_content, mask=None if content_masked else redact_text
+    )
+    status = props["otlp"]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["status"]
+    if "message" in status:
+        props["status_message"] = status["message"]
+    for key, value in (extra_properties or {}).items():
+        props.setdefault(key, value)
+    ids = identity if identity is not None else default_resolve_identity(span)
+    message: dict[str, Any] = {
+        "event": event_name,
+        "anonymousId": ids.get("anonymous_id") or props["trace_id"],
+        "messageId": f"{props['trace_id']}-{props['span_id']}",
+        "timestamp": props["end_time"],
+        "properties": props,
+        "context": {
+            "wrapperLibrary": {"name": WRAPPER_NAME, "version": __version__, "integration": "tracing"}
+        },
+    }
+    if ids.get("user_id"):
+        message["userId"] = ids["user_id"]
+    if not truncate_to_fit(message, max_event_bytes):
+        logging.getLogger("rudderstack.ai.tracing").warning(
+            "span %s (%s) exceeds max_event_bytes=%d after truncation; dropped",
+            props["span_id"],
+            span.name,
+            max_event_bytes,
+        )
+        return None
+    return message

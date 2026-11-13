@@ -517,7 +517,7 @@ signal.signal(signal.SIGTERM, lambda *_: rudderstack.ai.shutdown())  # or in you
 | `ai_user_action` | `track_action()`: feedback, copy, share, report, regenerate, accept, reject, edit, click-through |
 | `ai_interaction_classified` | The classifier or `track_classification()` labelled the interaction (opt-in) |
 | `ai_interaction_scored` | An evaluator or `track_score()` scored the interaction (opt-in) |
-| `ai_llm_response_received` | One per model call (opt-in, `emit_llm_calls=True`; do not sum it with the totals). Carries `call_index`; with `capture_content` also `input_messages`, `input_truncated`, `output_text` and `output_tool_calls` (personal data, masked like `prompt_text`; see [docs/events.md](docs/events.md#ai_llm_response_received)) |
+| `ai_llm_response_received` | One per model call (opt-in, `emit_llm_calls=True`; do not sum it with the totals). Carries `call_index` and, with `emit_spans`, the matching `span_id` (overflow aggregates omit it); with `capture_content` also `input_messages`, `input_truncated`, `output_text` and `output_tool_calls` (personal data, masked like `prompt_text`; see [docs/events.md](docs/events.md#ai_llm_response_received)) |
 | your declared tool events | One per call of a tool named in `event_rules` |
 | `mcp_*` | From a wrapped MCP server ([MCP servers](#mcp-servers)) |
 
@@ -533,6 +533,7 @@ Every event's `properties` stay within 30,000 serialized bytes, since RudderStac
 | `prices` | none | USD per 1M tokens (`{"gpt-4.1-mini": {"input_per_mtok": 0.40, "output_per_mtok": 1.60}}`), merged into the registry. Your rates; none ship with the package. |
 | `capture_content` | `False` | Send prompt, response and feedback text (masked). |
 | `emit_llm_calls` | `False` | Also send `ai_llm_response_received` per model call. |
+| `emit_spans` | `False` | Send provider wrapper chat spans and manual `span()` operations, independently of `emit_llm_calls`; see [tracing](docs/tracing.md#sdk-wrapper-and-manual-spans). |
 | `tool_breakdown` | `False` | Add `tool_breakdown` to `ai_response_received`. |
 | `identity_from_cookies` | `True` | Read the JavaScript SDK's cookies from a request. |
 | `redact` | built-in masking | A `(text) -> str` hook run after masking, or `False` to turn masking off. |
@@ -691,7 +692,7 @@ New since 0.2.0: identity from cookies and `rudderstack.ai.middleware`, intent c
 
 ## Known limitations
 
-- Not tracked: OpenAI `with_streaming_response`, a streamed `with_raw_response` call and a non-streamed `responses.create(background=True)` (only queued; polling is not intercepted). Use `record_call` for those.
+- OpenAI and Anthropic `with_streaming_response` and streamed `with_raw_response` emit spans with `emit_spans=True`, with HTTP status and without consuming the body or recording product usage. Non-streamed raw responses parse normally. A non-streamed `responses.create(background=True)` is only queued; polling is not intercepted. Use `record_call` for its eventual usage.
 - A structured `responses.parse()` call cut off at the token limit raises while parsing, before the SDK returns the response: it is recorded as a failed call without its tokens.
 - A streamed LangChain `ChatOpenAI` call has no `response_id` (langchain-openai replaces it with a run ID).
 - openai-agents before 0.22.0 returns a failed or incomplete Responses response in a non-streamed run without raising and without its status: the call is reported as a success, unpriced, though it keeps its usage.

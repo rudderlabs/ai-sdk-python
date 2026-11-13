@@ -259,7 +259,7 @@ def _record_request(interaction: Interaction, kwargs: dict[str, Any]) -> None:
 def _note_input(interaction: Interaction, kwargs: dict[str, Any], chat: Any = None) -> None:
     """Keep the request as the call's ``input_messages`` in the call scope, where ``record_call`` reads it."""
     details = _call_details.get()
-    if details is None or not interaction.captures_call_content:
+    if details is None or not interaction.captures_wrapper_content:
         return
     config = kwargs.get("config")
     system = _field(config, "system_instruction", "systemInstruction")
@@ -327,7 +327,7 @@ def _record_response(
             # With automatic function calling: the final text and every call it made.
             output_tool_calls=(
                 tool_calls([{"name": c[1], "args": c[2]} for c in calls])
-                if calls and interaction.captures_call_content
+                if calls and interaction.captures_wrapper_content
                 else None
             ),
             provider=provider,

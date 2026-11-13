@@ -411,7 +411,7 @@ def test_values_nested_deeper_than_64_levels_are_cut_off(analytics: Any) -> None
     assert 0 < depth_of(p["output_tool_calls"][0]["arguments"]) <= 64
 
 
-def test_dict_keys_are_strings_ints_in_decimal_or_the_map_is_dropped(analytics: Any) -> None:
+def test_primitive_dict_keys_are_stringified_and_other_keys_are_dropped(analytics: Any) -> None:
     configure(emit_llm_calls=True, capture_content=True)
     with ai_interaction(user_id="u") as i:
         i.record_call(
@@ -434,7 +434,7 @@ def test_dict_keys_are_strings_ints_in_decimal_or_the_map_is_dropped(analytics: 
         )
     (p,) = llm_events(analytics)
     responses = [part.get("response") for part in p["input_messages"][0]["parts"]]
-    assert responses == [{"s": 1, "2": "two"}, None, None, {"k": "v"}]
+    assert responses == [{"s": 1, "2": "two"}, {}, {}, {"outer": {"1.5": "x"}, "k": "v"}]
 
 
 def test_a_failing_content_field_is_dropped_not_raised(analytics: Any, monkeypatch: Any) -> None:

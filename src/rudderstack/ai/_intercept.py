@@ -31,6 +31,7 @@ from ._core import (
 )
 from ._proxy import AsyncStreamProxy, Interceptor, StreamObserver, SyncStreamProxy, is_async_stream
 from ._redact import MAX_CHARS
+from ._span import begin_wrapper
 
 # on_response(interaction, response, requested_model, started_ns, request_kwargs)
 OnResponse = Callable[[Interaction, Any, str | None, int, dict[str, Any]], None]
@@ -133,6 +134,7 @@ def build_interceptor(
     request: Callable[[dict[str, Any]], Any] | None = None,
     model: Callable[[dict[str, Any]], str | None] | None = None,
     input_messages: InputMessages | None = None,
+    raw_response: bool = False,
 ) -> Interceptor:
     """Interceptor for provider methods, sync or async, streaming or not.
 
@@ -147,7 +149,13 @@ def build_interceptor(
 
     def interceptor(original: Callable[..., Any]) -> Callable[..., Any]:
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            if untracked is not None and safe_call(untracked, kwargs):
+            from ._core import _config
+
+            if (
+                untracked is not None
+                and safe_call(untracked, kwargs)
+                and not (raw_response and kwargs.get("stream") is True and _config.emit_spans)
+            ):
                 return original(*args, **kwargs)
             stream_call = (
                 safe_call(is_stream, kwargs) if is_stream is not None else kwargs.get("stream") is True
@@ -173,10 +181,12 @@ def build_interceptor(
                 on_response,
                 started,
                 input_messages,
+                raw_response,
             )
             refusal: str | None = None
             try:
-                result = original(*args, **kwargs)
+                with call_details(call.details):
+                    result = original(*args, **kwargs)
             except BaseException as exc:
                 # A host that rejects a parameter we added gets the request again as the caller wrote it.
                 refusal = _refusal(fallback, exc)
@@ -186,7 +196,8 @@ def build_interceptor(
             if refusal is not None and fallback is not None:
                 state, call.kwargs = fallback.fallback_state, fallback.fallback_kwargs
                 try:
-                    result = original(*args, **fallback.fallback_kwargs)
+                    with call_details(call.details):
+                        result = original(*args, **fallback.fallback_kwargs)
                 except BaseException as exc:
                     call.failed(exc)
                     raise
@@ -223,8 +234,10 @@ class _Call:
         on_response: OnResponse,
         started: int,
         input_messages: InputMessages | None = None,
+        raw_response: bool = False,
     ) -> None:
         self.input_messages = input_messages
+        self.raw_response = raw_response
         self.interaction = interaction
         self.ephemeral = ephemeral
         self.provider = provider
@@ -232,10 +245,33 @@ class _Call:
         self.kwargs = kwargs
         self.on_response = on_response
         self.started = started
+        self.details = {**(_call_details.get() or {}), "wrapper_span": begin_wrapper(interaction, started)}
 
     def failed(self, exc: BaseException) -> None:
-        """Record the failed call; never raises, so the caller always gets its own exception."""
-        safe_call(self._failed, exc)
+        """Record failure and complete its span without replacing the provider exception."""
+        safe_call(self._complete_failure, exc)
+
+    def _complete_failure(self, exc: BaseException) -> None:
+        from ._span import finish_wrapper
+
+        kind = safe_call(error_type_for_exception, exc) or "api_error"
+        handle = self.details.get("wrapper_span")
+        if handle is not None:
+            handle.error_type = kind
+        with call_details(self.details):
+            safe_call(self._failed, exc)
+            finish_wrapper(
+                handle,
+                self.interaction,
+                {
+                    "provider": self.provider,
+                    "model": self.model,
+                    "requested_model": self.model,
+                    "error_type": kind,
+                    "usage_known": False,
+                    "input_messages": request_input(self.interaction, self.input_messages, self.kwargs),
+                },
+            )
 
     def _failed(self, exc: BaseException) -> None:
         completion = getattr(exc, "completion", None)
@@ -272,7 +308,8 @@ async def _finish_async(
 ) -> Any:
     retry = False
     try:
-        result = await awaitable
+        with call_details(call.details):
+            result = await awaitable
     except BaseException as exc:
         if resend is None or (refusal := _refusal(fallback, exc)) is None:
             call.failed(exc)
@@ -281,7 +318,8 @@ async def _finish_async(
     if retry and resend is not None and fallback is not None:
         state, call.kwargs = fallback.fallback_state, fallback.fallback_kwargs
         try:
-            result = await resend()
+            with call_details(call.details):
+                result = await resend()
         except BaseException as exc:
             call.failed(exc)
             raise
@@ -291,8 +329,18 @@ async def _finish_async(
 
 
 def _handle(result: Any, call: _Call, is_stream: bool, state: Any, make_observer: MakeObserver) -> Any:
+    with call_details(call.details):
+        return _handle_scoped(result, call, is_stream, state, make_observer)
+
+
+def _handle_scoped(result: Any, call: _Call, is_stream: bool, state: Any, make_observer: MakeObserver) -> Any:
     interaction = call.interaction
     if interaction is None:
+        return result
+    if call.raw_response and is_stream:
+        _finish_raw(call, result)
+        if call.ephemeral:
+            safe_call(interaction.end)
         return result
     if is_stream:
         observer = safe_call(make_observer, interaction, call.ephemeral, call.model, state, call.kwargs)
@@ -308,6 +356,8 @@ def _handle(result: Any, call: _Call, is_stream: bool, state: Any, make_observer
             call.ephemeral,
         )
     safe_call(call.on_response, interaction, result, call.model, call.started, call.kwargs)
+    if call.raw_response:
+        _finish_raw(call, result)
     if call.ephemeral:
         safe_call(interaction.end)
     return result
@@ -334,7 +384,7 @@ def request_input(
     interaction: Interaction | None, build: InputMessages | None, kwargs: dict[str, Any]
 ) -> list[dict[str, Any]] | None:
     """The request's GenAI messages, only when the call's content is captured; never raises."""
-    if interaction is None or build is None or not interaction.captures_call_content:
+    if interaction is None or build is None or not interaction.captures_wrapper_content:
         return None
     built: list[dict[str, Any]] | None = safe_call(build, kwargs)
     return built
@@ -489,20 +539,25 @@ class _StreamManagerProxy:
     def __enter__(self) -> Any:
         with call_details(self._details):
             self._started = time.time_ns()
-            try:
-                stream = self._enter()
-            except BaseException as exc:
-                record_error(
-                    self._interaction,
-                    self._ephemeral,
-                    self._provider,
-                    self._model,
-                    exc,
-                    self._started,
-                    request_input(self._interaction, self._input_messages, self._kwargs),
-                )
-                raise
-            return safe_call(self._observe, stream) or stream
+            self._details["wrapper_span"] = begin_wrapper(self._interaction, self._started)
+            with call_details(self._details):
+                return self._enter_scoped()
+
+    def _enter_scoped(self) -> Any:
+        try:
+            stream = self._enter()
+        except BaseException as exc:
+            record_error(
+                self._interaction,
+                self._ephemeral,
+                self._provider,
+                self._model,
+                exc,
+                self._started,
+                request_input(self._interaction, self._input_messages, self._kwargs),
+            )
+            raise
+        return safe_call(self._observe, stream) or stream
 
     def _enter(self) -> Any:
         try:
@@ -534,20 +589,25 @@ class _StreamManagerProxy:
     async def __aenter__(self) -> Any:
         with call_details(self._details):
             self._started = time.time_ns()
-            try:
-                stream = await self._aenter()
-            except BaseException as exc:
-                record_error(
-                    self._interaction,
-                    self._ephemeral,
-                    self._provider,
-                    self._model,
-                    exc,
-                    self._started,
-                    request_input(self._interaction, self._input_messages, self._kwargs),
-                )
-                raise
-            return safe_call(self._observe, stream) or stream
+            self._details["wrapper_span"] = begin_wrapper(self._interaction, self._started)
+            with call_details(self._details):
+                return await self._aenter_scoped()
+
+    async def _aenter_scoped(self) -> Any:
+        try:
+            stream = await self._aenter()
+        except BaseException as exc:
+            record_error(
+                self._interaction,
+                self._ephemeral,
+                self._provider,
+                self._model,
+                exc,
+                self._started,
+                request_input(self._interaction, self._input_messages, self._kwargs),
+            )
+            raise
+        return safe_call(self._observe, stream) or stream
 
     async def __aexit__(self, *exc_info: Any) -> Any:
         return await self._manager.__aexit__(*exc_info)
@@ -601,13 +661,13 @@ class BaseStreamObserver(StreamObserver):
         """Keep a chunk of the answer's text, when a classifier, evaluator or ``output_text`` needs it."""
         if self.interaction._wants_text:
             self.text_parts.append(text)
-        elif self.interaction.captures_call_content and self._text_chars < MAX_CHARS:
+        elif self.interaction.captures_wrapper_content and self._text_chars < MAX_CHARS:
             self.text_parts.append(text[: MAX_CHARS - self._text_chars])  # output_text is cut there
             self._text_chars += len(text)
 
     def output_tool_calls(self) -> list[dict[str, Any]] | None:
         """The tools seen so far as ``output_tool_calls``, only when the call's content is captured."""
-        if not self.tool_call_ids or not self.interaction.captures_call_content:
+        if not self.tool_call_ids or not self.interaction.captures_wrapper_content:
             return None
         return tool_calls(
             [{"name": n, "args": a} for n, a in zip(self.tool_names, self.tool_args, strict=False)]
@@ -723,3 +783,122 @@ def scoped_interceptor(interceptor: Interceptor, details: dict[str, Any]) -> Int
         return run
 
     return apply
+
+
+def _finish_raw(call: _Call, result: Any) -> None:
+    from ._span import finish_wrapper
+
+    status = get(get(result, "http_response"), "status_code", get(result, "status_code"))
+    finish_wrapper(
+        call.details.get("wrapper_span"),
+        call.interaction,
+        {
+            "provider": call.provider,
+            "model": call.model,
+            "requested_model": call.model,
+            "usage_known": False,
+            **({"error_type": "api_error"} if status and status >= 400 else {}),
+        },
+        http_status=status,
+    )
+
+
+def parsed_response(on_response: OnResponse) -> OnResponse:
+    """Record cached raw-response data; leave future asynchronous parsers unread."""
+
+    def record(interaction: Interaction, raw: Any, model: str | None, started: int, kwargs: Any) -> None:
+        result = raw.parse()
+        if inspect.isawaitable(result):
+            if inspect.iscoroutine(result):
+                result.close()
+            return
+        on_response(interaction, result, model, started, kwargs)
+
+    return record
+
+
+def build_raw_streaming_interceptor(
+    *, provider: str, integration: str, analytics: AnalyticsClient | None
+) -> Interceptor:
+    """Observe raw HTTP streaming-response managers without consuming their bodies."""
+
+    def interceptor(original: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(original)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            from ._core import _config
+
+            manager = original(*args, **kwargs)
+            if not _config.emit_spans:
+                return manager
+            return _RawResponseManager(manager, provider, integration, analytics, kwargs)
+
+        return wrapper
+
+    return interceptor
+
+
+class _RawResponseManager:
+    def __init__(
+        self, manager: Any, provider: str, integration: str, analytics: AnalyticsClient | None, kwargs: Any
+    ) -> None:
+        self.manager, self.provider, self.integration, self.analytics, self.kwargs = (
+            manager,
+            provider,
+            integration,
+            analytics,
+            kwargs,
+        )
+        self.details = dict(_call_details.get() or {})
+        self.call: _Call | None = None
+
+    def _begin(self) -> _Call:
+        resolved = resolve_interaction_for_call(self.analytics, self.integration)
+        interaction, ephemeral = resolved if resolved else (None, False)
+        self.call = _Call(
+            interaction,
+            ephemeral,
+            self.provider,
+            self.kwargs.get("model"),
+            self.kwargs,
+            lambda *args: None,
+            time.time_ns(),
+            raw_response=True,
+        )
+        self.details = self.call.details
+        return self.call
+
+    def _finish(self, call: _Call, raw: Any) -> Any:
+        if call.interaction is not None:
+            _finish_raw(call, raw)
+            if call.ephemeral:
+                safe_call(call.interaction.end)
+        return raw
+
+    def __enter__(self) -> Any:
+        call = self._begin()
+        with call_details(self.details):
+            try:
+                result = self.manager.__enter__()
+            except BaseException as exc:
+                call.failed(exc)
+                raise
+            return self._finish(call, result)
+
+    async def __aenter__(self) -> Any:
+        call = self._begin()
+        with call_details(self.details):
+            try:
+                result = await self.manager.__aenter__()
+            except BaseException as exc:
+                call.failed(exc)
+                raise
+            return self._finish(call, result)
+
+    def __exit__(self, *exc: Any) -> Any:
+        return self.manager.__exit__(*exc)
+
+    async def __aexit__(self, *exc: Any) -> Any:
+        return await self.manager.__aexit__(*exc)
+
+    def __getattr__(self, key: str) -> Any:
+        return getattr(self.manager, key)

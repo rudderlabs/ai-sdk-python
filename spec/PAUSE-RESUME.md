@@ -27,3 +27,5 @@ Pause timestamps use the wall clock so cross-process waits can be measured; nega
 `ai_task_started` is optional and off by default (`emitTaskStarted`, `emit_task_started`, `WithTaskStartedEvents`). It is sent before a new task's work and contains `conversation_id`, `interaction_id`, `task_name`, and supplied `trigger_source` and `parent_interaction_id`, plus the run's background fields. Resumes and ordinary interactions send none. A task start without a final response identifies an in-flight or abandoned run; its most recent paused response identifies a wait.
 
 `fixtures/conformance-v0.4.json` covers repeated pauses, explicit and implicit resumes, persisted snapshots, no-ops, final ends while paused and chained task starts. Approval-loop examples in each SDK demonstrate three worker invocations separated by two approvals.
+
+With `emitSpans`, snapshots preserve an internal `sdk_trace_id` independently of application `trace_id`, and pending calls preserve `span_id`. JSON restore publishes pending product events with their join IDs without replaying spans. Overflow calls omit span IDs.

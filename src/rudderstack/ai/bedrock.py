@@ -23,7 +23,14 @@ from ._call_content import (
     uri_part,
 )
 from ._call_content import message as genai_message
-from ._core import AnalyticsClient, Interaction, _call_details, resolve_interaction_for_call, safe_call
+from ._core import (
+    AnalyticsClient,
+    Interaction,
+    _call_details,
+    call_details,
+    resolve_interaction_for_call,
+    safe_call,
+)
 from ._intercept import (
     BaseStreamObserver,
     get,
@@ -34,6 +41,7 @@ from ._intercept import (
     wrap_stream,
 )
 from ._proxy import ClientProxy, Interceptor, Path
+from ._span import begin_wrapper
 
 __all__ = ["wrap_bedrock"]
 
@@ -202,7 +210,7 @@ def _record_response(interaction: Interaction, response: Any, model: str | None,
         output_text="".join(get(block, "text") or "" for block in content) or None,
         output_tool_calls=(
             tool_calls([{"name": get(t, "name"), "args": get(t, "input")} for t in tools])
-            if tools and interaction.captures_call_content
+            if tools and interaction.captures_wrapper_content
             else None
         ),
         provider=PROVIDER,
@@ -282,40 +290,42 @@ def _interceptor(analytics: AnalyticsClient | None, *, stream: bool) -> Intercep
                 safe_call(_record_tool_results, interaction, kwargs)
             input_messages = (
                 safe_call(_input_messages, kwargs)
-                if interaction is not None and interaction.captures_call_content
+                if interaction is not None and interaction.captures_wrapper_content
                 else None
             )
-            details = _call_details.get()
+            details = dict(_call_details.get() or {})
             if input_messages is not None and details is not None:
                 details["input_messages"] = input_messages  # read by record_call, error path included
             model = kwargs.get("modelId")
             started = time.time_ns()
-            try:
-                response = original(*args, **kwargs)
-            except BaseException as exc:
-                record_error(interaction, ephemeral, PROVIDER, model, exc, started)
-                raise
-            if interaction is None:
-                return response
-            if not stream:
-                safe_call(_record_response, interaction, response, model, started)
-                if ephemeral:
-                    safe_call(interaction.end)
-                return response
-            if not isinstance(response, dict) or "stream" not in response:
-                return response
+            details["wrapper_span"] = begin_wrapper(interaction, started)
+            with call_details(details):
+                try:
+                    response = original(*args, **kwargs)
+                except BaseException as exc:
+                    record_error(interaction, ephemeral, PROVIDER, model, exc, started)
+                    raise
+                if interaction is None:
+                    return response
+                if not stream:
+                    safe_call(_record_response, interaction, response, model, started)
+                    if ephemeral:
+                        safe_call(interaction.end)
+                    return response
+                if not isinstance(response, dict) or "stream" not in response:
+                    return response
 
-            def observed() -> Any:
-                observer = _ConverseStreamObserver(interaction, ephemeral, model)
-                observer.started_ns = started
-                observer.input_messages = input_messages
-                observer.response_id = _response_id(response)
-                return {
-                    **response,
-                    "stream": wrap_stream(response["stream"], observer, interaction, ephemeral),
-                }
+                def observed() -> Any:
+                    observer = _ConverseStreamObserver(interaction, ephemeral, model)
+                    observer.started_ns = started
+                    observer.input_messages = input_messages
+                    observer.response_id = _response_id(response)
+                    return {
+                        **response,
+                        "stream": wrap_stream(response["stream"], observer, interaction, ephemeral),
+                    }
 
-            return guarded_stream(observed, response, interaction, ephemeral)
+                return guarded_stream(observed, response, interaction, ephemeral)
 
         wrapper.__wrapped__ = original  # type: ignore[attr-defined]
         wrapper.__doc__ = original.__doc__

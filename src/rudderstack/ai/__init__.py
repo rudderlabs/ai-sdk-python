@@ -77,6 +77,7 @@ from ._pricing import (
     register_prices,
 )
 from ._proxy import unwrap
+from ._span import SpanHandle, span
 from ._version import __version__
 
 __all__ = [
@@ -106,6 +107,7 @@ __all__ = [
     "Price",
     "ResponseStatus",
     "RudderStackAIError",
+    "SpanHandle",
     "Surface",
     "ToolRule",
     "Trigger",
@@ -129,6 +131,7 @@ __all__ = [
     "register_price",
     "register_prices",
     "shutdown",
+    "span",
     "start_interaction",
     "status_for_exception",
     "track_action",

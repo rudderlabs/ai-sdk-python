@@ -13,6 +13,8 @@ import json
 import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import fields, is_dataclass
+from decimal import Decimal
 from typing import Any
 
 from ._redact import MAX_CHARS, mask_value
@@ -49,38 +51,74 @@ MAX_DEPTH = 64
 _BYTES = (bytes, bytearray, memoryview)
 
 
-def _plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
-    """JSON-compatible copy: provider SDK objects become dicts, anything else its string.
+def _key(value: Any) -> str | None:
+    """Primitive mapping keys with JavaScript String() spelling."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if value != value:
+            return "NaN"
+        if abs(value) == float("inf"):
+            return "Infinity" if value > 0 else "-Infinity"
+        if value == 0:
+            return "0"
+        text = repr(value)
+        if 1e-6 <= abs(value) < 1e21:
+            return (
+                format(Decimal(text), "f").rstrip("0").rstrip(".")
+                if "." in format(Decimal(text), "f")
+                else format(Decimal(text), "f")
+            )
+        if "e" in text:
+            mantissa, exponent = text.split("e")
+            exp = int(exponent)
+            return f"{mantissa.removesuffix('.0')}e{'+' if exp >= 0 else ''}{exp}"
+        return text
+    return None
 
-    Left out (:data:`_DROP`; a mapping or list simply loses the entry): native bytes at any depth, a
-    value that contains itself, anything nested deeper than :data:`MAX_DEPTH`, and a mapping with a key
-    that is neither a string nor an integer (an integer key becomes its decimal string).
-    """
+
+def _plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
+    """Portable container tree: byte buffers and cyclic edges never become text."""
     if value is None or isinstance(value, str | bool | int | float):
         return value
-    if isinstance(value, _BYTES):
-        return _DROP
-    if id(value) in path or depth >= MAX_DEPTH:
+    if isinstance(value, _BYTES) or id(value) in path or depth >= MAX_DEPTH:
         return _DROP
     inner = path | {id(value)}
     if isinstance(value, Mapping):
+        if _is_bytes(value):
+            return _DROP
         out: dict[str, Any] = {}
         for k, v in value.items():
-            if isinstance(k, bool) or not isinstance(k, str | int):
-                return _DROP
+            key = _key(k)
+            if key is None:
+                continue
             plain = _plain(v, inner, depth + 1)
             if plain is not _DROP:
-                out[str(k)] = plain
+                out[key] = plain
         return out
-    if isinstance(value, Sequence):
-        return [v for v in (_plain(item, inner, depth + 1) for item in value) if v is not _DROP]
+    if isinstance(value, Sequence | set | frozenset):
+        out_list = []
+        for item in value:
+            if isinstance(item, _BYTES) or id(item) in inner:
+                continue
+            plain = _plain(item, inner, depth + 1)
+            out_list.append(None if plain is _DROP else plain)
+        return out_list
+    if is_dataclass(value) and not isinstance(value, type):
+        return _plain({f.name: getattr(value, f.name) for f in fields(value)}, inner, depth + 1)
     dump = getattr(value, "model_dump", None)
     if callable(dump):
         try:
-            return _plain(dump(), inner, depth + 1)  # python mode keeps bytes as bytes: dropped, not decoded
-        except Exception:  # noqa: S110 - not dumpable: fall back to its string
-            pass
-    return str(value)
+            return _plain(dump(), inner, depth + 1)
+        except Exception:
+            return _DROP
+    if not callable(value) and hasattr(value, "__dict__"):
+        return _plain(vars(value), inner, depth + 1)
+    return _DROP
 
 
 def _plain_or_none(value: Any) -> Any:
@@ -154,32 +192,30 @@ def _is_bytes(v: Any) -> bool:
         return False
     if v.get("type") == "Buffer" and isinstance(v.get("data"), list):
         return all(_is_byte(n) for n in v["data"])
-    return all(isinstance(k, str) and k.isascii() and k.isdigit() and _is_byte(n) for k, n in v.items())
+    return False
 
 
 def strip_binary(value: Any) -> Any:
-    """Removes inline binary from any value.
+    """Remove native buffers, cyclic edges, media payloads and data URI bodies."""
 
-    Byte arrays are deleted (from their object or list), a ``data:`` URI string becomes
-    ``data:<media type>``, and an object that looks like media (a ``mime_type``, ``mimeType``,
-    ``media_type``, ``mediaType`` or ``source_type`` key, or a media ``type``) loses its ``data``,
-    ``bytes``, ``base64`` and ``b64_json`` keys.
-    """
-    if isinstance(value, str):
-        uri = _DATA_URI.match(value)
-        return f"data:{uri[1] or ''}" if uri else value
-    if isinstance(value, list | tuple):
-        return [strip_binary(v) for v in value if not _is_bytes(v)]
-    if isinstance(value, dict):
-        media = any(k in _MEDIA_KEYS for k in value) or (
-            isinstance(value.get("type"), str) and value["type"] in _MEDIA_TYPES
-        )
-        return {
-            k: strip_binary(v)
-            for k, v in value.items()
-            if not _is_bytes(v) and not (media and k in _PAYLOAD_KEYS)
-        }
-    return value
+    def walk(v: Any) -> Any:
+        if isinstance(v, str):
+            uri = _DATA_URI.match(v)
+            return f"data:{uri[1] or ''}" if uri else v
+        if isinstance(v, list):
+            return [walk(item) for item in v if not _is_bytes(item)]
+        if isinstance(v, dict):
+            media = any(k in _MEDIA_KEYS for k in v) or (
+                isinstance(v.get("type"), str) and v["type"] in _MEDIA_TYPES
+            )
+            return {
+                k: walk(item)
+                for k, item in v.items()
+                if not _is_bytes(item) and not (media and k in _PAYLOAD_KEYS)
+            }
+        return v
+
+    return walk(_plain_or_none(value))
 
 
 def _well_formed(messages: Any) -> list[GenAiMessage]:

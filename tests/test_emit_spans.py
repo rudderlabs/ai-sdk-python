@@ -1,0 +1,745 @@
+"""Wrapper/manual parity, including the shared deterministic fixture."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from jsonschema import Draft202012Validator
+
+import rudderstack.ai as ai
+from rudderstack.ai._call_content import strip_binary
+from rudderstack.ai._intercept import BaseStreamObserver, build_interceptor
+
+CASES = json.loads((Path(__file__).parents[1] / "spec/fixtures/emit-spans-v0.1.json").read_text())[
+    "scenarios"
+]
+
+
+class PortableMap(Mapping[Any, Any]):
+    """Map preserving distinct bool/int keys and nonportable keys from Node fixtures."""
+
+    def __init__(self, entries: list[tuple[Any, Any]]) -> None:
+        self.entries = entries
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(k for k, _ in self.entries)
+
+    def __len__(self) -> int:
+        return len(self.entries)
+
+    def __getitem__(self, key: Any) -> Any:
+        return next(v for k, v in self.entries if k is key)
+
+    def items(self) -> Any:
+        return self.entries
+
+
+def materialize(value: Any) -> Any:
+    if isinstance(value, list):
+        return [materialize(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    kind = value.get("$container")
+    if kind == "bytes":
+        return bytes(value["values"])
+    if kind == "bigint":
+        return int(value["value"])
+    if kind == "symbol":
+        return object()
+    if kind == "map":
+        return PortableMap([(materialize(k), materialize(v)) for k, v in value["entries"]])
+    if kind == "set":
+        return {materialize(v) for v in value["values"]}
+    if kind == "class":
+        return SimpleNamespace(**materialize(value["fields"]))
+    if kind == "cycle":
+        out = materialize(value["value"])
+        out[value["self_key"]] = out
+        return out
+    return {k: materialize(v) for k, v in value.items()}
+
+
+def decode(value: dict[str, Any]) -> Any:
+    for key in ("stringValue", "boolValue", "doubleValue"):
+        if key in value:
+            return value[key]
+    if "intValue" in value:
+        return int(value["intValue"])
+    if "arrayValue" in value:
+        return [decode(v) for v in value["arrayValue"]["values"]]
+    if "kvlistValue" in value:
+        return {v["key"]: decode(v["value"]) for v in value["kvlistValue"]["values"]}
+    return None
+
+
+def attrs(event: dict[str, Any]) -> dict[str, Any]:
+    return {
+        v["key"]: decode(v["value"])
+        for v in event["properties"]["otlp"]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["attributes"]
+    }
+
+
+def intercepted(fn: Any, provider: str = "openai") -> Any:
+    def response(i: Any, result: Any, model: Any, started: int, kwargs: Any) -> None:
+        i.record_call(provider=provider, model=model, requested_model=model, started_ns=started, **result)
+
+    return build_interceptor(
+        provider=provider,
+        integration="openai",
+        analytics=None,
+        on_response=response,
+        make_observer=lambda i, e, m, s, k: BaseStreamObserver(i, e, m, provider),
+    )(fn)
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
+def test_shared_fixture(case: Any, analytics: Any, monkeypatch: Any) -> None:
+    from rudderstack.ai import _span
+
+    ai.configure(**case["config"])
+    now = [case["clock"]["start_ms"] * 1_000_000]
+    traces = iter(case["ids"]["trace_ids"])
+    spans = list(case["ids"]["span_ids"])
+    monkeypatch.setattr(_span, "new_trace_id", lambda: next(traces))
+    monkeypatch.setattr(_span, "new_span_id", lambda: spans.pop(0))
+    monkeypatch.setattr(_span.time, "time_ns", lambda: now[0])
+    i = ai.start_interaction(
+        user_id="u", interaction_id="fixture-interaction", conversation_id="fixture-conversation"
+    )
+    sequence = [0]
+
+    def run(step: Any) -> None:
+        def advance() -> None:
+            now[0] += sum(step.get("attempt_durations_ms", [step["advance_ms"]])) * 1_000_000
+
+        error = RuntimeError(step["error"]) if step.get("error") else None
+        try:
+            if step["kind"] == "span":
+                with ai.span(
+                    name=step["name"],
+                    operation=step["operation"],
+                    attributes=materialize(step.get("attributes", {})),
+                ):
+                    for child in step.get("steps", []):
+                        run(child)
+                    advance()
+                    if error:
+                        raise error
+            else:
+                sequence[0] += 1
+
+                def respond(**kwargs: Any) -> Any:
+                    advance()
+                    if error:
+                        raise error
+                    return {
+                        "input_tokens": 2,
+                        "output_tokens": 1,
+                        "response_id": f"response-{sequence[0]}",
+                        "finish_reason": "stop",
+                        "output_text": "answer",
+                        "input_messages": [{"role": "user", "parts": [{"type": "text", "content": "hello"}]}],
+                        "call_count": step.get("afc_turns", 0) + 1,
+                        "usage_known": not step.get("afc_turns"),
+                    }
+
+                provider_fixture_call(step["provider"], respond, step.get("afc_turns", 0))
+        except RuntimeError as exc:
+            assert exc is error  # noqa: PT017 - identity parity for recursive fixture failures
+
+    with i.activate():
+        for step in case["steps"]:
+            run(step)
+    i.end()
+    actual = analytics.named("ai_otel_span")
+    schema = json.loads((Path(__file__).parents[1] / "spec/ai-otel-span-v0.1.schema.json").read_text())
+    for event in actual:
+        Draft202012Validator(schema).validate(event)
+    assert len(actual) == len(case["expected_spans"])
+    for event, expected in zip(actual, case["expected_spans"], strict=True):
+        assert {k: event["properties"][k] for k in expected if k != "attributes"} == {
+            k: v for k, v in expected.items() if k != "attributes"
+        }
+        assert {k: attrs(event)[k] for k in expected["attributes"]} == expected["attributes"]
+    assert [e["properties"].get("span_id") for e in analytics.named("ai_llm_response_received")] == case[
+        "expected_call_span_ids"
+    ]
+    assert not spans
+
+
+def test_duplicate_and_late(analytics: Any) -> None:
+    ai.configure(emit_spans=True, emit_llm_calls=True)
+    i = ai.start_interaction()
+    call = intercepted(lambda **k: {"response_id": "same"})
+    with i.activate():
+        call(model="m")
+        call(model="m")
+    i.end()
+    spans = analytics.named("ai_otel_span")
+    assert len(spans) == 2
+    assert spans[0]["properties"]["span_id"] != spans[1]["properties"]["span_id"]
+    assert (
+        analytics.one("ai_llm_response_received")["properties"]["span_id"]
+        == spans[0]["properties"]["span_id"]
+    )
+
+
+async def test_concurrent_nesting_and_error(analytics: Any) -> None:
+    ai.configure(emit_spans=True)
+
+    async def work(label: str) -> None:
+        async with ai.span(name=label, operation="invoke_agent") as parent:
+            await asyncio.sleep(0)
+            with ai.span(name=label + "child", operation="retrieval") as child:
+                child.set_attributes({"a": 1})
+                assert child.trace_id == parent.trace_id
+
+    with ai.ai_interaction():
+        await asyncio.gather(work("a"), work("b"))
+    events = {e["properties"]["span_name"]: e for e in analytics.named("ai_otel_span")}
+    for label in ("a", "b"):
+        assert (
+            events[label + "child"]["properties"]["parent_span_id"] == events[label]["properties"]["span_id"]
+        )
+    error = ValueError("user@example.com")
+    with (
+        pytest.raises(ValueError, match=r"user@example\.com") as caught,
+        ai.span(name="fail", operation="execute_tool"),
+    ):
+        raise error
+    assert caught.value is error
+    e = analytics.named("ai_otel_span")[-1]
+    assert e["properties"]["status_code"] == "error"
+    assert "user@example.com" not in json.dumps(e)
+
+
+def test_content_containers() -> None:
+    @dataclass
+    class Container:
+        text: str
+        data: bytes
+
+    cycle: dict[str, Any] = {"text": "keep"}
+    cycle["self"] = cycle
+    value = {
+        3: 7,
+        2.5: 8,
+        True: ["keep", bytes([1])],
+        object(): "drop",
+        "cycle": cycle,
+        "class": Container("keep", b"secret"),
+        "tuple": (b"secret", "keep"),
+        "set": {b"secret", "keep"},
+    }
+    result = strip_binary(value)
+    assert result == {
+        "3": 7,
+        "true": ["keep"],
+        "2.5": 8,
+        "cycle": {"text": "keep"},
+        "class": {"text": "keep"},
+        "tuple": ["keep"],
+        "set": ["keep"],
+    }
+    assert strip_binary({"1": 7, "2": 8}) == {"1": 7, "2": 8}
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+@pytest.mark.parametrize("async_call", [False, True])
+@pytest.mark.parametrize("raw_stream", [False, True])
+async def test_raw_provider_paths(
+    analytics: Any, server: Any, provider: str, async_call: bool, raw_stream: bool
+) -> None:
+    import anthropic
+    import openai
+
+    from rudderstack.ai.anthropic import wrap_anthropic
+    from rudderstack.ai.openai import wrap_openai
+
+    ai.configure(emit_spans=True)
+    if provider == "openai":
+        server.script(
+            "chat",
+            *[
+                {
+                    "json": {
+                        "id": "r",
+                        "model": "m",
+                        "choices": [],
+                        "usage": {"prompt_tokens": 2, "completion_tokens": 1},
+                    }
+                }
+            ],
+        )
+        client = wrap_openai(
+            (openai.AsyncOpenAI if async_call else openai.OpenAI)(
+                api_key="test", base_url=server.url + "/v1", max_retries=0
+            )
+        )
+        resource = client.chat.completions
+    else:
+        server.script(
+            "anthropic",
+            *[
+                {
+                    "json": {
+                        "id": "r",
+                        "type": "message",
+                        "role": "assistant",
+                        "model": "m",
+                        "content": [],
+                        "stop_reason": "end_turn",
+                        "usage": {"input_tokens": 2, "output_tokens": 1},
+                    }
+                }
+            ],
+        )
+        client = wrap_anthropic(
+            (anthropic.AsyncAnthropic if async_call else anthropic.Anthropic)(
+                api_key="test", base_url=server.url, max_retries=0
+            )
+        )
+        resource = client.messages
+    with ai.ai_interaction():
+        result = resource.with_raw_response.create(model="m", messages=[], max_tokens=10, stream=raw_stream)
+        if async_call:
+            result = await result
+        if raw_stream:
+            assert len(analytics.named("ai_otel_span")) == 1
+            if async_call:
+                await result.http_response.aread()
+                await result.http_response.aclose()
+            else:
+                result.http_response.read()
+                result.http_response.close()
+    assert len(analytics.named("ai_otel_span")) == 1
+    if async_call:
+        await client.close()
+    else:
+        client.close()
+
+
+async def test_late_settlement_preserves_parent(analytics: Any) -> None:
+    ai.configure(emit_spans=True, emit_llm_calls=True)
+    ready = asyncio.Event()
+
+    async def provider(**kwargs: Any) -> Any:
+        await ready.wait()
+        return {"response_id": "late"}
+
+    i = ai.start_interaction()
+    with i.activate(), ai.span(name="parent", operation="invoke_agent") as parent:
+        pending = asyncio.create_task(intercepted(provider)(model="m"))
+        await asyncio.sleep(0)
+    i.end()
+    ready.set()
+    await pending
+    e = analytics.named("ai_otel_span")[-1]["properties"]
+    assert e["interaction_id"] == i.id
+    assert e["trace_id"] == parent.trace_id
+    assert e["parent_span_id"] == parent.span_id
+    assert not analytics.named("ai_llm_response_received")
+
+
+def test_pending_pause_restore_does_not_replay(analytics: Any) -> None:
+    ai.configure(emit_spans=True, emit_llm_calls=True)
+    first = ai.start_interaction()
+    with first.activate():
+        intercepted(lambda **k: {"response_id": "a"})(model="m")
+    snapshot = json.loads(json.dumps(first.pause()))
+    trace = analytics.one("ai_otel_span")["properties"]["trace_id"]
+    assert snapshot["sdk_trace_id"] == trace
+    second = ai.start_interaction(resume=snapshot)
+    with second.activate():
+        intercepted(lambda **k: {"response_id": "b"})(model="m")
+    second.end()
+    spans = analytics.named("ai_otel_span")
+    assert len(spans) == 2
+    assert all(e["properties"]["trace_id"] == trace for e in spans)
+    assert [e["properties"]["span_id"] for e in analytics.named("ai_llm_response_received")] == [
+        e["properties"]["span_id"] for e in spans
+    ]
+
+
+def test_transport_reentrancy_admits_before_sending(analytics: Any) -> None:
+    ai.configure(emit_spans=True, emit_llm_calls=True)
+    i = ai.start_interaction()
+    original = analytics.client.track
+    seen = []
+
+    def track(**kwargs: Any) -> Any:
+        if kwargs["event"] == "ai_otel_span":
+            seen.append(i._call_count)
+            assert len(i._calls) == 1
+            assert i._calls[0].call_event_pending
+            raise RuntimeError("transport")
+        return original(**kwargs)
+
+    analytics.client.track = track
+
+    def on_error(error: Any, info: Any) -> None:
+        assert i._call_count == 1
+        i.end()
+        raise RuntimeError("callback")
+
+    ai.configure(on_error=on_error)
+    with i.activate():
+        intercepted(lambda **k: {"input_tokens": 3})(model="m")
+    assert seen == [1]
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
+    assert analytics.names()[-2:] == ["ai_llm_response_received", "ai_response_received"]
+
+
+@pytest.mark.parametrize("async_call", [False, True])
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+async def test_streaming_response_context(
+    analytics: Any, server: Any, async_call: bool, provider: str
+) -> None:
+    import anthropic
+    import openai
+
+    from rudderstack.ai.anthropic import wrap_anthropic
+    from rudderstack.ai.openai import wrap_openai
+
+    ai.configure(emit_spans=True)
+    if provider == "openai":
+        server.script("chat", {"json": {"id": "r", "choices": []}})
+        client = wrap_openai(
+            (openai.AsyncOpenAI if async_call else openai.OpenAI)(
+                api_key="test", base_url=server.url + "/v1", max_retries=0
+            )
+        )
+        resource = client.chat.completions
+    else:
+        server.script("anthropic", {"json": {"id": "r", "content": []}})
+        client = wrap_anthropic(
+            (anthropic.AsyncAnthropic if async_call else anthropic.Anthropic)(
+                api_key="test", base_url=server.url, max_retries=0
+            )
+        )
+        resource = client.messages
+    with ai.ai_interaction():
+        manager = resource.with_streaming_response.create(model="m", messages=[], max_tokens=10)
+        if async_call:
+            async with manager as response:
+                assert response.status_code == 200
+                assert len(analytics.named("ai_otel_span")) == 1
+                await response.read()
+        else:
+            with manager as response:
+                assert response.status_code == 200
+                assert len(analytics.named("ai_otel_span")) == 1
+                response.read()
+    assert len(analytics.named("ai_otel_span")) == 1
+    if async_call:
+        await client.close()
+    else:
+        client.close()
+
+
+@pytest.mark.parametrize("outcome", ["success", "break", "abort", "unread", "missing-terminal", "error"])
+@pytest.mark.parametrize("async_call", [False, True])
+async def test_stream_outcomes(analytics: Any, outcome: str, async_call: bool) -> None:
+    ai.configure(emit_spans=True, emit_llm_calls=True)
+    children = []
+
+    def chunk() -> str:
+        with ai.span(name="inside", operation="execute_tool") as child:
+            children.append(child)
+        return "chunk"
+
+    def sync_stream() -> Any:
+        yield chunk()
+        if outcome == "error":
+            raise RuntimeError("provider")
+        yield chunk()
+
+    async def async_stream() -> Any:
+        yield chunk()
+        await asyncio.sleep(0)
+        if outcome == "error":
+            raise RuntimeError("provider")
+        yield chunk()
+
+    async def respond(**kwargs: Any) -> Any:
+        return async_stream()
+
+    call = intercepted(respond if async_call else lambda **kwargs: sync_stream())
+    i = ai.start_interaction()
+    with i.activate():
+        stream = await call(model="m", stream=True) if async_call else call(model="m", stream=True)
+        try:
+            if outcome != "unread":
+                if async_call:
+                    async for _ in stream:
+                        with ai.span(name="outside", operation="retrieval") as outside:
+                            assert outside.span_id
+                        if outcome in ("break", "abort"):
+                            await stream.close()
+                            break
+                else:
+                    for _ in stream:
+                        if outcome in ("break", "abort"):
+                            stream.close()
+                            break
+        except RuntimeError:
+            if outcome != "error":
+                raise
+    i.end()
+    wrapper = [e for e in analytics.named("ai_otel_span") if attrs(e)["rudderstack.span_source"] == "wrapper"]
+    assert len(wrapper) == 1
+    sid = wrapper[0]["properties"]["span_id"]
+    assert analytics.one("ai_llm_response_received")["properties"]["span_id"] == sid
+    for e in analytics.named("ai_otel_span"):
+        if e["properties"]["span_name"] == "inside":
+            assert e["properties"]["parent_span_id"] == sid
+        if e["properties"]["span_name"] == "outside":
+            assert e["properties"]["parent_span_id"] is None
+
+
+def test_manual_noop_and_idempotent(analytics: Any) -> None:
+    with ai.span(name="off", operation="retrieval") as off:
+        assert off.trace_id == off.span_id == ""
+        off.set_attributes({"input.value": "secret"})
+        off.end()
+    ai.configure(emit_spans=True)
+    with ai.span(name="on", operation="retrieval") as handle:
+        handle.end()
+        handle.end()
+        handle.set_attributes({"x": 2})
+        with ai.span(name="next", operation="retrieval"):
+            pass
+    assert len(analytics.named("ai_otel_span")) == 2
+    assert analytics.named("ai_otel_span")[1]["properties"]["parent_span_id"] is None
+
+
+def test_optional_otel_parent(analytics: Any) -> None:
+    from opentelemetry.trace import NonRecordingSpan, SpanContext, use_span
+
+    ai.configure(emit_spans=True)
+    ctx = SpanContext(0x123, 0x456, True)
+    with use_span(NonRecordingSpan(ctx)), ai.span(name="child", operation="execute_tool") as child:
+        assert child.trace_id == f"{0x123:032x}"
+    assert analytics.one("ai_otel_span")["properties"]["parent_span_id"] == f"{0x456:016x}"
+
+
+def provider_fixture_call(provider: str, respond: Any, turns: int = 0) -> None:
+    from rudderstack.ai.anthropic import wrap_anthropic
+    from rudderstack.ai.bedrock import wrap_bedrock
+    from rudderstack.ai.google_genai import wrap_google_genai
+    from rudderstack.ai.openai import wrap_openai
+
+    def original(**kwargs: Any) -> Any:
+        r = respond(**kwargs)
+        if provider == "openai":
+            return {
+                "id": r["response_id"],
+                "model": "m",
+                "choices": [{"finish_reason": "stop", "message": {"content": "answer"}}],
+                "usage": {"prompt_tokens": 2, "completion_tokens": 1},
+            }
+        if provider == "anthropic":
+            return {
+                "id": r["response_id"],
+                "model": "m",
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": "answer"}],
+                "usage": {"input_tokens": 2, "output_tokens": 1},
+            }
+        if provider == "aws.bedrock":
+            return {
+                "ResponseMetadata": {"RequestId": r["response_id"]},
+                "output": {"message": {"role": "assistant", "content": [{"text": "answer"}]}},
+                "usage": {"inputTokens": 2, "outputTokens": 1},
+                "stopReason": "end_turn",
+            }
+        history = []
+        for _ in range(turns):
+            history.extend(
+                [
+                    {"role": "model", "parts": [{"function_call": {"name": "lookup", "args": {}}}]},
+                    {"role": "user", "parts": [{"function_response": {"name": "lookup", "response": {}}}]},
+                ]
+            )
+        return {
+            "response_id": r["response_id"],
+            "model_version": "m",
+            "candidates": [
+                {"finish_reason": "STOP", "content": {"role": "model", "parts": [{"text": "answer"}]}}
+            ],
+            "usage_metadata": {"prompt_token_count": 2, "candidates_token_count": 1},
+            "automatic_function_calling_history": history,
+        }
+
+    if provider == "openai":
+        wrap_openai(
+            SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=original)))
+        ).chat.completions.create(model="m", messages=[{"role": "user", "content": "hello"}])
+    elif provider == "anthropic":
+        wrap_anthropic(SimpleNamespace(messages=SimpleNamespace(create=original))).messages.create(
+            model="m", messages=[{"role": "user", "content": "hello"}]
+        )
+    elif provider == "aws.bedrock":
+        wrap_bedrock(SimpleNamespace(converse=original)).converse(
+            modelId="m", messages=[{"role": "user", "content": [{"text": "hello"}]}]
+        )
+    else:
+        wrap_google_genai(
+            SimpleNamespace(models=SimpleNamespace(generate_content=original))
+        ).models.generate_content(model="m", contents="hello")
+
+
+def test_encoder_and_masker_self_reference() -> None:
+    from rudderstack.ai._redact import mask_value
+    from rudderstack.ai._span_otlp import any_value
+
+    value: list[Any] = ["keep", lambda: None]
+    value.append(value)
+    assert decode(any_value(value)) == ["keep", None]
+    assert mask_value(value, lambda s: s.upper()) == ["KEEP", None]
+    assert strip_binary({"type": "Buffer", "data": [1, 2]}) is None
+    assert strip_binary(PortableMap([(True, 1), (1, 2), (1e-7, 3), (1e21, 4), (1e-6, 5)])) == {
+        "true": 1,
+        "1": 2,
+        "1e-7": 3,
+        "1e+21": 4,
+        "0.000001": 5,
+    }
+
+
+@pytest.mark.parametrize("async_call", [False, True])
+@pytest.mark.parametrize("fallback", [False, True])
+async def test_real_sdk_retry_is_one_span(
+    analytics: Any, server: Any, async_call: bool, fallback: bool
+) -> None:
+    import openai
+
+    from rudderstack.ai.openai import wrap_openai
+    from test_openai import CHAT_RESPONSE, sse, stream_chunks
+
+    ai.configure(emit_spans=True, emit_llm_calls=True)
+    failure = {
+        "status": 400 if fallback else 500,
+        "json": {
+            "error": {
+                "message": "stream_options not accepted" if fallback else "retry",
+                "type": "invalid_request_error",
+            }
+        },
+    }
+    server.script("chat", failure, {"sse": sse(stream_chunks())} if fallback else {"json": CHAT_RESPONSE})
+    client = wrap_openai(
+        (openai.AsyncOpenAI if async_call else openai.OpenAI)(
+            api_key="test", base_url=server.url + "/v1", max_retries=1
+        )
+    )
+    with ai.ai_interaction():
+        call = client.chat.completions.create(model="m", messages=[], stream=fallback)
+        result = await call if async_call else call
+        if fallback:
+            if async_call:
+                async for _ in result:
+                    pass
+            else:
+                list(result)
+    assert len(analytics.named("ai_otel_span")) == 1
+    assert len(analytics.named("ai_llm_response_received")) == 1
+    assert analytics.one("ai_otel_span")["properties"]["status_code"] == "ok"
+    assert len(server.requests) == 2
+    if async_call:
+        await client.close()
+    else:
+        client.close()
+
+
+def test_emits_without_otel_importable() -> None:
+    from test_no_extra_baggage import run
+
+    result = run("""
+import importlib.abc, sys
+class Block(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name.startswith('opentelemetry'):
+            raise ModuleNotFoundError(name)
+sys.meta_path.insert(0, Block())
+from rudderstack.ai import configure, span
+class Client:
+    def __init__(self): self.events=[]
+    def track(self, **event): self.events.append(event)
+    def flush(self): pass
+c=Client()
+configure(analytics=c,emit_spans=True)
+with span(name='manual',operation='retrieval'): pass
+assert len(c.events)==1
+assert not any(m.startswith('opentelemetry') for m in sys.modules)
+""")
+    assert result.returncode == 0, result.stderr
+
+
+def test_reused_error_still_emits_each_invocation(analytics: Any) -> None:
+    ai.configure(emit_spans=True)
+    error = RuntimeError("provider")
+
+    def fail(**kwargs: Any) -> None:
+        raise error
+
+    call = intercepted(fail)
+    with ai.ai_interaction():
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match="provider") as caught:
+                call(model="m")
+            assert caught.value is error
+    assert len(analytics.named("ai_otel_span")) == 2
+    assert all(e["properties"]["status_code"] == "error" for e in analytics.named("ai_otel_span"))
+
+
+def test_wrapper_content_masked_once_and_spans_unsampled(analytics: Any) -> None:
+    seen = []
+
+    def mask(text: str) -> str:
+        seen.append(text)
+        return text + "!"
+
+    ai.configure(
+        emit_spans=True,
+        capture_content=True,
+        emit_llm_calls=False,
+        redact=mask,
+        sample_rates={"ai_response_received": 0},
+    )
+    i = ai.start_interaction(emit_prompt=False)
+    with i.activate():
+        intercepted(
+            lambda **kwargs: {
+                "output_text": "answer",
+                "input_messages": [{"role": "user", "parts": [{"type": "text", "content": "hello"}]}],
+            }
+        )(model="m")
+    i.end()
+    e = analytics.one("ai_otel_span")
+    assert attrs(e)["gen_ai.output.messages"][0]["parts"][0]["content"] == "answer!"
+    assert seen.count("answer") == 1
+    assert not analytics.named("ai_response_received")
+
+
+def test_billed_parse_exception_span_is_error(analytics: Any) -> None:
+    ai.configure(emit_spans=True)
+    error = RuntimeError("parse")
+    error.completion = {"response_id": "completed", "input_tokens": 3}  # type: ignore[attr-defined]
+
+    def provider(**kwargs: Any) -> None:
+        raise error
+
+    with ai.ai_interaction(), pytest.raises(RuntimeError, match="parse") as caught:
+        intercepted(provider)(model="m")
+    assert caught.value is error
+    span = analytics.one("ai_otel_span")
+    assert span["properties"]["status_code"] == "error"
+    assert attrs(span)["gen_ai.usage.input_tokens"] == 3
