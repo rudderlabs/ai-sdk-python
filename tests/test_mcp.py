@@ -474,7 +474,8 @@ async def test_cancelled_call(local_analytics):
 
 @pytest.mark.parametrize("mode", ERAS)
 @pytest.mark.parametrize("native_context", [False, True], ids=["injected-context", "native-context"])
-async def test_call_cancelled_during_schema_lookup(local_analytics, mode, native_context):
+@pytest.mark.parametrize("listed", [False, True], ids=["unlisted", "client-listed"])
+async def test_call_cancelled_during_schema_lookup(local_analytics, mode, native_context, listed):
     listing_started = anyio.Event()
     hold_listing = False
     called = []
@@ -511,7 +512,15 @@ async def test_call_cancelled_during_schema_lookup(local_analytics, mode, native
         },
     }
     async with client(server, mode) as c:
-        await c.call_tool("first", arguments, meta=meta)
+        if listed:
+            await c.list_tools()
+        # Send directly: call_tool's result validation would itself issue a client tools/list.
+        await c.session.send_request(
+            types.CallToolRequest(
+                params=types.CallToolRequestParams(name="first", arguments=arguments, _meta=meta)
+            ),
+            types.CallToolResult,
+        )
         called.clear()
         hold_listing = True
         with anyio.move_on_after(0.3) as scope:
@@ -540,7 +549,8 @@ async def test_call_cancelled_during_schema_lookup(local_analytics, mode, native
             "error_type": "cancelled",
             "time_to_cancel_ms": cancelled["time_to_cancel_ms"],
             "call_index": 1,
-            "retry_count": 0 if native_context else 1,
+            "retry_count": 1,
+            **({} if native_context and listed else arguments["request_context"]),
             "ms_since_previous_call": cancelled["ms_since_previous_call"],
         }
         assert cancelled["request_id"] != first["request_id"]
@@ -561,10 +571,79 @@ async def test_call_cancelled_during_schema_lookup(local_analytics, mode, native
         await c.call_tool("first", arguments, meta=meta)
     assert [(p["call_index"], p["retry_count"]) for p in props(local_analytics, "mcp_tool_called")] == [
         (0, 0),
-        (1, 0 if native_context else 1),
-        (2, 1 if native_context else 2),
+        (1, 1),
+        (2, 2),
     ]
     assert called == ["first"]
+
+
+@pytest.mark.parametrize("mode", ERAS)
+@pytest.mark.parametrize("native_context", [False, True])
+@pytest.mark.parametrize("listed", [False, True])
+async def test_cancelled_running_call_request_context_properties(
+    local_analytics, mode, native_context, listed
+):
+    started = anyio.Event()
+    seen = []
+    properties = {"a": {"type": "number"}}
+    if native_context:
+        properties["request_context"] = {"type": "object"}
+
+    async def list_tools(ctx, params):
+        return types.ListToolsResult(
+            tools=[types.Tool(name="slow", input_schema={"type": "object", "properties": properties})]
+        )
+
+    async def call_tool(ctx, params):
+        seen.append(dict(params.arguments))
+        started.set()
+        await anyio.sleep_forever()
+
+    server = Server("cancel-running-context", on_list_tools=list_tools, on_call_tool=call_tool)
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        request_context={"intents": ["debug_delivery"]},
+        capture_content=True,
+    )
+    context = {
+        "intent": "debug_delivery",
+        "user_sentiment": "positive",
+        "call_reason": "Check delivery status",
+    }
+    arguments = {"a": 1, "request_context": context}
+    async with client(server, mode) as c:
+        if listed:
+            await c.list_tools()
+        with anyio.move_on_after(0.3) as scope:
+            await c.call_tool("slow", arguments, meta={INTERACTION: "cancel-running-context"})
+        assert scope.cancel_called and started.is_set()
+        with anyio.fail_after(5):
+            while not local_analytics.named("mcp_tool_called"):  # noqa: ASYNC110
+                await anyio.sleep(0.02)
+    owned = native_context and listed
+    assert seen == [arguments if owned else {"a": 1}]
+    call = props(local_analytics, "mcp_tool_called")[0]
+    # Node finish() carries reported context even when the tool never returns a result.
+    assert call == {
+        "server_name": "cancel-running-context",
+        "auth_method": "none",
+        "client_name": "claude-ai",
+        "client_version": "0.9.2",
+        "protocol_version": "2025-11-25" if mode == "legacy" else "2026-07-28",
+        "interaction_id": "cancel-running-context",
+        "request_id": call["request_id"],
+        "tool_name": "slow",
+        "argument_keys": ["a", "request_context"] if owned else ["a"],
+        "progress_requested": False,
+        "tool_status": "error",
+        "error_type": "cancelled",
+        "time_to_cancel_ms": call["time_to_cancel_ms"],
+        "call_index": 0,
+        "retry_count": 0,
+        **({} if owned else context),
+    }
+    assert call["time_to_cancel_ms"] >= 200
 
 
 # --------------------------------------------------------------------------- request_context
@@ -713,39 +792,62 @@ async def test_tool_with_its_own_request_context_is_left_alone(local_analytics, 
 
 
 @pytest.mark.parametrize("mode", ERAS)
-@pytest.mark.parametrize("lowlevel", [False, True], ids=["MCPServer", "Server"])
-@pytest.mark.parametrize("late", [False, True], ids=["before-list", "registered-after-wrap"])
-async def test_own_request_context_before_listing_and_after_wrapping(local_analytics, mode, lowlevel, late):
-    seen: list[dict[str, Any]] = []
-    tools: list[types.Tool] = []
-
-    async def list_tools(ctx, params):
-        return types.ListToolsResult(tools=tools)
-
-    async def call_tool(ctx, params):
-        seen.append(params.arguments["request_context"])
-        return types.CallToolResult(content=[types.TextContent(type="text", text="ok")])
-
-    server = (
-        Server("own-context", on_list_tools=list_tools, on_call_tool=call_tool)
-        if lowlevel
-        else build_server()
+async def test_lowlevel_own_request_context_requires_client_listing(local_analytics, mode):
+    seen = []
+    native = types.Tool(
+        name="owned",
+        input_schema={"type": "object", "properties": {"request_context": {"type": "object"}}},
     )
 
-    def register():
-        if lowlevel:
-            tools.append(
-                types.Tool(
-                    name="owned",
-                    input_schema={"type": "object", "properties": {"request_context": {"type": "object"}}},
-                )
-            )
-        else:
+    async def list_tools(ctx, params):
+        return types.ListToolsResult(tools=[native])
 
-            @server.tool()
-            def owned(request_context: dict[str, Any]) -> str:
-                seen.append(request_context)
-                return "ok"
+    async def call_tool(ctx, params):
+        seen.append(dict(params.arguments))
+        return types.CallToolResult(content=[])
+
+    server = Server("own-context", on_list_tools=list_tools, on_call_tool=call_tool)
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        request_context={"intents": ["debug_delivery"]},
+        capture_content=True,
+    )
+    context = {"intent": "debug_delivery", "user_sentiment": "negative", "call_reason": "native payload"}
+    arguments = {"request_context": {**context, "extra": {"untouched": True}}}
+    async with client(server, mode) as c:
+        # Per-call lookups refresh the cache but must never establish ownership.
+        for _ in range(2):
+            # Avoid the client's automatic tools/list for output-schema validation.
+            result = await c.session.send_request(
+                types.CallToolRequest(params=types.CallToolRequestParams(name="owned", arguments=arguments)),
+                types.CallToolResult,
+            )
+            assert not result.is_error
+        tools = (await c.list_tools()).tools
+        assert tools[0].input_schema == native.input_schema
+        result = await c.call_tool("owned", arguments)
+    assert not result.is_error
+    assert seen == [{}, {}, arguments]
+    first, second, listed = props(local_analytics, "mcp_tool_called")
+    for call in (first, second):
+        assert call["tool_name"] == "owned" and call["argument_keys"] == []
+        assert {key: call[key] for key in context} == context
+    assert listed["argument_keys"] == ["request_context"]
+    assert not context.keys() & listed.keys()
+
+
+@pytest.mark.parametrize("mode", ERAS)
+@pytest.mark.parametrize("late", [False, True], ids=["before-list", "registered-after-wrap"])
+async def test_highlevel_own_request_context_before_listing_and_after_wrapping(local_analytics, mode, late):
+    seen: list[dict[str, Any]] = []
+    server = build_server()
+
+    def register():
+        @server.tool()
+        def owned(request_context: dict[str, Any]) -> str:
+            seen.append(request_context)
+            return "ok"
 
     if not late:
         register()
@@ -758,7 +860,7 @@ async def test_own_request_context_before_listing_and_after_wrapping(local_analy
     context = {"intent": "debug_delivery", "user_sentiment": "positive", "call_reason": "mine"}
     async with client(server, mode) as c:
         if late:
-            await c.list_tools()  # Populate the SDK cache before adding the new tool.
+            await c.list_tools()
             register()
         result = await c.call_tool("owned", {"request_context": context})
     assert not result.is_error

@@ -367,6 +367,80 @@ async def test_resources_and_prompts(local_analytics):
     assert "secret-plan" not in str(used)
 
 
+async def test_lowlevel_own_request_context_requires_client_listing(local_analytics):
+    seen = []
+    server = Server("own-context-v1")
+
+    @server.list_tools()
+    async def list_tools():
+        return [
+            types.Tool(
+                name="owned",
+                inputSchema={"type": "object", "properties": {"request_context": {"type": "object"}}},
+            )
+        ]
+
+    @server.call_tool(validate_input=False)
+    async def call_tool(name, arguments):
+        seen.append(dict(arguments))
+        return []
+
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        request_context={"intents": ["debug_delivery"]},
+        capture_content=True,
+    )
+    context = {"intent": "debug_delivery", "user_sentiment": "negative", "call_reason": "native payload"}
+    arguments = {"request_context": context}
+    async with connect(server) as c:
+        for _ in range(2):
+            # Avoid the client's automatic tools/list for output-schema validation.
+            await c.send_request(
+                types.ClientRequest(
+                    types.CallToolRequest(
+                        params=types.CallToolRequestParams(name="owned", arguments=arguments),
+                    )
+                ),
+                types.CallToolResult,
+            )
+        await c.list_tools()
+        await c.call_tool("owned", arguments)
+    assert seen == [{}, {}, arguments]
+    first, second, listed = props(local_analytics, "mcp_tool_called")
+    for call in (first, second):
+        assert call["tool_name"] == "owned" and call["argument_keys"] == []
+        assert {key: call[key] for key in context} == context
+    assert listed["argument_keys"] == ["request_context"]
+    assert not context.keys() & listed.keys()
+
+
+@pytest.mark.parametrize("late", [False, True])
+async def test_fastmcp_own_request_context_before_listing_and_after_wrapping(local_analytics, late):
+    server = build_server()
+    seen = []
+
+    def register():
+        @server.tool()
+        def owned(request_context: dict[str, Any]) -> str:
+            seen.append(request_context)
+            return "ok"
+
+    if not late:
+        register()
+    wrap_mcp_server(server, analytics=local_analytics.client, request_context=True)
+    context = {"intent": "mine"}
+    async with connect(server) as c:
+        if late:
+            await c.list_tools()
+            register()
+        result = await c.call_tool("owned", {"request_context": context})
+    assert not result.isError
+    assert seen == [context]
+    call = props(local_analytics, "mcp_tool_called")[0]
+    assert call["argument_keys"] == ["request_context"] and "intent" not in call
+
+
 @pytest.mark.parametrize("options", [{}, {"request_context": None}, {"request_context": False}])
 async def test_request_context_off(local_analytics, options):
     seen: list[dict[str, Any]] = []
