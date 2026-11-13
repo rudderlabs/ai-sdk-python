@@ -15,6 +15,7 @@ import rudderstack.ai as ai
 from rudderstack.ai._call_content import MAX_DEPTH, strip_binary
 from rudderstack.ai._intercept import BaseStreamObserver, build_stream_helper_interceptor
 from rudderstack.ai._span_otlp import any_value
+from rudderstack.ai._version import __version__
 from test_emit_spans import attrs, intercepted
 
 
@@ -385,7 +386,7 @@ def test_spans_off_completion_bytes_match_main(analytics: Any, monkeypatch: Any,
                 "context": {
                     "wrapperLibrary": {
                         "name": "rudderstack-ai",
-                        "version": "0.12.0",
+                        "version": __version__,
                         "integration": "openai",
                         "specVersion": "0.4.0",
                     }

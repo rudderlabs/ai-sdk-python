@@ -16,6 +16,7 @@ import pytest
 
 import rudderstack.ai as ai
 from rudderstack.ai._intercept import BaseStreamObserver, build_interceptor, build_stream_helper_interceptor
+from rudderstack.ai._version import __version__
 from test_emit_spans import attrs, intercepted
 
 
@@ -247,7 +248,11 @@ def test_import_alias_cannot_double_wrap(analytics: Any) -> None:
 
 
 # Deterministic origin/main outputs, including its product-content normalization.
-MAIN = json.loads((Path(__file__).parent / "fixtures/emit-spans-off-main.json").read_text())
+MAIN = json.loads(
+    (Path(__file__).parent / "fixtures/emit-spans-off-main.json")
+    .read_text()
+    .replace("<sdk-version>", __version__)
+)
 MAIN_EVENTS, MAIN_OUTPUTS = MAIN["cases"], MAIN["outputs"]
 
 

@@ -26,6 +26,7 @@ import rudderstack.ai
 from conftest import conformance_errors, reset
 from mock_server import MockServer
 from rudderstack.ai import start_interaction
+from rudderstack.ai._version import __version__
 from rudderstack.ai.tracing import create_span_processor
 from test_conformance import differences, normalise
 
@@ -107,9 +108,11 @@ def test_matches_node_sdk(server: MockServer, case: dict[str, Any]) -> None:
     expected = case["expected"]
     if case["name"] == "per_call_content_data_uri_never_sent":
         # D25: spans-off product content retains the output recorded on main.
-        expected = json.loads((Path(__file__).parents[1] / "fixtures/emit-spans-off-main.json").read_text())[
-            "tracing_product"
-        ]
+        expected = json.loads(
+            (Path(__file__).parents[1] / "fixtures/emit-spans-off-main.json")
+            .read_text()
+            .replace("<sdk-version>", __version__)
+        )["tracing_product"]
     diffs = differences(
         normalise(emitted, exact_durations=True, per_call_content=config.get("perCallContent", False)),
         expected,
