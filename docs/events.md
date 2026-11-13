@@ -353,7 +353,7 @@ A call reported twice (a repeated response ID, or the same call from a wrapper a
 
 Events you name in `configure(event_rules=...)`. Each call of a named tool sends its event once: when its result or outcome is known, else when the interaction ends.
 
-`args` is the call's arguments when they are a JSON object (JSON text is parsed); `result` is what the integration saw of the tool's output. Neither is sent unless `properties(args, result)` returns it. What `properties` returns is sent unmasked: pass free text, such as a user's comment, through [`mask_text`](api.md#privacy-and-masking) first.
+`args` is the call's arguments as the integration saw them (JSON text is parsed); `result` is what the integration saw of the tool's output. Neither is sent unless `properties(args, result)` returns it. What `properties` returns is sent unmasked: pass free text, such as a user's comment, through [`mask_text`](api.md#privacy-and-masking) first.
 
 | Property | Value |
 | --- | --- |
