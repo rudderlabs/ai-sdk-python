@@ -16,8 +16,8 @@ from .._core import (
     _config,
     _drain_sync,
     _Failures,
-    mask_text,
     note_client,
+    redact_text,
 )
 from .._errors import report
 from .._version import __version__
@@ -161,7 +161,7 @@ class RudderStackSpanExporter(SpanExporter):
         """
         props = summary_properties(span)
         # Captured content is masked like the product events' opt-in text.
-        props["otlp"] = encode_span(span, capture_content=self.capture_content, mask=mask_text)
+        props["otlp"] = encode_span(span, capture_content=self.capture_content, mask=redact_text)
         status = props["otlp"]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["status"]
         if "message" in status:
             props["status_message"] = status["message"]

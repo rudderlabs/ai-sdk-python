@@ -49,8 +49,8 @@ from ._core import (
     _tool_rules,
     error_type_for_exception,
     fit_tool_event_properties,
-    mask_text,
     note_client,
+    redact_text,
     safe_call,
 )
 from ._errors import guard, guarded, report, report_sdk
@@ -1536,7 +1536,7 @@ class _Middleware:
         """Agent-written text: masked, capped, withheld when it still looks sensitive."""
         if not isinstance(text, str) or not text.strip():
             return None
-        masked = mask_text(text.strip()[: max_chars * 10])
+        masked = redact_text(text.strip()[: max_chars * 10])
         if masked is None or has_sensitive(masked):
             return None
         return masked[:max_chars].strip() or None

@@ -475,6 +475,8 @@ rudderstack.ai.configure(redact=False)  # opt out of masking entirely
 
 A hook that raises or returns a non-string drops the field, so unmasked text is never sent. `redact=None` restores the default. The patterns are shared with the Node.js SDK ([`spec/fixtures/redaction-v0.1.json`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/fixtures/redaction-v0.1.json)).
 
+`rudderstack.ai.mask_text(text)` applies the built-ins to text you send yourself, such as a declared tool event's `properties`, which are sent as returned.
+
 ## Serverless and workers
 
 The RudderStack client sends events from a background queue. Before a short-lived process or handler exits, flush:

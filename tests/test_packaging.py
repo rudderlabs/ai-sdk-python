@@ -43,6 +43,7 @@ def test_versions_agree():
 def test_public_api():
     assert set(rudderstack.ai.__all__) >= {
         "configure",
+        "mask_text",
         "register_price",
         "ai_context",
         "ai_interaction",

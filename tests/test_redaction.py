@@ -10,7 +10,7 @@ import pytest
 
 import rudderstack.ai
 from rudderstack.ai import ai_interaction, start_interaction, track_action
-from rudderstack.ai._core import mask_text
+from rudderstack.ai._core import redact_text
 from rudderstack.ai._redact import RULES, has_sensitive, mask_builtin
 
 FIXTURE = json.loads(
@@ -24,6 +24,34 @@ def test_shared_fixture(case):
     repeat = case.get("repeat", 1)
     expected = None if case["expected"] is None else case["expected"] * repeat
     assert mask_builtin(case["input"] * repeat) == expected
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
+def test_public_mask_text_shared_fixture(case):
+    repeat = case.get("repeat", 1)
+    expected = None if case["expected"] is None else case["expected"] * repeat
+    assert rudderstack.ai.mask_text(case["input"] * repeat) == expected
+
+
+@pytest.mark.parametrize("redaction_off", [True, False], ids=["redaction-off", "hook-set"])
+def test_public_mask_text_ignores_settings_and_hooks(redaction_off):
+    seen: list[str] = []
+
+    def hook(text: str) -> str:
+        seen.append(text)
+        return "hook output"
+
+    rudderstack.ai.configure(redact=False if redaction_off else hook)
+    assert rudderstack.ai.mask_text("Ana: ana@example.com") == "Ana: [email]"
+    assert seen == []
+
+
+def test_public_mask_text_limit_counts_code_points():
+    email = " ana@example.com"
+    text = "😀" * (32_000 - len(email)) + email
+    assert len(text) == 32_000
+    assert rudderstack.ai.mask_text(text) == "😀" * (32_000 - len(email)) + " [email]"
+    assert rudderstack.ai.mask_text(text + "😀") is None
 
 
 def test_rules_are_the_shared_pattern_sources():
@@ -54,7 +82,7 @@ def test_the_size_cap_withholds_masked_fields_only(analytics):
     interaction.end(response_text="ok")
     assert "prompt_text" not in analytics.one("ai_user_prompt_created")["properties"]
     rudderstack.ai.configure(redact=False)
-    assert mask_text(big) == big  # unmasked text has no cap (the event size budget still applies)
+    assert redact_text(big) == big  # unmasked text has no cap (the event size budget still applies)
 
 
 def test_has_sensitive():

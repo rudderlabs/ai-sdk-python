@@ -805,6 +805,19 @@ def suppress_tracking() -> Iterator[None]:
 
 
 def mask_text(text: str) -> str | None:
+    """Mask text with the built-in patterns used to mask captured text.
+
+    Emails, phone numbers, cards, IPs, SSNs, IBANs and secrets become ``[email]``,
+    ``[phone]``, ``[card]``, ``[ip]``, ``[ssn]``, ``[iban]`` and ``[secret]``. Use it
+    on free text you send yourself, such as what a :class:`ToolRule`'s ``properties``
+    returns: the SDK sends those properties as returned. It ignores
+    ``configure(redact=...)`` and the redact hooks. Returns ``None`` when the text
+    is over 32,000 code points: do not send it.
+    """
+    return mask_builtin(text)
+
+
+def redact_text(text: str) -> str | None:
     """Mask one opt-in text field per ``configure(redact=...)``; ``None`` means drop the field."""
     redact = _config.redact
     if redact is False:
@@ -2122,7 +2135,7 @@ class Interaction:
             props["input_method"] = input_method
         props.update(_attachments(attachment_count, attachment_types))
         if prompt_text is not None and self.capture_content:
-            masked = mask_text(prompt_text)
+            masked = redact_text(prompt_text)
             if masked is not None:
                 props["prompt_text"] = masked
         with self._lock:
@@ -2374,7 +2387,7 @@ class Interaction:
                 else (_call_details.get() or {}).get("input_messages"),
                 output_text,
                 output_tool_calls,
-                mask_text,
+                redact_text,
             )
             if self.captures_call_content  # not for an ended or untracked interaction: no hook runs
             else None
@@ -3370,7 +3383,7 @@ class Interaction:
             reason = None
         if response_text is None:
             response_text = self._span_response_text
-        masked = mask_text(response_text) if response_text is not None and self.capture_content else None
+        masked = redact_text(response_text) if response_text is not None and self.capture_content else None
         extras = {
             k: v
             for k, v in _drop_custom_content(extra_properties or {}, self.capture_content).items()
@@ -3845,7 +3858,7 @@ class Interaction:
             def send(labels: _classify.Labels) -> None:
                 props = self._base_properties()
                 props["trigger"] = self.trigger
-                props.update(_classify.event_properties(labels, classifier, mask_text))
+                props.update(_classify.event_properties(labels, classifier, redact_text))
                 self._send(_classify.EVENT, props)
 
             self._classification = _classify.schedule(self, classifier, turn, send)
@@ -3969,7 +3982,7 @@ class Interaction:
         if self.tool_breakdown and tool_calls:
             props["tool_breakdown"] = _tool_breakdown(tool_calls)
         if response_text is not None and self.capture_content:
-            masked = mask_text(response_text)
+            masked = redact_text(response_text)
             if masked is not None:
                 props["response_text"] = masked
         if self.trace_id:
@@ -4987,7 +5000,7 @@ def track_action(
             if not capture:
                 details = _drop_custom_content(details, capture)
             elif isinstance(details.get("feedback_text"), str):
-                masked = mask_text(details["feedback_text"])
+                masked = redact_text(details["feedback_text"])
                 if masked is None:
                     details.pop("feedback_text")
                 else:
@@ -5203,7 +5216,7 @@ def track_classification(
         }
         base.update({k: v for k, v in scope.items() if v})
         if intent_summary is not None:
-            summary = _classify.summary_of(intent_summary, mask_text)
+            summary = _classify.summary_of(intent_summary, redact_text)
             if summary is not None:
                 props["intent_summary"] = summary
         if classifier in ("model", "custom"):
@@ -5292,7 +5305,7 @@ def _explanation(text: Any) -> str | None:
     """``explanation`` as sent: masked, then capped at 280 characters; ``None`` when masking fails."""
     if not isinstance(text, str):
         return None
-    masked = mask_text(text)
+    masked = redact_text(text)
     if masked is None:
         return None
     return masked.strip()[:EXPLANATION_CHARS].strip() or None

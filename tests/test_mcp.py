@@ -541,6 +541,80 @@ async def test_tool_with_its_own_request_context_is_left_alone(local_analytics, 
 
 
 @pytest.mark.parametrize("mode", ERAS)
+@pytest.mark.parametrize("lowlevel", [False, True], ids=["MCPServer", "Server"])
+@pytest.mark.parametrize("late", [False, True], ids=["before-list", "registered-after-wrap"])
+async def test_own_request_context_before_listing_and_after_wrapping(local_analytics, mode, lowlevel, late):
+    seen: list[dict[str, Any]] = []
+    tools: list[types.Tool] = []
+
+    async def list_tools(ctx, params):
+        return types.ListToolsResult(tools=tools)
+
+    async def call_tool(ctx, params):
+        seen.append(params.arguments["request_context"])
+        return types.CallToolResult(content=[types.TextContent(type="text", text="ok")])
+
+    server = (
+        Server("own-context", on_list_tools=list_tools, on_call_tool=call_tool)
+        if lowlevel
+        else build_server()
+    )
+
+    def register():
+        if lowlevel:
+            tools.append(
+                types.Tool(
+                    name="owned",
+                    input_schema={"type": "object", "properties": {"request_context": {"type": "object"}}},
+                )
+            )
+        else:
+
+            @server.tool()
+            def owned(request_context: dict[str, Any]) -> str:
+                seen.append(request_context)
+                return "ok"
+
+    if not late:
+        register()
+    wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        request_context={"intents": ["debug_delivery"]},
+        capture_content=True,
+    )
+    context = {"intent": "debug_delivery", "user_sentiment": "positive", "call_reason": "mine"}
+    async with client(server, mode) as c:
+        if late:
+            await c.list_tools()  # Populate the SDK cache before adding the new tool.
+            register()
+        result = await c.call_tool("owned", {"request_context": context})
+    assert not result.is_error
+    assert seen == [context]
+    call = props(local_analytics, "mcp_tool_called")[0]
+    assert call["argument_keys"] == ["request_context"]
+    assert not {"intent", "user_sentiment", "call_reason"} & call.keys()
+
+
+@pytest.mark.parametrize("mode", ERAS)
+@pytest.mark.parametrize(
+    ("intent", "expected"), [(" debug_delivery ", "debug_delivery"), (" \t\n ", None), ("", None)]
+)
+async def test_request_context_intent_is_trimmed_and_blank_is_omitted(
+    local_analytics, mode, intent, expected
+):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client, request_context={"intents": ["debug_delivery"]})
+    async with client(server, mode) as c:
+        await c.call_tool("add", {"a": 1, "b": 2, "request_context": {"intent": intent}})
+    call = props(local_analytics, "mcp_tool_called")[0]
+    if expected is None:
+        assert "intent" not in call
+    else:
+        assert call["intent"] == expected
+
+
+@pytest.mark.parametrize("mode", ERAS)
 @pytest.mark.parametrize("options", [{}, {"request_context": None}, {"request_context": False}])
 async def test_request_context_off(local_analytics, mode, options):
     server = build_server()
