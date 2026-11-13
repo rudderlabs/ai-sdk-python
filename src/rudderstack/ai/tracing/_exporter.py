@@ -11,24 +11,19 @@ from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
 from .._core import (
     CLIENT_FLUSH_TIMEOUT,
-    WRAPPER_NAME,
     AnalyticsClient,
     _config,
     _drain_sync,
     _Failures,
     note_client,
-    redact_text,
 )
 from .._errors import report
-from .._version import __version__
+from .._span_normalized import span_message
 from ._event import (
     as_string,
     default_resolve_identity,
     is_ai_span,
-    summary_properties,
-    truncate_to_fit,
 )
-from ._otlp import encode_span
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -159,36 +154,14 @@ class RudderStackSpanExporter(SpanExporter):
         Returns the message in RudderStack's wire shape minus what the client adds (``type``,
         ``context.library``, ...), or ``None`` when it cannot fit ``max_event_bytes``.
         """
-        props = summary_properties(span)
-        # Captured content is masked like the product events' opt-in text.
-        props["otlp"] = encode_span(span, capture_content=self.capture_content, mask=redact_text)
-        status = props["otlp"]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["status"]
-        if "message" in status:
-            props["status_message"] = status["message"]
-        for key, value in self._extras(span).items():
-            props.setdefault(key, value)
-        trace_id: str = props["trace_id"]
-        identity = self._identity(span)
-        message: dict[str, Any] = {"event": self._event_name}
-        if identity.get("user_id"):
-            message["userId"] = identity["user_id"]
-        # Always set, so every span of a trace shares one anonymous profile.
-        message["anonymousId"] = identity.get("anonymous_id") or trace_id
-        message["messageId"] = f"{trace_id}-{props['span_id']}"
-        message["timestamp"] = props["end_time"]
-        message["properties"] = props
-        message["context"] = {
-            "wrapperLibrary": {"name": WRAPPER_NAME, "version": __version__, "integration": INTEGRATION}
-        }
-        if not truncate_to_fit(message, self._max_event_bytes):
-            logger.warning(
-                "span %s (%s) exceeds max_event_bytes=%d after truncation; dropped",
-                props["span_id"],
-                span.name,
-                self._max_event_bytes,
-            )
-            return None
-        return message
+        return span_message(
+            span,
+            capture_content=self.capture_content,
+            event_name=self._event_name,
+            max_event_bytes=self._max_event_bytes,
+            identity=self._identity(span),
+            extra_properties=self._extras(span),
+        )
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
         """Send one track event per exportable span."""

@@ -95,7 +95,12 @@ def report(kind: ErrorKind, where: str, error: BaseException) -> None:
             logger.warning("rudderstack.ai: %s [%s]; your code is unaffected", detail, kind)
             return
         try:
-            handler(error, {"kind": kind, "where": where})
+            from ._core import _call_details, call_details
+
+            details = dict(_call_details.get() or {})
+            details.pop("wrapper_span", None)
+            with call_details(details):
+                handler(error, {"kind": kind, "where": where})
         except Exception as exc:
             logger.debug("rudderstack.ai: on_error raised (%s); ignored", type(exc).__name__)
     except Exception:  # noqa: S110 - reporting must never be the failure

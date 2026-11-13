@@ -259,7 +259,7 @@ def _record_request(interaction: Interaction, kwargs: dict[str, Any]) -> None:
 def _note_input(interaction: Interaction, kwargs: dict[str, Any], chat: Any = None) -> None:
     """Keep the request as the call's ``input_messages`` in the call scope, where ``record_call`` reads it."""
     details = _call_details.get()
-    if details is None or not interaction.captures_call_content:
+    if details is None or not interaction.captures_wrapper_content:
         return
     config = kwargs.get("config")
     system = _field(config, "system_instruction", "systemInstruction")
@@ -327,7 +327,7 @@ def _record_response(
             # With automatic function calling: the final text and every call it made.
             output_tool_calls=(
                 tool_calls([{"name": c[1], "args": c[2]} for c in calls])
-                if calls and interaction.captures_call_content
+                if calls and interaction.captures_wrapper_content
                 else None
             ),
             provider=provider,
@@ -414,6 +414,7 @@ class _GoogleStreamObserver(BaseStreamObserver):
         self._current: _Usage | None = None
         self._request_finished = False
         self._request_called_tool = False
+        self.afc_enabled = True
         self._open: int | None = None  # the tool call whose arguments are still streaming
         self._history_turns: list[tuple[Any, Any]] = []
 
@@ -459,7 +460,14 @@ class _GoogleStreamObserver(BaseStreamObserver):
             self.cached_input_tokens = total.cached_input_tokens
         return True
 
+    def stream_complete(self) -> bool:
+        """Only the current AFC request's terminal can complete the stream."""
+        return self._request_finished and not (self.afc_enabled and self._request_called_tool)
+
     def finish(self, status: str | None, exc: BaseException | None) -> None:
+        handle = self.details.get("wrapper_span")
+        if status is None and not self.stream_complete() and handle is not None and handle.span_id:
+            status, exc = "error", RuntimeError("incomplete stream: no final response")
         unseen = len(self._history_turns) + 1 - self.call_count
         if unseen > 0:
             for content, _ in self._history_turns[:unseen]:
@@ -511,6 +519,12 @@ def _make_observer(
         _kwargs: dict[str, Any] | None = None,
     ) -> _GoogleStreamObserver:
         observer = _GoogleStreamObserver(interaction, ephemeral, model, provider)
+        config = get(_kwargs, "config")
+        afc = _field(config, "automatic_function_calling", "automaticFunctionCalling")
+        tools = get(config, "tools")
+        observer.afc_enabled = not get(afc, "disable", False) and (
+            tools is None or any(callable(tool) for tool in tools)
+        )
         observer.input_messages = (_call_details.get() or {}).get("input_messages")
         return observer
 
@@ -572,7 +586,7 @@ def _chat_method(analytics: AnalyticsClient | None, provider: str, chat: Any, *,
             before[0] = safe_call(lambda: len(chat.get_history(curated=False))) or 0
             return tracked(*args, **kwargs)
 
-        call.__wrapped__ = original  # type: ignore[attr-defined]
+        call.__wrapped__ = tracked  # type: ignore[attr-defined]
         call.__doc__ = original.__doc__
         return call
 

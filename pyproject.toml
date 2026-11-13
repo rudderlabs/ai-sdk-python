@@ -196,6 +196,8 @@ markers = [
 filterwarnings = [
     "error",
     "ignore::ResourceWarning",
+    # Minimum botocore signs real requests with utcnow(); keep testing that supported version.
+    'ignore:datetime.datetime.utcnow\(\) is deprecated.*:DeprecationWarning:botocore.auth',
     "ignore::DeprecationWarning:rudderstack.analytics.*",
     # backoff (used by rudder-sdk-python's upload thread) calls asyncio.iscoroutinefunction, deprecated in 3.14.
     "ignore::DeprecationWarning:backoff.*",

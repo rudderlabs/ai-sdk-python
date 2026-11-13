@@ -1,0 +1,149 @@
+"""OTel-independent OTLP/JSON encoding shared by wrapper and exported spans."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from ._call_content import strip_binary
+from ._redact import mask_value
+from ._span_content import is_content_attribute, is_content_event, is_never_exported
+
+JsonDict = dict[str, Any]
+Mask = Callable[[str], str | None]
+
+
+def _any_value(value: Any) -> JsonDict:
+    """Encode an already normalised attribute tree."""
+    if value is None:
+        return {}
+    if isinstance(value, bool):
+        return {"boolValue": value}
+    if isinstance(value, str):
+        return {"stringValue": value}
+    if isinstance(value, int):
+        if -(2**63) <= value < 2**63:
+            return {"intValue": str(value)}
+        try:
+            return _any_value(float(value))
+        except OverflowError:
+            return {"doubleValue": "Infinity" if value > 0 else "-Infinity"}
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return {"doubleValue": "NaN" if math.isnan(value) else "Infinity" if value > 0 else "-Infinity"}
+        return {"doubleValue": value}
+    if isinstance(value, list | tuple):
+        return {"arrayValue": {"values": [_any_value(v) for v in value]}}
+    if isinstance(value, Mapping):
+        return {
+            "kvlistValue": {"values": [{"key": str(k), "value": _any_value(v)} for k, v in value.items()]}
+        }
+    return {}
+
+
+def any_value(value: Any) -> JsonDict:
+    """Encode a portable attribute value without following binary or cyclic edges."""
+    return _any_value(strip_binary(value))
+
+
+def encode_span(
+    span: Any, *, capture_content: bool, mask: Mask | None = None, content_masked: bool = False
+) -> JsonDict:
+    """Encode a normalised span or a ReadableSpan with the same content policy."""
+
+    def attributes(raw: Any, all_content: bool = False) -> list[JsonDict]:
+        out = []
+        for key, value in (raw or {}).items():
+            if is_never_exported(key):
+                continue
+            content = all_content or is_content_attribute(key)
+            if content and not capture_content:
+                continue
+            clean = strip_binary(value)
+            if content and mask is not None and (not content_masked or key.startswith("exception.")):
+                clean = mask_value(clean, mask)
+                if clean is None and value is not None:
+                    continue
+            if clean is None and value is not None:
+                continue
+            out.append({"key": key, "value": any_value(clean)})
+        return out
+
+    ctx = span.get_span_context()
+    encoded: JsonDict = {
+        "traceId": f"{ctx.trace_id:032x}",
+        "spanId": f"{ctx.span_id:016x}",
+        "name": span.name,
+        "kind": span.kind.value + 1,
+        "startTimeUnixNano": str(span.start_time or 0),
+        "endTimeUnixNano": str(span.end_time or span.start_time or 0),
+        "attributes": attributes(span.attributes),
+        "droppedAttributesCount": getattr(span, "dropped_attributes", 0),
+        "events": [],
+        "droppedEventsCount": getattr(span, "dropped_events", 0),
+        "links": [],
+        "droppedLinksCount": getattr(span, "dropped_links", 0),
+    }
+    trace_state = getattr(ctx, "trace_state", None)
+    if trace_state and trace_state.to_header():
+        encoded["traceState"] = trace_state.to_header()
+    if span.parent:
+        encoded["parentSpanId"] = f"{span.parent.span_id:016x}"
+    for event in span.events or []:
+        content = is_content_event(event.name)
+        if content and not capture_content:
+            continue
+        encoded["events"].append(
+            {
+                "name": event.name,
+                "timeUnixNano": str(event.timestamp or 0),
+                "attributes": attributes(event.attributes, content),
+                "droppedAttributesCount": getattr(event, "dropped_attributes", 0),
+            }
+        )
+    for link in span.links or []:
+        encoded["links"].append(
+            {
+                "traceId": f"{link.context.trace_id:032x}",
+                "spanId": f"{link.context.span_id:016x}",
+                "attributes": attributes(link.attributes),
+                "droppedAttributesCount": getattr(link, "dropped_attributes", 0),
+            }
+        )
+    message = span.status.description if capture_content else None
+    if message and mask:
+        message = mask(message)
+    encoded["status"] = {"code": span.status.status_code.value, **({"message": message} if message else {})}
+    scope = span.instrumentation_scope
+    scope_data: JsonDict = {}
+    if scope:
+        if scope.name:
+            scope_data["name"] = scope.name
+        if scope.version:
+            scope_data["version"] = scope.version
+        if getattr(scope, "attributes", None):
+            scope_data["attributes"] = attributes(scope.attributes)
+    for link, holder in zip(span.links or [], encoded["links"], strict=True):
+        state = getattr(link.context, "trace_state", None)
+        if state and state.to_header():
+            holder["traceState"] = state.to_header()
+    for holder in [encoded, *encoded["events"], *encoded["links"]]:
+        for key in ("droppedAttributesCount", "droppedEventsCount", "droppedLinksCount"):
+            if not holder.get(key):
+                holder.pop(key, None)
+    request: JsonDict = {
+        "resourceSpans": [
+            {
+                "resource": {"attributes": attributes(span.resource.attributes)},
+                "scopeSpans": [{"scope": scope_data, "spans": [encoded]}],
+            }
+        ]
+    }
+
+    resource = request["resourceSpans"][0]
+    if getattr(span.resource, "schema_url", None):
+        resource["schemaUrl"] = span.resource.schema_url
+    if getattr(scope, "schema_url", None):
+        resource["scopeSpans"][0]["schemaUrl"] = scope.schema_url
+    return request

@@ -52,6 +52,7 @@ from ._pricing import (
 from ._providers import canonical_model, normalize_service_tier, routed_model, router_vendor
 from ._redact import mask_builtin
 from ._sample import sample, sample_rates_of
+from ._span import complete_wrapper_call
 from ._version import __version__
 
 logger = logging.getLogger("rudderstack.ai")
@@ -200,6 +201,7 @@ def wrapper_context(integration: str | None, context: Mapping[str, Any] | None =
 class _Config:
     analytics: AnalyticsClient | None = None
     capture_content: bool = False
+    emit_spans: bool = False
     emit_llm_calls: bool = False
     emit_task_started: bool = False
     tool_breakdown: bool = False
@@ -280,6 +282,7 @@ def configure(
     credits: CreditsFn | None = _UNSET,
     azure_deployment_models: Mapping[str, str] | None = _UNSET,
     capture_content: bool = _UNSET,
+    emit_spans: bool = _UNSET,
     emit_llm_calls: bool = _UNSET,
     emit_task_started: bool = _UNSET,
     tool_breakdown: bool = _UNSET,
@@ -308,6 +311,7 @@ def configure(
             priced as ``model``. Events keep the deployment name. Replaces the previous mapping;
             ``None`` or ``{}`` clears it. :func:`clear_prices` leaves it in place.
         capture_content: Send prompt, response and feedback text. Off by default.
+        emit_spans: Send wrapper and manual ``ai_otel_span`` events. Off by default.
         emit_llm_calls: Also send one ``ai_llm_response_received`` per model call. Off by default.
             Retained, timed span or unknown-usage reports wait for a twin or End/Pause, so the
             event includes merged usage and cost. Later call events wait behind them to keep
@@ -400,6 +404,8 @@ def configure(
         set_azure_deployment_models(deployments)
     if capture_content is not _UNSET:
         _config.capture_content = bool(capture_content)
+    if emit_spans is not _UNSET:
+        _config.emit_spans = bool(emit_spans)
     if emit_llm_calls is not _UNSET:
         _config.emit_llm_calls = bool(emit_llm_calls)
     if emit_task_started is not _UNSET:
@@ -451,10 +457,15 @@ def flush(timeout: float | None = None) -> bool:
         seconds = _seconds(timeout, CLIENT_FLUSH_TIMEOUT)
         deadline = time.monotonic() + seconds
         _mark_flushed()
-        done = _classify.wait(min(seconds, _default_wait()))  # later results are dropped anyway
+        from ._span import finish_pending_wrappers
+
+        settled = _finish_by_deadline(finish_pending_wrappers, deadline) if _config.emit_spans else True
+        done = _classify.wait(
+            min(max(0, deadline - time.monotonic()), _default_wait())
+        )  # later results are dropped anyway
         failures = _Failures("flush")
         drained = _drain_clients(remembered_clients(), deadline, failures)
-        in_time = _flushed(drained and done, seconds)
+        in_time = _flushed(drained and done and settled, seconds)
         return failures.finish() and in_time  # both reported, whichever happened
     except Exception as exc:
         report("internal", "flush", exc)
@@ -467,14 +478,21 @@ async def aflush(timeout: float | None = None) -> bool:  # noqa: ASYNC109 - same
         seconds = _seconds(timeout, CLIENT_FLUSH_TIMEOUT)
         deadline = time.monotonic() + seconds
         _mark_flushed()
-        done = await _classify.await_pending(min(seconds, _default_wait()))
+        from ._span import finish_pending_wrappers
+
+        settled = (
+            await asyncio.to_thread(_finish_by_deadline, finish_pending_wrappers, deadline)
+            if _config.emit_spans
+            else True
+        )
+        done = await _classify.await_pending(min(max(0, deadline - time.monotonic()), _default_wait()))
         failures = _Failures("flush")
         try:
             drained = await asyncio.to_thread(_drain_clients, remembered_clients(), deadline, failures)
         except BaseException:  # cancelled: still pass on errors collected so far, and later ones as they come
             failures.finish()
             raise
-        in_time = _flushed(drained and done, seconds)
+        in_time = _flushed(drained and done and settled, seconds)
         return failures.finish() and in_time  # both reported, whichever happened
     except Exception as exc:
         report("internal", "flush", exc)
@@ -495,14 +513,34 @@ def shutdown(timeout: float | None = None) -> bool:
     Returns:
         What :func:`flush` returns.
     """
+    if _config.emit_spans:
+        seconds = _seconds(timeout, CLIENT_FLUSH_TIMEOUT)
+        deadline = time.monotonic() + seconds
+        ended = _finish_by_deadline(_end_open_interactions, deadline)
+        drained = flush(max(0, deadline - time.monotonic()))
+        return ended and drained
     _end_open_interactions()
     return flush(timeout)
 
 
 async def ashutdown(timeout: float | None = None) -> bool:  # noqa: ASYNC109 - same signature as shutdown()
     """Async :func:`shutdown`: end open interactions, then :func:`aflush`."""
+    if _config.emit_spans:
+        seconds = _seconds(timeout, CLIENT_FLUSH_TIMEOUT)
+        deadline = time.monotonic() + seconds
+        ended = await asyncio.to_thread(_finish_by_deadline, _end_open_interactions, deadline)
+        drained = await aflush(max(0, deadline - time.monotonic()))
+        return ended and drained
     _end_open_interactions()
     return await aflush(timeout)
+
+
+def _finish_by_deadline(work: Callable[[], None], deadline: float) -> bool:
+    """Hand off SDK completion so a blocking analytics enqueue cannot consume the deadline."""
+    context = contextvars.copy_context()
+    worker = _flush_in_thread(lambda: context.run(work))
+    worker.join(max(0, deadline - time.monotonic()))
+    return not worker.is_alive()
 
 
 def _end_open_interactions() -> None:
@@ -1239,11 +1277,13 @@ class _Call:
     call_index: int | None = (
         None  # 1-based order in the interaction (the first call a folded group stands for)
     )
+    span_id: str | None = None
     content: CallContent | None = None  # masked input and output, until the call event is sent
 
     def merge_twin(self, later: _Call) -> None:
         """Absorb the same call reported by the other source (a wrapper and a span)."""
         self.matched = True
+        self.span_id = self.span_id or later.span_id
         # The adapter's view of the call wins; a span fills in what it lacks.
         self.content = (self.content or later.content) if later.from_span else (later.content or self.content)
         self.call_count = max(self.call_count, later.call_count)
@@ -1385,6 +1425,7 @@ class _ToolCall:
 
 
 _PENDING_CALL_FIELDS = (
+    ("span_id", "span_id", "s"),
     ("provider", "provider", "s"),
     ("model", "model", "s"),
     ("raw_model", "raw_model", "s"),
@@ -1811,6 +1852,7 @@ class Interaction:
         self.feature: str | None = None
         self.intent: str | None = None
         self.outcome: str | None = None
+        self._sdk_trace_id: str | None = None
         self.trace_id: str | None = None
         self.trigger: Trigger = "system"
         self.account_id: str | None = None
@@ -1835,6 +1877,11 @@ class Interaction:
         self._init_state()
         try:
             snapshot = _resume_snapshot(resume)
+            if snapshot:
+                from ._span import valid_trace_id
+
+                if valid_trace_id(snapshot.get("sdk_trace_id")):
+                    self._sdk_trace_id = snapshot["sdk_trace_id"]
             if snapshot is not None:
                 # The paused run's own values win over the arguments.
                 f = {k: _text_or_none(snapshot.get(k)) or None for k in _RESUMED_FIELDS}
@@ -2159,6 +2206,7 @@ class Interaction:
         self._send("ai_user_prompt_created", props, timestamp=self._prompt_time)
 
     @guarded("interaction.record_call", default=False)
+    @complete_wrapper_call
     def record_call(
         self,
         *,
@@ -2365,6 +2413,10 @@ class Interaction:
         output_tool_calls: list[dict[str, Any]] | None = None,
         publish: Callable[[], None] | None = None,
     ) -> bool:
+        from ._span import _completing
+
+        handle = _completing.get() if not from_span else None
+        _completing.set(None)
         if self._untracked:
             return False
         # Bad input is dropped, never raised: a non-string field is left out, the call still counts.
@@ -2389,9 +2441,14 @@ class Interaction:
                 output_tool_calls,
                 redact_text,
             )
-            if self.captures_call_content  # not for an ended or untracked interaction: no hook runs
+            if (self.captures_wrapper_content and not from_span) or self.captures_call_content
             else None
         )
+        if handle is not None and handle.interaction is not self:
+            handle = None
+        if handle is not None:
+            handle.content = content
+            handle.content_captured = True
         with self._lock:
             if self._ended:
                 logger.debug("rudderstack.ai: call reported after interaction %s ended", self.id)
@@ -2487,7 +2544,10 @@ class Interaction:
                 server_tool_call_count=sum(server_tools.values()),
                 server_tool_cost_usd=server_tool_cost,
                 from_span=from_span,
-                content=content,
+                content=content if self.captures_call_content else None,
+                span_id=handle.span_id
+                if handle is not None and handle.span_id and not handle.ended
+                else None,
                 started_ns=started,
                 ended_ns=ended,
                 usage_known=usage_known,
@@ -2627,6 +2687,7 @@ class Interaction:
                 if len(self._calls) < cap:
                     self._calls.append(call)
                 else:
+                    call.span_id = None
                     call.content = None  # calls past the cap only keep totals
                     self._fold(call, cap)
                     if _config.emit_llm_calls:
@@ -2648,6 +2709,9 @@ class Interaction:
                 call.call_event_pending = _config.emit_llm_calls
             if publish is not None:  # before any callback below can pause or end
                 publish()
+        from ._span import finish_wrapper
+
+        finish_wrapper(handle, self, call, content)
         self._emit_pending_calls(ready_only=True)
         self._report_cap()
         return True
@@ -2765,6 +2829,7 @@ class Interaction:
             "latency_ms": call.latency_ms,
             "time_to_first_token_ms": call.time_to_first_token_ms,
             "response_id": response_id,
+            "span_id": call.span_id if call.fold is None else None,
             "finish_reason": call.finish_reason,
             "error_type": call.error_type,
             "agent_name": call.agent_name,
@@ -3111,6 +3176,26 @@ class Interaction:
             return False
         classify = self.classify and _config.classifier is not None
         return classify or _config.evaluator is not None
+
+    @property
+    def sdk_trace_id(self) -> str:
+        """Internal W3C trace, independent of the application trace ID."""
+        from ._span import new_trace_id
+
+        with self._lock:
+            if self._sdk_trace_id is None:
+                self._sdk_trace_id = new_trace_id()
+            return self._sdk_trace_id
+
+    @property
+    def captures_wrapper_content(self) -> bool:
+        """Acquire provider content independently of product-call publication."""
+        return (
+            not self._untracked
+            and (not self._ended or _config.emit_spans)
+            and (_config.emit_llm_calls or _config.emit_spans)
+            and self.capture_content
+        )
 
     @property
     def captures_call_content(self) -> bool:
@@ -3547,6 +3632,8 @@ class Interaction:
             "total_paused_ms": round_half_up(self._paused_ms),
             "paused_at": round_half_up((self._paused_at or time.time()) * 1000),
         }
+        if self._sdk_trace_id:
+            snapshot["sdk_trace_id"] = self._sdk_trace_id
         snapshot.update({k: v for k in _RESUMED_FIELDS if (v := getattr(self, k))})
         if self._primary is not None:
             snapshot["primary"] = list(self._primary if self._primary[3] else self._primary[:3])

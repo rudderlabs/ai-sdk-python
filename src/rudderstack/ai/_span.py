@@ -1,0 +1,525 @@
+"""Wrapper and manual spans, independent of the OpenTelemetry SDK."""
+
+from __future__ import annotations
+
+import contextlib
+import contextvars
+import functools
+import importlib
+import secrets
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from enum import Enum
+from types import SimpleNamespace
+from typing import Any, Literal
+
+from ._call_content import strip_binary
+from ._span_normalized import span_message
+from ._version import __version__
+
+Operation = Literal["execute_tool", "retrieval", "invoke_agent"]
+_pending_wrappers: dict[str, SpanHandle] = {}
+_pending_lock = threading.RLock()
+_active: contextvars.ContextVar[SpanHandle | None] = contextvars.ContextVar(
+    "rudderstack_ai_span", default=None
+)
+
+
+_completing: contextvars.ContextVar[SpanHandle | None] = contextvars.ContextVar(
+    "rudderstack_ai_completing_span", default=None
+)
+
+
+class _Kind(Enum):
+    INTERNAL = 0
+    CLIENT = 2
+
+
+class _Status(Enum):
+    OK = 1
+    ERROR = 2
+
+
+def _random_id(size: int) -> str:
+    value = "0" * (size * 2)
+    while not int(value, 16):
+        value = secrets.token_hex(size)
+    return value
+
+
+def new_trace_id() -> str:
+    """Allocate a nonzero W3C trace ID."""
+    return _random_id(16)
+
+
+def new_span_id() -> str:
+    """Allocate a nonzero W3C span ID."""
+    return _random_id(8)
+
+
+def valid_trace_id(value: Any) -> bool:
+    """Whether a persisted ID is a nonzero lowercase W3C trace ID."""
+    return (
+        isinstance(value, str)
+        and len(value) == 32
+        and all(c in "0123456789abcdef" for c in value)
+        and int(value, 16) != 0
+    )
+
+
+def _otel_parent() -> Any:
+    try:
+        api = importlib.import_module("opentelemetry.trace")
+        ctx = api.get_current_span().get_span_context()
+        if ctx.is_valid:
+            return SimpleNamespace(trace_id=f"{ctx.trace_id:032x}", span_id=f"{ctx.span_id:016x}")
+    except Exception:
+        return None
+    return None
+
+
+@dataclass
+class SpanHandle:
+    """Manual span handle; IDs are empty when emission is disabled.
+
+    ``set_attributes`` updates unfinished spans. ``end`` is idempotent, including
+    when the enclosing sync or async context exits later.
+    """
+
+    trace_id: str = ""
+    span_id: str = ""
+    started_ns: int = 0
+    parent_span_id: str | None = None
+    parent: SpanHandle | None = None
+    ended: bool = False
+    interaction: Any = None
+    identity: Any = None
+    analytics: Any = None
+    track_context: Any = None
+    capture_content: bool = False
+    interaction_id: str | None = None
+    conversation_id: str | None = None
+    name: str = ""
+    attributes: Any = None
+    content: Any = None
+    content_captured: bool = False
+    error_type: str | None = None
+    error: BaseException | None = None
+    pending_completion: Callable[[], None] | None = None
+    completion_lock: Any = field(default_factory=threading.RLock, repr=False, compare=False)
+    completion_depth: int = 0
+    sending: bool = False
+
+    def set_attributes(self, attributes: dict[str, Any]) -> None:
+        """Add attributes while retaining the operation and source chosen at entry."""
+        from ._core import safe_call
+
+        safe_call(self._set_attributes, attributes)
+
+    def _set_attributes(self, attributes: dict[str, Any]) -> None:
+        if self.span_id and not self.ended:
+            operation = self.attributes["gen_ai.operation.name"]
+            source = self.attributes["rudderstack.span_source"]
+            self.attributes = {
+                **self.attributes,
+                **attributes,
+                "gen_ai.operation.name": operation,
+                "rudderstack.span_source": source,
+            }
+
+    def end(self) -> None:
+        """Finish once; a later context exit does not emit again."""
+        self._end()
+
+    def _end(self, error: Any = None, *, failed: bool = False, content_masked: bool = False) -> None:
+        from ._core import safe_call
+
+        with self.completion_lock:
+            if not self.span_id or self.ended or self.sending:
+                return
+            self.sending = True
+            try:
+                safe_call(_send, self, error, failed, content_masked)
+            finally:
+                self.ended = True
+                self.sending = False
+                self.pending_completion = None
+                with _pending_lock:
+                    _pending_wrappers.pop(self.span_id, None)
+
+
+def _begin(interaction: Any, started_ns: int, *, wrapper: bool) -> SpanHandle:
+    from ._core import (
+        AIContext,
+        _config,
+        _cookie_identity,
+        _cookie_user,
+        current_context,
+        tracking_suppressed,
+    )
+
+    ended_owner = interaction is not None and interaction.ended
+    if ended_owner and not wrapper:
+        interaction = None
+    if (
+        not _config.emit_spans
+        or tracking_suppressed()
+        or (interaction is not None and interaction._untracked)
+        or (wrapper and interaction is None and not ended_owner)
+    ):
+        return SpanHandle()
+    active = _active.get()
+    while active is not None and active.ended:
+        active = active.parent
+    if active is not None and active.interaction is not interaction:
+        active = None
+    parent = active or _otel_parent()
+    if interaction is not None:
+        with interaction._lock:
+            if interaction._sdk_trace_id is None:
+                interaction._sdk_trace_id = parent.trace_id if parent else new_trace_id()
+            trace_id = interaction._sdk_trace_id
+    else:
+        trace_id = parent.trace_id if parent else new_trace_id()
+    if parent and parent.trace_id != trace_id:
+        parent = None
+        active = None
+    scope = current_context() or AIContext()
+    cookie = _cookie_identity(scope.cookies, scope.identity_from_cookies)
+    return SpanHandle(
+        trace_id=trace_id,
+        span_id=new_span_id(),
+        started_ns=started_ns,
+        parent_span_id=parent.span_id if parent else None,
+        parent=active,
+        interaction=interaction,
+        identity={
+            "user_id": interaction.user_id
+            if interaction
+            else scope.user_id or _cookie_user(cookie, scope.anonymous_id),
+            "anonymous_id": interaction.anonymous_id
+            if interaction
+            else scope.anonymous_id or cookie.anonymous_id,
+        },
+        analytics=interaction.analytics if interaction else scope.analytics or _config.analytics,
+        track_context=strip_binary(interaction._track_context if interaction else scope.context),
+        capture_content=interaction.capture_content if interaction else _config.capture_content,
+        interaction_id=interaction.id if interaction else None,
+        conversation_id=interaction.conversation_id if interaction else None,
+        attributes={},
+    )
+
+
+def begin_wrapper(
+    interaction: Any, started_ns: int, *, provider: str | None = None, model: str | None = None
+) -> SpanHandle:
+    """Allocate one invocation span before calling the provider."""
+    from ._core import safe_call
+
+    handle = safe_call(_begin, interaction, started_ns, wrapper=True) or SpanHandle()
+    if handle.span_id:
+        handle.name = f"chat {model}" if model else "chat"
+        handle.attributes = {
+            "gen_ai.operation.name": "chat",
+            "rudderstack.span_source": "wrapper",
+            **({"gen_ai.provider.name": provider} if provider else {}),
+            **({"gen_ai.request.model": model} if model else {}),
+        }
+        with _pending_lock:
+            _pending_wrappers[handle.span_id] = handle
+    return handle
+
+
+def finish_pending_wrappers() -> None:
+    """Settle every still-pending invocation as unread/cancelled without touching its body."""
+    with _pending_lock:
+        pending = list(_pending_wrappers.values())
+    from ._core import safe_call
+
+    for handle in pending:
+        with handle.completion_lock:
+            # Another thread's completion has finished before this lock is acquired.
+            # A callback reentering on this thread must leave its own completion alone.
+            if handle.ended or handle.completion_depth:
+                continue
+            if handle.pending_completion is not None:
+                safe_call(handle.pending_completion)
+            handle._end("cancelled", failed=True)
+
+
+@contextlib.contextmanager
+def activate(handle: SpanHandle | None) -> Any:
+    """Activate only for provider execution, never across a caller's stream yield."""
+    token = _active.set(handle) if handle and handle.span_id else None
+    try:
+        yield
+    finally:
+        if token is not None:
+            _active.reset(token)
+
+
+@contextlib.contextmanager
+def wrapper_details(details: dict[str, Any] | None, *, completion: bool = False) -> Any:
+    """Scope invocation metadata and activate its span only during provider execution."""
+    from ._core import call_details
+
+    handle = (details or {}).get("wrapper_span") or (details or {}).get("invocation_span")
+    effective = dict(details or {})
+    if not completion:
+        effective["invocation_span"] = handle
+        effective.pop("wrapper_span", None)
+    with completion_scope(handle if completion else None), call_details(effective), activate(handle):
+        yield
+
+
+@contextlib.contextmanager
+def completion_scope(handle: SpanHandle | None) -> Any:
+    """Serialize reporting, span mutation and flush settlement for one invocation."""
+    if handle is None:
+        yield
+        return
+    with handle.completion_lock:
+        handle.completion_depth += 1
+        try:
+            yield
+        finally:
+            handle.completion_depth -= 1
+
+
+def finish_wrapper(
+    handle: SpanHandle | None,
+    interaction: Any,
+    call: Any,
+    content: Any = None,
+    http_status: int | None = None,
+) -> None:
+    """Contain capture/normalization failures and settle the invocation once."""
+    from ._core import safe_call
+
+    with completion_scope(handle):
+        safe_call(_finish_wrapper, handle, interaction, call, content, http_status)
+        if handle is not None and handle.interaction is interaction and not handle.ended:
+            handle._end("span_capture_error", failed=True)
+
+
+def _finish_wrapper(
+    handle: SpanHandle | None,
+    interaction: Any,
+    call: Any,
+    content: Any = None,
+    http_status: int | None = None,
+) -> None:
+    """Complete independently of product-call admission and retention."""
+    if handle is None or handle.interaction is not interaction or handle.ended or not handle.span_id:
+        return
+    from ._call_content import capture_call_content
+    from ._core import redact_text
+
+    def get(key: str, default: Any = None) -> Any:
+        return call.get(key, default) if isinstance(call, dict) else getattr(call, key, default)
+
+    model = get("raw_model") or get("model")
+    handle.name = f"chat {get('requested_model') or model or ''}".strip()
+    handle.attributes = {
+        k: v
+        for k, v in {
+            "gen_ai.operation.name": "chat",
+            "rudderstack.span_source": "wrapper",
+            "gen_ai.provider.name": get("provider"),
+            "gen_ai.request.model": get("requested_model") or model,
+            "gen_ai.response.model": model,
+            "gen_ai.response.id": get("response_id"),
+            "gen_ai.usage.input_tokens": get("input_tokens", 0) if get("usage_known", True) else None,
+            "gen_ai.usage.output_tokens": get("output_tokens", 0) if get("usage_known", True) else None,
+            "gen_ai.response.finish_reasons": [get("finish_reason")] if get("finish_reason") else None,
+            "http.response.status_code": http_status,
+        }.items()
+        if v is not None
+    }
+    if content is None and not handle.content_captured and handle.capture_content:
+        content = capture_call_content(
+            get("input_messages"), get("output_text"), get("output_tool_calls"), redact_text
+        )
+    content = content or handle.content
+    if content:
+        if content.get("input_messages"):
+            handle.attributes["gen_ai.input.messages"] = content["input_messages"]
+        if content.get("output_text") is not None or content.get("output_tool_calls"):
+            parts = []
+            if content.get("output_text") is not None:
+                parts.append({"type": "text", "content": content["output_text"]})
+            parts.extend({"type": "tool_call", **t} for t in content.get("output_tool_calls", []))
+            handle.attributes["gen_ai.output.messages"] = [{"role": "assistant", "parts": parts}]
+    error = get("error_type") or handle.error_type
+    handle._end(handle.error or error, failed=error is not None, content_masked=True)
+
+
+def _send(handle: SpanHandle, error: Any, failed: bool, content_masked: bool) -> None:
+    from ._core import note_client
+
+    i = handle.interaction
+    analytics = handle.analytics
+    if analytics is None:
+        return
+    attributes = dict(handle.attributes)
+    if i:
+        attributes["rudderstack.interaction_id"] = handle.interaction_id
+        if handle.conversation_id:
+            attributes["gen_ai.conversation.id"] = handle.conversation_id
+    for key, value in (
+        ("user.id", handle.identity.get("user_id")),
+        ("rudderstack.anonymous_id", handle.identity.get("anonymous_id")),
+    ):
+        if value:
+            attributes[key] = value
+        else:
+            attributes.pop(key, None)
+    end = max(handle.started_ns, time.time_ns())
+    error_message = str(error) if isinstance(error, BaseException | str) else None
+    error_type = (
+        type(error).__name__
+        if isinstance(error, BaseException)
+        else "string"
+        if isinstance(error, str)
+        else type(error).__name__
+    )
+    ctx = SimpleNamespace(trace_id=int(handle.trace_id, 16), span_id=int(handle.span_id, 16))
+    normalized = SimpleNamespace(
+        name=handle.name,
+        kind=_Kind.CLIENT if attributes.get("gen_ai.operation.name") == "chat" else _Kind.INTERNAL,
+        get_span_context=lambda: ctx,
+        parent=SimpleNamespace(span_id=int(handle.parent_span_id, 16)) if handle.parent_span_id else None,
+        start_time=handle.started_ns,
+        end_time=end,
+        attributes=attributes,
+        status=SimpleNamespace(
+            status_code=_Status.ERROR if failed else _Status.OK, description=error_message
+        ),
+        events=[
+            SimpleNamespace(
+                name="exception",
+                timestamp=end,
+                attributes={
+                    "exception.type": error_type,
+                    **({"exception.message": error_message} if error_message else {}),
+                },
+            )
+        ]
+        if failed
+        else [],
+        links=[],
+        resource=SimpleNamespace(attributes={}),
+        instrumentation_scope=SimpleNamespace(
+            name="rudderstack-ai",
+            version=__version__,
+        ),
+    )
+    message = span_message(
+        normalized,
+        capture_content=handle.capture_content,
+        content_masked=content_masked,
+        identity=handle.identity,
+        sdk_identity=True,
+        track_context=handle.track_context,
+    )
+    if message:
+        note_client(analytics)
+        analytics.track(
+            user_id=message.get("userId"),
+            anonymous_id=message.get("anonymousId"),
+            event=message["event"],
+            properties=message["properties"],
+            context=message["context"],
+            message_id=message["messageId"],
+            timestamp=datetime.fromtimestamp(end // 1_000_000 / 1000, UTC),
+        )
+
+
+class _SpanScope:
+    def __init__(self, name: str, operation: Operation, attributes: dict[str, Any] | None) -> None:
+        self.name, self.operation, self.attributes = name, operation, attributes
+        self.handle = SpanHandle()
+        self.token: contextvars.Token[SpanHandle | None] | None = None
+
+    def __enter__(self) -> SpanHandle:
+        from ._core import current_interaction, safe_call
+
+        self.handle = safe_call(_begin, current_interaction(), time.time_ns(), wrapper=False) or SpanHandle()
+        self.handle.name = self.name
+        self.handle.attributes = {
+            "gen_ai.operation.name": self.operation,
+            "rudderstack.span_source": "manual",
+        }
+        self.handle.set_attributes(self.attributes or {})
+        if self.handle.span_id:
+            self.token = _active.set(self.handle)
+        return self.handle
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        try:
+            self.handle._end(exc, failed=exc_type is not None)
+        finally:
+            if self.token is not None:
+                _active.reset(self.token)
+                self.token = None
+
+    async def __aenter__(self) -> SpanHandle:
+        return self.__enter__()
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.__exit__(exc_type, exc, tb)
+
+
+def span(*, name: str, operation: Operation, attributes: dict[str, Any] | None = None) -> _SpanScope:
+    """Time a tool, retrieval or agent operation using ``with`` or ``async with``.
+
+    Errors are recorded and propagate unchanged. Emission requires ``emit_spans=True``;
+    content follows ``capture_content``. No OpenTelemetry installation is required.
+    """
+    return _SpanScope(name, operation, attributes)
+
+
+def complete_wrapper_call[F: Callable[..., Any]](fn: F) -> F:
+    """Finish late/duplicate wrapper reports while preserving the public signature."""
+    from typing import cast
+
+    @functools.wraps(fn)
+    def run(interaction: Any, **call: Any) -> Any:
+        from ._core import _call_details
+
+        handle = (_call_details.get() or {}).get("wrapper_span")
+        with completion_scope(handle):
+            return complete(interaction, **call)
+
+    def complete(interaction: Any, **call: Any) -> Any:
+        from ._core import _call_details, _text_or_none, call_details
+        from ._providers import routed_model, router_vendor
+
+        details = dict(_call_details.get() or {})
+        handle = details.pop("wrapper_span", None)
+        if handle is not None and handle.ended:
+            handle = None
+        token = _completing.set(handle)
+        try:
+            with call_details(details):
+                return fn(interaction, **call)
+        finally:
+            _completing.reset(token)
+            from ._core import safe_call
+
+            def finish() -> None:
+                model = _text_or_none(call.get("model"))
+                normalized = {
+                    **call,
+                    "provider": router_vendor(_text_or_none(call.get("provider")), model),
+                    "model": model,
+                    "requested_model": routed_model(_text_or_none(call.get("requested_model")), model),
+                }
+                finish_wrapper(handle, interaction, normalized)
+
+            safe_call(finish)
+
+    return cast(F, run)

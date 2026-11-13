@@ -191,7 +191,7 @@ def _record_message(provider: str) -> Any:
         text = "".join(get(b, "text") or "" for b in content if get(b, "type") == "text")
         interaction._note_answer(text)
         captured: dict[str, Any] = {}
-        if interaction.captures_call_content:
+        if interaction.captures_wrapper_content:
             captured = {
                 "input_messages": request_input(interaction, _input_messages, request)
                 if isinstance(request, dict)
@@ -393,6 +393,12 @@ def _tool_runner(interceptors: dict[Path, Interceptor]) -> Interceptor:
     return interceptor
 
 
+def _spans_enabled() -> bool:
+    from ._core import _config
+
+    return _config.emit_spans
+
+
 def wrap_anthropic[ClientT](
     client: ClientT,
     *,
@@ -435,6 +441,18 @@ def wrap_anthropic[ClientT](
                 on_request=_record_tool_results,
                 input_messages=_input_messages,
             )
+        for method in ("create", "parse"):
+            interceptors[(*prefix, "with_raw_response", method)] = build_interceptor(
+                provider=provider,
+                integration=INTEGRATION,
+                analytics=analytics,
+                on_response=lambda *args: None,
+                make_observer=make_observer,
+                input_messages=_input_messages,
+                on_request=_record_tool_results,
+                raw_response=True,
+                untracked=lambda kwargs: kwargs.get("stream") is True or not _spans_enabled(),
+            )
         interceptors[(*prefix, "stream")] = build_stream_helper_interceptor(
             provider=provider,
             integration=INTEGRATION,
@@ -444,6 +462,16 @@ def wrap_anthropic[ClientT](
             input_messages=_input_messages,
         )
     interceptors[("beta", "messages", "tool_runner")] = _tool_runner(interceptors)
+    from ._intercept import build_raw_streaming_interceptor
+
+    for raw_prefix in (("messages",), ("beta", "messages")):
+        for method in ("create", "parse"):
+            interceptors[(*raw_prefix, "with_streaming_response", method)] = build_raw_streaming_interceptor(
+                provider=provider,
+                integration=INTEGRATION,
+                analytics=analytics,
+            )
+
     from ._intercept import scoped_interceptor
 
     details = {"call_purpose": call_purpose, "fallback_used": fallback_used, "byok": byok}

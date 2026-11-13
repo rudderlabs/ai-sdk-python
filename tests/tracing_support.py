@@ -52,17 +52,9 @@ def supports_structured_attributes() -> bool:
 
 @cache
 def supports_scope_attributes() -> bool:
-    """Scope attributes are stored in OTel 1.30.0 but encoded only since 1.31.0."""
-    span = ReadableSpan(
-        name="probe",
-        context=SpanContext(1, 2, False, TraceFlags(1)),
-        resource=Resource({}),
-        start_time=0,
-        end_time=1,
-        instrumentation_scope=InstrumentationScope("probe", attributes={"probe": True}),
-    )
-    request = encode_spans([span])
-    return bool(request.resource_spans[0].scope_spans[0].scope.attributes)
+    """The shared encoder needs scope storage, including on OTel 1.30.0."""
+    scope = InstrumentationScope("probe", attributes={"probe": True})
+    return scope.attributes.get("probe") is True
 
 
 @cache
