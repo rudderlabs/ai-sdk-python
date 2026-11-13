@@ -1038,7 +1038,10 @@ class _Middleware:
         interaction_id = _cap(raw_interaction)
         connection = getattr(session, "_connection", None)  # the session ID before the response carries it
         remembered = False
-        if ctx.method != "initialize" and not _has_client_label(info):
+        if ctx.method != "initialize" and (
+            not _has_client_label(info)
+            or (self.client_info_fallback is not None and not _client_label(info.get("name")))
+        ):
             who = (identity.oauth_client_id, identity.state_user or identity.anonymous_id)
             key = self._key(identity, *who)
             if self.window > 0 and any(who):
