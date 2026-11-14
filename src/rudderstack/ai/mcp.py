@@ -475,7 +475,7 @@ def _client_label(value: Any) -> str | None:
 
 
 def _has_client_label(info: Mapping[str, Any]) -> bool:
-    return any(_client_label(info.get(key)) for key in ("name", "title", "version"))
+    return any(_client_label(info.get(key)) for key in ("name", "version"))
 
 
 # User-Agent product -> the client's own initialize name (shared User-Agent fixture).
@@ -1064,27 +1064,25 @@ class _Middleware:
             self._session_client(session, client, identity, ctx.method),
         )
         info: Mapping[str, Any] = {}
+        title = None
         for raw in candidates:
             value = _mapping(raw)
-            if _has_client_label(value):
+            # A request's title survives later sources, but does not resolve a client.
+            if title is None:
+                title = _client_label(value.get("title"))
+            if not _has_client_label(info) and _has_client_label(value):
                 info = value
-                break
         if not _has_client_label(info) and self.resolve_client is not None:
             try:
                 info = _mapping(self.resolve_client(ctx))
+                title = title or _client_label(info.get("title"))
             except Exception as exc:
                 report("user_callback", "mcp.resolve_client", exc)
         raw_interaction = meta.get(META_INTERACTION_ID)
         interaction_id = _cap(raw_interaction)
         connection = getattr(session, "_connection", None)  # the session ID before the response carries it
         remembered = False
-        if ctx.method != "initialize" and (
-            not _has_client_label(info)
-            or (
-                (self.client_info_fallback is not None or _header(request, "user-agent", raw=True))
-                and not any(_client_label(info.get(key)) for key in ("name", "version"))
-            )
-        ):
+        if ctx.method != "initialize" and not _has_client_label(info):
             who = (identity.oauth_client_id, identity.state_user or identity.anonymous_id)
             key = self._key(identity, *who)
             if self.window > 0 and any(who):
@@ -1095,15 +1093,12 @@ class _Middleware:
                     if found is not None and _now() < found.expires_at:
                         info = {"name": found.name, "version": found.version}
                         remembered = True
-        if (
-            not any(_client_label(info.get(key)) for key in ("name", "version"))
-            and self.client_info_fallback is not None
-        ):
+        if not _has_client_label(info) and self.client_info_fallback is not None:
             try:
                 info = _mapping(self.client_info_fallback(ctx))
             except Exception as exc:
                 report("user_callback", "mcp.client_info_fallback", exc)
-        if not any(_client_label(info.get(key)) for key in ("name", "version")):
+        if not _has_client_label(info):
             ua_client = _client_from_user_agent(_header(request, "user-agent", raw=True))
             if ua_client is not None:
                 info = ua_client
@@ -1113,7 +1108,7 @@ class _Middleware:
             params=params,
             protocol_version=_protocol_version(version),
             client_name=info.get("name") if remembered else _client_label(info.get("name")),
-            client_title=_client_label(info.get("title")),
+            client_title=title,
             client_version=info.get("version") if remembered else _client_label(info.get("version")),
             client_capabilities=_capability_names(capabilities),
             transport=_transport(request),

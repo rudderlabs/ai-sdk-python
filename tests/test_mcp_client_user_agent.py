@@ -138,8 +138,92 @@ async def test_title_only_http_client_prefers_remembered_client(local_analytics)
     ctx = context("tools/call", {"_meta": {rmcp.META_CLIENT_INFO: {"title": "title"}}})
     ctx.request.headers["user-agent"] = "Cursor/1.7.4"
     req = await installed(build(local_analytics))._request(ctx)
-    assert (req.client_name, req.client_version) == ("initial", "1")
+    assert (req.client_name, req.client_title, req.client_version) == ("initial", "title", "1")
     assert req.client_remembered
+
+
+@pytest.mark.parametrize("title_source", ["initialize", "meta"])
+@pytest.mark.parametrize("source", ["session", "resolver"])
+@pytest.mark.parametrize("label", ["name", "version"])
+async def test_title_only_request_keeps_earlier_client_source(local_analytics, title_source, source, label):
+    resolver_calls = []
+    fallback_calls = []
+    info = {label: "known"}
+    mw = installed(
+        build(
+            local_analytics,
+            resolve_client=lambda ctx: resolver_calls.append(ctx) or info,
+            client_info_fallback=lambda ctx: fallback_calls.append(ctx) or {"name": "fallback"},
+        )
+    )
+    ctx = context("initialize" if title_source == "initialize" else "tools/call", {})
+    if title_source == "initialize":
+        ctx.params["clientInfo"] = {"title": "Request title"}
+    else:
+        ctx.params["_meta"] = {rmcp.META_CLIENT_INFO: {"title": "Request title"}}
+    if source == "session":
+        ctx.session = SimpleNamespace(client_params=SimpleNamespace(clientInfo=info))
+    ctx.request.headers["user-agent"] = "Cursor/1.7.4"
+
+    req = await mw._request(ctx)
+    assert (req.client_name, req.client_version) == (("known", None) if label == "name" else (None, "known"))
+    assert req.client_title == "Request title"
+    assert resolver_calls == ([ctx] if source == "resolver" else [])
+    assert fallback_calls == []
+
+
+@pytest.mark.parametrize("title_source", ["initialize", "meta"])
+@pytest.mark.parametrize("source", ["app", "user-agent", "empty-app", "title-only-app"])
+async def test_fallback_keeps_request_client_title(local_analytics, title_source, source):
+    options = {}
+    if source != "user-agent":
+        result = {
+            "app": {"name": "app-client", "version": "3", "title": "Fallback title"},
+            "empty-app": {},
+            "title-only-app": {"title": "Fallback title"},
+        }[source]
+        options["client_info_fallback"] = lambda ctx: result
+    mw = installed(build(local_analytics, **options))
+    ctx = context("initialize" if title_source == "initialize" else "tools/call", {})
+    title = {"title": "  Request \u0007title "}
+    if title_source == "initialize":
+        ctx.params["clientInfo"] = title
+    else:
+        ctx.params["_meta"] = {rmcp.META_CLIENT_INFO: title}
+    ctx.request.headers["user-agent"] = "Cursor/1.7.4"
+
+    req = await mw._request(ctx)
+    assert (req.client_name, req.client_title, req.client_version) == (
+        ("app-client", "Request title", "3") if source == "app" else ("Cursor", "Request title", "1.7.4")
+    )
+    mw._client_seen(req)
+    props = local_analytics.one("mcp_client_seen")["properties"]
+    assert (props["client_name"], props["client_title"], props["client_version"]) == (
+        req.client_name,
+        req.client_title,
+        req.client_version,
+    )
+
+
+@pytest.mark.parametrize("source", ["resolver", "app", "user-agent"])
+async def test_title_only_http_meta_keeps_title_in_events(local_analytics, source):
+    options = {}
+    if source != "user-agent":
+        callback = "resolve_client" if source == "resolver" else "client_info_fallback"
+        options[callback] = lambda ctx: {"name": "known", "version": "2", "title": "Callback title"}
+    await call(
+        local_analytics,
+        "Cursor/1.7.4",
+        meta={rmcp.META_CLIENT_INFO: {"title": "Request title"}},
+        **options,
+    )
+    for event in ("mcp_tool_called", "mcp_client_seen"):
+        props = local_analytics.one(event)["properties"]
+        assert (props["client_name"], props["client_version"]) == (
+            ("Cursor", "1.7.4") if source == "user-agent" else ("known", "2")
+        )
+        if event == "mcp_client_seen":
+            assert props["client_title"] == "Request title"
 
 
 @pytest.mark.parametrize("result", [None, {}, {"name": " ", "version": ""}])

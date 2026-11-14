@@ -193,9 +193,9 @@ async def test_title_only_client_runs_client_info_fallback(local_analytics, sour
     elif source == "session":
         ctx.session = SimpleNamespace(client_params=SimpleNamespace(clientInfo=info))
     req = await mw._request(ctx)
-    assert (req.client_name, req.client_title, req.client_version) == ("fallback", None, "2")
+    assert (req.client_name, req.client_title, req.client_version) == ("fallback", "known", "2")
     assert calls == [ctx]
-    assert resolver_calls == ([ctx] if source == "resolver" else [])
+    assert resolver_calls == [ctx]
 
 
 @pytest.mark.parametrize("source", ["meta", "session", "resolver"])
@@ -258,18 +258,14 @@ async def test_title_only_client_prefers_remembered_client_with_fallback(
         return {"content": []}
 
     req = await mw._request(ctx)
-    assert (req.client_name, req.client_title, req.client_version) == (
-        ("initial", None, "1") if fallback_enabled else (None, "known", None)
-    )
-    assert req.client_remembered == fallback_enabled
+    assert (req.client_name, req.client_title, req.client_version) == ("initial", "known", "1")
+    assert req.client_remembered
     resolver_calls.clear()
     await mw(ctx, handled)
     props = local_analytics.one("mcp_tool_called")["properties"]
-    assert (props.get("client_name"), props.get("client_version")) == (
-        ("initial", "1") if fallback_enabled else (None, None)
-    )
+    assert (props.get("client_name"), props.get("client_version")) == ("initial", "1")
     assert fallback_calls == []
-    assert resolver_calls == ([ctx] if source == "resolver" else [])
+    assert resolver_calls == [ctx]
 
 
 @pytest.mark.parametrize("info", [{}, {"title": "known"}])
@@ -284,7 +280,7 @@ async def test_blank_initialize_uses_fallback_despite_remembered_client(local_an
     )
     ctx = context("initialize", {**INITIALIZE, "clientInfo": info})
     req = await mw._request(ctx)
-    assert (req.client_name, req.client_title, req.client_version) == ("fallback", None, "2")
+    assert (req.client_name, req.client_title, req.client_version) == ("fallback", info.get("title"), "2")
     assert not req.client_remembered
     assert calls == [ctx]
 
