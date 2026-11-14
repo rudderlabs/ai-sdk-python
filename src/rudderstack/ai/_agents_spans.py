@@ -113,7 +113,9 @@ class AgentsIntegrationSpans:
             "gen_ai.usage.input_tokens": fields.get("input_tokens") if usage else None,
             "gen_ai.usage.output_tokens": fields.get("output_tokens") if usage else None,
             "gen_ai.response.model": get(response, "model"),
-            "gen_ai.response.id": get(response, "id") or get(data, "response_id"),
+            "gen_ai.response.id": get(response, "id")
+            or get(data, "response_id")
+            or get(data, "_response_id"),
         }
         if handle.capture_content:
             attrs.update(

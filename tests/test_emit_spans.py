@@ -224,6 +224,22 @@ def test_duplicate_and_late(analytics: Any) -> None:
     )
 
 
+def test_manual_attribute_update_replaces_with_none(analytics: Any) -> None:
+    ai.configure(emit_spans=True, capture_content=True, redact=False)
+    with ai.span(
+        name="manual",
+        operation="execute_tool",
+        attributes={"gen_ai.output.messages": [{"role": "assistant", "content": "old answer"}], "x": 1},
+    ) as handle:
+        handle.set_attributes({"gen_ai.output.messages": None, "x": None})
+        assert handle.attributes["gen_ai.output.messages"] is None
+        assert handle.attributes["x"] is None
+    event = analytics.one("ai_otel_span")
+    assert attrs(event)["gen_ai.output.messages"] is None
+    assert attrs(event)["x"] is None
+    assert "old answer" not in json.dumps(event)
+
+
 async def test_concurrent_nesting_and_error(analytics: Any) -> None:
     ai.configure(emit_spans=True)
 

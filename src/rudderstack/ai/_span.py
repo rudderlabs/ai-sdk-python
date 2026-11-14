@@ -128,12 +128,15 @@ class SpanHandle:
 
     def _set_attributes(self, attributes: dict[str, Any]) -> None:
         if self.span_id and not self.ended:
-            self.masked_content_keys.difference_update(k for k, v in {**attributes}.items() if v is not None)
             operation = self.attributes["gen_ai.operation.name"]
             source = self.attributes["rudderstack.span_source"]
+            updates = {**attributes}
+            if source == "integration":
+                updates = {k: v for k, v in updates.items() if v is not None}
+            self.masked_content_keys.difference_update(updates)
             self.attributes = {
                 **self.attributes,
-                **{k: v for k, v in {**attributes}.items() if v is not None},
+                **updates,
                 "gen_ai.operation.name": operation,
                 "rudderstack.span_source": source,
             }
@@ -577,6 +580,15 @@ def integration_parent(interaction: Any = None) -> SpanHandle | None:
     """Resolve framework context lazily, containing third-party failures."""
     from ._core import safe_call
 
+    if not _resolving.get():
+        token = _resolving.set(True)
+        try:
+            for resolve in tuple(_integration_resolvers):
+                ctx: SpanHandle | None = safe_call(resolve)
+                if ctx and not ctx.ended and (interaction is None or ctx.interaction is interaction):
+                    return ctx
+        finally:
+            _resolving.reset(token)
     active = _active.get()
     if active is not None and active.integration_span is not None:
         active = active.integration_span
@@ -587,16 +599,6 @@ def integration_parent(interaction: Any = None) -> SpanHandle | None:
         and (interaction is None or active.interaction is interaction)
     ):
         return active
-    if _resolving.get():
-        return None
-    token = _resolving.set(True)
-    try:
-        for resolve in tuple(_integration_resolvers):
-            ctx: SpanHandle | None = safe_call(resolve)
-            if ctx and not ctx.ended and (interaction is None or ctx.interaction is interaction):
-                return ctx
-    finally:
-        _resolving.reset(token)
     return None
 
 

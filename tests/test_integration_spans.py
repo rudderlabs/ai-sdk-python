@@ -55,6 +55,74 @@ async def test_spans_off_bytes_match_main(case: Any, capture: bool) -> None:
     )
 
 
+def test_agents_generation_inside_langchain_joins_wrapper(analytics: Any) -> None:
+    from agents import set_trace_processors, set_tracing_disabled
+    from agents.tracing import generation_span, trace
+    from langchain_core.runnables import RunnableLambda
+
+    from rudderstack.ai.langchain import RudderStackCallbackHandler
+    from rudderstack.ai.openai_agents import register_openai_agents_tracing
+    from test_emit_spans import intercepted
+
+    ai.configure(emit_spans=True, emit_llm_calls=True)
+    set_tracing_disabled(False)
+    processor = register_openai_agents_tracing()
+    set_trace_processors([processor])
+
+    def execute(value: Any) -> Any:
+        with generation_span(model="m"):
+            return intercepted(
+                lambda **kw: {"response_id": "response", "input_tokens": 2, "output_tokens": 1}
+            )(model="m")
+
+    try:
+        with ai.ai_interaction(user_id="u"), trace("nested"):
+            RunnableLambda(execute).invoke("hello", config={"callbacks": [RudderStackCallbackHandler()]})
+        spans = analytics.named("ai_otel_span")
+        models = [e for e in spans if e["properties"]["gen_ai"]["operation_name"] == "chat"]
+        assert len(models) == 1
+        assert len(spans) == 2
+        model = models[0]
+        assert attrs(model)["rudderstack.span_source"] == "integration"
+        assert attrs(model)["gen_ai.response.id"] == "response"
+        assert attrs(model)["gen_ai.usage.input_tokens"] == 2
+        assert attrs(model)["gen_ai.usage.output_tokens"] == 1
+        assert (
+            analytics.one("ai_llm_response_received")["properties"]["span_id"]
+            == model["properties"]["span_id"]
+        )
+    finally:
+        processor.shutdown()
+        set_trace_processors([])
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_agents_response_id_without_sensitive_trace_data(capture: bool, analytics: Any) -> None:
+    from agents import set_trace_processors, set_tracing_disabled
+    from agents.tracing import response_span, trace
+
+    from rudderstack.ai.openai_agents import register_openai_agents_tracing
+
+    ai.configure(emit_spans=True, capture_content=capture)
+    set_tracing_disabled(False)
+    processor = register_openai_agents_tracing()
+    set_trace_processors([processor])
+    try:
+        with ai.ai_interaction(user_id="u"), trace("redacted"):
+            with response_span() as sdk:
+                # The installed Responses model retains only this ID when sensitive tracing is off.
+                sdk.span_data._response_id = "resp-redacted"
+                assert sdk.span_data.response is None
+                assert not hasattr(sdk.span_data, "response_id")
+        event = analytics.one("ai_otel_span")
+        assert attrs(event)["gen_ai.response.id"] == "resp-redacted"
+        assert "gen_ai.input.messages" not in attrs(event)
+        assert "gen_ai.output.messages" not in attrs(event)
+    finally:
+        processor.shutdown()
+        set_trace_processors([])
+
+
 def test_manual_span_in_standalone_chain(analytics: Any) -> None:
     from langchain_core.runnables import RunnableLambda
 
