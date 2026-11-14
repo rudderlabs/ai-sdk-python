@@ -1,0 +1,544 @@
+"""Framework fixture conformance, context propagation and wrapper joining."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from jsonschema import Draft202012Validator
+
+import rudderstack.ai as ai
+from integration_spans_driver import SUPPORTED, deterministic, mapped, run
+from test_emit_spans import attrs
+
+
+@pytest.mark.parametrize("case", SUPPORTED, ids=[s["name"] for s in SUPPORTED])
+@pytest.mark.parametrize("capture", [False, True])
+async def test_shared_fixture(case: Any, capture: bool) -> None:
+    result = await run(case, capture)
+    assert mapped(result, case) == case["expected_spans"]
+    schema = json.loads((Path(__file__).parents[1] / "spec/ai-otel-span-v0.1.schema.json").read_text())
+    validator = Draft202012Validator(schema)
+    for event in result["events"]:
+        validator.validate(
+            {
+                "type": "track",
+                "event": event["event"],
+                "properties": event["properties"],
+                "context": event["context"],
+                "messageId": event["message_id"],
+                "userId": event.get("user_id"),
+                "anonymousId": event.get("anonymous_id"),
+                "timestamp": event["timestamp"].isoformat(),
+            }
+        )
+        assert attrs(event)["rudderstack.span_source"] == "integration"
+    assert ("private" in json.dumps(result["events"], default=str)) is capture
+
+
+async def test_driver_rejects_swapped_siblings() -> None:
+    case = SUPPORTED[0]
+    result = await run(case, False)
+    assert mapped(result, case, swap=True) != case["expected_spans"]
+
+
+@pytest.mark.parametrize("case", SUPPORTED, ids=[s["name"] for s in SUPPORTED])
+@pytest.mark.parametrize("capture", [False, True])
+async def test_spans_off_bytes_match_main(case: Any, capture: bool) -> None:
+    baseline = json.loads((Path(__file__).parent / "fixtures/integration-spans-off-main.json").read_text())
+    with deterministic():
+        actual = await run(case, capture, spans=False)
+    assert json.dumps(actual, sort_keys=True) == json.dumps(
+        baseline[f"{case['name']}/capture={capture}"], sort_keys=True
+    )
+
+
+def test_manual_span_in_standalone_chain(analytics: Any) -> None:
+    from langchain_core.runnables import RunnableLambda
+
+    from rudderstack.ai.langchain import RudderStackCallbackHandler
+
+    ai.configure(emit_spans=True)
+
+    def execute(value: Any) -> Any:
+        with ai.span(name="manual", operation="execute_tool"):
+            return value
+
+    assert (
+        RunnableLambda(execute).invoke("answer", config={"callbacks": [RudderStackCallbackHandler()]})
+        == "answer"
+    )
+    spans = {e["properties"]["span_name"]: e["properties"] for e in analytics.named("ai_otel_span")}
+    manual, root = spans["manual"], spans["execute"]
+    assert manual["parent_span_id"] == root["span_id"]
+    assert manual["trace_id"] == root["trace_id"]
+    assert manual["interaction_id"] == root["interaction_id"]
+    assert manual["interaction_id"]
+
+
+def wrapped_model() -> Any:
+    from langchain_core.language_models.chat_models import BaseChatModel
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
+    from pydantic import PrivateAttr
+
+    from test_emit_spans import intercepted
+
+    class WrappedModel(BaseChatModel):
+        _sequence: Any = PrivateAttr(default_factory=lambda: iter(range(1, 10000)))
+
+        @property
+        def _llm_type(self) -> str:
+            return "fixture"
+
+        def _get_ls_params(self, stop: Any = None, **kwargs: Any) -> Any:
+            return {"ls_provider": "openai", "ls_model_name": "m", "ls_model_type": "chat"}
+
+        def _generate(self, messages: Any, stop: Any = None, run_manager: Any = None, **kwargs: Any) -> Any:
+            rid = f"response-{next(self._sequence)}"
+            response = intercepted(
+                lambda **k: {
+                    "response_id": rid,
+                    "input_tokens": 2,
+                    "output_tokens": 1,
+                    "output_text": "answer",
+                }
+            )(model="m", messages=messages)
+            return ChatResult(
+                generations=[ChatGeneration(message=AIMessage(content="answer", id=rid))],
+                llm_output={"id": response["response_id"]},
+            )
+
+    return WrappedModel()
+
+
+@pytest.mark.parametrize("mode", ["batch", "parallel", "async_batch"])
+async def test_real_langchain_executors_join_wrappers(mode: str, analytics: Any) -> None:
+    from langchain_core.runnables import RunnableLambda, RunnableParallel
+
+    from rudderstack.ai.langchain import RudderStackCallbackHandler
+
+    ai.configure(emit_spans=True, emit_llm_calls=True)
+    model = wrapped_model()
+    config = {"callbacks": [RudderStackCallbackHandler()], "metadata": {"user_id": "u"}}
+
+    def execute(value: Any) -> Any:
+        return model.invoke(value)
+
+    chain = RunnableLambda(execute)
+    with ai.ai_interaction(user_id="u"):
+        with ai.span(name="outer", operation="invoke_agent"):
+            if mode == "batch":
+                results = chain.batch(["one", "two"], config=config)
+                assert len(results) == 2
+            elif mode == "parallel":
+                results = RunnableParallel(left=chain, right=chain).invoke("input", config=config)
+                assert set(results) == {"left", "right"}
+            else:
+                results = await chain.abatch(["one", "two"], config=config)
+                assert len(results) == 2
+    spans = analytics.named("ai_otel_span")
+    models = [e for e in spans if e["properties"]["gen_ai"]["operation_name"] == "chat"]
+    assert len(models) == 2
+    by_id = {e["properties"]["span_id"]: e for e in spans}
+    for event in models:
+        assert attrs(event)["rudderstack.span_source"] == "integration"
+        assert attrs(event)["gen_ai.usage.input_tokens"] == 2
+        assert by_id[event["properties"]["parent_span_id"]]["properties"]["span_name"] == "execute"
+    assert {e["properties"]["span_id"] for e in analytics.named("ai_llm_response_received")} == {
+        e["properties"]["span_id"] for e in models
+    }
+
+
+def test_standalone_langchain_model_owns_wrapped_call(analytics: Any) -> None:
+    from rudderstack.ai.langchain import RudderStackCallbackHandler
+
+    ai.configure(emit_spans=True, emit_llm_calls=True)
+    assert (
+        wrapped_model()
+        .invoke("hello", config={"callbacks": [RudderStackCallbackHandler()], "metadata": {"user_id": "u"}})
+        .content
+        == "answer"
+    )
+    assert len(analytics.named("ai_otel_span")) == 1
+    assert len(analytics.named("ai_response_received")) == 1
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
+
+
+def test_agents_late_parent_and_trace_identity(analytics: Any) -> None:
+    from types import SimpleNamespace
+
+    from rudderstack.ai.openai_agents import RudderStackAgentsTraceProcessor
+
+    ai.configure(emit_spans=True)
+    processor = RudderStackAgentsTraceProcessor()
+
+    def sdk(rid: str, parent: str | None) -> Any:
+        return SimpleNamespace(
+            trace_id="sdk-trace",
+            span_id=rid,
+            parent_id=parent,
+            started_at="2026-01-01T00:00:00+00:00",
+            ended_at="2026-01-01T00:00:01+00:00",
+            span_data=SimpleNamespace(type="agent", name=rid),
+            error=None,
+            previous_span=SimpleNamespace(span_id="unrelated"),
+        )
+
+    with ai.ai_interaction(user_id="u"):
+        child, parent = sdk("child", "parent"), sdk("parent", None)
+        processor.on_span_start(child)
+        processor.on_span_end(child)
+        processor.on_span_start(parent)
+        processor.on_span_end(parent)
+        processor.on_trace_end(SimpleNamespace(trace_id="sdk-trace"))
+    child, parent = [e["properties"] for e in analytics.named("ai_otel_span")]
+    assert child["parent_span_id"] == parent["span_id"]
+    assert child["trace_id"] == parent["trace_id"]
+    assert parent.get("parent_span_id") is None
+    assert parent["duration_ms"] == 1000
+    assert not processor._integration_spans.spans
+    assert not processor._integration_spans.ids
+
+
+async def test_real_agents_generation_joins_wrapper_and_manual_span(analytics: Any) -> None:
+    from agents import Agent, Model, ModelResponse, set_trace_processors, set_tracing_disabled
+    from agents.tracing import generation_span
+    from agents.usage import Usage
+    from openai.types.responses import ResponseOutputMessage, ResponseOutputText
+
+    from rudderstack.ai.openai_agents import register_openai_agents_tracing, tracked_run
+    from test_emit_spans import intercepted
+
+    class WrappedModel(Model):
+        async def get_response(self, *args: Any, **kwargs: Any) -> Any:
+            with generation_span(model="m") as sdk:
+                with ai.span(name="inside", operation="retrieval"):
+                    pass
+                intercepted(lambda **k: {"response_id": "response", "input_tokens": 2, "output_tokens": 1})(
+                    model="m"
+                )
+                sdk.span_data.usage = {"input_tokens": 2, "output_tokens": 1}
+                return ModelResponse(
+                    output=[
+                        ResponseOutputMessage(
+                            id="msg",
+                            role="assistant",
+                            status="completed",
+                            type="message",
+                            content=[
+                                ResponseOutputText(
+                                    text="answer", type="output_text", annotations=[], logprobs=[]
+                                )
+                            ],
+                        )
+                    ],
+                    usage=Usage(requests=1, input_tokens=2, output_tokens=1, total_tokens=3),
+                    response_id="response",
+                )
+
+        async def stream_response(self, *args: Any, **kwargs: Any) -> Any:
+            raise NotImplementedError
+            yield
+
+    ai.configure(emit_spans=True, emit_llm_calls=True)
+    set_tracing_disabled(False)
+    processor = register_openai_agents_tracing()
+    set_trace_processors([processor])
+    try:
+        result = await tracked_run(
+            Agent(name="agent", model=WrappedModel()), "hello", tracking={"user_id": "u"}
+        )
+        assert result.final_output == "answer"
+        spans = analytics.named("ai_otel_span")
+        models = [e for e in spans if e["properties"]["gen_ai"]["operation_name"] == "chat"]
+        assert len(models) == 1
+        model = models[0]["properties"]
+        manual = next(e["properties"] for e in spans if e["properties"]["span_name"] == "inside")
+        assert manual["parent_span_id"] == model["span_id"]
+        assert manual["interaction_id"] == model["interaction_id"]
+        assert analytics.one("ai_llm_response_received")["properties"]["span_id"] == model["span_id"]
+    finally:
+        processor.shutdown()
+        set_trace_processors([])
+
+
+@pytest.mark.parametrize("owned", [False, True])
+async def test_claude_background_parent_across_query_turns(owned: bool, analytics: Any) -> None:
+    import contextlib
+
+    from claude_agent_sdk import (
+        AssistantMessage,
+        ResultMessage,
+        SystemMessage,
+        ToolResultBlock,
+        ToolUseBlock,
+        UserMessage,
+    )
+
+    from rudderstack.ai.claude_agent_sdk import tracked_messages
+
+    ai.configure(emit_spans=True)
+    result = ResultMessage(
+        subtype="success",
+        duration_ms=0,
+        duration_api_ms=0,
+        is_error=False,
+        num_turns=1,
+        session_id="session",
+        usage={},
+        result="answer",
+        model_usage={},
+    )
+
+    async def messages() -> Any:
+        yield AssistantMessage(
+            content=[ToolUseBlock(id="task", name="Task", input={"subagent_type": "worker"})],
+            message_id="main",
+            model="main-model",
+        )
+        yield UserMessage(
+            content=[ToolResultBlock(tool_use_id="task", content="background")],
+            tool_use_result={"detachedToolCall": True},
+        )
+        yield result
+        yield AssistantMessage(
+            content=[], model="worker-model", message_id="later", parent_tool_use_id="task"
+        )
+        yield SystemMessage(subtype="task_notification", data={"tool_use_id": "task", "status": "completed"})
+        yield result
+
+    with contextlib.nullcontext() if owned else ai.ai_interaction(user_id="u"):
+        async for _ in tracked_messages(messages(), user_id="u"):
+            pass
+    spans = analytics.named("ai_otel_span")
+    worker = next(e["properties"] for e in spans if e["properties"]["span_name"] == "worker")
+    later = next(e["properties"] for e in spans if e["properties"]["span_name"] == "chat worker-model")
+    assert later["parent_span_id"] == worker["span_id"]
+    assert later["trace_id"] == worker["trace_id"]
+    assert sum(e["properties"]["span_name"] == "worker" for e in spans) == 1
+    assert len(analytics.named("ai_response_received")) == (2 if owned else 1)
+
+
+@pytest.mark.parametrize("matching_usage", [False, True])
+def test_claude_unstreamed_subagent_answer(matching_usage: bool, analytics: Any) -> None:
+    from rudderstack.ai._claude_spans import ClaudeIntegrationSpans
+
+    ai.configure(emit_spans=True)
+    with ai.ai_interaction(user_id="u") as interaction:
+        observer = ClaudeIntegrationSpans()
+        observer.observe(
+            interaction,
+            {
+                "type": "assistant",
+                "message": {
+                    "id": "main",
+                    "model": "m",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "task",
+                            "name": "Task",
+                            "input": {"subagent_type": "worker"},
+                        }
+                    ],
+                },
+            },
+        )
+        if matching_usage:
+            observer.observe(
+                interaction,
+                {
+                    "type": "assistant",
+                    "parent_tool_use_id": "task",
+                    "message": {
+                        "id": "sub",
+                        "model": "m",
+                        "usage": {"input_tokens": 2, "output_tokens": 1},
+                        "content": [],
+                    },
+                },
+            )
+        observer.observe(
+            interaction,
+            {
+                "type": "user",
+                "message": {"content": [{"type": "tool_result", "tool_use_id": "task", "content": "answer"}]},
+                "tool_use_result": {"resolvedModel": "m", "usage": {"input_tokens": 2, "output_tokens": 1}},
+            },
+        )
+        observer.observe(interaction, {"type": "result", "is_error": False})
+    spans = analytics.named("ai_otel_span")
+    worker = next(e["properties"] for e in spans if e["properties"]["span_name"] == "worker")
+    answers = [e for e in spans if e["properties"].get("parent_span_id") == worker["span_id"]]
+    assert len(answers) == 1
+    assert attrs(answers[0])["gen_ai.usage.input_tokens"] == 2
+
+
+def test_span_transport_failure_never_raises(analytics: Any) -> None:
+    from uuid import uuid4
+
+    from rudderstack.ai.langchain import RudderStackCallbackHandler
+
+    original = analytics.track
+
+    def track(**event: Any) -> Any:
+        if event["event"] == "ai_otel_span":
+            raise RuntimeError("span transport")
+        return original(**event)
+
+    analytics.track = track
+    ai.configure(emit_spans=True, on_error=lambda *args: None)
+    handler = RudderStackCallbackHandler()
+    rid = uuid4()
+    with ai.ai_interaction(user_id="u"):
+        handler.on_chain_start({}, {}, run_id=rid)
+        handler.on_chain_end("answer", run_id=rid)
+    assert analytics.one("ai_response_received")["properties"]["response_status"] == "success"
+
+
+def test_joined_wrapper_content_masked_once(analytics: Any) -> None:
+    from agents import set_trace_processors, set_tracing_disabled
+    from agents.tracing import generation_span, trace
+
+    from rudderstack.ai.openai_agents import register_openai_agents_tracing
+    from test_emit_spans import intercepted
+
+    ai.configure(emit_spans=True, capture_content=True, redact=lambda text: f"masked({text})")
+    set_tracing_disabled(False)
+    processor = register_openai_agents_tracing()
+    set_trace_processors([processor])
+    try:
+        with ai.ai_interaction(user_id="u"):
+            with trace("test"):
+                with generation_span(model="m"):
+                    intercepted(
+                        lambda **kw: {"input_tokens": 2, "output_tokens": 1, "output_text": "answer"}
+                    )(model="m")
+        model = next(
+            e
+            for e in analytics.named("ai_otel_span")
+            if e["properties"]["gen_ai"]["operation_name"] == "chat"
+        )
+        content = attrs(model)["gen_ai.output.messages"]
+        assert "masked(answer)" in json.dumps(content)
+        assert "masked(masked(answer))" not in json.dumps(content)
+    finally:
+        processor.shutdown()
+        set_trace_processors([])
+
+
+async def test_real_agents_handoff_and_agent_as_tool_tree(analytics: Any) -> None:
+    from agents import Agent, set_trace_processors, set_tracing_disabled
+    from agents.tracing import generation_span
+
+    from rudderstack.ai.openai_agents import register_openai_agents_tracing, tracked_run
+    from test_openai_agents import ScriptedModel, call, message
+
+    class TracedModel(ScriptedModel):
+        async def get_response(self, *args: Any, **kwargs: Any) -> Any:
+            with generation_span(model="m") as sdk:
+                result = await super().get_response(*args, **kwargs)
+                sdk.span_data.usage = {"input_tokens": 10, "output_tokens": 4}
+                sdk.span_data.output = [{"id": result.response_id, "model": "m"}]
+                return result
+
+    worker = Agent(name="worker", model=TracedModel(message("worker-response")))
+    request = call("tool-response", "worker_tool", "call-worker")
+    request.output[0].arguments = '{"input":"hello"}'
+    specialist = Agent(
+        name="specialist",
+        model=TracedModel(request, message("final-response")),
+        tools=[worker.as_tool(tool_name="worker_tool", tool_description="Run worker")],
+    )
+    triage = Agent(
+        name="triage",
+        model=TracedModel(call("handoff-response", "transfer_to_specialist", "handoff")),
+        handoffs=[specialist],
+    )
+    ai.configure(emit_spans=True)
+    set_tracing_disabled(False)
+    processor = register_openai_agents_tracing()
+    set_trace_processors([processor])
+    try:
+        result = await tracked_run(triage, "hello", tracking={"user_id": "u"})
+        assert result.final_output == "done"
+        spans = analytics.named("ai_otel_span")
+        models = [e for e in spans if e["properties"]["gen_ai"]["operation_name"] == "chat"]
+        assert len(models) == 4
+        by_id = {e["properties"]["span_id"]: e["properties"] for e in spans}
+        worker_span = next(e["properties"] for e in spans if e["properties"]["span_name"] == "worker")
+        workflow = by_id[worker_span["parent_span_id"]]
+        assert workflow["span_name"] == "Agent workflow"
+        assert by_id[workflow["parent_span_id"]]["span_name"] == "worker_tool"
+        worker_model = next(e for e in models if attrs(e).get("gen_ai.response.id") == "worker-response")
+        turn = by_id[worker_model["properties"]["parent_span_id"]]
+        assert turn["span_name"] == "turn"
+        assert turn["parent_span_id"] == worker_span["span_id"]
+        assert any(e["properties"]["span_name"] == "handoff" for e in spans)
+        assert all(attrs(e)["rudderstack.span_source"] == "integration" for e in spans)
+    finally:
+        processor.shutdown()
+        set_trace_processors([])
+
+
+def test_agents_lazy_context_before_start_notification(analytics: Any) -> None:
+    from agents import set_trace_processors, set_tracing_disabled
+    from agents.tracing import generation_span, trace
+
+    from rudderstack.ai.openai_agents import register_openai_agents_tracing
+    from test_emit_spans import intercepted
+
+    ai.configure(emit_spans=True)
+    set_tracing_disabled(False)
+    processor = register_openai_agents_tracing()
+    # Deliberately withhold start notifications; resolution must be synchronous.
+    set_trace_processors([])
+    try:
+        with ai.ai_interaction(user_id="u"):
+            with trace("lazy"):
+                with generation_span(model="m") as sdk:
+                    intercepted(lambda **kw: {"input_tokens": 2, "output_tokens": 1})(model="m")
+                processor.on_span_end(sdk)
+        assert len(analytics.named("ai_otel_span")) == 1
+        assert attrs(analytics.one("ai_otel_span"))["rudderstack.span_source"] == "integration"
+    finally:
+        processor.shutdown()
+        set_trace_processors([])
+
+
+def test_langchain_capture_with_product_calls_disabled(analytics: Any) -> None:
+    from rudderstack.ai.langchain import RudderStackCallbackHandler
+
+    ai.configure(emit_spans=True, capture_content=True, emit_llm_calls=False, redact=False)
+    wrapped_model().invoke(
+        "private", config={"callbacks": [RudderStackCallbackHandler()], "metadata": {"user_id": "u"}}
+    )
+    event = analytics.one("ai_otel_span")
+    assert "private" in json.dumps(attrs(event)["gen_ai.input.messages"])
+    assert "answer" in json.dumps(attrs(event)["gen_ai.output.messages"])
+    assert not analytics.named("ai_llm_response_received")
+
+
+def test_claude_typed_server_tool_observation(analytics: Any) -> None:
+    from claude_agent_sdk import AssistantMessage, ServerToolUseBlock
+
+    from rudderstack.ai._claude_spans import ClaudeIntegrationSpans
+
+    ai.configure(emit_spans=True)
+    with ai.ai_interaction(user_id="u") as interaction:
+        observer = ClaudeIntegrationSpans()
+        observer.observe(
+            interaction,
+            AssistantMessage(
+                model="m",
+                message_id="msg",
+                content=[ServerToolUseBlock(id="web", name="web_search", input={"query": "private"})],
+            ),
+        )
+        observer.finish(interaction)
+    tool = next(e for e in analytics.named("ai_otel_span") if e["properties"]["span_name"] == "web_search")
+    assert tool["properties"]["gen_ai"]["operation_name"] == "execute_tool"
+    assert "private" not in json.dumps(tool)

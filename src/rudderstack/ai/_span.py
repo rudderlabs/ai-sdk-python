@@ -10,17 +10,21 @@ import secrets
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import Enum
 from types import SimpleNamespace
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from ._call_content import strip_binary
 from ._span_normalized import span_message
 from ._version import __version__
 
 Operation = Literal["execute_tool", "retrieval", "invoke_agent"]
+_resolving: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "rudderstack_ai_resolving_span", default=False
+)
+_integration_resolvers: set[Callable[[], SpanHandle | None]] = set()
 _pending_wrappers: dict[str, SpanHandle] = {}
 _pending_lock = threading.RLock()
 _active: contextvars.ContextVar[SpanHandle | None] = contextvars.ContextVar(
@@ -112,6 +116,9 @@ class SpanHandle:
     completion_lock: Any = field(default_factory=threading.RLock, repr=False, compare=False)
     completion_depth: int = 0
     sending: bool = False
+    integration_span: SpanHandle | None = None
+    finished_ns: int | None = None
+    masked_content_keys: set[str] = field(default_factory=set)
 
     def set_attributes(self, attributes: dict[str, Any]) -> None:
         """Add attributes while retaining the operation and source chosen at entry."""
@@ -121,14 +128,19 @@ class SpanHandle:
 
     def _set_attributes(self, attributes: dict[str, Any]) -> None:
         if self.span_id and not self.ended:
+            self.masked_content_keys.difference_update(k for k, v in {**attributes}.items() if v is not None)
             operation = self.attributes["gen_ai.operation.name"]
             source = self.attributes["rudderstack.span_source"]
             self.attributes = {
                 **self.attributes,
-                **attributes,
+                **{k: v for k, v in {**attributes}.items() if v is not None},
                 "gen_ai.operation.name": operation,
                 "rudderstack.span_source": source,
             }
+
+    def finish_cancelled(self) -> None:
+        """Settle unfinished framework work when its interaction ends."""
+        self._end("cancelled", failed=True)
 
     def end(self) -> None:
         """Finish once; a later context exit does not emit again."""
@@ -142,11 +154,26 @@ class SpanHandle:
                 return
             self.sending = True
             try:
-                safe_call(_send, self, error, failed, content_masked)
+                if self.integration_span is not None:
+                    self.integration_span.set_attributes(self.attributes or {})
+                    if content_masked:
+                        self.integration_span.masked_content_keys.update(
+                            k
+                            for k in ("gen_ai.input.messages", "gen_ai.output.messages")
+                            if k in (self.attributes or {})
+                        )
+                else:
+                    safe_call(_send, self, error, failed, content_masked)
             finally:
                 self.ended = True
                 self.sending = False
                 self.pending_completion = None
+                if (
+                    self.interaction
+                    and (self.attributes or {}).get("rudderstack.span_source") == "integration"
+                    and self.integration_span is None
+                ):
+                    safe_call(self.interaction.untrack_stream, self)
                 with _pending_lock:
                     _pending_wrappers.pop(self.span_id, None)
 
@@ -171,9 +198,7 @@ def _begin(interaction: Any, started_ns: int, *, wrapper: bool) -> SpanHandle:
         or (wrapper and interaction is None and not ended_owner)
     ):
         return SpanHandle()
-    active = _active.get()
-    while active is not None and active.ended:
-        active = active.parent
+    active = active_parent(interaction)
     if active is not None and active.interaction is not interaction:
         active = None
     parent = active or _otel_parent()
@@ -219,6 +244,9 @@ def begin_wrapper(
     """Allocate one invocation span before calling the provider."""
     from ._core import safe_call
 
+    active: SpanHandle | None = safe_call(integration_parent, interaction)
+    if active is not None and active.attributes.get("gen_ai.operation.name") == "chat":
+        return replace(active, integration_span=active, completion_lock=threading.RLock())
     handle = safe_call(_begin, interaction, started_ns, wrapper=True) or SpanHandle()
     if handle.span_id:
         handle.name = f"chat {model}" if model else "chat"
@@ -322,19 +350,22 @@ def _finish_wrapper(
         return call.get(key, default) if isinstance(call, dict) else getattr(call, key, default)
 
     model = get("raw_model") or get("model")
-    handle.name = f"chat {get('requested_model') or model or ''}".strip()
+    if handle.integration_span is None:
+        handle.name = f"chat {get('requested_model') or model or ''}".strip()
     handle.attributes = {
         k: v
         for k, v in {
             "gen_ai.operation.name": "chat",
-            "rudderstack.span_source": "wrapper",
+            "rudderstack.span_source": "integration" if handle.integration_span else "wrapper",
             "gen_ai.provider.name": get("provider"),
             "gen_ai.request.model": get("requested_model") or model,
             "gen_ai.response.model": model,
             "gen_ai.response.id": get("response_id"),
             "gen_ai.usage.input_tokens": get("input_tokens", 0) if get("usage_known", True) else None,
             "gen_ai.usage.output_tokens": get("output_tokens", 0) if get("usage_known", True) else None,
-            "gen_ai.response.finish_reasons": [get("finish_reason")] if get("finish_reason") else None,
+            "gen_ai.response.finish_reasons": [get("finish_reason")]
+            if get("finish_reason") and handle.integration_span is None
+            else None,
             "http.response.status_code": http_status,
         }.items()
         if v is not None
@@ -377,7 +408,7 @@ def _send(handle: SpanHandle, error: Any, failed: bool, content_masked: bool) ->
             attributes[key] = value
         else:
             attributes.pop(key, None)
-    end = max(handle.started_ns, time.time_ns())
+    end = max(handle.started_ns, handle.finished_ns if handle.finished_ns is not None else time.time_ns())
     error_message = str(error) if isinstance(error, BaseException | str) else None
     error_type = (
         type(error).__name__
@@ -421,6 +452,7 @@ def _send(handle: SpanHandle, error: Any, failed: bool, content_masked: bool) ->
         normalized,
         capture_content=handle.capture_content,
         content_masked=content_masked,
+        masked_content_keys=frozenset(handle.masked_content_keys),
         identity=handle.identity,
         sdk_identity=True,
         track_context=handle.track_context,
@@ -447,7 +479,11 @@ class _SpanScope:
     def __enter__(self) -> SpanHandle:
         from ._core import current_interaction, safe_call
 
-        self.handle = safe_call(_begin, current_interaction(), time.time_ns(), wrapper=False) or SpanHandle()
+        interaction = current_interaction()
+        if interaction is None:
+            active = safe_call(active_parent)
+            interaction = active.interaction if active else None
+        self.handle = safe_call(_begin, interaction, time.time_ns(), wrapper=False) or SpanHandle()
         self.handle.name = self.name
         self.handle.attributes = {
             "gen_ai.operation.name": self.operation,
@@ -523,3 +559,85 @@ def complete_wrapper_call[F: Callable[..., Any]](fn: F) -> F:
             safe_call(finish)
 
     return cast(F, run)
+
+
+def active_parent(interaction: Any = None) -> SpanHandle | None:
+    """Nearest unfinished SDK span belonging to this interaction."""
+    active = _active.get()
+    while active is not None and (
+        active.ended or (active.integration_span and active.integration_span.ended)
+    ):
+        active = active.parent
+    if active is not None and (interaction is None or active.interaction is interaction):
+        return active
+    return integration_parent(interaction)
+
+
+def integration_parent(interaction: Any = None) -> SpanHandle | None:
+    """Resolve framework context lazily, containing third-party failures."""
+    from ._core import safe_call
+
+    active = _active.get()
+    if active is not None and active.integration_span is not None:
+        active = active.integration_span
+    if (
+        active
+        and not active.ended
+        and (active.attributes or {}).get("rudderstack.span_source") == "integration"
+        and (interaction is None or active.interaction is interaction)
+    ):
+        return active
+    if _resolving.get():
+        return None
+    token = _resolving.set(True)
+    try:
+        for resolve in tuple(_integration_resolvers):
+            ctx: SpanHandle | None = safe_call(resolve)
+            if ctx and not ctx.ended and (interaction is None or ctx.interaction is interaction):
+                return ctx
+    finally:
+        _resolving.reset(token)
+    return None
+
+
+def begin_integration(
+    interaction: Any,
+    name: str,
+    operation: str,
+    parent: SpanHandle | None = None,
+    attributes: dict[str, Any] | None = None,
+    started_ns: int | None = None,
+    *,
+    root: bool = False,
+) -> SpanHandle | None:
+    """Start framework-owned work; an explicit parent may belong to an earlier turn."""
+    from ._core import _config, safe_call, tracking_suppressed
+
+    if not _config.emit_spans or tracking_suppressed() or interaction.ended:
+        return None
+
+    def begin() -> SpanHandle | None:
+        with activate(None if root else parent or active_parent(interaction)):
+            handle = _begin(
+                interaction, started_ns if started_ns is not None else time.time_ns(), wrapper=False
+            )
+        if not handle.span_id:
+            return None
+        if parent:
+            handle.trace_id, handle.parent_span_id, handle.parent = parent.trace_id, parent.span_id, parent
+        handle.name = name
+        handle.attributes = {"gen_ai.operation.name": operation, "rudderstack.span_source": "integration"}
+        handle.set_attributes(attributes or {})
+        interaction.track_stream(handle)
+        return handle
+
+    return cast(SpanHandle | None, safe_call(begin))
+
+
+def finish_integration(handle: SpanHandle | None, error: Any = None, ended_ns: int | None = None) -> None:
+    """Settle framework work without raising into application code."""
+    from ._core import safe_call
+
+    if handle:
+        handle.finished_ns = ended_ns
+        safe_call(handle._end, error, failed=error is not None)

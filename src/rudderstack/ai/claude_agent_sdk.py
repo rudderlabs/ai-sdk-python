@@ -64,6 +64,7 @@ from claude_agent_sdk.types import (
     UserMessage,
 )
 
+from . import _core
 from ._bounded import BoundedDict, BoundedSet, limits
 from ._call_content import (
     blob_part,
@@ -82,6 +83,7 @@ from ._call_content import (
     messages as genai_messages,
 )
 from ._classify import warn_once
+from ._claude_spans import ClaudeIntegrationSpans
 from ._core import (
     AnalyticsClient,
     Interaction,
@@ -1666,6 +1668,7 @@ async def _track_run(
     env: Mapping[str, str] | None = None,
     system_prompt: str | None = None,
 ) -> AsyncGenerator[Message]:
+    integration_spans = ClaudeIntegrationSpans() if _core._config.emit_spans else None
     outer = current_interaction()
     owned = outer is None or outer.ended
     recorder = _Recorder(
@@ -1707,6 +1710,8 @@ async def _track_run(
             # A prompt read before listening started has an earlier start than this call.
             started._started, started._started_ns = sent.started, sent.started_ns
         options["conversation_id"] = started.conversation_id
+        if integration_spans:
+            safe_call(integration_spans.start, started)
         turns.append(started)
         return started
 
@@ -1736,6 +1741,8 @@ async def _track_run(
         outer.adopt_analytics(analytics)
         if prompt_text and outer.captures_call_content:
             _turn_prompts[outer] = prompt_text
+        if integration_spans:
+            safe_call(integration_spans.start, outer)
         safe_call(outer.resume)  # the query is the work starting again after a pause
     try:
         async for message in messages:
@@ -1748,6 +1755,11 @@ async def _track_run(
             elif isinstance(message, ResultMessage):
                 pending_prompts = max(0, pending_prompts - 1)
                 turn_open = pending_prompts > 0
+            if integration_spans:
+                if interaction is not None:
+                    integration_spans.observe(interaction, message)
+                else:
+                    safe_call(integration_spans.settle_task, message)
             if interaction is not None:
                 safe_call(recorder.observe, interaction, message)
                 if isinstance(message, ResultMessage):
@@ -1765,6 +1777,8 @@ async def _track_run(
             yield message
     except GeneratorExit:
         run_unfinished[0] = bool(turns) if owned else turn_open
+        if integration_spans:
+            safe_call(integration_spans.close, "cancelled")
         _record_unfinished(recorder, turns, outer, owned)
         _finish(turns, outer, owned, turn_open, "cancelled", "cancelled")
         closer = getattr(messages, "aclose", None)
@@ -1782,6 +1796,8 @@ async def _track_run(
             status, error_type = status_for_exception(exc), error_type_for_exception(exc)
             # The SDK's own failure, not app code: an enclosing ai_interaction keeps this error_type.
             mark_recorded(exc)
+        if integration_spans:
+            safe_call(integration_spans.close, error_type)
         _record_unfinished(recorder, turns, outer, owned)
         _finish(turns, outer, owned, turn_open, status, error_type)
         closer = getattr(messages, "aclose", None)
@@ -1793,6 +1809,8 @@ async def _track_run(
         raise
     finally:
         stream_open = False
+        if integration_spans:
+            safe_call(integration_spans.close, "no_result" if turn_open else None)
         if primary and not owned and not run_failed and not turn_open and outer is not None:
             safe_call(mark_primary, outer)
     # The stream ended without a result.

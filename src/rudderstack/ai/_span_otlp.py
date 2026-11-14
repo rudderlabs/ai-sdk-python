@@ -48,7 +48,12 @@ def any_value(value: Any) -> JsonDict:
 
 
 def encode_span(
-    span: Any, *, capture_content: bool, mask: Mask | None = None, content_masked: bool = False
+    span: Any,
+    *,
+    capture_content: bool,
+    mask: Mask | None = None,
+    content_masked: bool = False,
+    masked_content_keys: frozenset[str] = frozenset(),
 ) -> JsonDict:
     """Encode a normalised span or a ReadableSpan with the same content policy."""
 
@@ -61,7 +66,11 @@ def encode_span(
             if content and not capture_content:
                 continue
             clean = strip_binary(value)
-            if content and mask is not None and (not content_masked or key.startswith("exception.")):
+            if (
+                content
+                and mask is not None
+                and ((not content_masked and key not in masked_content_keys) or key.startswith("exception."))
+            ):
                 clean = mask_value(clean, mask)
                 if clean is None and value is not None:
                     continue

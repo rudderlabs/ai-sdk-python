@@ -70,7 +70,7 @@ What each integration tracks, and its edge cases. Setup snippets are in the [REA
 - Outside `ai_interaction`, the handler opens one interaction per root run (`invoke` / `stream`) with identity from `metadata` (`user_id`, `anonymous_id`, `conversation_id`, `interaction_id`, `feature`, `intent`, `trace_id`). Without `conversation_id`, LangGraph's `thread_id` is the conversation.
 - With a checkpointer, each `invoke` is one turn; resuming an interrupted graph (`Command(resume=...)`) opens a new interaction without a prompt event.
 - A graph that stops at `interrupt()` ends its answer with `response_status: paused` and `pause_reason: human_input` (inside `ai_interaction` too, unless a later call answers it), so nothing is left open while it waits, even across processes. To report the resume as the same turn, pass the same `interaction_id` in the metadata of both runs, for example one derived from the `thread_id`; `Send` branches and subgraphs stay in that interaction. See [examples/langgraph-checkpoint](../examples/langgraph-checkpoint).
-- A wrapped OpenAI or Anthropic client called directly from a graph node cannot see the handler's interaction. Wrap the run in `ai_interaction` to join them (that also allows classification when a classifier is configured; handler-opened interactions are never classified).
+- With `emit_spans=True`, direct wrapped provider calls and manual spans inherit the handler's run context. With spans off, wrap the run in `ai_interaction` to join direct provider calls; that also allows classification when configured. Handler-opened interactions are never classified.
 - `usage_breakdown[].agent_name` comes from the `agent_name` / `lc_agent_name` metadata (LangChain agents and Deep Agents subagents set it), an `agent:<name>` tag, the parent run's agent, the handler's `agent_name`, or the root graph/agent run name as a fallback ([multi-agent](../README.md#multi-agent)). Providers (`ls_provider`) are reported with their OpenTelemetry names (`aws.bedrock`, `gcp.vertex_ai`, `gcp.gemini`, `azure.ai.openai`...).
 - Batched generations are aggregated into one model call. A stream the consumer stops or a cancelled run is a cancelled call that keeps the usage LangChain emitted so far (summed over its merged chunks), unpriced; an interaction the handler opened that no callback touches for 10 minutes is ended as `cancelled`. Retriever child model runs stay attached to their root interaction.
 - Tools: a `ToolMessage` with `status="error"` is a failed tool call; `parent_tool` comes from `parent_tool` / `parent_tool_name` metadata or the enclosing tool run (a Deep Agents `task`). A failure a wrapped client already recorded is not counted twice.
@@ -153,3 +153,17 @@ async def chat(body: ChatRequest) -> StreamingResponse:
 ```
 
 `bind()` works with sync and async generators, so Django's `StreamingHttpResponse` and Flask's `Response(stream_with_context(...))` take the bound generator the same way. The interaction ends when the stream ends; a client that disconnects ends it as `cancelled`. A bound stream that is never consumed never sends its answer.
+
+
+Framework tracing is opt-in with `emit_spans`. LangChain follows `parent_run_id`
+(including retrievers), OpenAI Agents follows `parent_id`, and Claude subagents
+follow `parent_tool_use_id`, including background Tasks across query turns.
+Wrapped model clients join integration model spans instead of emitting duplicates.
+Manual spans inherit the active run and its interaction. Inputs, outputs, tool
+payloads and documents require `capture_content`. See [tracing](tracing.md) for
+parent context, deduplication and observation limits.
+
+Vercel AI SDK has no Python equivalent: it is Node-only. Python supports the other
+three frameworks; LangGraph and Deep Agents are covered through LangChain. Go has
+none of the four integrations. Express/Connect and Node HTTP middleware are also
+Node-only.

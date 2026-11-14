@@ -15,6 +15,7 @@ def span_message(
     *,
     capture_content: bool,
     content_masked: bool = False,
+    masked_content_keys: frozenset[str] = frozenset(),
     event_name: str = "ai_otel_span",
     max_event_bytes: int = 32_000,
     identity: Any = None,
@@ -27,7 +28,11 @@ def span_message(
 
     props = summary_properties(span)
     props["otlp"] = encode_span(
-        span, capture_content=capture_content, mask=redact_text, content_masked=content_masked
+        span,
+        capture_content=capture_content,
+        mask=redact_text,
+        content_masked=content_masked,
+        masked_content_keys=masked_content_keys,
     )
     status = props["otlp"]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["status"]
     if "message" in status:

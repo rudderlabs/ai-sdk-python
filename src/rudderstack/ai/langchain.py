@@ -21,9 +21,9 @@ Lifecycle:
       ``thread_id`` is the conversation. Resuming an interrupted graph
       (``Command(resume=...)``) opens a new interaction without a prompt event.
     * Interactions the handler opens are not classified by default (only app-created ones are).
-    * The handler can't make its interaction current for code inside the run, so a wrapped
-      OpenAI or Anthropic client called directly from a graph node reports its call as a separate
-      interaction. Wrap ``graph.invoke`` in :func:`~rudderstack.ai.ai_interaction` to join them.
+    * With ``emit_spans``, inline callbacks bind the run context for manual spans and wrapped
+      provider calls, including LangChain executors that copy context variables. Without spans,
+      wrap ``graph.invoke`` in :func:`~rudderstack.ai.ai_interaction` to join direct provider calls.
     * A model call still running when its interaction ends is a cancelled call with the tokens
       streamed so far.
 
@@ -52,6 +52,7 @@ from uuid import UUID
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import ToolMessage
 
+from . import _core
 from ._bounded import BoundedDict
 from ._call_content import (
     blob_part,
@@ -82,8 +83,10 @@ from ._core import (
     was_recorded,
 )
 from ._intercept import parse_arguments
+from ._langchain_spans import callback as span_callback
 from ._providers import gemini_finish_reason, normalize_provider
 from ._redact import MAX_CHARS
+from ._span import SpanHandle
 
 if TYPE_CHECKING:
     from langchain_core.messages import BaseMessage
@@ -330,6 +333,7 @@ class _RunInfo:
         "parent_tool",
         "provider",
         "seen",
+        "span",
         "started_ns",
         "tool_call_id",
         "tool_name",
@@ -338,6 +342,7 @@ class _RunInfo:
     )
 
     def __init__(self, interaction: Interaction, owned: bool) -> None:
+        self.span: SpanHandle | None = None
         self.interaction = interaction
         self.owned = owned
         self.provider: str | None = None
@@ -636,6 +641,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
 
     # ------------------------------------------------------------ chains (incl. agents and graphs)
 
+    @span_callback
     def on_chain_start(
         self,
         serialized: dict[str, Any] | None,
@@ -658,12 +664,14 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             run_name=kwargs.get("name"),
         )
 
+    @span_callback
     def on_chain_end(
         self, outputs: Any, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
         """End the interaction if this run opened it."""
         self._end_owned(run_id)
 
+    @span_callback
     def on_chain_error(
         self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
@@ -677,6 +685,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
 
     # ------------------------------------------------------------ model calls
 
+    @span_callback
     def on_chat_model_start(
         self,
         serialized: dict[str, Any] | None,
@@ -698,6 +707,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             if info.content is not None:
                 info.content.input = safe_call(_chat_messages, messages[0])
 
+    @span_callback
     def on_llm_start(
         self,
         serialized: dict[str, Any] | None,
@@ -738,7 +748,12 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         )
         info.interaction.resume()
         info.started_ns = time.time_ns()
-        info.content = _Content() if info.interaction.captures_call_content else None
+        info.content = (
+            _Content()
+            if info.interaction.captures_call_content
+            or (_core._config.emit_spans and info.interaction.capture_content)
+            else None
+        )
         info.open_call = _OpenModelCall(self, run_id)
         info.interaction.track_stream(info.open_call)
         info.interaction.flush_prompt()  # a model call is starting
@@ -807,6 +822,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         if reasoning is not None:
             info.usage["reasoning"] = info.usage.get("reasoning", 0) + reasoning
 
+    @span_callback
     def on_llm_end(
         self, response: LLMResult, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
@@ -818,6 +834,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         if info.owned:  # a bare model call was the root run
             safe_call(info.interaction.end)
 
+    @span_callback
     def on_llm_error(
         self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
@@ -898,6 +915,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
 
     # ------------------------------------------------------------ tools
 
+    @span_callback
     def on_tool_start(
         self,
         serialized: dict[str, Any] | None,
@@ -935,6 +953,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
 
         safe_call(start)
 
+    @span_callback
     def on_tool_end(
         self, output: Any, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
@@ -946,6 +965,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         self._finish_tool(run_id, error=failed, error_type="api_error" if failed else None, result=result)
         self._end_owned(run_id)
 
+    @span_callback
     def on_tool_error(
         self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
@@ -968,6 +988,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
 
     # ------------------------------------------------------------ retrievers (keep the run tree intact)
 
+    @span_callback
     def on_retriever_start(
         self,
         serialized: dict[str, Any] | None,
@@ -982,12 +1003,14 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         """Attach the retriever run to its interaction."""
         safe_call(self._attach, run_id, parent_run_id, metadata, tags)
 
+    @span_callback
     def on_retriever_end(
         self, documents: Any, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
         """End the interaction if this run opened it."""
         self._end_owned(run_id)
 
+    @span_callback
     def on_retriever_error(
         self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:

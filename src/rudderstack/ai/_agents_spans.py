@@ -1,0 +1,145 @@
+"""OpenAI Agents tracing spans, reserved by SDK trace and span identity."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from agents.tracing import get_current_span
+
+from . import _core, _span
+from ._bounded import BoundedDict
+from ._intercept import get
+
+
+def timestamp(value: Any) -> int | None:
+    """Convert the framework timestamp without changing observation timing."""
+    if isinstance(value, str):
+        return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() * 1e9)
+    return None
+
+
+class AgentsIntegrationSpans:
+    """Framework context resolved from the SDK's current span, never callback order."""
+
+    def __init__(self) -> None:
+        self.spans: BoundedDict[tuple[str, str], _span.SpanHandle] = BoundedDict("agents.integration.spans")
+        self.parents: BoundedDict[tuple[str, str], str | None] = BoundedDict("agents.integration.parents")
+        self.ids: BoundedDict[tuple[str, str], str] = BoundedDict("agents.integration.ids")
+
+    def enable(self) -> None:
+        _span._integration_resolvers.add(self.resolve)
+
+    def resolve(self) -> _span.SpanHandle | None:
+        current = get_current_span()
+        if current is None:
+            return None
+        key = (current.trace_id, current.span_id)
+        if key not in self.spans:
+            self.start(current)
+        return self.spans.get(key)
+
+    def span_id(self, key: tuple[str, str]) -> str:
+        if key not in self.ids:
+            self.ids[key] = _span.new_span_id()
+        return self.ids[key]
+
+    def start(self, sdk: Any) -> None:
+        key = (sdk.trace_id, sdk.span_id)
+        if key in self.spans:
+            return
+        interaction = _core.current_interaction()
+        if interaction is None:
+            return
+        data = sdk.span_data
+        kind = get(data, "type")
+        operation = (
+            "chat"
+            if kind in ("generation", "response")
+            else "execute_tool"
+            if kind == "function"
+            else "invoke_agent"
+        )
+        parent_id = get(sdk, "parent_id")
+        parent = self.spans.get((sdk.trace_id, parent_id)) if parent_id else None
+        from .openai_agents import _runs
+
+        run = _runs.get(interaction)
+        attrs = {
+            "gen_ai.request.model": get(data, "model"),
+            "gen_ai.provider.name": (run.provider if run else "openai") if operation == "chat" else None,
+            "gen_ai.tool.name": get(data, "name") if kind == "function" else None,
+            "gen_ai.agent.name": get(data, "name") if kind == "agent" else None,
+        }
+        if interaction.capture_content:
+            attrs["gen_ai.input.messages"] = get(data, "input")
+        handle = _span.begin_integration(
+            interaction,
+            get(data, "name") or get(data, "to_agent") or kind,
+            operation,
+            parent,
+            attrs,
+            timestamp(get(sdk, "started_at")),
+            root=parent is None,
+        )
+        if handle is None:
+            return
+        handle.span_id = self.span_id(key)
+        handle.parent_span_id = self.span_id((sdk.trace_id, parent_id)) if parent_id else None
+        self.spans[key], self.parents[key] = handle, parent_id
+        for child_key, child in self.spans.items():
+            if child_key[0] == sdk.trace_id and self.parents.get(child_key) == sdk.span_id:
+                child.parent = handle
+        self.enable()
+
+    def end(self, sdk: Any) -> None:
+        handle = self.spans.get((sdk.trace_id, sdk.span_id))
+        if handle is None:
+            return
+        data = sdk.span_data
+        output = get(data, "output")
+        response = (
+            get(data, "response")
+            if get(data, "type") == "response"
+            else output[0]
+            if isinstance(output, list) and output
+            else None
+        )
+        usage = get(response, "usage") or get(data, "usage")
+        from .openai_agents import _usage_fields
+
+        fields = _usage_fields(usage)
+        attrs = {
+            "gen_ai.usage.input_tokens": fields.get("input_tokens") if usage else None,
+            "gen_ai.usage.output_tokens": fields.get("output_tokens") if usage else None,
+            "gen_ai.response.model": get(response, "model"),
+            "gen_ai.response.id": get(response, "id") or get(data, "response_id"),
+        }
+        if handle.capture_content:
+            attrs.update(
+                {
+                    "gen_ai.input.messages": get(data, "input"),
+                    "gen_ai.output.messages": get(data, "response") or output,
+                }
+            )
+        handle.set_attributes(attrs)
+        error = get(get(sdk, "error"), "message")
+        if (
+            get(data, "type") == "function"
+            and isinstance(output, str)
+            and output.startswith("An error occurred while running the tool.")
+        ):
+            error = error or "tool_error"
+        _span.finish_integration(handle, error, timestamp(get(sdk, "ended_at")))
+
+    def close(self, trace_id: str | None = None) -> None:
+        for key, handle in list(self.spans.items()):
+            if trace_id is None or key[0] == trace_id:
+                _span.finish_integration(handle, "cancelled")
+                self.spans.pop(key, None)
+                self.parents.pop(key, None)
+        for key in list(self.ids):
+            if trace_id is None or key[0] == trace_id:
+                self.ids.pop(key, None)
+        if not self.spans:
+            _span._integration_resolvers.discard(self.resolve)
