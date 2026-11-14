@@ -268,10 +268,13 @@ def test_agents_late_parent_and_trace_identity(analytics: Any) -> None:
     assert parent.get("parent_span_id") is None
     assert parent["duration_ms"] == 1000
     assert not processor._integration_spans.spans
+    assert len(processor._integration_spans.ids) == 2
+    processor.shutdown()
     assert not processor._integration_spans.ids
 
 
-async def test_real_agents_generation_joins_wrapper_and_manual_span(analytics: Any) -> None:
+@pytest.mark.parametrize("delay", ["none", "start", "end", "both"])
+async def test_real_agents_generation_joins_wrapper_and_manual_span(delay: str, analytics: Any) -> None:
     from agents import Agent, Model, ModelResponse, set_trace_processors, set_tracing_disabled
     from agents.tracing import generation_span
     from agents.usage import Usage
@@ -314,16 +317,53 @@ async def test_real_agents_generation_joins_wrapper_and_manual_span(analytics: A
     ai.configure(emit_spans=True, emit_llm_calls=True)
     set_tracing_disabled(False)
     processor = register_openai_agents_tracing()
-    set_trace_processors([processor])
+    held: list[Any] = []
+
+    class DelayedProcessor:
+        def on_trace_start(self, sdk: Any) -> None:
+            processor.on_trace_start(sdk)
+
+        def on_trace_end(self, sdk: Any) -> None:
+            processor.on_trace_end(sdk)
+
+        def on_span_start(self, sdk: Any) -> None:
+            if sdk.span_data.type != "generation" and delay in ("start", "both"):
+                held.append(lambda: processor.on_span_start(sdk))
+            else:
+                processor.on_span_start(sdk)
+
+        def on_span_end(self, sdk: Any) -> None:
+            if sdk.span_data.type != "generation" and delay in ("end", "both"):
+                held.append(lambda: processor.on_span_end(sdk))
+            else:
+                processor.on_span_end(sdk)
+
+        def shutdown(self) -> None:
+            processor.shutdown()
+
+        def force_flush(self) -> None:
+            processor.force_flush()
+
+    set_trace_processors([DelayedProcessor()])
     try:
         result = await tracked_run(
             Agent(name="agent", model=WrappedModel()), "hello", tracking={"user_id": "u"}
         )
         assert result.final_output == "answer"
+        for callback in held:
+            callback()
         spans = analytics.named("ai_otel_span")
         models = [e for e in spans if e["properties"]["gen_ai"]["operation_name"] == "chat"]
         assert len(models) == 1
         model = models[0]["properties"]
+        by_name = {e["properties"]["span_name"]: e["properties"] for e in spans}
+        assert len(spans) == 5
+        workflow, agent, turn = [by_name[name] for name in ("Agent workflow", "agent", "turn")]
+        assert workflow.get("parent_span_id") is None
+        assert agent["parent_span_id"] == workflow["span_id"]
+        assert turn["parent_span_id"] == agent["span_id"]
+        assert model["parent_span_id"] == turn["span_id"]
+        assert all(e["properties"]["status_code"] == "ok" for e in spans)
         manual = next(e["properties"] for e in spans if e["properties"]["span_name"] == "inside")
         assert manual["parent_span_id"] == model["span_id"]
         assert manual["interaction_id"] == model["interaction_id"]
@@ -334,7 +374,8 @@ async def test_real_agents_generation_joins_wrapper_and_manual_span(analytics: A
 
 
 @pytest.mark.parametrize("owned", [False, True])
-async def test_claude_background_parent_across_query_turns(owned: bool, analytics: Any) -> None:
+@pytest.mark.parametrize("status", ["completed", "failed", "stopped", "missing"])
+async def test_claude_background_parent_across_query_turns(owned: bool, status: str, analytics: Any) -> None:
     import contextlib
 
     from claude_agent_sdk import (
@@ -348,7 +389,7 @@ async def test_claude_background_parent_across_query_turns(owned: bool, analytic
 
     from rudderstack.ai.claude_agent_sdk import tracked_messages
 
-    ai.configure(emit_spans=True)
+    ai.configure(emit_spans=True, capture_content=True)
     result = ResultMessage(
         subtype="success",
         duration_ms=0,
@@ -375,12 +416,19 @@ async def test_claude_background_parent_across_query_turns(owned: bool, analytic
         yield AssistantMessage(
             content=[], model="worker-model", message_id="later", parent_tool_use_id="task"
         )
-        yield SystemMessage(subtype="task_notification", data={"tool_use_id": "task", "status": "completed"})
+        if status != "missing":
+            yield SystemMessage(subtype="task_notification", data={"tool_use_id": "task", "status": status})
         yield result
 
     with contextlib.nullcontext() if owned else ai.ai_interaction(user_id="u"):
-        async for _ in tracked_messages(messages(), user_id="u"):
-            pass
+        results = 0
+        async for observed in tracked_messages(messages(), user_id="u"):
+            if isinstance(observed, ResultMessage):
+                results += 1
+                if results == 1:
+                    assert not any(
+                        e["properties"]["span_name"] == "worker" for e in analytics.named("ai_otel_span")
+                    )
     spans = analytics.named("ai_otel_span")
     worker = next(e["properties"] for e in spans if e["properties"]["span_name"] == "worker")
     later = next(e["properties"] for e in spans if e["properties"]["span_name"] == "chat worker-model")
@@ -388,6 +436,9 @@ async def test_claude_background_parent_across_query_turns(owned: bool, analytic
     assert later["trace_id"] == worker["trace_id"]
     assert sum(e["properties"]["span_name"] == "worker" for e in spans) == 1
     assert len(analytics.named("ai_response_received")) == (2 if owned else 1)
+    assert worker["status_code"] == later["status_code"] == ("ok" if status == "completed" else "error")
+    if status != "completed":
+        assert worker["status_message"] == ("cancelled" if status == "missing" else status)
 
 
 @pytest.mark.parametrize("matching_usage", [False, True])
@@ -610,3 +661,190 @@ def test_claude_typed_server_tool_observation(analytics: Any) -> None:
     tool = next(e for e in analytics.named("ai_otel_span") if e["properties"]["span_name"] == "web_search")
     assert tool["properties"]["gen_ai"]["operation_name"] == "execute_tool"
     assert "private" not in json.dumps(tool)
+
+
+@pytest.mark.parametrize("order", ["start-first", "end-first", "root-first"])
+def test_agents_late_ancestors_after_interaction_and_trace_end(order: str, analytics: Any) -> None:
+    from types import SimpleNamespace
+
+    from rudderstack.ai.openai_agents import RudderStackAgentsTraceProcessor
+
+    ai.configure(emit_spans=True)
+    processor = RudderStackAgentsTraceProcessor()
+
+    def sdk(name: str, parent: str | None) -> Any:
+        return SimpleNamespace(
+            trace_id="late-trace",
+            span_id=name,
+            parent_id=parent,
+            started_at="2026-01-01T00:00:00+00:00",
+            ended_at="2026-01-01T00:00:01+00:00",
+            span_data=SimpleNamespace(type="agent", name=name),
+            error=None,
+        )
+
+    try:
+        with ai.ai_interaction(user_id="u"):
+            child = sdk("child", "parent")
+            processor.on_span_start(child)
+            processor.on_span_end(child)
+            processor.on_trace_end(SimpleNamespace(trace_id="late-trace"))
+        ancestors = [sdk("parent", "root"), sdk("root", None)]
+        if order == "root-first":
+            ancestors.reverse()
+        for ancestor in ancestors:
+            if order != "end-first":
+                processor.on_span_start(ancestor)
+            processor.on_span_end(ancestor)
+            processor.on_span_start(ancestor)
+            processor.on_span_end(ancestor)
+        tree = [e["properties"] for e in analytics.named("ai_otel_span")]
+        assert len(tree) == 3
+        by_name = {s["span_name"]: s for s in tree}
+        assert by_name["child"]["parent_span_id"] == by_name["parent"]["span_id"]
+        assert by_name["parent"]["parent_span_id"] == by_name["root"]["span_id"]
+        assert by_name["root"].get("parent_span_id") is None
+        assert len({s["trace_id"] for s in tree}) == len({s["interaction_id"] for s in tree}) == 1
+        assert all(s["status_code"] == "ok" for s in tree)
+        assert not processor._integration_spans.spans
+    finally:
+        processor.shutdown()
+    assert not processor._integration_spans.ids
+
+
+@pytest.mark.parametrize(
+    ("owned", "closure"),
+    [
+        (True, "return"),
+        (False, "return"),
+        (True, "source-error"),
+        (False, "source-error"),
+        (False, "interaction-end"),
+    ],
+)
+async def test_claude_unfinished_background_closure(closure: str, owned: bool, analytics: Any) -> None:
+    import contextlib
+
+    from claude_agent_sdk import AssistantMessage, ResultMessage, ToolResultBlock, ToolUseBlock, UserMessage
+
+    from rudderstack.ai.claude_agent_sdk import tracked_messages
+
+    ai.configure(emit_spans=True, capture_content=True)
+    failure = RuntimeError("source failed")
+
+    async def messages() -> Any:
+        yield AssistantMessage(
+            content=[ToolUseBlock(id="task", name="Task", input={"subagent_type": "worker"})],
+            message_id="main",
+            model="m",
+        )
+        yield UserMessage(
+            content=[ToolResultBlock(tool_use_id="task", content="background")],
+            tool_use_result={"detachedToolCall": True},
+        )
+        yield AssistantMessage(content=[], model="worker-model", message_id="sub", parent_tool_use_id="task")
+        yield ResultMessage(
+            subtype="success",
+            duration_ms=0,
+            duration_api_ms=0,
+            is_error=False,
+            num_turns=1,
+            session_id="session",
+            usage={},
+            result="answer",
+            model_usage={},
+        )
+        raise failure
+
+    with contextlib.nullcontext() if owned else ai.ai_interaction(user_id="u") as interaction:
+        tracked = tracked_messages(messages(), user_id="u")
+        try:
+            for _ in range(4):
+                await anext(tracked)
+            assert not any(
+                e["properties"]["span_name"] in ("worker", "chat worker-model")
+                for e in analytics.named("ai_otel_span")
+            )
+            if closure == "interaction-end":
+                interaction.end()
+                assert (
+                    next(
+                        e["properties"]
+                        for e in analytics.named("ai_otel_span")
+                        if e["properties"]["span_name"] == "worker"
+                    )["status_message"]
+                    == "cancelled"
+                )
+            elif closure == "source-error":
+                with pytest.raises(RuntimeError, match="source failed") as caught:
+                    await anext(tracked)
+                assert caught.value is failure
+        finally:
+            await tracked.aclose()
+    for name in ("worker", "chat worker-model"):
+        spans = [
+            e["properties"] for e in analytics.named("ai_otel_span") if e["properties"]["span_name"] == name
+        ]
+        assert len(spans) == 1
+        assert spans[0]["status_code"] == "error"
+        assert spans[0]["status_message"] == "cancelled"
+
+
+@pytest.mark.parametrize("ending", ["trace", "interaction"])
+def test_agents_completed_sdk_span_before_delayed_end(ending: str, analytics: Any) -> None:
+    from types import SimpleNamespace
+
+    from rudderstack.ai.openai_agents import RudderStackAgentsTraceProcessor
+
+    ai.configure(emit_spans=True)
+    processor = RudderStackAgentsTraceProcessor()
+    sdk = SimpleNamespace(
+        trace_id="delayed-end",
+        span_id="agent",
+        parent_id=None,
+        started_at="2026-01-01T00:00:00+00:00",
+        ended_at=None,
+        span_data=SimpleNamespace(type="agent", name="agent"),
+        error=None,
+    )
+    try:
+        with ai.ai_interaction(user_id="u"):
+            processor.on_span_start(sdk)
+            sdk.ended_at = "2026-01-01T00:00:01+00:00"
+            if ending == "trace":
+                processor.on_trace_end(SimpleNamespace(trace_id=sdk.trace_id))
+        processor.on_span_end(sdk)
+        event = analytics.one("ai_otel_span")["properties"]
+        assert event["status_code"] == "ok"
+        assert event["duration_ms"] == 1000
+    finally:
+        processor.shutdown()
+
+
+def test_agents_ended_trace_reservations_are_bounded(analytics: Any) -> None:
+    from types import SimpleNamespace
+
+    from rudderstack.ai.openai_agents import RudderStackAgentsTraceProcessor
+
+    ai.configure(emit_spans=True, limits={"max_map_entries": 4}, on_error=lambda *args: None)
+    processor = RudderStackAgentsTraceProcessor()
+    try:
+        for i in range(8):
+            with ai.ai_interaction(user_id="u"):
+                sdk = SimpleNamespace(
+                    trace_id=f"trace-{i}",
+                    span_id=f"child-{i}",
+                    parent_id=f"parent-{i}",
+                    started_at=None,
+                    ended_at=None,
+                    span_data=SimpleNamespace(type="agent", name="child"),
+                    error=None,
+                )
+                processor.on_span_start(sdk)
+                processor.on_span_end(sdk)
+                processor.on_trace_end(SimpleNamespace(trace_id=sdk.trace_id))
+            assert 0 < len(processor._integration_spans.ids) <= 4
+            assert not processor._integration_spans.spans
+    finally:
+        processor.shutdown()
+    assert not processor._integration_spans.ids

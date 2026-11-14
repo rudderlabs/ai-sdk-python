@@ -145,6 +145,11 @@ class SpanHandle:
         """Settle unfinished framework work when its interaction ends."""
         self._end("cancelled", failed=True)
 
+    def detach_from_interaction(self) -> None:
+        """Keep framework work open across an owned interaction's conclusion."""
+        if self.interaction is not None:
+            self.interaction.untrack_stream(self)
+
     def end(self) -> None:
         """Finish once; a later context exit does not emit again."""
         self._end()
@@ -181,7 +186,9 @@ class SpanHandle:
                     _pending_wrappers.pop(self.span_id, None)
 
 
-def _begin(interaction: Any, started_ns: int, *, wrapper: bool) -> SpanHandle:
+def _begin(
+    interaction: Any, started_ns: int, *, wrapper: bool, allow_ended_interaction: bool = False
+) -> SpanHandle:
     from ._core import (
         AIContext,
         _config,
@@ -192,7 +199,7 @@ def _begin(interaction: Any, started_ns: int, *, wrapper: bool) -> SpanHandle:
     )
 
     ended_owner = interaction is not None and interaction.ended
-    if ended_owner and not wrapper:
+    if ended_owner and not wrapper and not allow_ended_interaction:
         interaction = None
     if (
         not _config.emit_spans
@@ -611,17 +618,21 @@ def begin_integration(
     started_ns: int | None = None,
     *,
     root: bool = False,
+    allow_ended_interaction: bool = False,
 ) -> SpanHandle | None:
     """Start framework-owned work; an explicit parent may belong to an earlier turn."""
     from ._core import _config, safe_call, tracking_suppressed
 
-    if not _config.emit_spans or tracking_suppressed() or interaction.ended:
+    if not _config.emit_spans or tracking_suppressed() or (interaction.ended and not allow_ended_interaction):
         return None
 
     def begin() -> SpanHandle | None:
         with activate(None if root else parent or active_parent(interaction)):
             handle = _begin(
-                interaction, started_ns if started_ns is not None else time.time_ns(), wrapper=False
+                interaction,
+                started_ns if started_ns is not None else time.time_ns(),
+                wrapper=False,
+                allow_ended_interaction=allow_ended_interaction,
             )
         if not handle.span_id:
             return None
@@ -634,6 +645,23 @@ def begin_integration(
         return handle
 
     return cast(SpanHandle | None, safe_call(begin))
+
+
+@dataclass(eq=False)
+class _IntegrationFinalizer:
+    """Interaction cleanup whose outcome is resolved from framework state."""
+
+    callback: Callable[[], None]
+
+    def finish_cancelled(self) -> None:
+        self.callback()
+
+
+def before_interaction_end(interaction: Any, callback: Callable[[], None]) -> Callable[[], None]:
+    """Register framework cleanup separately from an individual span's lifetime."""
+    finalizer = _IntegrationFinalizer(callback)
+    interaction.track_stream(finalizer)
+    return lambda: interaction.untrack_stream(finalizer)
 
 
 def finish_integration(handle: SpanHandle | None, error: Any = None, ended_ns: int | None = None) -> None:

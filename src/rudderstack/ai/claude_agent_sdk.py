@@ -1668,9 +1668,9 @@ async def _track_run(
     env: Mapping[str, str] | None = None,
     system_prompt: str | None = None,
 ) -> AsyncGenerator[Message]:
-    integration_spans = ClaudeIntegrationSpans() if _core._config.emit_spans else None
     outer = current_interaction()
     owned = outer is None or outer.ended
+    integration_spans = ClaudeIntegrationSpans(lambda: owned) if _core._config.emit_spans else None
     recorder = _Recorder(
         baseline=usage_baseline,
         resumed=resumed,
@@ -1797,7 +1797,7 @@ async def _track_run(
             # The SDK's own failure, not app code: an enclosing ai_interaction keeps this error_type.
             mark_recorded(exc)
         if integration_spans:
-            safe_call(integration_spans.close, error_type)
+            safe_call(integration_spans.close, error_type if turn_open else None)
         _record_unfinished(recorder, turns, outer, owned)
         _finish(turns, outer, owned, turn_open, status, error_type)
         closer = getattr(messages, "aclose", None)

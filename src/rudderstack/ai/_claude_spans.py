@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 from weakref import WeakKeyDictionary
 
@@ -14,8 +15,10 @@ from ._intercept import get
 class ClaudeIntegrationSpans:
     """Query turns, tool launches and subagents linked by parent_tool_use_id."""
 
-    def __init__(self) -> None:
+    def __init__(self, owns_turns: Callable[[], bool] = lambda: False) -> None:
+        self.owns_turns = owns_turns
         self.roots: WeakKeyDictionary[Interaction, _span.SpanHandle] = WeakKeyDictionary()
+        self.finalizers: WeakKeyDictionary[Interaction, Callable[[], None]] = WeakKeyDictionary()
         self.tools: BoundedDict[str, _span.SpanHandle] = BoundedDict("claude.spans.tools")
         self.models: BoundedDict[str, _span.SpanHandle] = BoundedDict("claude.spans.models")
         self.threads: BoundedDict[str, str] = BoundedDict("claude.spans.threads")
@@ -28,7 +31,18 @@ class ClaudeIntegrationSpans:
             root = _span.begin_integration(interaction, "Claude query", "invoke_agent")
             if root:
                 self.roots[interaction] = root
+                if interaction not in self.finalizers:
+                    self.finalizers[interaction] = _span.before_interaction_end(
+                        interaction,
+                        lambda: self._finish_interaction(interaction),
+                    )
         return root
+
+    def _finish_interaction(self, interaction: Interaction) -> None:
+        self.finish(interaction, "cancelled", final=not self.owns_turns())
+        detach = self.finalizers.pop(interaction, None)
+        if detach:
+            detach()
 
     def observe(self, interaction: Interaction, message: Any) -> None:
         safe_call(self._observe, interaction, message)
@@ -62,6 +76,8 @@ class ClaudeIntegrationSpans:
                     {"gen_ai.provider.name": "anthropic", "gen_ai.request.model": get(data, "model")},
                 )
                 if model:
+                    if parent_id in self.background:
+                        model.detach_from_interaction()
                     self.models[model_id] = model
             usage = get(data, "usage")
             if parent_id and usage:
@@ -123,6 +139,11 @@ class ClaudeIntegrationSpans:
                 detail = get(message, "tool_use_result")
                 if get(detail, "detachedToolCall") or get(detail, "detached_tool_call"):
                     self.background.add(tool_id)
+                    if tool:
+                        tool.detach_from_interaction()
+                        for model in self.models.values():
+                            if model.parent is tool:
+                                model.detach_from_interaction()
                     continue
                 if tool and interaction.capture_content:
                     tool.set_attributes({"gen_ai.tool.call.result": get(block, "content")})
@@ -177,15 +198,18 @@ class ClaudeIntegrationSpans:
     def finish(self, interaction: Interaction, error: Any = None, *, final: bool = True) -> None:
         for model_id, model in list(self.models.items()):
             if model.interaction is interaction:
-                if not final and any(self.tools.get(task) is model.parent for task in self.background):
+                background = any(self.tools.get(task) is model.parent for task in self.background)
+                if not final and background:
                     continue
-                _span.finish_integration(model, error)
+                _span.finish_integration(model, (error or "cancelled") if background else error)
                 self.models.pop(model_id, None)
         for tool_id, tool in list(self.tools.items()):
             if tool.interaction is interaction:
                 if not final and tool_id in self.background:
                     continue
-                _span.finish_integration(tool, error)
+                _span.finish_integration(
+                    tool, (error or "cancelled") if tool_id in self.background else error
+                )
                 if tool.attributes["gen_ai.operation.name"] != "invoke_agent":
                     self.tools.pop(tool_id, None)
         _span.finish_integration(self.roots.pop(interaction, None), error)
@@ -201,6 +225,9 @@ class ClaudeIntegrationSpans:
             _span.finish_integration(model, error or "cancelled")
         for tool in self.tools.values():
             _span.finish_integration(tool, error or "cancelled")
+        for detach in self.finalizers.values():
+            detach()
+        self.finalizers.clear()
         self.models.clear()
         self.tools.clear()
         self.threads.clear()

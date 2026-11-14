@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from agents.tracing import get_current_span
 
 from . import _core, _span
-from ._bounded import BoundedDict
+from ._bounded import BoundedDict, BoundedSet
 from ._intercept import get
 
 
@@ -19,13 +21,30 @@ def timestamp(value: Any) -> int | None:
     return None
 
 
+@dataclass
+class _Reservation:
+    """A bounded ID and destination retained for delayed ancestor callbacks."""
+
+    id: str
+    interaction: _core.Interaction
+    span: _span.SpanHandle | None = None
+
+
 class AgentsIntegrationSpans:
     """Framework context resolved from the SDK's current span, never callback order."""
 
     def __init__(self) -> None:
         self.spans: BoundedDict[tuple[str, str], _span.SpanHandle] = BoundedDict("agents.integration.spans")
         self.parents: BoundedDict[tuple[str, str], str | None] = BoundedDict("agents.integration.parents")
-        self.ids: BoundedDict[tuple[str, str], str] = BoundedDict("agents.integration.ids")
+        self.ids: BoundedDict[tuple[str, str], _Reservation] = BoundedDict("agents.integration.ids")
+        self.sdk_spans: BoundedDict[tuple[str, str], Any] = BoundedDict("agents.integration.sdkSpans")
+        self.finalizers: BoundedDict[tuple[str, str], Callable[[], None]] = BoundedDict(
+            "agents.integration.finalizers"
+        )
+        self.ended_traces: BoundedSet[str] = BoundedSet("agents.integration.endedTraces")
+        self.interactions: BoundedDict[str, _core.Interaction] = BoundedDict(
+            "agents.integration.interactions"
+        )
 
     def enable(self) -> None:
         _span._integration_resolvers.add(self.resolve)
@@ -39,18 +58,24 @@ class AgentsIntegrationSpans:
             self.start(current)
         return self.spans.get(key)
 
-    def span_id(self, key: tuple[str, str]) -> str:
+    def span_id(self, key: tuple[str, str], interaction: _core.Interaction) -> str:
         if key not in self.ids:
-            self.ids[key] = _span.new_span_id()
-        return self.ids[key]
+            self.ids[key] = _Reservation(_span.new_span_id(), interaction)
+        return self.ids[key].id
 
     def start(self, sdk: Any) -> None:
         key = (sdk.trace_id, sdk.span_id)
         if key in self.spans:
             return
-        interaction = _core.current_interaction()
+        reserved = self.ids.get(key)
+        if reserved and reserved.span and reserved.span.ended:
+            return
+        interaction = (
+            reserved.interaction if reserved else self.interactions.get(sdk.trace_id)
+        ) or _core.current_interaction()
         if interaction is None:
             return
+        self.interactions[sdk.trace_id] = interaction
         data = sdk.span_data
         kind = get(data, "type")
         operation = (
@@ -81,18 +106,40 @@ class AgentsIntegrationSpans:
             attrs,
             timestamp(get(sdk, "started_at")),
             root=parent is None,
+            allow_ended_interaction=True,
         )
         if handle is None:
             return
-        handle.span_id = self.span_id(key)
-        handle.parent_span_id = self.span_id((sdk.trace_id, parent_id)) if parent_id else None
+        handle.span_id = self.span_id(key, interaction)
+        self.ids[key].span = handle
+        handle.parent_span_id = self.span_id((sdk.trace_id, parent_id), interaction) if parent_id else None
         self.spans[key], self.parents[key] = handle, parent_id
+        self.sdk_spans[key] = sdk
+        handle.detach_from_interaction()
+        self.finalizers[key] = _span.before_interaction_end(
+            interaction,
+            lambda: (
+                self._record(sdk) if get(sdk, "ended_at") else _span.finish_integration(handle, "cancelled")
+            ),
+        )
         for child_key, child in self.spans.items():
             if child_key[0] == sdk.trace_id and self.parents.get(child_key) == sdk.span_id:
                 child.parent = handle
         self.enable()
+        if sdk.trace_id in self.ended_traces and get(sdk, "ended_at"):
+            self.end(sdk)
 
     def end(self, sdk: Any) -> None:
+        key = (sdk.trace_id, sdk.span_id)
+        if key not in self.spans:
+            self.start(sdk)
+        self._record(sdk)
+        if sdk.trace_id in self.ended_traces:
+            self._forget(key)
+            if not self.spans:
+                _span._integration_resolvers.discard(self.resolve)
+
+    def _record(self, sdk: Any) -> None:
         handle = self.spans.get((sdk.trace_id, sdk.span_id))
         if handle is None:
             return
@@ -132,16 +179,34 @@ class AgentsIntegrationSpans:
             and output.startswith("An error occurred while running the tool.")
         ):
             error = error or "tool_error"
+        detach = self.finalizers.pop((sdk.trace_id, sdk.span_id), None)
+        if detach:
+            detach()
         _span.finish_integration(handle, error, timestamp(get(sdk, "ended_at")))
+
+    def _forget(self, key: tuple[str, str]) -> None:
+        detach = self.finalizers.pop(key, None)
+        if detach:
+            detach()
+        self.spans.pop(key, None)
+        self.parents.pop(key, None)
+        self.sdk_spans.pop(key, None)
 
     def close(self, trace_id: str | None = None) -> None:
         for key, handle in list(self.spans.items()):
             if trace_id is None or key[0] == trace_id:
-                _span.finish_integration(handle, "cancelled")
-                self.spans.pop(key, None)
-                self.parents.pop(key, None)
-        for key in list(self.ids):
-            if trace_id is None or key[0] == trace_id:
-                self.ids.pop(key, None)
+                sdk = self.sdk_spans.get(key)
+                if trace_id is not None and sdk and get(sdk, "ended_at"):
+                    self._record(sdk)
+                else:
+                    _span.finish_integration(handle, "cancelled")
+                self._forget(key)
+        if trace_id is None:
+            self.ids.clear()
+            self.interactions.clear()
+            self.ended_traces.clear()
+        else:
+            # Late ancestors reuse IDs and their destination until bounded eviction.
+            self.ended_traces.add(trace_id)
         if not self.spans:
             _span._integration_resolvers.discard(self.resolve)
