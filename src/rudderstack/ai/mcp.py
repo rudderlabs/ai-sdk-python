@@ -1065,17 +1065,22 @@ class _Middleware:
         )
         info: Mapping[str, Any] = {}
         title = None
-        for raw in candidates:
+        for raw in candidates[:2]:
             value = _mapping(raw)
-            # A request's title survives later sources, but does not resolve a client.
+            if _has_client_label(value):
+                info = value
+                title = _client_label(value.get("title"))
+                break
+            # Only the request's own title survives fallback name/version sources.
             if title is None:
                 title = _client_label(value.get("title"))
-            if not _has_client_label(info) and _has_client_label(value):
-                info = value
+        if not _has_client_label(info):
+            info = _mapping(candidates[2])
+            if _has_client_label(info) and title is None:
+                title = _client_label(info.get("title"))
         if not _has_client_label(info) and self.resolve_client is not None:
             try:
                 info = _mapping(self.resolve_client(ctx))
-                title = title or _client_label(info.get("title"))
             except Exception as exc:
                 report("user_callback", "mcp.resolve_client", exc)
         raw_interaction = meta.get(META_INTERACTION_ID)

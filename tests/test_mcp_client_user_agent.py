@@ -142,6 +142,97 @@ async def test_title_only_http_client_prefers_remembered_client(local_analytics)
     assert req.client_remembered
 
 
+@pytest.mark.parametrize("request_source", ["initialize", "meta"])
+@pytest.mark.parametrize("label", ["name", "version", "both"])
+@pytest.mark.parametrize("title", [None, "", " \u0007 ", "Request title"])
+async def test_request_client_never_inherits_another_client_title(
+    local_analytics, request_source, label, title
+):
+    info = {"name": "request-client", "version": "2"}
+    if label != "both":
+        info.pop("version" if label == "name" else "name")
+    if title is not None:
+        info["title"] = title
+    ctx = context("initialize" if request_source == "initialize" else "tools/call", {})
+    if request_source == "initialize":
+        ctx.params["clientInfo"] = info
+        ctx.params["_meta"] = {rmcp.META_CLIENT_INFO: {"title": "Meta title"}}
+    else:
+        ctx.params["_meta"] = {rmcp.META_CLIENT_INFO: info}
+    ctx.session = SimpleNamespace(
+        client_params=SimpleNamespace(
+            clientInfo={"name": "session-client", "version": "1", "title": "Session title"}
+        )
+    )
+    mw = installed(build(local_analytics))
+
+    req = await mw._request(ctx)
+    mw._client_seen(req)
+    props = local_analytics.one("mcp_client_seen")["properties"]
+    assert (props.get("client_name"), props.get("client_version")) == (info.get("name"), info.get("version"))
+    if title == "Request title":
+        assert props["client_title"] == title
+    else:
+        assert "client_title" not in props
+
+
+@pytest.mark.parametrize("request_source", ["initialize", "meta"])
+@pytest.mark.parametrize("source", ["resolver", "remembered", "app", "user-agent"])
+@pytest.mark.parametrize("title", [None, "Request title"])
+async def test_fallback_never_inherits_non_request_client_title(
+    local_analytics, request_source, source, title
+):
+    options = {}
+    if source == "remembered":
+        await initialize(local_analytics)
+    if source in ("resolver", "app"):
+        callback = "resolve_client" if source == "resolver" else "client_info_fallback"
+        options[callback] = lambda ctx: {"name": "fallback", "version": "3", "title": "Callback title"}
+    ctx = context("initialize" if request_source == "initialize" else "tools/call", {})
+    info = {} if title is None else {"title": title}
+    if request_source == "initialize":
+        ctx.params["clientInfo"] = info
+    else:
+        ctx.params["_meta"] = {rmcp.META_CLIENT_INFO: info}
+    ctx.session = SimpleNamespace(client_params=SimpleNamespace(clientInfo={"title": "Session title"}))
+    ctx.request.headers["user-agent"] = "Cursor/1.7.4"
+    mw = installed(build(local_analytics, **options))
+
+    req = await mw._request(ctx)
+    assert (req.client_name, req.client_version) == (
+        ("fallback", "3")
+        if source in ("resolver", "app")
+        else ("initial", "1")
+        if source == "remembered" and request_source == "meta"
+        else ("Cursor", "1.7.4")
+    )
+    assert req.client_title == title
+    mw._client_seen(req)
+    props = local_analytics.named("mcp_client_seen")[-1]["properties"]
+    if title is None:
+        assert "client_title" not in props
+    else:
+        assert props["client_title"] == title
+
+
+async def test_session_client_keeps_its_own_title(local_analytics):
+    ctx = context("tools/call", {})
+    ctx.session = SimpleNamespace(
+        client_params=SimpleNamespace(
+            clientInfo={"name": "session-client", "version": "1", "title": "Session title"}
+        )
+    )
+    mw = installed(build(local_analytics))
+    req = await mw._request(ctx)
+    mw._client_seen(req)
+    props = local_analytics.one("mcp_client_seen")["properties"]
+    assert (props["client_name"], props["client_version"], props["client_title"]) == (
+        "session-client",
+        "1",
+        "Session title",
+    )
+
+
 @pytest.mark.parametrize("title_source", ["initialize", "meta"])
 @pytest.mark.parametrize("source", ["session", "resolver"])
 @pytest.mark.parametrize("label", ["name", "version"])

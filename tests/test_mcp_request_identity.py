@@ -193,7 +193,11 @@ async def test_title_only_client_runs_client_info_fallback(local_analytics, sour
     elif source == "session":
         ctx.session = SimpleNamespace(client_params=SimpleNamespace(clientInfo=info))
     req = await mw._request(ctx)
-    assert (req.client_name, req.client_title, req.client_version) == ("fallback", "known", "2")
+    assert (req.client_name, req.client_title, req.client_version) == (
+        "fallback",
+        "known" if source in ("initialize", "meta") else None,
+        "2",
+    )
     assert calls == [ctx]
     assert resolver_calls == [ctx]
 
@@ -258,7 +262,11 @@ async def test_title_only_client_prefers_remembered_client_with_fallback(
         return {"content": []}
 
     req = await mw._request(ctx)
-    assert (req.client_name, req.client_title, req.client_version) == ("initial", "known", "1")
+    assert (req.client_name, req.client_title, req.client_version) == (
+        "initial",
+        "known" if source == "meta" else None,
+        "1",
+    )
     assert req.client_remembered
     resolver_calls.clear()
     await mw(ctx, handled)
