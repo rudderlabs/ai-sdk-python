@@ -29,7 +29,7 @@ TEXT = "Warehouse timed out for jane@example.com"
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case["name"])
 def test_error_message_fixture(local_analytics, case):
-    assert rmcp._error_message(case.get("result", {"error": case.get("error")})) == case["expected"]
+    assert rmcp._error_message(result=case.get("result"), error=case.get("error")) == case["expected"]
 
 
 @pytest.mark.parametrize(
@@ -55,7 +55,7 @@ def test_error_message_fixture(local_analytics, case):
 )
 def test_mask_before_cap_and_withhold(local_analytics, text, redact, expected):
     rudderstack.ai.configure(redact=redact)
-    assert rmcp._error_message({"error": {"message": text}}) == expected
+    assert rmcp._error_message(error={"message": text}) == expected
 
 
 def rpc_error(code, message):
@@ -269,7 +269,7 @@ async def test_jsonrpc_errors(local_analytics, mode, capture, method, params, ev
     ],
 )
 def test_node_trim_parity(local_analytics, text, expected):
-    assert rmcp._error_message({"error": {"message": text}}) == expected
+    assert rmcp._error_message(error={"message": text}) == expected
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -305,3 +305,65 @@ async def test_successful_reads_and_prompts_have_no_error_message(local_analytic
     for event in ("mcp_resource_read", "mcp_prompt_used"):
         assert properties(local_analytics, event)["tool_status"] == "success"
         assert "error_message" not in properties(local_analytics, event)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("adapter", ["lowlevel", "highlevel"])
+async def test_classified_cancellation_has_no_error_message(local_analytics, mode, adapter):
+    server = build(adapter, "error")
+    rmcp.wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        capture_content=True,
+        classify_tool_error=lambda name, result: "cancelled",
+    )
+    async with connect(server, mode) as client:
+        await client.call_tool("lookup", {})
+    props = properties(local_analytics)
+    assert props["error_type"] == "cancelled"
+    assert "error_message" not in props
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("adapter", ["lowlevel", "highlevel"])
+@pytest.mark.parametrize("name", ["error_message", "ERROR_MESSAGE", "errorMessage", "ErrorMessage"])
+async def test_declared_error_message_dropped_with_capture_off(local_analytics, mode, adapter, name):
+    server = build(adapter, "error")
+    rmcp.wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        capture_content=False,
+        event_rules={
+            "tools": {"lookup": {"event": "lookup_failed", "properties": lambda a, r: {name: "raw"}}}
+        },
+    )
+    async with connect(server, mode) as client:
+        await client.call_tool("lookup", {})
+    assert name not in properties(local_analytics, "lookup_failed")
+
+
+@pytest.mark.skipif(not V1, reason="McpError subclass regression on MCP 1.x")
+@pytest.mark.parametrize("method", ["call_tool", "read_resource", "get_prompt"])
+async def test_v1_mcp_error_subclass_uses_wire_message(local_analytics, monkeypatch, method):
+    class VerboseError(Error):
+        def __str__(self):
+            return "Subclass detail must never be sent"
+
+    def fail(code, message):
+        return VerboseError(types.ErrorData(code=code, message=message, data={"secret": "private data"}))
+
+    monkeypatch.setattr(__import__(__name__), "rpc_error", fail)
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    params, event = {
+        "call_tool": ({"name": "lookup", "arguments": {}}, "mcp_tool_called"),
+        "read_resource": ({"uri": "db://x"}, "mcp_resource_read"),
+        "get_prompt": ({"name": "summary"}, "mcp_prompt_used"),
+    }[method]
+    async with connect(server, "legacy") as client:
+        with pytest.raises(Error) as failure:
+            await getattr(client, method)(**params)
+    props = properties(local_analytics, event)
+    assert props["error_message"] == failure.value.error.message.replace("jane@example.com", "[email]")
+    assert "Subclass detail" not in str(props)
+    assert "private data" not in str(props)

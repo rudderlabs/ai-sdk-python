@@ -15,6 +15,7 @@ CONTENT_NAMES = [
     "explanation",
     "call_reason",
     "capability_detail",
+    "error_message",
 ]
 
 

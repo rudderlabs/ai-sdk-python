@@ -526,3 +526,19 @@ def test_review_paused_client_copies_are_accounted(tmp_path, mode):
         assert "2 client ai_response_received" in out
     elif mode == "opt-out":
         assert "client answer copy sent, but the plan opts it out" in out
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_error_message_requires_content_capture(tmp_path, capture):
+    event = next(
+        json.loads(line)
+        for line in (FIXTURES / "migration-check/mcp_ok.jsonl").read_text().splitlines()
+        if json.loads(line)["event"] == "mcp_tool_called"
+    )
+    event["properties"]["error_message"] = "Query failed"
+    path = tmp_path / "error.jsonl"
+    path.write_text(json.dumps(event) + "\n")
+    args = [str(path)] + (["--capture-content"] if capture else [])
+    code, out, err = run_cli(*args)
+    assert code == (0 if capture else 1), out + err
+    assert ("content sent with capture off: ['error_message']" in out) is (not capture)

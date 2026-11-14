@@ -855,13 +855,14 @@ def _paginated(result: Mapping[str, Any]) -> bool:
     return any(structured.get(key) for key in ("nextCursor", "next_cursor"))
 
 
-def _error_message(source: Mapping[str, Any]) -> str | None:
+def _error_message(
+    *, result: Mapping[str, Any] | None = None, error: Mapping[str, Any] | None = None
+) -> str | None:
     """Failed-request text per mcp-error-message-v0.1.json: mask fully, withhold, then cap."""
-    error = source.get("error")
-    if isinstance(error, Mapping):
+    if error is not None:
         text = error.get("message")
     else:
-        content = source.get("content")
+        content = result.get("content") if result is not None else None
         text = (
             "\n".join(
                 item["text"]
@@ -1551,8 +1552,8 @@ class _Middleware:
         props["tool_status"] = "error" if is_error else "success"
         if is_error:
             props["error_type"] = self._tool_error_type(call.name, result, "invalid_arguments" in props)
-            if self.capture_content:
-                _put(props, "error_message", _error_message(result))
+            if self.capture_content and props["error_type"] != "cancelled":
+                _put(props, "error_message", _error_message(result=result))
         props["is_error_result"] = is_error
         size = _result_size(result)
         props["result_size_bytes"] = size
@@ -1603,7 +1604,7 @@ class _Middleware:
             if req.protocol_version == "2026-07-28"
             else str(exc)
         )
-        return _error_message({"error": {"message": message}})
+        return _error_message(error={"message": message})
 
     def _tool_failed(self, req: _Request, call: _ToolCall, exc: BaseException) -> None:
         self._ended(req)

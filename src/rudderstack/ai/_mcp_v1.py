@@ -304,7 +304,8 @@ class _V1Middleware(_Middleware):
 
     def _failure_message(self, req: _Request, exc: BaseException) -> str | None:
         """1.x serializes raised errors' messages without the 2.x validation/crash policy."""
-        return _error_message({"error": {"message": str(exc)}})
+        message = exc.error.message if isinstance(exc, _v1("mcp.shared.exceptions").McpError) else str(exc)
+        return _error_message(error={"message": message})
 
     def __init__(self, server: Any, lowlevel: Any, **options: Any) -> None:
         super().__init__(server, **options)
