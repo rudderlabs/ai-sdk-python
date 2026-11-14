@@ -20,7 +20,17 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._errors import report
-from .mcp import _cap, _header, _InitializeReceipt, _listing_pages, _mapping, _Middleware, _wire
+from .mcp import (
+    _cap,
+    _error_message,
+    _header,
+    _InitializeReceipt,
+    _listing_pages,
+    _mapping,
+    _Middleware,
+    _Request,
+    _wire,
+)
 
 logger = logging.getLogger("rudderstack.ai")
 
@@ -291,6 +301,10 @@ _LISTINGS = {
 
 class _V1Middleware(_Middleware):
     handshake_seen = False
+
+    def _failure_message(self, req: _Request, exc: BaseException) -> str | None:
+        """1.x serializes raised errors' messages without the 2.x validation/crash policy."""
+        return _error_message({"error": {"message": str(exc)}})
 
     def __init__(self, server: Any, lowlevel: Any, **options: Any) -> None:
         super().__init__(server, **options)
