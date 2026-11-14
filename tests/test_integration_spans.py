@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,12 @@ from jsonschema import Draft202012Validator
 import rudderstack.ai as ai
 from integration_spans_driver import SUPPORTED, deterministic, mapped, run
 from test_emit_spans import attrs
+
+
+def _agents_has_task_and_turn_spans() -> bool:
+    # openai-agents 0.14.0 added runner task/workflow and turn spans. Before
+    # that release the trace is a container, not a span; generations parent to agents.
+    return tuple(map(int, version("openai-agents").split(".")[:2])) >= (0, 14)
 
 
 @pytest.mark.parametrize("case", SUPPORTED, ids=[s["name"] for s in SUPPORTED])
@@ -357,12 +364,18 @@ async def test_real_agents_generation_joins_wrapper_and_manual_span(delay: str, 
         assert len(models) == 1
         model = models[0]["properties"]
         by_name = {e["properties"]["span_name"]: e["properties"] for e in spans}
-        assert len(spans) == 5
-        workflow, agent, turn = [by_name[name] for name in ("Agent workflow", "agent", "turn")]
-        assert workflow.get("parent_span_id") is None
-        assert agent["parent_span_id"] == workflow["span_id"]
-        assert turn["parent_span_id"] == agent["span_id"]
-        assert model["parent_span_id"] == turn["span_id"]
+        agent = by_name["agent"]
+        if _agents_has_task_and_turn_spans():
+            assert len(spans) == 5
+            workflow, turn = [by_name[name] for name in ("Agent workflow", "turn")]
+            assert workflow.get("parent_span_id") is None
+            assert agent["parent_span_id"] == workflow["span_id"]
+            assert turn["parent_span_id"] == agent["span_id"]
+            assert model["parent_span_id"] == turn["span_id"]
+        else:
+            assert len(spans) == 3
+            assert agent.get("parent_span_id") is None
+            assert model["parent_span_id"] == agent["span_id"]
         assert all(e["properties"]["status_code"] == "ok" for e in spans)
         manual = next(e["properties"] for e in spans if e["properties"]["span_name"] == "inside")
         assert manual["parent_span_id"] == model["span_id"]
@@ -589,13 +602,18 @@ async def test_real_agents_handoff_and_agent_as_tool_tree(analytics: Any) -> Non
         assert len(models) == 4
         by_id = {e["properties"]["span_id"]: e["properties"] for e in spans}
         worker_span = next(e["properties"] for e in spans if e["properties"]["span_name"] == "worker")
-        workflow = by_id[worker_span["parent_span_id"]]
-        assert workflow["span_name"] == "Agent workflow"
-        assert by_id[workflow["parent_span_id"]]["span_name"] == "worker_tool"
         worker_model = next(e for e in models if attrs(e).get("gen_ai.response.id") == "worker-response")
-        turn = by_id[worker_model["properties"]["parent_span_id"]]
-        assert turn["span_name"] == "turn"
-        assert turn["parent_span_id"] == worker_span["span_id"]
+        if _agents_has_task_and_turn_spans():
+            workflow = by_id[worker_span["parent_span_id"]]
+            assert workflow["span_name"] == "Agent workflow"
+            assert by_id[workflow["parent_span_id"]]["span_name"] == "worker_tool"
+            turn = by_id[worker_model["properties"]["parent_span_id"]]
+            assert turn["span_name"] == "turn"
+            assert turn["parent_span_id"] == worker_span["span_id"]
+        else:
+            assert by_id[worker_span["parent_span_id"]]["span_name"] == "worker_tool"
+            assert worker_model["properties"]["parent_span_id"] == worker_span["span_id"]
+            assert not any(e["properties"]["span_name"] in ("Agent workflow", "turn") for e in spans)
         assert any(e["properties"]["span_name"] == "handoff" for e in spans)
         assert all(attrs(e)["rudderstack.span_source"] == "integration" for e in spans)
     finally:
