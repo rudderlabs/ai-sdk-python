@@ -1,0 +1,173 @@
+"""Shared User-Agent fixture and HTTP fallback parity on both MCP SDK lines."""
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+pytest.importorskip("mcp", reason="needs the mcp extra")
+
+from rudderstack.ai import mcp as rmcp
+from test_mcp_request_identity import V1, build, context, initialize, installed, serve_http
+
+FIXTURE = json.loads(
+    (Path(__file__).parents[1] / "spec/fixtures/mcp-client-user-agent-v0.1.json").read_text()
+)
+
+
+@pytest.mark.parametrize("case", FIXTURE["cases"], ids=lambda case: case["name"])
+def test_client_from_user_agent(case):
+    client = rmcp._client_from_user_agent(case["user_agent"])
+    assert (
+        {f"client_{key}": value for key, value in client.items()} if client is not None else None
+    ) == case["expected"]
+
+
+def test_products_match_shared_fixture():
+    assert FIXTURE["products"] == rmcp._USER_AGENT_CLIENTS
+    assert rmcp._USER_AGENT_VERSION.pattern == FIXTURE["version_pattern"]
+
+
+@pytest.mark.parametrize(
+    ("user_agent", "expected"),
+    [
+        ("\u00a0Cursor/1.0", {"name": "other"}),
+        ("cur\u017for/1.0", {"name": "other"}),
+        ("Cursor/1.0\n", {"name": "Cursor"}),
+        ("Cursor/1.0\u00a0node", {"name": "Cursor"}),
+        ("\t \t", None),
+        ("constructor/1.0", {"name": "other"}),
+        ("Cursor/" + "1" * 32, {"name": "Cursor", "version": "1" * 32}),
+        ("Cursor/" + "1" * 33, {"name": "Cursor"}),
+        ("Cursor/" + "1" * 300, {"name": "Cursor"}),
+    ],
+)
+def test_ascii_token_and_version_boundaries(user_agent, expected):
+    assert rmcp._client_from_user_agent(user_agent) == expected
+
+
+async def call(local_analytics, user_agent, *, meta=None, **options):
+    server = build(local_analytics, **options)
+    app = (
+        server.streamable_http_app()
+        if V1
+        else server.streamable_http_app(stateless_http=True, json_response=True)
+    )
+    headers = {
+        "accept": "application/json, text/event-stream",
+        "mcp-protocol-version": "2025-11-25",
+        "user-agent": user_agent,
+    }
+    params = {"name": "add", "arguments": {"a": 1, "b": 2}}
+    if meta is not None:
+        params["_meta"] = meta
+    with serve_http(app) as url:
+        async with httpx.AsyncClient(base_url=url, headers=headers) as http:
+            response = await http.post(
+                "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+            )
+            assert response.status_code == 200 and "error" not in response.json()
+    return local_analytics.one("mcp_tool_called")["properties"]
+
+
+async def test_known_user_agent_names_tool_client(local_analytics):
+    props = await call(local_analytics, "claude-code/2.1.322 (cli)")
+    assert (props["client_name"], props["client_version"]) == ("claude-code", "2.1.322")
+    assert "mcp_session_id" not in props
+    assert not local_analytics.named("mcp_client_seen")
+
+
+async def test_stateless_empty_client_info_names_client_seen(local_analytics):
+    await call(local_analytics, "claude-code/2.1.322 (cli)", meta={rmcp.META_CLIENT_INFO: {}})
+    for event in ("mcp_tool_called", "mcp_client_seen"):
+        props = local_analytics.one(event)["properties"]
+        assert (props["client_name"], props["client_version"]) == ("claude-code", "2.1.322")
+
+
+async def test_unknown_user_agent_never_leaks_header(local_analytics):
+    user_agent = "jane.doe@example.com/9.9 secret-agent"
+    props = await call(local_analytics, user_agent, meta={rmcp.META_CLIENT_INFO: {}})
+    assert props["client_name"] == "other" and "client_version" not in props
+    seen = local_analytics.one("mcp_client_seen")["properties"]
+    assert seen["client_name"] == "other" and "client_version" not in seen
+    assert user_agent not in json.dumps(local_analytics.events)
+    assert "jane.doe" not in json.dumps(local_analytics.events)
+
+
+async def test_app_fallback_wins(local_analytics):
+    props = await call(
+        local_analytics,
+        "claude-code/2.1.322",
+        client_info_fallback=lambda ctx: {"name": "app-client", "version": "3"},
+    )
+    assert (props["client_name"], props["client_version"]) == ("app-client", "3")
+
+
+@pytest.mark.parametrize("source", ["initialize", "meta", "session", "resolver", "remembered"])
+@pytest.mark.parametrize("label", ["name", "version"])
+async def test_earlier_client_sources_win(local_analytics, source, label):
+    options = {}
+    info = {label: "known"}
+    if source == "resolver":
+        options["resolve_client"] = lambda ctx: info
+    if source == "remembered":
+        await initialize(local_analytics)
+    mw = installed(build(local_analytics, **options))
+    ctx = context("initialize" if source == "initialize" else "tools/call", {})
+    ctx.request.headers["user-agent"] = "Cursor/1.7.4"
+    if source == "initialize":
+        ctx.params["clientInfo"] = info
+    elif source == "meta":
+        ctx.params["_meta"] = {rmcp.META_CLIENT_INFO: info}
+    elif source == "session":
+        ctx.session = SimpleNamespace(client_params=SimpleNamespace(clientInfo=info))
+    req = await mw._request(ctx)
+    assert (req.client_name, req.client_version) == (
+        ("initial", "1")
+        if source == "remembered"
+        else ("known", None)
+        if label == "name"
+        else (None, "known")
+    )
+
+
+async def test_title_only_http_client_prefers_remembered_client(local_analytics):
+    await initialize(local_analytics)
+    ctx = context("tools/call", {"_meta": {rmcp.META_CLIENT_INFO: {"title": "title"}}})
+    ctx.request.headers["user-agent"] = "Cursor/1.7.4"
+    req = await installed(build(local_analytics))._request(ctx)
+    assert (req.client_name, req.client_version) == ("initial", "1")
+    assert req.client_remembered
+
+
+@pytest.mark.parametrize("result", [None, {}, {"name": " ", "version": ""}])
+async def test_empty_app_fallback_uses_user_agent(local_analytics, result):
+    calls = []
+    props = await call(
+        local_analytics,
+        "Claude/1.0",
+        client_info_fallback=lambda ctx: calls.append(ctx) or result,
+    )
+    assert len(calls) == 1
+    assert (props["client_name"], props["client_version"]) == ("Anthropic/ClaudeAI", "1.0")
+
+
+async def test_raising_app_fallback_uses_user_agent(local_analytics):
+    def fallback(ctx):
+        raise RuntimeError("boom")
+
+    props = await call(local_analytics, "Cursor/1.7.4", client_info_fallback=fallback)
+    assert (props["client_name"], props["client_version"]) == ("Cursor", "1.7.4")
+
+
+async def test_non_http_request_stays_unnamed(local_analytics):
+    ctx = context("tools/call", {"name": "add", "arguments": {"a": 1, "b": 2}})
+    ctx.request = None
+
+    async def handled(ctx):
+        return {"content": []}
+
+    await installed(build(local_analytics))(ctx, handled)
+    assert "client_name" not in local_analytics.one("mcp_tool_called")["properties"]

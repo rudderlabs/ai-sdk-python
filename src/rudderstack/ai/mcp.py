@@ -478,6 +478,31 @@ def _has_client_label(info: Mapping[str, Any]) -> bool:
     return any(_client_label(info.get(key)) for key in ("name", "title", "version"))
 
 
+# User-Agent product -> the client's own initialize name (shared User-Agent fixture).
+_USER_AGENT_CLIENTS = {
+    "claude-code": "claude-code",
+    "claude": "Anthropic/ClaudeAI",
+    "cursor": "Cursor",
+    "openai-mcp": "openai-mcp",
+    "codex_cli_rs": "codex-mcp-client",
+    "opencode": "opencode",
+}
+_USER_AGENT_VERSION = re.compile(r"^[0-9][0-9A-Za-z.+-]{0,31}$")
+
+
+def _client_from_user_agent(user_agent: str | None) -> ClientInfo | None:
+    """Last HTTP client fallback: a known first product token, otherwise ``other``."""
+    product = re.split(r"[ \t]", user_agent.strip(" \t"), maxsplit=1)[0] if user_agent else ""
+    if not product:
+        return None
+    key, _, version = product.partition("/")
+    key = re.sub(r"[A-Z]", lambda match: match[0].lower(), key)
+    name = _USER_AGENT_CLIENTS.get(key)
+    if name is None:
+        return {"name": "other"}
+    return {"name": name, "version": version} if _USER_AGENT_VERSION.fullmatch(version) else {"name": name}
+
+
 def _raw_id(value: Any) -> str | None:
     """A session or interaction ID as sent: state is keyed by it, never by a capped copy."""
     return value if isinstance(value, str) and value.strip() else None
@@ -509,10 +534,11 @@ def _transport(request: Any) -> str:
     return "streamable_http"
 
 
-def _header(request: Any, name: str) -> str | None:
+def _header(request: Any, name: str, *, raw: bool = False) -> str | None:
     headers = getattr(request, "headers", None)
     try:
-        return _cap(headers.get(name)) if headers is not None else None
+        value = headers.get(name) if headers is not None else None
+        return (value if isinstance(value, str) else None) if raw else _cap(value)
     except Exception:
         return None
 
@@ -1055,7 +1081,7 @@ class _Middleware:
         if ctx.method != "initialize" and (
             not _has_client_label(info)
             or (
-                self.client_info_fallback is not None
+                (self.client_info_fallback is not None or _header(request, "user-agent", raw=True))
                 and not any(_client_label(info.get(key)) for key in ("name", "version"))
             )
         ):
@@ -1077,6 +1103,10 @@ class _Middleware:
                 info = _mapping(self.client_info_fallback(ctx))
             except Exception as exc:
                 report("user_callback", "mcp.client_info_fallback", exc)
+        if not any(_client_label(info.get(key)) for key in ("name", "version")):
+            ua_client = _client_from_user_agent(_header(request, "user-agent", raw=True))
+            if ua_client is not None:
+                info = ua_client
         return _Request(
             method=ctx.method,
             request_id=_request_id(ctx.request_id),
@@ -2227,6 +2257,8 @@ def wrap_mcp_server[S](
             every earlier source, including ``resolve_client`` and the remembered client, supplies
             no client name or version (a title alone is unknown). Exceptions are swallowed. Its result
             supplies client details to ``mcp_client_seen`` on eligible requests, just like ``resolve_client``.
+            Without a result, HTTP requests fall back to the User-Agent: known clients by their own
+            initialize name, anything else as ``other``; the raw header is never sent.
         classify_tool_error: ``(tool_name, result) -> error_type | None`` for ``isError: true`` results.
             Only spec MCP error categories are accepted. Otherwise numeric HTTP status in result metadata
             or structured content is used, then schema-invalid arguments, then ``api_error``.
