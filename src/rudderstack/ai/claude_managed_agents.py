@@ -7,6 +7,7 @@ and passes them through unchanged. Only the session's primary thread is on that 
 
 from __future__ import annotations
 
+import contextvars
 import inspect
 import math
 import re
@@ -164,6 +165,7 @@ class _Turn:
     start_at: int | None
     continuation: bool
     borrowed: Interaction | None  # the caller's interaction, fixed when the turn opened
+    context: contextvars.Context  # the AI context the turn opened in: its answer is created inside it
     last_at: int | None = None
     prompted: bool = False
     prompt_text: str | None = None
@@ -376,10 +378,14 @@ class _SessionTracker:
         """The turn an ending event ends: the open one, else this session's paused one (resumed)."""
         if self._turn is not None:
             return self._turn
-        if self._session_id is None or self._session_id not in _paused_turns:
+        paused = self._session_id is not None and self._session_id in _paused_turns
+        # A running session that ends before any other event (an agent stopped before its first
+        # request) still has a turn.
+        if not paused and self._running_at is None:
             return None
         turn = self._open(kind, at)
-        turn.abandoned = True
+        if paused:
+            turn.abandoned = True
         return turn
 
     def _open(self, kind: str, at: int | None) -> _Turn:
@@ -397,7 +403,12 @@ class _SessionTracker:
             # Whose answer the turn is in is fixed now, wherever its later events are read.
             ambient = self._interaction or current_interaction()
             borrowed = ambient if ambient is not None and not ambient.ended else None
-            turn = self._turn = _Turn(start_at=start, continuation=continuation, borrowed=borrowed)
+            turn = self._turn = _Turn(
+                start_at=start,
+                continuation=continuation,
+                borrowed=borrowed,
+                context=contextvars.copy_context(),
+            )
             self._running_at = None
             if continuation and borrowed is None:
                 self._resume(turn)
@@ -450,7 +461,16 @@ class _SessionTracker:
     def _push(self, turn: _Turn, call: _Call) -> None:
         """Buffers a call; past the call cap the turn's buffered calls and tools go to its answer."""
         turn.calls.append(call)
+        if self._report(turn, call.end_at):
+            return
         self._spill_if_full(turn)
+
+    def _report(self, turn: _Turn, at: int | None) -> bool:
+        """In the caller's interaction, records what the turn holds as it arrives, so its pause holds it."""
+        if turn.borrowed is None or turn.borrowed.ended:
+            return False
+        safe_call(self._flush, turn, self._clock(at), False, frozenset())
+        return True
 
     def _tool(
         self, turn: _Turn, kind: str, event: dict[str, Any], event_id: str | None, at: int | None
@@ -469,6 +489,8 @@ class _SessionTracker:
         elif event_id and event.get("evaluated_permission") == "ask":
             turn.blocking[event_id] = "approval"
         turn.tools[event_id or f"local:{uuid.uuid4()}"] = tool
+        if self._report(turn, at):
+            return
         self._spill_if_full(turn)
 
     def _settle(
@@ -487,25 +509,28 @@ class _SessionTracker:
             if tool.settled:
                 return
             tool.settled = True
+            if tool.at is not None and at is not None:
+                tool.duration_ms = max(0, at - tool.at)
             if error_type:
                 tool.error, tool.error_type = True, error_type
                 return
             tool.result = event.get("content")
             tool.error = event.get("is_error") is True
-            if tool.at is not None and at is not None:
-                tool.duration_ms = max(0, at - tool.at)
             return
         # A tool already recorded into the answer (past the call cap).
         if tool_id not in turn.recorded or turn.interaction is None:
             return
         started = turn.recorded.pop(tool_id, None)
+        duration = max(0, at - started) if started is not None and at is not None else None
         if error_type:
-            turn.interaction.record_tool_result(tool_id, error=True, error_type=error_type)
+            turn.interaction.record_tool_result(
+                tool_id, error=True, error_type=error_type, duration_ms=duration
+            )
         else:
             turn.interaction.record_tool_result(
                 tool_id,
                 error=event.get("is_error") is True,
-                duration_ms=max(0, at - started) if started is not None and at is not None else None,
+                duration_ms=duration,
                 result=event.get("content"),
             )
 
@@ -594,12 +619,9 @@ class _SessionTracker:
                 options["prompt_text"] = turn.prompt_text
             if turn.continuation:
                 options["emit_prompt"] = False
-            interaction = start_interaction(
-                analytics=self._analytics,
-                integration=INTEGRATION,
-                conversation_id=self._conversation(),
-                **options,
-            )
+            # Wherever the turn is read on, it belongs to the context it opened in: a later one
+            # (another request's identity and client) never receives it.
+            interaction = turn.context.run(self._start, options)
             if started_ns is not None:
                 # The turn started before its events were read: backdate the answer's clock.
                 interaction._backdate(started_ns)
@@ -696,6 +718,14 @@ class _SessionTracker:
                 )
             return
         interaction.end(status=status, error_type=error_type, response_text=turn.answer)  # type: ignore[arg-type]
+
+    def _start(self, options: dict[str, Any]) -> Interaction:
+        return start_interaction(
+            analytics=self._analytics,
+            integration=INTEGRATION,
+            conversation_id=self._conversation(),
+            **options,
+        )
 
     def _conversation(self) -> str:
         """One conversation for every turn of this stream."""

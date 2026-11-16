@@ -16,7 +16,7 @@ import httpx2
 import pytest
 
 import rudderstack.ai
-from rudderstack.ai import ai_interaction, register_price
+from rudderstack.ai import ai_context, ai_interaction, register_price, start_interaction
 from rudderstack.ai._core import suppress_tracking
 from rudderstack.ai.claude_managed_agents import atrack_session_events, track_session_events
 
@@ -610,3 +610,135 @@ def test_ends_a_turn_the_apps_own_exception_stopped_as_app_error(analytics):
     rudderstack.ai.flush()
     response = analytics.one("ai_response_received")["properties"]
     assert (response["response_status"], response["error_type"]) == ("error", "app_error")
+
+
+def test_keeps_a_turn_in_the_ai_context_it_opened_in(analytics, make_client):
+    client_a, client_b = make_client(), make_client()
+    events = SCENARIOS["text_turn_capture"]["streams"][0]["events"]
+    tracked = track_session_events(events, session={"id": "sesn_context"})
+    with ai_context(user_id="a", analytics=client_a.client):
+        next(tracked)
+        next(tracked)
+    with ai_context(user_id="b", analytics=client_b.client):
+        for _ in tracked:
+            pass
+    rudderstack.ai.flush()
+    assert client_a.names() == ["ai_user_prompt_created", "ai_response_received"]
+    assert [e["userId"] for e in client_a.events] == ["a", "a"]
+    assert client_b.events == []
+
+
+def test_async_keeps_a_turn_in_the_ai_context_it_opened_in(analytics, make_client):
+    client_a, client_b = make_client(), make_client()
+    events = SCENARIOS["text_turn_capture"]["streams"][0]["events"]
+
+    async def feed() -> AsyncIterator[dict[str, Any]]:
+        for event in events:
+            yield event
+
+    async def main() -> None:
+        tracked = atrack_session_events(feed(), session={"id": "sesn_context_async"})
+
+        async def first() -> None:
+            with ai_context(user_id="a", analytics=client_a.client):
+                await anext(tracked)
+                await anext(tracked)
+
+        async def rest() -> None:
+            with ai_context(user_id="b", analytics=client_b.client):
+                async for _ in tracked:
+                    pass
+
+        await asyncio.create_task(first())
+        await asyncio.create_task(rest())
+
+    asyncio.run(main())
+    rudderstack.ai.flush()
+    assert client_a.names() == ["ai_user_prompt_created", "ai_response_received"]
+    assert [e["userId"] for e in client_a.events] == ["a", "a"]
+    assert client_b.events == []
+
+
+def test_records_a_borrowed_answers_work_as_it_arrives_so_the_callers_pause_holds_it(analytics):
+    rudderstack.ai.configure(tool_breakdown=True)
+    source = SCENARIOS["custom_tool_pause_resume"]["streams"][0]["events"]
+    # running, user, request start, request end, tool use: the idle is never read.
+    tracked = track_session_events(source[:5], session={**FIXTURE["session"], "id": "sesn_borrowed_pause"})
+    with ai_interaction(user_id="u") as interaction:
+        for _ in range(5):
+            next(tracked)
+        snapshot = interaction.pause()
+        tracked.close()
+    rudderstack.ai.flush()
+    (paused,) = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert paused["response_status"] == "paused"
+    assert (paused["llm_call_count"], paused["tool_call_count"]) == (1, 1)
+    assert (paused["total_input_tokens"], paused["total_output_tokens"]) == (30, 8)
+    # The paused segment holds the work; restoring the snapshot counts nothing twice.
+    resumed = start_interaction(resume=snapshot)
+    resumed.end(status="success")
+    rudderstack.ai.flush()
+    last = analytics.named("ai_response_received")[-1]["properties"]
+    assert (last["llm_call_count"], last["tool_call_count"], last["total_input_tokens"]) == (0, 0, 0)
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        {"type": "session.status_idle", "stop_reason": {"type": "budget_reached"}},
+        {"type": "session.status_terminated"},
+        {"type": "session.deleted"},
+    ],
+)
+def test_opens_a_turn_for_an_ending_event_right_after_running(analytics, ending):
+    events = [
+        {"id": "e1", "type": "session.status_running", "processed_at": "2026-11-16T10:00:00.000Z"},
+        {"id": "e2", "processed_at": "2026-11-16T10:00:01.000Z", **ending},
+    ]
+    for _ in track_session_events(events, session={"id": f"sesn_empty_{ending['type']}"}):
+        pass
+    rudderstack.ai.flush()
+    assert analytics.names()[-1] == "ai_response_received"
+    assert len(analytics.named("ai_response_received")) == 1
+
+
+def test_gives_a_spilled_denial_its_wait_and_a_refused_tool_none(analytics):
+    rudderstack.ai.configure(tool_breakdown=True, limits={"max_calls_per_interaction": 1})
+    first, second = SCENARIOS["denied_after_wait"]["streams"]
+    session = {"id": "sesn_denied_spill", "agent": {"model": "claude-haiku-5-5"}}
+    for stream in (first, second):
+        for _ in track_session_events(stream["events"], session=session):
+            pass
+    rudderstack.ai.flush()
+    last = [e["properties"] for e in analytics.named("ai_response_received")][-1]
+    (breakdown,) = last["tool_breakdown"]
+    assert breakdown["error_types"] == {"denied": 1}
+    assert breakdown["duration_ms"] == 10_000
+
+
+def test_gives_a_tool_the_permission_policy_refused_up_front_no_duration(analytics):
+    rudderstack.ai.configure(tool_breakdown=True)
+    at = "2026-11-16T10:00:0{}.000Z".format
+    events = [
+        {"id": "e1", "type": "session.status_running", "processed_at": at(0)},
+        {"id": "e2", "type": "user.message", "processed_at": at(1), "content": []},
+        {
+            "id": "e3",
+            "type": "agent.tool_use",
+            "processed_at": at(2),
+            "name": "bash",
+            "evaluated_permission": "deny",
+        },
+        {
+            "id": "e4",
+            "type": "session.status_idle",
+            "processed_at": at(3),
+            "stop_reason": {"type": "end_turn"},
+        },
+    ]
+    for _ in track_session_events(events, session={"id": "sesn_refused"}):
+        pass
+    rudderstack.ai.flush()
+    assert analytics.one("ai_response_received")["properties"]["tool_breakdown"] == [
+        {"tool_name": "bash", "call_count": 1, "error_count": 1, "error_types": {"denied": 1}}
+    ]
