@@ -552,10 +552,9 @@ class _SessionTracker:
         started_ns = local(turn.start_at)
         if interaction is None and turn.resumed is not None and not turn.resumed.ended:
             interaction = turn.resumed
-            if started_ns is not None and started_ns < interaction._started_ns:
+            if started_ns is not None:
                 # Read after the fact (history): the resumed segment keeps its own latency.
-                interaction._started -= (interaction._started_ns - started_ns) / 1e9
-                interaction._started_ns = started_ns
+                interaction._backdate(started_ns)
         if interaction is None:
             options = dict(self._options)
             if options.get("prompt_text") is None:

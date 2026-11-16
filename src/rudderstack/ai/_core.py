@@ -2376,6 +2376,7 @@ class Interaction:
         self._paused_properties: dict[str, Any] | None = None
         self._pause_count = 0
         self._paused_ms = 0.0
+        self._last_pause_ms = 0.0  # the latest pause's length: how far _backdate may move the start back
         self._resumed = False  # continued from a ``resume`` snapshot
 
     def __repr__(self) -> str:
@@ -4575,10 +4576,28 @@ class Interaction:
     def _restart(self) -> None:
         """Count the pause so far as paused time; the next segment's clocks start now."""
         if self._paused_at is not None:
-            self._paused_ms += max(0.0, time.time() - self._paused_at) * 1000
+            self._last_pause_ms = max(0.0, time.time() - self._paused_at) * 1000
+            self._paused_ms += self._last_pause_ms
         self._paused_at = None
         self._started = time.monotonic()
         self._started_ns = time.time_ns()
+
+    def _backdate(self, started_ns: int) -> None:
+        """Move the current segment's start back to ``started_ns`` (epoch ns) (internal).
+
+        For an adapter that reads a resumed segment's events after they happened. The time moves from the
+        latest pause to the segment, so never before that pause began. No-op while paused.
+        """
+        with self._lock:
+            if self._ended or self._paused_at is not None:
+                return
+            shift_ns = min(self._started_ns - started_ns, int(self._last_pause_ms * 1e6))
+            if shift_ns <= 0:
+                return
+            self._started -= shift_ns / 1e9
+            self._started_ns -= shift_ns
+            self._paused_ms -= shift_ns / 1e6
+            self._last_pause_ms -= shift_ns / 1e6
 
     def _resume_span(self, started_ns: int | None) -> None:
         """Resume for a newly counted span from its start, excluding the pause before that span."""
@@ -4592,6 +4611,7 @@ class Interaction:
             active_ns = max(0, now_ns - start)
             self._restart()
             self._paused_ms = max(0.0, self._paused_ms - active_ns / 1e6)
+            self._last_pause_ms = max(0.0, self._last_pause_ms - active_ns / 1e6)
             self._started -= active_ns / 1e9
             self._started_ns -= active_ns
             self._reopen()

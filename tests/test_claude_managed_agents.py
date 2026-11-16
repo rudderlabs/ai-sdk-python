@@ -452,3 +452,25 @@ def test_id_less_tools_expose_no_local_id(analytics):
         pass
     rudderstack.ai.flush()
     assert "local:" not in json.dumps(analytics.events)
+
+
+def test_keeps_a_resumed_segment_read_from_history_to_its_own_latency(analytics, monkeypatch):
+    import time
+
+    first, second = SCENARIOS["custom_tool_pause_resume"]["streams"]
+    session = {"id": "sesn_history", "agent": {"model": "claude-haiku-5-5"}}
+    for _ in track_session_events(first["events"], session=session):
+        pass
+    real = (time.time, time.time_ns, time.monotonic)
+    later = 60.0
+    monkeypatch.setattr(time, "time", lambda: real[0]() + later)
+    monkeypatch.setattr(time, "time_ns", lambda: real[1]() + int(later * 1e9))
+    monkeypatch.setattr(time, "monotonic", lambda: real[2]() + later)
+    for _ in track_session_events(second["events"], session=session):
+        pass
+    monkeypatch.undo()
+    rudderstack.ai.flush()
+    final = [e["properties"] for e in analytics.events if e["event"] == "ai_response_received"][-1]
+    # The segment ran 610 ms on the server (01.810 -> 02.420); the rest of the minute was paused.
+    assert abs(final["latency_ms"] - 610) <= 5
+    assert abs(final["total_paused_ms"] - (60_000 - 610)) <= 5
