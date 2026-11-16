@@ -365,7 +365,7 @@ def test_f3_credits_hook_that_pauses_prices_the_report_it_leaves_as_a_new_call_b
 
 
 @pytest.mark.parametrize("span", [False, True], ids=["wrapper", "span"])
-def test_f7_same_source_repeat_stays_a_repeat_and_never_reaches_a_pausing_credits_hook(analytics, span):
+def test_f7_enriching_same_source_repeat_stays_a_repeat_when_credits_hook_pauses(analytics, span):
     hook_calls = []
 
     def credits(call):
@@ -377,8 +377,8 @@ def test_f7_same_source_repeat_stays_a_repeat_and_never_reaches_a_pausing_credit
     interaction = start_interaction(user_id="u", emit_prompt=False)
     assert report(interaction, span=span, response_id="resp_1", input_tokens=10)
     assert not report(interaction, span=span, response_id="resp_1", input_tokens=10, agent_name="planner")
-    # Unlike Node and Go, a repeat is never priced again here, so its hook cannot pause.
-    assert hook_calls == [10]
+    # Node reprices an enriching repeat; a pause still leaves it deduplicated.
+    assert hook_calls == [10, 10]
     interaction.end()
     sent = segments(analytics)
     assert sum(p["llm_call_count"] for p in sent) == 1
@@ -528,3 +528,72 @@ def test_f11_writes_the_shared_pending_call_keys(analytics, monkeypatch):
     for record, node in zip(written, fixture["node"], strict=True):
         assert {key: record.get(key) for key in node} == node
         assert set(record) - set(node) == {"raw_model"}
+
+
+@pytest.mark.parametrize("mode", ["in-process", "json"])
+@pytest.mark.parametrize("enriched_first", [False, True])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_ga_enriching_same_source_repeats_reprice_retained_usage(
+    analytics, monkeypatch, mode, enriched_first, explicit
+):
+    priced = []
+
+    def credits(call):
+        priced.append((call.input_tokens, call.call_purpose))
+        return 7 if call.call_purpose == "answer" else 1
+
+    configure(credits=credits)
+    interaction = start_interaction(user_id="u")
+    send = interaction._send
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if event == "ai_response_received" and props.get("response_status") == "paused":
+            interaction._record(
+                **CALL,
+                **WINDOW,
+                response_id="resp_1",
+                **({"call_purpose": "answer"} if enriched_first else {}),
+                **({"credits": 9} if explicit else {}),
+            )
+
+    monkeypatch.setattr(interaction, "_send", deliver)
+    snapshot = interaction.pause()
+    monkeypatch.setattr(interaction, "_send", send)
+    if mode == "json":
+        interaction = start_interaction(resume=json.loads(json.dumps(snapshot)))
+    else:
+        interaction.resume()
+    assert (
+        interaction._record(
+            **{**CALL, "input_tokens": 999},
+            **WINDOW,
+            response_id="resp_1",
+            **({} if enriched_first else {"call_purpose": "answer"}),
+        )
+        is False
+    )
+    interaction.end()
+    assert segments(analytics)[-1]["llm_call_count"] == 1
+    assert segments(analytics)[-1]["total_input_tokens"] == 10
+    assert segments(analytics)[-1]["total_credits"] == (9 if explicit else 7)
+    assert priced == (
+        [] if explicit else [(10, "answer")] if enriched_first else [(10, None), (10, "answer")]
+    )
+
+
+def test_ga_enriching_repeat_prices_larger_reported_count_without_replacing_usage(analytics):
+    priced = []
+
+    def credits(call):
+        priced.append((call.input_tokens, call.call_count))
+        return call.call_count
+
+    configure(credits=credits)
+    interaction = start_interaction(user_id="u")
+    interaction._record(**CALL, response_id="resp_1")
+    interaction._record(**{**CALL, "input_tokens": 999}, response_id="resp_1", call_count=3, byok=False)
+    interaction.end()
+    assert priced == [(10, 1), (10, 3)]
+    last = segments(analytics)[-1]
+    assert (last["llm_call_count"], last["total_input_tokens"], last["total_credits"]) == (1, 10, 3)

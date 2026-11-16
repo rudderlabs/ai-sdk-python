@@ -2479,6 +2479,82 @@ class Interaction:
                 publish(None)
         return recorded
 
+    def _enrich_repeat(
+        self,
+        seen: _Call,
+        agent_name: str | None,
+        call_purpose: str | None,
+        fallback_used: bool | None,
+        byok: bool | None,
+        credits: float | None,
+        error_type: str | None,
+        call_count: int,
+    ) -> None:
+        """Enrich and reprice a retained response without replacing its usage. Lock held."""
+        details = _call_details.get() or {}
+        purpose = _text_or_none(call_purpose) or _text_or_none(details.get("call_purpose"))
+        fallback = fallback_used if isinstance(fallback_used, bool) else details.get("fallback_used")
+        own_byok = byok if isinstance(byok, bool) else details.get("byok")
+        enriches = any(
+            old is None and new is not None
+            for old, new in (
+                (seen.agent_name, agent_name),
+                (seen.call_purpose, purpose),
+                (seen.fallback_used, fallback),
+                (seen.byok, own_byok),
+            )
+        )
+        if not enriches:
+            return
+        agent = seen.agent_name if seen.agent_name is not None else agent_name
+        purpose = seen.call_purpose if seen.call_purpose is not None else purpose
+        fallback = seen.fallback_used if seen.fallback_used is not None else fallback
+        own_byok = seen.byok if seen.byok is not None else own_byok
+        priced = None if error_type == "cancelled" else credits_of(credits)
+        explicit = priced is not None
+        hook = _config.credits
+        if (
+            priced is None
+            and not seen.credits_explicit
+            and hook
+            and seen.error_type is None
+            and seen.usage_known
+        ):
+            self._lock.release()
+            try:
+                raw = hook(
+                    CreditCall(
+                        provider=seen.provider,
+                        model=seen.raw_model or seen.model,
+                        input_tokens=seen.input_tokens,
+                        output_tokens=seen.output_tokens,
+                        reasoning_tokens=seen.reasoning_tokens,
+                        cached_input_tokens=seen.cached_input_tokens,
+                        cache_write_tokens=seen.cache_write_tokens,
+                        service_tier=seen.service_tier,
+                        cost_usd=seen.cost_usd,
+                        call_count=max(seen.call_count, _count(call_count), 1),
+                        agent_name=agent,
+                        call_purpose=purpose,
+                        fallback_used=fallback,
+                        byok=own_byok,
+                    )
+                )
+                priced = credits_of(raw)
+                if raw is not None and priced is None:
+                    raise ValueError("credits hook must return a finite nonnegative amount or None")
+            except Exception as exc:
+                report("user_callback", "credits", exc)
+            finally:
+                self._lock.acquire()
+        # A hook can close the segment. Its tombstone still deduplicates this repeat.
+        if self._ended or not any(call is seen for call in self._calls):
+            return
+        seen.agent_name, seen.call_purpose = agent, purpose
+        seen.fallback_used, seen.byok = fallback, own_byok
+        if not seen.credits_explicit:
+            seen.credits, seen.credits_explicit = priced, explicit
+
     def _record(
         self,
         *,
@@ -2572,9 +2648,20 @@ class Interaction:
                     # Already reported (e.g. by a provider wrapper); a framework may add the agent.
                     for seen in self._calls:
                         if (seen.provider or "", seen.response_id) == key:
-                            seen.agent_name = seen.agent_name or agent_name
                             if seen.from_span != from_span and not seen.matched:
+                                seen.agent_name = seen.agent_name or agent_name
                                 duplicate = seen
+                            else:
+                                self._enrich_repeat(
+                                    seen,
+                                    agent_name,
+                                    call_purpose,
+                                    fallback_used,
+                                    byok,
+                                    credits,
+                                    error_type,
+                                    call_count,
+                                )
                             break
                     if duplicate is None:
                         return False
