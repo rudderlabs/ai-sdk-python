@@ -126,7 +126,7 @@ def test_async_stream_matches_the_sync_one(analytics):
     async def main() -> None:
         for stream in scenario["streams"]:
             async for _ in atrack_session_events(
-                feed(stream["events"]), session=FIXTURE["session"], user_id="user_1"
+                feed(stream["events"]), session={**FIXTURE["session"], "id": "sesn_async"}, user_id="user_1"
             ):
                 pass
 
@@ -142,7 +142,7 @@ def test_async_stream_matches_the_sync_one(analytics):
 def test_reports_into_the_active_interaction_without_ending_it(analytics):
     events = SCENARIOS["two_turns"]["streams"][0]["events"]
     with ai_interaction(user_id="u"):
-        for _ in track_session_events(events, session=FIXTURE["session"]):
+        for _ in track_session_events(events, session={**FIXTURE["session"], "id": "sesn_borrowed"}):
             pass
         rudderstack.ai.flush()
         assert analytics.names() == ["ai_user_prompt_created"]
@@ -162,7 +162,7 @@ def test_failing_stream_passes_events_and_ends_the_turn_as_an_error(analytics):
     seen: list[dict[str, Any]] = []
 
     def read() -> None:
-        seen.extend(track_session_events(failing(), session=FIXTURE["session"]))
+        seen.extend(track_session_events(failing(), session={**FIXTURE["session"], "id": "sesn_failing"}))
 
     with pytest.raises(anthropic.APIConnectionError):
         read()
@@ -176,3 +176,76 @@ def test_failing_stream_passes_events_and_ends_the_turn_as_an_error(analytics):
 def test_invalid_capture_content_raises_at_the_call_site(analytics):
     with pytest.raises(TypeError, match="capture_content"):
         track_session_events([], capture_content={"answer": True})
+
+
+def test_counts_every_tool_past_the_call_cap(analytics):
+    rudderstack.ai.configure(tool_breakdown=True, limits={"max_calls_per_interaction": 2})
+    at = "2026-11-16T10:00:0{}.000Z".format
+    tools = [
+        {
+            "id": f"sevt_cap_tool_{n}",
+            "type": "agent.tool_use",
+            "name": "bash",
+            "input": {"c": "x" * 1000},
+            "processed_at": at(2),
+        }
+        for n in range(5)
+    ]
+    events = [
+        {"id": "sevt_cap_1", "type": "user.message", "content": [], "processed_at": at(1)},
+        *tools,
+        {
+            "id": "sevt_cap_2",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "end_turn"},
+            "processed_at": at(3),
+        },
+    ]
+    for _ in track_session_events(events, session={"id": "sesn_cap"}):
+        pass
+    rudderstack.ai.flush()
+    assert analytics.one("ai_response_received")["properties"]["tool_call_count"] == 5
+
+
+def test_integral_float_tokens_count_as_in_nodejs(analytics):
+    usage = {"input_tokens": 100.0, "output_tokens": 4.0}
+    events = [
+        {"id": "sevt_f_1", "type": "user.message", "content": [], "processed_at": "2026-11-16T10:00:01Z"},
+        {"id": "sevt_f_2", "type": "span.model_request_end", "is_error": False, "model_usage": usage},
+        {"id": "sevt_f_3", "type": "session.status_idle", "stop_reason": {"type": "end_turn"}},
+    ]
+    for _ in track_session_events(events, session={"id": "sesn_float"}):
+        pass
+    rudderstack.ai.flush()
+    response = analytics.one("ai_response_received")["properties"]
+    assert (response["total_input_tokens"], response["total_output_tokens"]) == (100, 4)
+
+
+def test_closing_the_tracked_stream_closes_its_source(analytics):
+    closed: list[str] = []
+    events = SCENARIOS["text_turn_capture"]["streams"][0]["events"]
+
+    def source():
+        try:
+            yield from events
+        finally:
+            closed.append("sync")
+
+    async def asource():
+        try:
+            for event in events:
+                yield event
+        finally:
+            closed.append("async")
+
+    tracked = track_session_events(source(), session={"id": "sesn_close"})
+    next(tracked)
+    tracked.close()
+
+    async def main() -> None:
+        atracked = atrack_session_events(asource(), session={"id": "sesn_aclose"})
+        await anext(atracked)
+        await atracked.aclose()
+
+    asyncio.run(main())
+    assert closed == ["sync", "async"]

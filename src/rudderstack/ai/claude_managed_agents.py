@@ -7,6 +7,8 @@ and passes them through unchanged. Only the session's primary thread is on that 
 
 from __future__ import annotations
 
+import inspect
+import math
 import re
 import time
 import uuid
@@ -16,7 +18,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from . import _core
-from ._bounded import BoundedDict, BoundedSet
+from ._bounded import BoundedDict, BoundedSet, limits
 from ._capture import capture_content_of
 from ._classify import warn_once
 from ._core import (
@@ -27,6 +29,7 @@ from ._core import (
     safe_call,
     start_interaction,
 )
+from ._errors import report
 
 __all__ = ["atrack_session_events", "track_session_events"]
 
@@ -57,6 +60,12 @@ _SETTLE_EVENTS = frozenset(
 # Turns paused at requires_action, by session ID: a later stream of the session resumes them.
 _paused_turns: BoundedDict[str, Interaction] = BoundedDict("claude-managed-agents.paused")
 
+# Event IDs already read, by session ID: a reconnect that reads history again counts them once.
+_seen_by_session: BoundedDict[str, BoundedSet[str]] = BoundedDict("claude-managed-agents.sessions")
+
+# Events that start a new user turn.
+_PROMPT_EVENTS = frozenset({"user.message", "user.define_outcome"})
+
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _FRACTION = re.compile(r"(\.\d{6})\d+")
 
@@ -70,7 +79,9 @@ def _str(value: Any) -> str | None:
 
 
 def _num(value: Any) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        return 0
+    return int(value)
 
 
 def _event_dict(event: Any) -> dict[str, Any] | None:
@@ -137,6 +148,7 @@ class _Tool:
     duration_ms: float | None = None
     result: Any = None
     settled: bool = False
+    keep: bool = True  # arguments and result are kept (under the call cap)
 
 
 @dataclass
@@ -184,7 +196,12 @@ class _SessionTracker:
         self._interaction = interaction
         self._conversation_id = conversation_id
         self._options = options
-        self._seen: BoundedSet[str] = BoundedSet("claude-managed-agents.events")
+        seen = _seen_by_session.get(self._session_id) if self._session_id else None
+        if seen is None:
+            seen = BoundedSet("claude-managed-agents.events")
+            if self._session_id:
+                _seen_by_session[self._session_id] = seen
+        self._seen: BoundedSet[str] = seen
         self._turn: _Turn | None = None
         self._running_at: int | None = None  # the latest session.status_running outside a turn
         self._last_error: str | None = None
@@ -200,8 +217,8 @@ class _SessionTracker:
                 return
             self._seen.add(event_id)
         at = _time_of(event)
-        if _str(event.get("session_thread_id")) and kind.startswith("agent."):
-            # Cross-posted from a subagent thread: not this thread's work.
+        if _str(event.get("session_thread_id")) and kind.startswith(("agent.", "user.")):
+            # Cross-posted from, or aimed at, a subagent thread: not this thread's work.
             if self._turn is not None and event_id is not None:
                 if kind == "agent.custom_tool_use":
                     self._turn.blocking[event_id] = "deferred_tool"
@@ -264,7 +281,12 @@ class _SessionTracker:
         elif kind == "session.status_terminated":
             if self._turn is not None:
                 error_type = self._turn.error_type
-                self._finish("error" if error_type else "success", error_type, None, at)
+                if error_type:
+                    self._finish("error", error_type, None, at)
+                elif self._turn.interrupted:
+                    self._finish("cancelled", "cancelled", None, at)
+                else:
+                    self._finish("success", None, None, at)
         elif kind == "session.deleted" and self._turn is not None:
             self._finish("cancelled", "cancelled", None, at)
 
@@ -286,7 +308,14 @@ class _SessionTracker:
         if turn is None:
             running = self._running_at
             start = min(running, at) if running is not None and at is not None else at
-            turn = self._turn = _Turn(start_at=start, continuation=kind in _SETTLE_EVENTS)
+            # A turn that settles earlier work continues it, also when the settling event was sent
+            # before this stream opened (the paused turn is then the only trace of it).
+            continuation = kind in _SETTLE_EVENTS or (
+                kind not in _PROMPT_EVENTS
+                and self._session_id is not None
+                and self._session_id in _paused_turns
+            )
+            turn = self._turn = _Turn(start_at=start, continuation=continuation)
             self._running_at = None
             if turn.continuation:
                 turn.resumed = self._resume()
@@ -325,7 +354,10 @@ class _SessionTracker:
                 agent_name=self._agent_name,
                 service_tier=speed if speed in ("fast", "standard") else None,
                 error_type=(turn.model_error or "api_error") if failed else None,
-                output_text=turn.request_text,
+                # Past the call cap the core folds calls; their text is not kept.
+                output_text=turn.request_text
+                if len(turn.calls) < limits().max_calls_per_interaction
+                else None,
                 start_at=turn.starts.pop(start_id, None) if start_id else None,
                 end_at=at,
             )
@@ -340,8 +372,10 @@ class _SessionTracker:
             id=key,
             name=_str(event.get("name")),
             mcp_server=_str(event.get("mcp_server_name")) if kind == "agent.mcp_tool_use" else None,
-            args=event.get("input"),
+            # Arguments and results feed declared tool rules; past the call cap they are not kept.
+            args=event.get("input") if len(turn.tools) < limits().max_calls_per_interaction else None,
             at=at,
+            keep=len(turn.tools) < limits().max_calls_per_interaction,
         )
         if event.get("evaluated_permission") == "deny":
             tool.error, tool.error_type = True, "denied"
@@ -356,7 +390,7 @@ class _SessionTracker:
         if tool is None or tool.settled:
             return
         tool.settled = True
-        tool.result = event.get("content")
+        tool.result = event.get("content") if tool.keep else None
         if tool.error_type != "denied":
             tool.error = event.get("is_error") is True
         if tool.at is not None and at is not None:
@@ -580,6 +614,22 @@ def _tracked[T](events: Iterable[T], tracker: _SessionTracker) -> Iterator[T]:
         raise
     finally:
         safe_call(tracker.close, failure)
+        close = getattr(events, "close", None)
+        if callable(close):
+            safe_call(close)  # as a `for await` loop closes its source in Node.js
+
+
+async def _aclose(events: Any) -> None:
+    """Closes an async source: ``aclose()`` (async generators), else ``close()`` (SDK streams)."""
+    close = getattr(events, "aclose", None) or getattr(events, "close", None)
+    if not callable(close):
+        return
+    try:
+        result = close()
+        if inspect.isawaitable(result):
+            await result
+    except Exception as exc:  # tracking must never break the caller
+        report("internal", "claude-managed-agents.close", exc)
 
 
 def atrack_session_events[T](
@@ -610,3 +660,4 @@ async def _atracked[T](events: AsyncIterable[T], tracker: _SessionTracker) -> As
         raise
     finally:
         safe_call(tracker.close, failure)
+        await _aclose(events)
