@@ -498,17 +498,17 @@ def _caller_model(meta: Mapping[str, Any]) -> dict[str, str]:
         try:
             holder = meta.get(key)
             model = holder.get("model") if isinstance(holder, Mapping) else None
-        except Exception:  # noqa: S112 - a throwing getter is no model
+            if not isinstance(model, str) or not (value := str.__str__(model).strip(_WHITE_SPACE)):
+                continue
+            lower = value.lower()
+            valid = (
+                len(value) <= LABEL_MAX_CHARS
+                and _CALLER_MODEL.fullmatch(value) is not None
+                and not lower.startswith(_CALLER_MODEL_UNKNOWN_PREFIXES)
+                and not lower.endswith(_CALLER_MODEL_UNKNOWN_EXTENSIONS)
+            )
+        except Exception:  # noqa: S112 - a throwing getter or normalization is no model
             continue
-        if not isinstance(model, str) or not (value := model.strip(_WHITE_SPACE)):
-            continue
-        lower = value.lower()
-        valid = (
-            len(value) <= LABEL_MAX_CHARS
-            and _CALLER_MODEL.fullmatch(value) is not None
-            and not lower.startswith(_CALLER_MODEL_UNKNOWN_PREFIXES)
-            and not lower.endswith(_CALLER_MODEL_UNKNOWN_EXTENSIONS)
-        )
         return {"caller_model": value if valid else "unknown", "caller_model_source": "client_metadata"}
     return {}
 

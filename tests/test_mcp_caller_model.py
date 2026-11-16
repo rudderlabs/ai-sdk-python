@@ -107,6 +107,54 @@ async def test_throwing_model_getter_keeps_the_request_tracked(local_analytics):
     assert dict(req.caller_model) == {}
 
 
+class _ThrowingStrip(str):
+    def strip(self, chars=None):
+        raise RuntimeError("strip failed")
+
+
+class _ThrowingLower(str):
+    def strip(self, chars=None):
+        return self
+
+    def lower(self):
+        raise RuntimeError("lower failed")
+
+
+class _ThrowingLength(str):
+    def strip(self, chars=None):
+        return self
+
+    def __len__(self):
+        raise RuntimeError("length failed")
+
+
+@pytest.mark.parametrize("model_type", [_ThrowingStrip, _ThrowingLower, _ThrowingLength])
+@pytest.mark.parametrize("key", [rmcp.META_AI_INVOCATION, rmcp.META_CODEX_TURN])
+@pytest.mark.parametrize("value", [" \t", "claude-opus-4-5"])
+def test_throwing_model_normalization_uses_plain_string(model_type, key, value):
+    meta = {key: {"model": model_type(value)}}
+    if key == rmcp.META_AI_INVOCATION:
+        meta[rmcp.META_CODEX_TURN] = {"model": "gpt-5.2-codex"}
+    expected = value.strip() or ("gpt-5.2-codex" if key == rmcp.META_AI_INVOCATION else None)
+    assert rmcp._caller_model(meta) == (
+        {"caller_model": expected, "caller_model_source": "client_metadata"} if expected else {}
+    )
+
+
+async def test_throwing_model_normalization_keeps_the_request_tracked(local_analytics):
+    req = await installed(build(local_analytics))._request(
+        context(
+            "tools/call",
+            {
+                "name": "add",
+                "arguments": {},
+                "_meta": {rmcp.META_AI_INVOCATION: {"model": _ThrowingStrip(" ")}},
+            },
+        )
+    )
+    assert dict(req.caller_model) == {}
+
+
 class _CountingModel(dict):
     reads = 0
 
