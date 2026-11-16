@@ -9,6 +9,7 @@
 - [Events](#events)
 - [Protocol versions](#protocol-versions)
 - [Identity](#identity)
+- [Auth providers](#auth-providers)
 - [Joining the calling agent](#joining-the-calling-agent)
 - [Agent-reported context](#agent-reported-context)
 - [Declared tool events](#declared-tool-events)
@@ -138,6 +139,65 @@ On the handshake versions, elicitation is observed when sent through the request
 A hook may explicitly accept a second positional parameter named `ctx` without a default: `identify(auth, ctx)`. Optional parameters keep their defaults, and variadic parameters do not opt in to context. The current request is available as `ctx.method` and `ctx.params`; a tool call has `ctx.params["name"]` and `ctx.params["arguments"]`. Use a workspace argument to return `account_id`. Returned `user_id` and `account_id` apply only to that request's events. Existing `identify(auth)` hooks keep working; experimental MCP Events helpers pass `None` as `ctx`.
 
 Client info uses `initialize`'s `params.clientInfo` first, even without a session, then `_meta["io.modelcontextprotocol/clientInfo"]` on every request type, then session state. Only when all supply no name or version does `resolve_client(ctx)` run; it returns `ClientInfo` (`{"name": ..., "version": ...}`) or `None`. Its context is the same as `identify`'s second argument, and exceptions are swallowed. When these sources and `resolve_client` supply no client details, the server uses the client name and version remembered from the latest successful `initialize` (ordered by request receipt) for the same OAuth client ID and user identity (`user_id`, else `anonymous_id`). Only when no earlier source, including the remembered client, supplies a name or version does `client_info_fallback(ctx)` run; a title alone counts as unknown for the fallback. It has the same signature, context and exception swallowing as `resolve_client`; for example, it can read the request's User-Agent on stateless endpoints. Its result supplies client details to `mcp_client_seen` on eligible requests just like `resolve_client`. Remembered-client state is shared per server name, per process, for `client_seen_window` (default 24 hours), bounded to 10,000 entries with the oldest evicted; a window of zero disables remembering. Nothing is remembered when both keys are empty; protocol version and capabilities are never remembered. One user running two clients under the same OAuth client can be attributed to whichever initialized last. `mcp_session_id` is still absent on stateless endpoints. `mcp_client_seen` behavior is unchanged. Every wrapper request event carries `server_version` when known from the server or its initialize response; unknown versions are omitted.
+
+## Auth providers
+
+When Clerk, WorkOS, Auth0 or Stytch protects your server, each request already carries a verified user and, when selected, an organisation. Verify the token in your HTTP middleware, then map its subject to `user_id` and its organisation to `account_id` in `identify`, so MCP usage joins the rest of your product data. Never send the token itself.
+
+Clerk issues OAuth access tokens to MCP clients as JWTs by default; `sub` is the Clerk user ID (`user_...`). Enable `user:org:read` on the OAuth application and list it in the protected resource metadata's `scopes_supported`. When the client requests that scope, the consent screen lets the user pick an organisation and the token includes a top-level `org_id`; with consent disabled, it uses the user's last active organisation. Without that scope, there is no `org_id` and `account_id` stays unset ([Clerk's organisation scope](https://clerk.com/changelog/2026-05-14-oauth-organizations)).
+
+For JWT tokens, install `PyJWT[crypto]==2.15.1` (this sample uses `mcp==2.2.0`). Pass this `TokenVerifier` as `token_verifier` when constructing your HTTP `MCPServer` with its `AuthSettings`; the MCP bearer middleware calls it before `identify`. It uses Clerk's [JWKS URL](https://clerk.com/docs/guides/sessions/manual-jwt-verification) and verifies the signature, expiry and audience (your MCP resource URL) before reading claims. Clerk adds `aud` only after you add that URL under **Agents → MCP servers** in the Clerk Dashboard; until then, audience verification rejects every token.
+
+```python
+from asyncio import to_thread
+
+import jwt
+from mcp.server.auth.provider import AccessToken, TokenVerifier
+
+from rudderstack.ai.mcp import wrap_mcp_server
+
+RESOURCE_URL = "https://mcp.example.com/mcp"
+jwks = jwt.PyJWKClient("https://<your Clerk Frontend API>/.well-known/jwks.json")
+
+
+class ClerkVerifier(TokenVerifier):
+    async def verify_token(self, token: str) -> AccessToken | None:
+        try:
+            key = await to_thread(jwks.get_signing_key_from_jwt, token)
+            claims = jwt.decode(
+                token,
+                key.key,
+                algorithms=["RS256"],
+                audience=RESOURCE_URL,
+                options={"require": ["sub", "exp", "aud"]},
+            )
+        except jwt.PyJWTError:
+            return None
+        return AccessToken(
+            token=token,
+            subject=claims["sub"],
+            claims=claims,
+            client_id=claims.get("client_id", ""),
+            scopes=claims.get("scp") or claims.get("scope", "").split(),
+            expires_at=claims["exp"],
+            resource=RESOURCE_URL,
+        )
+
+
+def identify(auth: AccessToken | None) -> dict[str, str | None]:
+    if auth is None:
+        return {}
+    return {"user_id": auth.subject, "account_id": (auth.claims or {}).get("org_id")}
+
+
+wrap_mcp_server(server, analytics=rudder_analytics, identify=identify)
+```
+
+Runnable Node example: [`mcp-server-clerk`](https://github.com/rudderlabs/ai-sdk-node/tree/main/examples/mcp-server-clerk).
+
+- [WorkOS AuthKit](https://workos.com/docs/authkit/sessions): access token `sub` is the user; `org_id` is the selected organisation, when present.
+- [Auth0](https://auth0.com/docs/manage-users/organizations/using-tokens): `sub` is the user; `org_id` is present when the token was issued for an Auth0 Organization.
+- [Stytch](https://stytch.com/docs/api-reference/b2b/api/connected-apps/methods/authenticate-access-token-local): `sub` is the member/user; for B2B, use `organization_id` inside the `https://stytch.com/organization` claim ([Python verifier](https://github.com/stytchauth/stytch-python/blob/main/stytch/b2b/api/idp.py)).
 
 ## Joining the calling agent
 
