@@ -23,7 +23,7 @@ from rudderstack.ai import ai_interaction
 class Case:
     name: str
     body: bytes
-    consume: Callable[[Any, bool], list[Any]]
+    consume: Callable[[Any, bool], dict[str, Any]]
     """Streams one request through a transport on a raw (``False``) or wrapped client; returns the chunks."""
 
 
@@ -40,7 +40,7 @@ def _openai(transport: Any, wrapped: bool) -> Any:
     return wrap_openai(client) if wrapped else client
 
 
-def _chat(transport: Any, wrapped: bool) -> list[Any]:
+def _chat(transport: Any, wrapped: bool) -> dict[str, Any]:
     # The recorded stream ends with a usage chunk; without asking for it, the wrapper (which asks on
     # the app's behalf) would rightly hide that chunk from the app.
     return chunks(
@@ -53,11 +53,11 @@ def _chat(transport: Any, wrapped: bool) -> list[Any]:
     )
 
 
-def _responses(transport: Any, wrapped: bool) -> list[Any]:
+def _responses(transport: Any, wrapped: bool) -> dict[str, Any]:
     return chunks(_openai(transport, wrapped).responses.create(model="gpt-4.1-mini", input="hi", stream=True))
 
 
-def _anthropic(transport: Any, wrapped: bool) -> list[Any]:
+def _anthropic(transport: Any, wrapped: bool) -> dict[str, Any]:
     anthropic = pytest.importorskip("anthropic")
     httpx2 = pytest.importorskip("httpx2")  # the HTTP package Anthropic's SDK uses
     from rudderstack.ai.anthropic import wrap_anthropic
@@ -103,7 +103,7 @@ def seen() -> list[Any]:
 def tracked(case: Case, body: bytes, cuts: list[int]) -> Any:
     """One wrapped stream inside an interaction, with the body delivered in pieces split at ``cuts``."""
 
-    def run() -> list[Any]:
+    def run() -> dict[str, Any]:
         with ai_interaction(user_id="u", conversation_id="c"):
             return case.consume(streaming(body, cuts, _http(case)), True)
 
@@ -119,7 +119,7 @@ def _configure() -> None:
 def test_same_chunks_and_events_however_the_bytes_are_split(case: Case) -> None:
     analytics.events.clear()
     whole = tracked(case, case.body, [])
-    assert "value" in whole, whole
+    assert "value" in whole and "error" not in whole["value"], whole
     events = seen()
     assert events
 

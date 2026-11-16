@@ -156,6 +156,13 @@ def non_negative_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def chunks(stream: Iterator[Any]) -> list[Any]:
-    """Every chunk of a provider SDK stream, as plain data."""
-    return [c.model_dump(mode="json", warnings=False) if hasattr(c, "model_dump") else c for c in stream]
+def chunks(stream: Iterator[Any]) -> dict[str, Any]:
+    """Every chunk of a provider SDK stream the app got, as plain data, and the error that ended the
+    stream early, if any."""
+    out: list[Any] = []
+    try:
+        for c in stream:
+            out.append(c.model_dump(mode="json", warnings=False) if hasattr(c, "model_dump") else c)
+    except Exception as exc:
+        return {"chunks": out, "error": f"{type(exc).__name__}: {exc}"}
+    return {"chunks": out}

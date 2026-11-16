@@ -11,7 +11,7 @@ import pytest
 
 pytest.importorskip("mcp.server.mcpserver", reason="needs the mcp extra")
 
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 from mcp import Client
 from property_support import Collect, json_value, spec_errors
@@ -92,8 +92,10 @@ def w3c_field(length: int) -> st.SearchStrategy[str]:
 def test_reads_the_trace_id_exactly_when_a_traceparent_is_valid_w3c(
     version: str, trace: str, parent: str, flags: str, rest: str
 ) -> None:
-    # The Node.js and Go rule: lowercase hex, not version ff, neither ID all zeros; later W3C
-    # versions may add fields after the flags.
+    # The W3C rule: lowercase hex, not version ff, neither ID all zeros; version 00 is exactly 55
+    # characters, and only later versions may add fields after the flags. Node.js and Go read 00 with
+    # extra fields today (SDK-6930), so that case is left out.
+    assume(version != "00" or rest == "")
     lower = all(f == f.lower() for f in (version, trace, parent, flags))
     valid = lower and version != "ff" and trace.strip("0") != "" and parent.strip("0") != ""
     assert rmcp._trace_id({"traceparent": f"{version}-{trace}-{parent}-{flags}{rest}"}) == (

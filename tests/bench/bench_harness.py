@@ -136,6 +136,8 @@ def measure(scenario: Scenario) -> Result:
     ops, s, gcs = _ops(scenario), _Samples(), _GcCounter()
 
     def batch(side: str, op: Callable[[], Any]) -> None:
+        # Start each batch collected, so one side's garbage is not collected in the other's batch.
+        gc.collect()
         cpu0 = time.process_time_ns()
         gcs.side = side
         for _ in range(ops):
@@ -168,6 +170,7 @@ async def ameasure(scenario: Scenario) -> Result:
     ops, s, gcs = _ops(scenario), _Samples(), _GcCounter()
 
     async def batch(side: str, op: Callable[[], Awaitable[Any]]) -> None:
+        gc.collect()
         cpu0 = time.process_time_ns()
         gcs.side = side
         for _ in range(ops):

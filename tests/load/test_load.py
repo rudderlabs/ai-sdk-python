@@ -64,148 +64,157 @@ async def test_memory_stays_bounded_and_every_event_arrives() -> None:
         max_retries=2,
         on_error=lambda *_: None,
     )
-    errors: Counter[str] = Counter()
-    rudderstack.ai.configure(
-        analytics=client,
-        flush_on_exit=False,
-        limits={"max_map_entries": MAX_MAP_ENTRIES},
-        on_error=lambda _error, info: errors.update([info["kind"]]),
-    )
-    openai = wrap_openai(fake_async_openai(stream_chunks=20, fail_every=50))
-    seq = 0
-    done = Counter[str]()
+    # Released however the test ends, so a failed assertion or worker leaves nothing running.
+    try:
+        errors: Counter[str] = Counter()
+        rudderstack.ai.configure(
+            analytics=client,
+            flush_on_exit=False,
+            limits={"max_map_entries": MAX_MAP_ENTRIES},
+            on_error=lambda _error, info: errors.update([info["kind"]]),
+        )
+        openai = wrap_openai(fake_async_openai(stream_chunks=20, fail_every=50))
+        seq = 0
+        done = Counter[str]()
 
-    async def turn(n: int) -> str | None:
-        interaction_id = None
-        try:
-            with ai_interaction(
-                user_id=f"user-{n % 50_000}", conversation_id=f"c-{n % 5_000}"
-            ) as interaction:
-                interaction_id = interaction.id
-                if n % 10 == 0:
-                    async for _ in await openai.chat.completions.create(**CHAT_PARAMS, stream=True):
-                        pass
-                    return interaction_id
-                first = await openai.chat.completions.create(**CHAT_PARAMS, tools=TOOLS)
-                message = first.choices[0].message
-                calls = message.tool_calls or []
-                await openai.chat.completions.create(
-                    **{
-                        **CHAT_PARAMS,
-                        "messages": [
-                            *CHAT_PARAMS["messages"],
-                            message.model_dump(exclude_none=True),
-                            *[
-                                {"role": "tool", "tool_call_id": c.id, "content": "shipped"}
-                                for c in calls[:1]
+        async def turn(n: int) -> str | None:
+            interaction_id = None
+            try:
+                with ai_interaction(
+                    user_id=f"user-{n % 50_000}", conversation_id=f"c-{n % 5_000}"
+                ) as interaction:
+                    interaction_id = interaction.id
+                    if n % 10 == 0:
+                        async for _ in await openai.chat.completions.create(**CHAT_PARAMS, stream=True):
+                            pass
+                        return interaction_id
+                    first = await openai.chat.completions.create(**CHAT_PARAMS, tools=TOOLS)
+                    message = first.choices[0].message
+                    calls = message.tool_calls or []
+                    await openai.chat.completions.create(
+                        **{
+                            **CHAT_PARAMS,
+                            "messages": [
+                                *CHAT_PARAMS["messages"],
+                                message.model_dump(exclude_none=True),
+                                *[
+                                    {"role": "tool", "tool_call_id": c.id, "content": "shipped"}
+                                    for c in calls[:1]
+                                ],
                             ],
-                        ],
-                    },
-                    tools=TOOLS,
-                )
-        except Exception:  # every 50th provider request fails with 429
-            pass
-        return interaction_id
+                        },
+                        tools=TOOLS,
+                    )
+            except Exception:  # every 50th provider request fails with 429
+                pass
+            return interaction_id
 
-    async def phase(seconds: float, sessions: list[Client], warmup: Any = None) -> float:
-        nonlocal seq
-        started = time.monotonic()
-        until = started + seconds
-        next_slot = started
-        warmed = False
+        async def phase(seconds: float, sessions: list[Client], warmup: Any = None) -> float:
+            nonlocal seq
+            started = time.monotonic()
+            until = started + seconds
+            next_slot = started
+            warmed = False
 
-        async def worker(session: Client) -> None:
-            nonlocal seq, next_slot, warmed
-            while True:
-                # Each worker takes the next slot of a shared schedule of RATE starts per second.
-                slot = next_slot
-                next_slot += 1 / RATE
-                if slot >= until:
-                    return
-                if (wait := slot - time.monotonic()) > 0:
-                    await asyncio.sleep(wait)
-                n = seq
-                seq += 1
-                interaction_id = await turn(n)
-                done["interactions"] += 1
-                meta = {"com.rudderstack/interaction_id": interaction_id} if interaction_id else None
-                await session.call_tool("lookup_order", {"order": f"A-{n % 100}"}, meta=meta)  # type: ignore[arg-type]
-                done["mcp_calls"] += 1
-                if warmup and not warmed and time.monotonic() - started > seconds / 4:
-                    warmed = True
-                    warmup()
+            async def worker(session: Client) -> None:
+                nonlocal seq, next_slot, warmed
+                while True:
+                    # Each worker takes the next slot of a shared schedule of RATE starts per second.
+                    slot = next_slot
+                    next_slot += 1 / RATE
+                    if slot >= until:
+                        return
+                    if (wait := slot - time.monotonic()) > 0:
+                        await asyncio.sleep(wait)
+                    n = seq
+                    seq += 1
+                    interaction_id = await turn(n)
+                    done["interactions"] += 1
+                    meta = {"com.rudderstack/interaction_id": interaction_id} if interaction_id else None
+                    await session.call_tool("lookup_order", {"order": f"A-{n % 100}"}, meta=meta)  # type: ignore[arg-type]
+                    done["mcp_calls"] += 1
+                    if warmup and not warmed and time.monotonic() - started > seconds / 4:
+                        warmed = True
+                        warmup()
 
-        await asyncio.gather(*(worker(s) for s in sessions))
-        return time.monotonic() - started
+            await asyncio.gather(*(worker(s) for s in sessions))
+            return time.monotonic() - started
 
-    # One MCP server per connection, all with one name: their state is shared, as when a server is
-    # rebuilt per request.
-    servers = []
-    for _ in range(WORKERS):
-        server = mcp_server(SERVER)
-        wrap_mcp_server(server)
-        servers.append(server)
-    warm_blocks = 0
+        # One MCP server per connection, all with one name: their state is shared, as when a server is
+        # rebuilt per request.
+        servers = []
+        for _ in range(WORKERS):
+            server = mcp_server(SERVER)
+            wrap_mcp_server(server)
+            servers.append(server)
+        warm_blocks = 0
 
-    def warmup() -> None:
-        nonlocal warm_blocks
-        warm_blocks = live_blocks()
+        def warmup() -> None:
+            nonlocal warm_blocks
+            warm_blocks = live_blocks()
 
-    async with _sessions(servers) as sessions:
-        phase1 = await phase(SECONDS, sessions, warmup)
-        sent1 = Counter(done)
-        assert rudderstack.ai.flush(timeout=60)
-        delivered1 = {
-            "responses": plane.counts["ai_response_received"],
-            "mcp_calls": plane.counts["mcp_tool_called"],
+        async with _sessions(servers) as sessions:
+            phase1 = await phase(SECONDS, sessions, warmup)
+            sent1 = Counter(done)
+            assert rudderstack.ai.flush(timeout=60)
+            delivered1 = {
+                "prompts": plane.counts["ai_user_prompt_created"],
+                "responses": plane.counts["ai_response_received"],
+                "mcp_calls": plane.counts["mcp_tool_called"],
+            }
+
+            plane.failing = True
+            phase2 = await phase(SECONDS / 2, sessions)
+            plane.failing = False
+        rudderstack.ai.flush(timeout=60)
+        end_blocks = live_blocks()
+        state = rmcp._states.get(SERVER)
+        assert state is not None
+        maps = {
+            "mcp.scopes": len(state.scopes),
+            "mcp.argHashes": len(state.arg_hashes),
+            "mcp.clientSeen": len(state.seen),
+            "mcp.clients": len(state.clients),
+            "mcp.servers": len(rmcp._states),
         }
+        p2 = done["interactions"] - sent1["interactions"]
+        summary = "\n".join(
+            [
+                f"### Python load test (python {platform.python_version()}, {WORKERS} workers, "
+                f"{RATE:.0f} interactions/s target)",
+                "",
+                "| Phase | Seconds | Interactions | MCP calls | Interactions/s | Data plane |",
+                "| --- | --- | --- | --- | --- | --- |",
+                f"| 1 healthy | {phase1:.0f} | {sent1['interactions']} | {sent1['mcp_calls']} | "
+                f"{sent1['interactions'] / phase1:.0f} | {delivered1['prompts']} prompts, "
+                f"{delivered1['responses']} answers, "
+                f"{delivered1['mcp_calls']} tool calls delivered |",
+                f"| 2 HTTP 500 | {phase2:.0f} | {p2} | {done['mcp_calls'] - sent1['mcp_calls']} | "
+                f"{p2 / phase2:.0f} | {plane.rejected_batches} batches rejected |",
+                "",
+                f"Live memory blocks after GC: {warm_blocks} after warm-up, {end_blocks} at the end. "
+                f"Open interactions at the end: {len(_core._open_interactions)}. "
+                f"MCP map sizes (cap {MAX_MAP_ENTRIES}): {maps}. "
+                f"Contained errors: {dict(errors)}.",
+                "",
+            ]
+        )
+        _publish(summary)
 
-        plane.failing = True
-        phase2 = await phase(SECONDS / 2, sessions)
-        plane.failing = False
-    rudderstack.ai.flush(timeout=60)
-    end_blocks = live_blocks()
-    state = rmcp._states.get(SERVER)
-    assert state is not None
-    maps = {
-        "mcp.scopes": len(state.scopes),
-        "mcp.argHashes": len(state.arg_hashes),
-        "mcp.clientSeen": len(state.seen),
-        "mcp.clients": len(state.clients),
-        "mcp.servers": len(rmcp._states),
-    }
-    p2 = done["interactions"] - sent1["interactions"]
-    summary = "\n".join(
-        [
-            f"### Python load test (python {platform.python_version()}, {WORKERS} workers, "
-            f"{RATE:.0f} interactions/s target)",
-            "",
-            "| Phase | Seconds | Interactions | MCP calls | Interactions/s | Data plane |",
-            "| --- | --- | --- | --- | --- | --- |",
-            f"| 1 healthy | {phase1:.0f} | {sent1['interactions']} | {sent1['mcp_calls']} | "
-            f"{sent1['interactions'] / phase1:.0f} | {delivered1['responses']} answers, "
-            f"{delivered1['mcp_calls']} tool calls delivered |",
-            f"| 2 HTTP 500 | {phase2:.0f} | {p2} | {done['mcp_calls'] - sent1['mcp_calls']} | "
-            f"{p2 / phase2:.0f} | {plane.rejected_batches} batches rejected |",
-            "",
-            f"Live memory blocks after GC: {warm_blocks} after warm-up, {end_blocks} at the end. "
-            f"Open interactions at the end: {len(_core._open_interactions)}. "
-            f"MCP map sizes (cap {MAX_MAP_ENTRIES}): {maps}. "
-            f"Contained errors: {dict(errors)}.",
-            "",
-        ]
-    )
-    _publish(summary)
-    client.shutdown()
-    plane.close()
-    reset()
-
-    assert delivered1 == {"responses": sent1["interactions"], "mcp_calls": sent1["mcp_calls"]}
-    assert len(_core._open_interactions) == 0
-    assert len(_core._paused_interactions) == 0
-    assert all(size <= MAX_MAP_ENTRIES for size in maps.values()), maps
-    assert errors["internal"] == 0, "no SDK step may fail"
-    assert end_blocks <= warm_blocks * BLOCK_GROWTH + BLOCK_SLACK
+        assert delivered1 == {
+            "prompts": sent1["interactions"],
+            "responses": sent1["interactions"],
+            "mcp_calls": sent1["mcp_calls"],
+        }
+        assert len(_core._open_interactions) == 0
+        assert len(_core._paused_interactions) == 0
+        assert all(size <= MAX_MAP_ENTRIES for size in maps.values()), maps
+        assert errors["internal"] == 0, "no SDK step may fail"
+        assert end_blocks <= warm_blocks * BLOCK_GROWTH + BLOCK_SLACK
+    finally:
+        client.shutdown()
+        plane.close()
+        reset()
 
 
 def _publish(summary: str) -> None:
