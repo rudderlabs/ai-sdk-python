@@ -513,3 +513,44 @@ def test_a_settled_joined_call_leaves_nothing_pending(analytics: Any, path: str)
     [only] = [e["properties"] for e in analytics.named("ai_otel_span")]
     assert only["span_id"] == f"{outer.get_span_context().span_id:016x}"
     provider.shutdown()
+
+
+def test_a_joined_agents_model_span_keeps_the_otel_owners_parent_for_its_fallback(analytics: Any) -> None:
+    from types import SimpleNamespace
+
+    from rudderstack.ai.openai_agents import RudderStackAgentsTraceProcessor
+
+    ai.configure(emit_spans=True)
+    provider = rejecting_owner_setup(analytics)
+    tracer = provider.get_tracer("app")
+    processor = RudderStackAgentsTraceProcessor()
+
+    def sdk(span_id: str, parent: str | None, kind: str) -> Any:
+        return SimpleNamespace(
+            trace_id="sdk-trace",
+            span_id=span_id,
+            parent_id=parent,
+            started_at="2026-01-01T00:00:00+00:00",
+            ended_at="2026-01-01T00:00:01+00:00",
+            span_data=SimpleNamespace(type=kind, name=span_id, model="gpt-4o-mini"),
+            error=None,
+        )
+
+    with ai.ai_interaction(user_id="u"), tracer.start_as_current_span("root") as root:
+        agent, generation = sdk("agent", None, "agent"), sdk("gen", "agent", "generation")
+        processor.on_span_start(agent)
+        outer = tracer.start_span("chat outer", attributes=MODEL)
+        with trace.use_span(outer, end_on_exit=False):
+            processor.on_span_start(generation)
+            processor.on_span_end(generation)
+        end_rejected(outer)
+        processor.on_span_end(agent)
+        processor.on_trace_end(SimpleNamespace(trace_id="sdk-trace"))
+    assert provider.force_flush()
+    gen = next(
+        e["properties"] for e in analytics.named("ai_otel_span") if e["properties"]["span_name"] == "gen"
+    )
+    assert gen["span_id"] == f"{outer.get_span_context().span_id:016x}"
+    assert gen["parent_span_id"] == f"{root.get_span_context().span_id:016x}"
+    processor.shutdown()
+    provider.shutdown()

@@ -130,7 +130,10 @@ class AgentsIntegrationSpans:
             handle.otel_owned = False
             handle.span_id = self.span_id(key, interaction)
         self.ids[key].span = handle
-        if parent_id:
+        # A model span joined to an OTel span keeps that span's parent, used if it is sent in its place.
+        if handle.otel_owned:
+            pass
+        elif parent_id:
             handle.parent_span_id = self.span_id((sdk.trace_id, parent_id), interaction)
         elif parent is not None:
             handle.parent_span_id = parent.span_id
