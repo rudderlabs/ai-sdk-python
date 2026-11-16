@@ -1,0 +1,69 @@
+{
+  "answer": {
+    "id": "resp_lite",
+    "object": "response",
+    "created_at": 1,
+    "model": "gpt-4o-mini",
+    "status": "completed",
+    "output": [
+      {
+        "type": "message",
+        "id": "msg_lite",
+        "role": "assistant",
+        "status": "completed",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "secret ann@example.com",
+            "annotations": []
+          }
+        ]
+      }
+    ],
+    "usage": {
+      "input_tokens": 1200,
+      "output_tokens": 40,
+      "total_tokens": 1240,
+      "input_tokens_details": {
+        "cached_tokens": 1024
+      },
+      "output_tokens_details": {
+        "reasoning_tokens": 8
+      }
+    },
+    "parallel_tool_calls": true,
+    "tool_choice": "auto",
+    "tools": []
+  },
+  "tool_call": {
+    "id": "resp_lite_tool",
+    "object": "response",
+    "created_at": 1,
+    "model": "gpt-4o-mini",
+    "status": "completed",
+    "output": [
+      {
+        "type": "function_call",
+        "id": "fc_lite",
+        "call_id": "call_w",
+        "name": "get_weather",
+        "arguments": "{\"city\":\"secret Paris\"}",
+        "status": "completed"
+      }
+    ],
+    "usage": {
+      "input_tokens": 1200,
+      "output_tokens": 40,
+      "total_tokens": 1240,
+      "input_tokens_details": {
+        "cached_tokens": 1024
+      },
+      "output_tokens_details": {
+        "reasoning_tokens": 8
+      }
+    },
+    "parallel_tool_calls": true,
+    "tool_choice": "auto",
+    "tools": []
+  }
+}

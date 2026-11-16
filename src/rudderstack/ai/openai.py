@@ -523,6 +523,10 @@ def _record_response(provider: str) -> Any:
         started_ns: int | None = None,
         _request: Any = None,
         headers: Any = None,
+        *,
+        model_override: str | None = None,
+        cost_override: float | None = None,
+        cache_write_tokens: int = 0,
     ) -> None:
         usage = get(response, "usage")
         output = get(response, "output") or []
@@ -556,14 +560,17 @@ def _record_response(provider: str) -> Any:
             finish_reason = status
         recorded = interaction.record_call(
             provider=provider,
-            model=served_model or requested_model,
+            model=model_override or served_model or requested_model,
             requested_model=requested_model,
             input_tokens=get(usage, "input_tokens", 0) or 0,  # includes cached tokens
             output_tokens=get(usage, "output_tokens", 0) or 0,
             reasoning_tokens=get(get(usage, "output_tokens_details"), "reasoning_tokens"),
             cached_input_tokens=get(get(usage, "input_tokens_details"), "cached_tokens", 0) or 0,
+            cache_write_tokens=cache_write_tokens,
             # A cancelled response stays unpriced, like any cancelled call.
-            cost_usd=cost if status != "cancelled" else None,
+            cost_usd=(cost_override if cost_override is not None else cost)
+            if status != "cancelled"
+            else None,
             response_id=get(response, "id"),
             finish_reason=finish_reason,
             error_type=error_type,

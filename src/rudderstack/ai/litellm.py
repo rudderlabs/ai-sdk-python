@@ -1,4 +1,4 @@
-"""LiteLLM SDK integration: ``litellm.completion`` and ``litellm.acompletion``.
+"""LiteLLM SDK integration: completions and Responses, sync and async.
 
 Example:
     >>> import litellm
@@ -9,10 +9,12 @@ Example:
 This is the path for frameworks that call LiteLLM (CrewAI, DSPy, smolagents). One public call is one
 recorded call: LiteLLM's ``fallbacks=`` retries through ``litellm.acompletion`` again, and those inner
 attempts are not reported on their own. Cost is LiteLLM's ``_hidden_params["response_cost"]`` (the
-provider's own cost when it reports one, e.g. OpenRouter's), else a registered price. Streams report usage
-only with ``stream_options.include_usage``: it is asked for when the caller set no ``stream_options``, and
+provider's own cost when it reports one, e.g. OpenRouter's), then usage cost, else a registered price.
+Completion streams report usage only with ``stream_options.include_usage``: it is asked for when the
+caller set no ``stream_options``, and
 the extra usage-only chunk is then hidden. Their cost comes from ``usage.cost`` when present, else a
-registered price.
+registered price. Responses reuse the OpenAI Responses parser for usage, status, hosted and function
+tools, content and streamed events; inner completion bridges are excluded.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ import sys
 import threading
 import time
 import weakref
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from types import ModuleType
 from typing import Any, Protocol, cast
@@ -49,6 +52,10 @@ from .openai import (
     _chat_tool_name,
     _content,
     _record_chat_tool_results,
+    _record_response,
+    _record_response_tool_results,
+    _responses_input_messages,
+    _ResponsesStreamObserver,
 )
 
 __all__ = ["instrument_litellm", "uninstrument_litellm"]
@@ -59,19 +66,25 @@ INTEGRATION = "litellm"
 class _LiteLLMModule(Protocol):
     completion: Any
     acompletion: Any
+    responses: Any
+    aresponses: Any
 
 
 @dataclass
 class _State:
     completion: Any
     acompletion: Any
+    responses: Any
+    aresponses: Any
     wrapped_completion: Any
     wrapped_acompletion: Any
+    wrapped_responses: Any
+    wrapped_aresponses: Any
 
 
 _states: weakref.WeakKeyDictionary[ModuleType, _State] = weakref.WeakKeyDictionary()
 _lock = threading.Lock()
-# Set while a tracked call runs: fallbacks= calls litellm.acompletion again through the module attribute.
+# Set while a tracked call runs: fallback attempts and Responses completion bridges are inner calls.
 _inside_call: contextvars.ContextVar[bool] = contextvars.ContextVar("rudderstack_litellm_call", default=False)
 # A sync completion(fallbacks=...) inside a running event loop runs its attempts on another thread, which
 # does not see the contextvar: those attempts are recognised by their caller instead.
@@ -91,10 +104,15 @@ def _module(module: ModuleType | None) -> ModuleType:
 
 
 def _cache_usage(usage: Any) -> tuple[int, int]:
-    """Cache-read and cache-write tokens, both part of LiteLLM's ``prompt_tokens``."""
-    details = get(usage, "prompt_tokens_details")
+    """Cache-read and cache-write tokens, included in LiteLLM's completion or Responses input."""
+    details = get(usage, "prompt_tokens_details") or get(usage, "input_tokens_details")
     cached = get(details, "cached_tokens") or get(usage, "cache_read_input_tokens") or 0
-    created = get(usage, "cache_creation_input_tokens") or get(details, "cache_creation_tokens") or 0
+    created = (
+        get(usage, "cache_creation_input_tokens")
+        or get(details, "cache_creation_tokens")
+        or get(details, "cache_write_tokens")
+        or 0
+    )
     return cached, created
 
 
@@ -152,14 +170,17 @@ def _record(
         )
 
 
-def _request(original: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> dict[str, Any]:
+def _request(
+    original: Any, args: tuple[Any, ...], kwargs: dict[str, Any], responses: bool = False
+) -> dict[str, Any]:
     """The call's arguments by name: ``completion(model, messages, ...)`` takes those two positionally too."""
     request = dict(kwargs)
+    names = ("input", "model") if responses else ("model", "messages")
     try:
         bound = inspect.signature(original).bind_partial(*args, **kwargs).arguments
     except (TypeError, ValueError):
-        bound = dict(zip(("model", "messages"), args, strict=False))
-    for name in ("model", "messages"):
+        bound = dict(zip(names, args, strict=False))
+    for name in names:
         if name in bound:
             request.setdefault(name, bound[name])
     return request
@@ -225,6 +246,106 @@ class _StreamObserver(BaseStreamObserver):
         super().finish(status, exc)
 
 
+def _record_responses(
+    interaction: Interaction,
+    response: Any,
+    requested_model: str | None,
+    started: int | None = None,
+    request: Any = None,
+    headers: Any = None,
+) -> None:
+    """Reuse OpenAI Responses accounting with LiteLLM's served model, provider and price."""
+    hidden = get(response, "_hidden_params") or {}
+    cost = reported_cost(get(hidden, "response_cost"))
+    usage = get(response, "usage")
+    _, created = _cache_usage(usage)
+    _record_response(_provider(response, requested_model))(
+        interaction,
+        response,
+        requested_model,
+        started,
+        request,
+        {},
+        model_override=get(get(hidden, "additional_headers"), "llm_provider-x-litellm-model-name"),
+        cost_override=cost,
+        cache_write_tokens=created,
+    )
+
+
+class _LiteResponsesObserver(_ResponsesStreamObserver):
+    def __init__(
+        self,
+        interaction: Interaction,
+        ephemeral: bool,
+        model: str | None,
+        started: int,
+        request: Any,
+    ) -> None:
+        super().__init__(
+            interaction, ephemeral, model, router_vendor(INTEGRATION, model) or INTEGRATION, request
+        )
+        self.started_ns = started
+        self.record = _record_responses
+
+    def on_chunk(self, chunk: Any) -> bool:
+        visible = super().on_chunk(chunk)
+        response = get(chunk, "response")
+        if response is not None:
+            self.provider = _provider(response, self.requested_model)
+            hidden = get(response, "_hidden_params") or {}
+            self.model = (
+                get(get(hidden, "additional_headers"), "llm_provider-x-litellm-model-name") or self.model
+            )
+            usage = get(response, "usage")
+            if usage is not None:
+                _, self.cache_write_tokens = _cache_usage(usage)
+                cost = reported_cost(get(hidden, "response_cost"))
+                self.cost_usd = cost if cost is not None else reported_cost(get(usage, "cost"))
+        return visible
+
+
+class _InsideStream:
+    """Guard lazy provider bridges only while advancing, never across a yield to the caller."""
+
+    def __init__(self, stream: Any) -> None:
+        self.stream = stream
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.stream, name)
+
+    def __iter__(self) -> Iterator[Any]:
+        token = _inside_call.set(True)
+        try:
+            iterator = iter(self.stream)
+        finally:
+            _inside_call.reset(token)
+        while True:
+            token = _inside_call.set(True)
+            try:
+                chunk = next(iterator)
+            except StopIteration:
+                return
+            finally:
+                _inside_call.reset(token)
+            yield chunk
+
+    async def __aiter__(self) -> AsyncIterator[Any]:
+        token = _inside_call.set(True)
+        try:
+            iterator = aiter(self.stream)
+        finally:
+            _inside_call.reset(token)
+        while True:
+            token = _inside_call.set(True)
+            try:
+                chunk = await anext(iterator)
+            except StopAsyncIteration:
+                return
+            finally:
+                _inside_call.reset(token)
+            yield chunk
+
+
 def _handle(
     result: Any,
     interaction: Interaction | None,
@@ -235,19 +356,28 @@ def _handle(
     injected: bool,
     is_async: bool,
     request: Any = None,
+    responses: bool = False,
 ) -> Any:
     if interaction is None:
         return result
     if stream:
 
         def observed() -> Any:
-            observer = _StreamObserver(interaction, ephemeral, requested_model, started, injected, request)
+            observer = (
+                _LiteResponsesObserver(interaction, ephemeral, requested_model, started, request)
+                if responses
+                else _StreamObserver(interaction, ephemeral, requested_model, started, injected, request)
+            )
             # LiteLLM's stream wrapper iterates both ways: proxy the way the call was made.
             proxy = AsyncStreamProxy if is_async else SyncStreamProxy
-            return proxy(result, observer, None if ephemeral else interaction)
+            return proxy(
+                _InsideStream(result) if responses else result, observer, None if ephemeral else interaction
+            )
 
         return guarded_stream(observed, result, interaction, ephemeral)
-    safe_call(_record, interaction, result, requested_model, started, request)
+    safe_call(
+        _record_responses if responses else _record, interaction, result, requested_model, started, request
+    )
     if ephemeral:
         safe_call(interaction.end)
     return result
@@ -265,33 +395,39 @@ class _Prepared:
 
 
 def _prepare(
-    original: Any, args: tuple[Any, ...], kwargs: dict[str, Any], analytics: AnalyticsClient | None
+    original: Any,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    analytics: AnalyticsClient | None,
+    responses: bool = False,
 ) -> _Prepared:
-    request = _request(original, args, kwargs)
+    request = _request(original, args, kwargs, responses)
     stream = request.get("stream") is True
-    injected = stream and request.get("stream_options") is None
+    injected = not responses and stream and request.get("stream_options") is None
     if injected:  # usage arrives only when asked for; never mutate the caller's kwargs
         kwargs = {**kwargs, "stream_options": {"include_usage": True}}
     resolved = safe_call(resolve_interaction_for_call, analytics, INTEGRATION)
     interaction, ephemeral = resolved if resolved else (None, False)
     if interaction is not None:
         safe_call(interaction._note_request, request_messages(request))
-        safe_call(_record_chat_tool_results, interaction, request)  # results of earlier tool calls
+        safe_call(
+            _record_response_tool_results if responses else _record_chat_tool_results, interaction, request
+        )  # results of earlier tool calls
     model = request.get("model")
     requested_model = model if isinstance(model, str) else None
     return _Prepared(kwargs, interaction, ephemeral, requested_model, stream, injected, request)
 
 
-def _wrap(original: Any, analytics: AnalyticsClient | None) -> Any:
+def _wrap(original: Any, analytics: AnalyticsClient | None, responses: bool = False) -> Any:
     @functools.wraps(original)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         prepared: _Prepared | None = None
         try:
             # Not for a fallback attempt of the call being tracked.
             if not (_inside_call.get() or _fallback_attempt()):
-                prepared = _prepare(original, args, kwargs, analytics)
+                prepared = _prepare(original, args, kwargs, analytics, responses)
         except Exception as exc:  # the call still runs, untracked
-            report("internal", "litellm.completion", exc)
+            report("internal", "litellm.responses" if responses else "litellm.completion", exc)
         if prepared is None:
             return original(*args, **kwargs)
         kwargs, interaction, ephemeral = prepared.kwargs, prepared.interaction, prepared.ephemeral
@@ -309,7 +445,9 @@ def _wrap(original: Any, analytics: AnalyticsClient | None) -> Any:
                 requested_model,
                 exc,
                 started,
-                request_input(interaction, _chat_input_messages, request),
+                request_input(
+                    interaction, _responses_input_messages if responses else _chat_input_messages, request
+                ),
             )
             raise
         finally:
@@ -328,7 +466,11 @@ def _wrap(original: Any, analytics: AnalyticsClient | None) -> Any:
                         requested_model,
                         exc,
                         started,
-                        request_input(interaction, _chat_input_messages, request),
+                        request_input(
+                            interaction,
+                            _responses_input_messages if responses else _chat_input_messages,
+                            request,
+                        ),
                     )
                     raise
                 finally:
@@ -343,11 +485,21 @@ def _wrap(original: Any, analytics: AnalyticsClient | None) -> Any:
                     injected,
                     True,
                     request,
+                    responses,
                 )
 
             return await_result()
         return _handle(
-            result, interaction, ephemeral, requested_model, started, stream, injected, False, request
+            result,
+            interaction,
+            ephemeral,
+            requested_model,
+            started,
+            stream,
+            injected,
+            False,
+            request,
+            responses,
         )
 
     return wrapper
@@ -356,7 +508,9 @@ def _wrap(original: Any, analytics: AnalyticsClient | None) -> Any:
 def instrument_litellm(
     module: ModuleType | None = None, *, analytics: AnalyticsClient | None = None
 ) -> ModuleType:
-    """Track every ``completion`` / ``acompletion`` call of a LiteLLM module; repeated calls are no-ops.
+    """Track ``completion``, ``acompletion``, ``responses`` and ``aresponses`` calls.
+
+    Repeated instrumentation of the same module is a no-op.
 
     Args:
         module: The imported ``litellm`` module. Imported when omitted.
@@ -372,10 +526,23 @@ def instrument_litellm(
         if target in _states:
             return target
         completion, acompletion = api.completion, api.acompletion
+        responses, aresponses = api.responses, api.aresponses
         wrapped_completion = _wrap(completion, analytics)
         wrapped_acompletion = _wrap(acompletion, analytics)
         api.completion, api.acompletion = wrapped_completion, wrapped_acompletion
-        _states[target] = _State(completion, acompletion, wrapped_completion, wrapped_acompletion)
+        wrapped_responses = _wrap(responses, analytics, responses=True)
+        wrapped_aresponses = _wrap(aresponses, analytics, responses=True)
+        api.responses, api.aresponses = wrapped_responses, wrapped_aresponses
+        _states[target] = _State(
+            completion,
+            acompletion,
+            responses,
+            aresponses,
+            wrapped_completion,
+            wrapped_acompletion,
+            wrapped_responses,
+            wrapped_aresponses,
+        )
     return target
 
 
@@ -395,3 +562,7 @@ def uninstrument_litellm(module: ModuleType | None = None) -> None:
             api.completion = state.completion
         if api.acompletion is state.wrapped_acompletion:
             api.acompletion = state.acompletion
+        if api.responses is state.wrapped_responses:
+            api.responses = state.responses
+        if api.aresponses is state.wrapped_aresponses:
+            api.aresponses = state.aresponses

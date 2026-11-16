@@ -114,6 +114,56 @@ def event_stream_frame(event_type: str, payload: Any) -> bytes:
     return message + struct.pack(">I", zlib.crc32(message))
 
 
+def responses_from_chat(chat: dict[str, Any]) -> dict[str, Any]:
+    """Serve the same scripted model reply through either Chat Completions or Responses."""
+    message = chat["choices"][0]["message"]
+    output = []
+    if message.get("content") is not None:
+        output.append(
+            {
+                "type": "message",
+                "id": f"msg_{chat['id']}",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "text": message["content"], "annotations": []}],
+            }
+        )
+    for call in message.get("tool_calls") or []:
+        output.append(
+            {
+                "type": "function_call",
+                "id": f"fc_{call['id']}",
+                "call_id": call["id"],
+                "name": call["function"]["name"],
+                "arguments": call["function"]["arguments"],
+                "status": "completed",
+            }
+        )
+    usage = chat["usage"]
+    return {
+        "id": f"resp_{chat['id']}",
+        "object": "response",
+        "created_at": chat["created"],
+        "model": chat["model"],
+        "status": "completed",
+        "output": output,
+        "parallel_tool_calls": True,
+        "tool_choice": "auto",
+        "tools": [],
+        "usage": {
+            "input_tokens": usage["prompt_tokens"],
+            "output_tokens": usage["completion_tokens"],
+            "total_tokens": usage["total_tokens"],
+            "input_tokens_details": {
+                "cached_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0)
+            },
+            "output_tokens_details": {
+                "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0)
+            },
+        },
+    }
+
+
 def responses_sse(final: dict[str, Any]) -> str:
     """The Responses API event stream that ends in ``final``, in the order the real API sends it."""
     events: list[dict[str, Any]] = [

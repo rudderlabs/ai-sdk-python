@@ -81,6 +81,8 @@ def test_a_failing_litellm_setup_still_makes_the_call(analytics, errors, monkeyp
         return "the async answer"
 
     module.acompletion = acompletion
+    module.responses = module.completion
+    module.aresponses = acompletion
     litellm.instrument_litellm(module)
     try:
         monkeypatch.setattr(litellm, "_request", broken)
