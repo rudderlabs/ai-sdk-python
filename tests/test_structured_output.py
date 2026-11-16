@@ -175,6 +175,7 @@ async def test_shared_provider_payloads(analytics, c, stream, asynchronous):
 
 @pytest.mark.parametrize("c", FIXTURE["span_cases"], ids=lambda c: c["name"])
 def test_shared_spans(analytics, caplog, c):
+    pytest.importorskip("opentelemetry.sdk", reason="needs the tracing extra")
     from opentelemetry.sdk.trace import ReadableSpan
     from opentelemetry.trace import SpanContext
 
@@ -211,6 +212,7 @@ def test_shared_spans(analytics, caplog, c):
 
 @pytest.mark.parametrize("asynchronous", [False, True])
 async def test_langchain_structured_output_through_provider_wrapper(analytics, server, asynchronous):
+    pytest.importorskip("langchain_openai")
     import openai
     from langchain_openai import ChatOpenAI
     from pydantic import BaseModel
