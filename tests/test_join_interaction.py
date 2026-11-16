@@ -247,3 +247,64 @@ def test_j4_one_scope_object_is_reusable_re_entrant_and_shareable_across_threads
     assert sorted(seen, key=lambda i: i is None) == [other, other, None, None]
     scope.__exit__(None, None, None)  # an unmatched exit never raises
     other.end()
+
+
+def test_j3_joined_work_runs_in_the_joined_runs_context_not_the_callers(
+    analytics: Any, make_client: Any
+) -> None:
+    owner = make_client()
+    with ai.ai_context(
+        user_id="b-user",
+        account_id="b-account",
+        agent_version="b-1",
+        variant="b",
+        surface="web",
+        cookies={"rl_session": json.dumps({"id": 1700000000000})},
+        analytics=owner.client,
+    ):
+        joined = ai.start_interaction(conversation_id="b-conversation")
+    with ai.ai_context(
+        user_id="a-user", account_id="a-account", agent_version="a-1", variant="a", surface="slack"
+    ):
+        with ai.join_interaction(joined.id):
+            scope = ai.current_context()
+            ai.track_action("feedback_given", interaction_id=joined.id, action_details={"feedback_value": 1})
+            with ai.ai_interaction() as child:
+                call("m")
+        caller = ai.current_context()
+    assert scope is not None
+    assert (scope.user_id, scope.account_id, scope.agent_version, scope.variant, scope.conversation_id) == (
+        "b-user",
+        "b-account",
+        "b-1",
+        "b",
+        "b-conversation",
+    )
+    assert (child.user_id, child.account_id, child.agent_version, child.variant, child.surface) == (
+        "b-user",
+        "b-account",
+        "b-1",
+        "b",
+        "web",
+    )
+    action = owner.one("ai_user_action")
+    assert action["userId"] == "b-user"
+    assert action["properties"]["account_id"] == "b-account"
+    assert action["context"].get("sessionId") == 1700000000000
+    assert caller is not None and caller.user_id == "a-user"  # restored after the scope
+    joined.end()
+
+
+def test_j3_a_resumed_run_joins_with_its_own_fields_only(analytics: Any) -> None:
+    with ai.ai_context(account_id="b-account", cookies={"rl_anonymous_id": json.dumps("b-anon")}):
+        first = ai.start_interaction(user_id="b-user")
+    snapshot = json.loads(json.dumps(first.pause()))
+    resumed = ai.start_interaction(resume=snapshot)
+    with ai.ai_context(
+        user_id="a-user", account_id="a-account", cookies={"rl_anonymous_id": json.dumps("a-anon")}
+    ):
+        with ai.join_interaction(resumed.id):
+            scope = ai.current_context()
+    assert scope is not None
+    assert (scope.user_id, scope.account_id, scope.cookies) == ("b-user", "b-account", None)
+    resumed.end()

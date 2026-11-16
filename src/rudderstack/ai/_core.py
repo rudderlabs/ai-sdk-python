@@ -2361,6 +2361,8 @@ class Interaction:
                 waited = max(0.0, time.time() - _non_negative(snapshot.get("paused_at")) / 1000)
                 self._paused_ms = _non_negative(snapshot.get("total_paused_ms")) + waited * 1000
             ctx = _ctx_var.get() or AIContext()
+            # Restored by join_interaction; a run resumed from a snapshot keeps only its own fields.
+            self._start_context: AIContext | None = ctx if snapshot is None else None
             # Explicit values > the context's > JavaScript SDK cookies (the interaction's, else context's).
             if identity_from_cookies is None:
                 identity_from_cookies = ctx.identity_from_cookies
@@ -4315,6 +4317,24 @@ class Interaction:
                 self._open_streams.remove(stream)
 
     # ---------------------------------------------------------------- lifecycle
+
+    def _saved_context(self) -> AIContext:
+        """The context work joined to this run happens in: where it started, with its own identity."""
+        base = getattr(self, "_start_context", None)
+        return replace(
+            base or AIContext(identity_from_cookies=False),
+            user_id=self.user_id,
+            anonymous_id=self.anonymous_id,
+            conversation_id=self.conversation_id,
+            feature=self.feature,
+            analytics=self._analytics or (base.analytics if base else None),
+            context=self._track_context,
+            account_id=self.account_id,
+            agent_version=self.agent_version,
+            variant=self.variant,
+            on_behalf_of=self.on_behalf_of,
+            surface=self.surface,
+        )
 
     @contextlib.contextmanager
     def activate(self) -> Iterator[Interaction]:
