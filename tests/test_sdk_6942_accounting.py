@@ -16,6 +16,18 @@ CALL = {
 }
 
 
+@pytest.mark.parametrize("response_id", [None, "r"])
+def test_authoritative_twins_reprice(analytics, response_id):
+    priced = []
+    configure(credits=lambda c: priced.append(c.input_tokens) or c.input_tokens)
+    i = start_interaction(user_id="u", emit_prompt=False)
+    i.record_span_call(**{**CALL, "response_id": response_id, "input_tokens": 3}, credits=7)
+    i.record_call(**{**CALL, "response_id": response_id})
+    i.end()
+    assert analytics.named("ai_response_received")[-1]["properties"]["total_credits"] == 10
+    assert priced == [10]
+
+
 def test_credit_callback_is_immutable(analytics):
     def hook(c):
         for field, value in [
