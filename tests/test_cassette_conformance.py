@@ -44,6 +44,31 @@ VECTORS["facts"].append(
         ],
     }
 )
+VECTORS["facts"].append(
+    {
+        # Node's Google ADK recording; counts match each stream's final usageMetadata.
+        "name": "node_google_adk",
+        "cassette": "examples/node-google-adk.json",
+        "calls": [
+            {
+                "api": "google.stream",
+                "status": "success",
+                "model": "gemini-3.5-flash-lite",
+                "finish_reason": "STOP",
+                "usage": {"input": 86, "output": 20, "cached": 0, "cache_write": 0, "reasoning": 0},
+                "tools": ["lookup_order"],
+            },
+            {
+                "api": "google.stream",
+                "status": "success",
+                "model": "gemini-3.5-flash-lite",
+                "finish_reason": "STOP",
+                "usage": {"input": 140, "output": 20, "cached": 0, "cache_write": 0, "reasoning": 0},
+                "tools": [],
+            },
+        ],
+    }
+)
 
 
 def _cassette(value: str | dict[str, Any]) -> dict[str, Any]:
