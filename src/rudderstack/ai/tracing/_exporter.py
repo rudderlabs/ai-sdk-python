@@ -118,9 +118,9 @@ class RudderStackSpanExporter(SpanExporter):
 
     @property
     def capture_content(self) -> bool:
-        """Whether message or tool-call content is kept: per key, the option, else ``configure()``'s."""
+        """Whether any span content kind is kept, URLs included: per key, the option, else configure()'s."""
         kinds = self._span_kinds()
-        return kinds.messages or kinds.tool_calls
+        return kinds.messages or kinds.tool_calls or kinds.http
 
     def _span_kinds(self) -> SpanKinds:
         # Read now so a later configure() applies.

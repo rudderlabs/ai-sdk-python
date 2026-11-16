@@ -83,3 +83,11 @@ def test_span_kinds(case: dict[str, Any]) -> None:
 
 def test_tool_call_keys() -> None:
     assert list(TOOL_CALL_CONTENT_ATTRIBUTE_KEYS) == SPANS["tool_call_keys"]
+
+
+def test_exporter_capture_content_counts_http(analytics) -> None:
+    from rudderstack.ai.tracing import RudderStackSpanExporter
+
+    exporter = RudderStackSpanExporter(capture_content={"default": False, "spans": {"http": True}})
+    assert exporter.capture_content is True
+    assert RudderStackSpanExporter(capture_content={"default": False}).capture_content is False
