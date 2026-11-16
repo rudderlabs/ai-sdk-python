@@ -697,6 +697,35 @@ def test_agents_root_inherits_active_sdk_span(outer: str, lazy: bool, analytics:
         set_trace_processors([])
 
 
+@pytest.mark.parametrize("lazy", [False, True])
+def test_agents_root_inherits_active_otel_span(lazy: bool, analytics: Any) -> None:
+    pytest.importorskip("opentelemetry.sdk.trace")
+    from agents import set_trace_processors, set_tracing_disabled
+    from agents.tracing import generation_span, trace
+    from opentelemetry.sdk.trace import TracerProvider
+
+    from rudderstack.ai.openai_agents import register_openai_agents_tracing
+
+    ai.configure(emit_spans=True)
+    set_tracing_disabled(False)
+    processor = register_openai_agents_tracing()
+    set_trace_processors([] if lazy else [processor])
+    tracer = TracerProvider().get_tracer("app")
+    try:
+        with ai.ai_interaction(user_id="u"), tracer.start_as_current_span("request") as outer:
+            with trace("nested"), generation_span(model="m") as sdk:
+                if lazy:
+                    assert processor._integration_spans.resolve() is not None
+            processor.on_span_end(sdk)
+        root = analytics.one("ai_otel_span")["properties"]
+        context = outer.get_span_context()
+        assert root["trace_id"] == f"{context.trace_id:032x}"
+        assert root["parent_span_id"] == f"{context.span_id:016x}"
+    finally:
+        processor.shutdown()
+        set_trace_processors([])
+
+
 @pytest.mark.parametrize("owned", [False, True])
 @pytest.mark.parametrize("typed", [False, True])
 @pytest.mark.parametrize("notification", [False, True])

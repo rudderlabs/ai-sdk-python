@@ -125,13 +125,11 @@ class AgentsIntegrationSpans:
             return
         handle.span_id = self.span_id(key, interaction)
         self.ids[key].span = handle
-        handle.parent_span_id = (
-            self.span_id((sdk.trace_id, parent_id), interaction)
-            if parent_id
-            else parent.span_id
-            if parent
-            else None
-        )
+        if parent_id:
+            handle.parent_span_id = self.span_id((sdk.trace_id, parent_id), interaction)
+        elif parent is not None:
+            handle.parent_span_id = parent.span_id
+        # Otherwise keep the parent begin_integration took from an active OpenTelemetry span, like Node.
         self.spans[key], self.parents[key] = handle, parent_id
         self.sdk_spans[key] = sdk
         handle.detach_from_interaction()
