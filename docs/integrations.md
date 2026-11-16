@@ -124,6 +124,20 @@ Stream lifetime differs between SDKs: Node’s `query()` starts the SDK run and 
 
 Only the OpenAI Agents SDK integration adds `_meta`. Elsewhere the MCP call is made by the provider (Anthropic `mcp_servers`, OpenAI Responses `mcp` tools), the Claude CLI or an MCP client the integration cannot see; those calls are still counted, with `mcp_server` in `tool_breakdown`. If your code calls an MCP client directly, add `{"com.rudderstack/interaction_id": current_interaction().id}` to the request's `_meta`.
 
+## Using Composio
+
+[Composio](https://docs.composio.dev) tools are ordinary framework tools, so the OpenAI Agents SDK and LangChain integrations record them with no extra setup. How they appear in `tool_breakdown` (turn it on with `tool_breakdown=True`) depends on how the agent gets them:
+
+| Composio setup | `tool_breakdown` entries |
+| --- | --- |
+| Session tools: `composio.create(user_id=...)`, then `session.tools()` | Composio's meta-tools (`COMPOSIO_SEARCH_TOOLS`, `COMPOSIO_MANAGE_CONNECTIONS`, `COMPOSIO_MULTI_EXECUTE_TOOL`). App tools run inside `COMPOSIO_MULTI_EXECUTE_TOOL` |
+| Direct tools: `composio.tools.get(user_id, toolkits=[...])` | Each app tool under its own slug (`GITHUB_CREATE_ISSUE`) |
+| The session's MCP URL through the OpenAI Agents SDK `MCPServerStreamableHttp` | The meta-tools, with `mcp_server` set to the name you gave the server |
+
+- To see which app tools ran, and which of them failed, give the agent direct tools. Inside `COMPOSIO_MULTI_EXECUTE_TOOL`, each app tool's result, failure included, is part of the meta-tool's output, which `tool_breakdown` does not read.
+- A failed direct tool (no connected account, an API error): Composio's LangChain provider raises, so the call counts as failed (`api_error`). Its OpenAI Agents provider returns `{"successful": false, "error": ...}` as the tool's output instead, so the call counts as a success.
+- Composio's MCP server sends no RudderStack MCP events, so there is nothing to join on the server side.
+
 ## Vercel AI SDK
 
 Node.js only (`@rudderstack/ai`): the AI SDK is JavaScript-only. Python applications use the provider integrations above.
