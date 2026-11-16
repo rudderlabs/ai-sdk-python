@@ -415,3 +415,17 @@ class _Raising(dict):
 async def test_raising_callback_result_falls_through_to_user_agent(local_analytics, option, result):
     props = await call(local_analytics, "Cursor/1.7.4", **{option: lambda ctx: result})
     assert (props["client_name"], props["client_version"]) == ("Cursor", "1.7.4")
+
+
+def _cancelled():
+    import asyncio
+
+    future = asyncio.get_running_loop().create_future()
+    future.cancel()
+    return future.result()
+
+
+@pytest.mark.parametrize("option", ["resolve_client", "client_info_fallback"])
+async def test_callback_raising_cancelled_error_falls_through(local_analytics, option):
+    props = await call(local_analytics, "Cursor/1.7.4", **{option: lambda ctx: _cancelled()})
+    assert (props["client_name"], props["client_version"]) == ("Cursor", "1.7.4")

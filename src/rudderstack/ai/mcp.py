@@ -20,6 +20,7 @@ The ``mcp`` package is imported lazily: this module imports without it.
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import functools
 import hashlib
@@ -1286,7 +1287,8 @@ class _Middleware:
         if not _has_client_label(info) and self.resolve_client is not None:
             try:
                 info = _client_result(self.resolve_client(ctx))
-            except Exception as exc:
+            # A synchronous callback can raise CancelledError only from another, cancelled future.
+            except (Exception, asyncio.CancelledError) as exc:
                 report("user_callback", "mcp.resolve_client", exc)
         raw_interaction = meta.get(META_INTERACTION_ID)
         interaction_id = _cap(raw_interaction)
@@ -1306,7 +1308,8 @@ class _Middleware:
         if not _has_client_label(info) and self.client_info_fallback is not None:
             try:
                 info = _client_result(self.client_info_fallback(ctx))
-            except Exception as exc:
+            # A synchronous callback can raise CancelledError only from another, cancelled future.
+            except (Exception, asyncio.CancelledError) as exc:
                 report("user_callback", "mcp.client_info_fallback", exc)
         if not _has_client_label(info):
             ua_client = _client_from_user_agent(_header(request, "user-agent", raw=True))
