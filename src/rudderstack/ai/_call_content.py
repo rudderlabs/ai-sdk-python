@@ -82,6 +82,36 @@ def _key(value: Any) -> str | None:
     return None
 
 
+def _object_state(value: Any) -> Any:
+    """Read native fields without calling serializers or arbitrary string fallbacks.
+
+    Model dumps can encode bytes (including custom Pydantic field serializers), so inspect
+    retained fields instead. Merge inherited slots with __dict__; neither hides the other.
+    """
+    if callable(value):
+        return _DROP
+    if is_dataclass(value) and not isinstance(value, type):
+        return {f.name: getattr(value, f.name) for f in fields(value)}
+    state = dict(vars(value)) if hasattr(value, "__dict__") else {}
+    # Pydantic v2 extra fields live outside the ordinary field dictionary.
+    extra = getattr(value, "__pydantic_extra__", None)
+    if isinstance(extra, Mapping):
+        state.update(extra)
+    if isinstance(getattr(type(value), "model_fields", None), Mapping) or isinstance(
+        getattr(type(value), "__fields__", None), Mapping
+    ):
+        return state
+    slots: set[str] = set()
+    for cls in type(value).__mro__:
+        declared = getattr(cls, "__slots__", ())
+        slots.update((declared,) if isinstance(declared, str) else declared)
+    slots.difference_update(("__dict__", "__weakref__"))
+    for slot in sorted(slots):
+        if hasattr(value, slot) and not slot.startswith("__pydantic_"):
+            state[slot] = getattr(value, slot)
+    return state if state or hasattr(value, "__dict__") or slots else _DROP
+
+
 def _plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
     """Portable container tree: byte buffers and cyclic edges never become text."""
     if value is None or isinstance(value, str | bool | int | float):
@@ -116,17 +146,8 @@ def _plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> An
             elif depth + 1 < MAX_DEPTH:
                 out_list.append(None)
         return out_list
-    if is_dataclass(value) and not isinstance(value, type):
-        return _plain({f.name: getattr(value, f.name) for f in fields(value)}, inner, depth)
-    dump = getattr(value, "model_dump", None)
-    if callable(dump):
-        try:
-            return _plain(dump(), inner, depth)
-        except Exception:
-            return _DROP
-    if not callable(value) and hasattr(value, "__dict__"):
-        return _plain(vars(value), inner, depth)
-    return _DROP
+    state = _object_state(value)
+    return _plain(state, inner, depth) if state is not _DROP else _DROP
 
 
 def _plain_or_none(value: Any) -> Any:
@@ -159,27 +180,9 @@ def _product_plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 
         return out
     if isinstance(value, Sequence | set | frozenset):
         return [v for v in (_product_plain(item, inner, depth + 1) for item in value) if v is not _DROP]
-    if is_dataclass(value) and not isinstance(value, type):
-        return _product_plain({f.name: getattr(value, f.name) for f in fields(value)}, inner, depth)
-    dump = getattr(value, "model_dump", None)
-    if callable(dump):
-        try:
-            return _product_plain(
-                dump(), inner, depth + 1
-            )  # python mode keeps bytes as bytes: dropped, not decoded
-        except Exception:
-            return _DROP
-    if not callable(value) and hasattr(value, "__dict__"):
-        return _product_plain(vars(value), inner, depth)
-    slots: set[str] = set()
-    for cls in type(value).__mro__:
-        declared = getattr(cls, "__slots__", ())
-        slots.update((declared,) if isinstance(declared, str) else declared)
-    slots.difference_update(("__dict__", "__weakref__"))
-    if slots:
-        return _product_plain(
-            {slot: getattr(value, slot) for slot in slots if hasattr(value, slot)}, inner, depth
-        )
+    state = _object_state(value)
+    if state is not _DROP:
+        return _product_plain(state, inner, depth)
     if isinstance(value, datetime | date | time | Decimal):
         return str(value)
     return _DROP
