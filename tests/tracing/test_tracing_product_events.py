@@ -587,6 +587,25 @@ def test_tool_spans_fire_declared_tool_events(analytics: Recorder, tracer: Trace
     assert "tool_call_id" not in second and second["tool_status"] == "error"
 
 
+def test_tool_only_interaction_reports_through_the_processor_client(analytics: Recorder) -> None:
+    rudderstack.ai.configure(analytics=None, tool_breakdown=True)
+    processor_client = type(analytics)(analytics.server)
+    provider = TracerProvider()
+    provider.add_span_processor(
+        create_span_processor(processor="simple", product_events=True, analytics=processor_client)
+    )
+    try:
+        with ai_interaction():
+            span(
+                provider.get_tracer("t"),
+                "weather",
+                {"traceloop.span.kind": "tool", "traceloop.entity.name": "weather"},
+            )
+    finally:
+        provider.shutdown()
+    assert processor_client.one("ai_response_received")["properties"]["tool_call_count"] == 1
+
+
 @pytest.mark.parametrize(
     "usage",
     [

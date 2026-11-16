@@ -93,6 +93,8 @@ def record_span(
     if interaction is None or interaction.ended:
         logger.debug("span %r of an unknown or ended interaction (%s) ignored", span.name, interaction_id)
         return
+    # Like Node and Go, a tool-only interaction still reports through the processor's client.
+    interaction.adopt_analytics(analytics)
     if role == "tool":
         # Without a call ID the span's own ID keys the call: unique, so it is still always counted.
         tool_call_id = _first_string(a, "gen_ai.tool.call.id", "tool_call.id", "tool.id") or (
@@ -144,7 +146,6 @@ def record_span(
             )
         return
     interaction.note_integration(INTEGRATION)
-    interaction.adopt_analytics(analytics)
     start = span.start_time or 0
     ttft = _seconds(a.get("gen_ai.response.time_to_first_chunk"))
     if ttft is None:
