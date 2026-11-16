@@ -886,6 +886,78 @@ def _error_message(
     return masked[:TEXT_MAX_CHARS] or None
 
 
+_HELD_EVENTS = frozenset({"mcp_tool_called", "mcp_resource_read", "mcp_prompt_used"})
+
+
+@dataclass
+class _ResponseCapture:
+    """A request's failure event and those after it, held until its response write or request end."""
+
+    request_id: Any
+    method: str | None = None
+    pending: list[Callable[[], None]] = field(default_factory=list)
+    props: dict[str, Any] | None = None
+    dispatch: Any = None  # the request's dispatch context, when the observer knows it
+    writer: Any = None  # the object whose write answers the request, when the observer checks it
+    response: Any = None  # the final response, held until it is written
+    claimed: bool = False
+    closed: bool = False
+
+    def claim(self, request_id: Any, dispatch: Any) -> bool:
+        """Bind to the middleware run for this request; a nested in-process request never matches."""
+        if self.closed or type(request_id) is not type(self.request_id) or request_id != self.request_id:
+            return False
+        if self.dispatch is not None and dispatch is not self.dispatch:
+            return False
+        if self.claimed:
+            if self.dispatch is None:
+                return False  # cannot tell a retry from a nested request with the same id
+            # Outer middleware called call_next again: only the last attempt's failure is the final one.
+            pending, self.pending, self.props = self.pending, [], None
+            self._emit(pending)
+        self.claimed = True
+        return True
+
+    def matches(self, response: Any) -> bool:
+        """``response`` is this request's JSON-RPC result or error (ids compared by type and value)."""
+        if type(response).__name__ not in {"JSONRPCResponse", "JSONRPCError"}:
+            return False
+        response_id = getattr(response, "id", None)
+        return type(response_id) is type(self.request_id) and response_id == self.request_id
+
+    def flush(self, response: Any = None) -> None:
+        self.closed = True  # tasks spawned by the handler still hold it; their events go out directly
+        pending, self.pending = self.pending, []
+        if not pending:
+            return
+        try:
+            if self.props is not None and response is not None:
+                result = _mapping(_wire(getattr(response, "result", None)))
+                message = _error_message(
+                    error=_wire(getattr(response, "error", None)),
+                    result=result if self.method == "tools/call" and result.get("isError") is True else None,
+                )
+                if message is not None:
+                    self.props["error_message"] = message
+        except Exception as exc:
+            report("internal", "mcp.response", exc)
+        self._emit(pending)
+
+    @staticmethod
+    def _emit(pending: list[Callable[[], None]]) -> None:
+        for emit in pending:
+            try:
+                emit()
+            except Exception as exc:
+                report("internal", "mcp.response", exc)
+
+
+# Set per request by the response observers (_mcp_v1, _mcp_v2); the middleware runs in the same task.
+_response: contextvars.ContextVar[_ResponseCapture | None] = contextvars.ContextVar(
+    "mcp_response", default=None
+)
+
+
 def _error_type(exc: BaseException) -> str:
     code = getattr(exc, "code", None)
     if type(exc).__module__.startswith("mcp.") and isinstance(code, int):
@@ -1030,6 +1102,19 @@ class _Middleware:
     # ------------------------------------------------------------------ entry
 
     async def __call__(self, ctx: Any, call_next: Callable[[Any], Awaitable[Any]]) -> Any:
+        capture = _response.get()
+        # mcp 2.x keeps the request's dispatch context on the per-request session.
+        dispatch = getattr(getattr(ctx, "session", None), "_request_outbound", None)
+        if capture is None or capture.claim(getattr(ctx, "request_id", None), dispatch):
+            return await self._serve(ctx, call_next)
+        # A request this capture is not for, e.g. an in-process server called from a handler.
+        token = _response.set(None)
+        try:
+            return await self._serve(ctx, call_next)
+        finally:
+            _response.reset(token)
+
+    async def _serve(self, ctx: Any, call_next: Callable[[Any], Awaitable[Any]]) -> Any:
         if getattr(ctx, "request_id", None) is None:  # a notification
             return await call_next(ctx)
         try:
@@ -1208,6 +1293,37 @@ class _Middleware:
     # ------------------------------------------------------------------ emission
 
     def _send(
+        self,
+        event: str,
+        req: _Request | None,
+        props: dict[str, Any],
+        user_id: str | None = None,
+        anonymous_id: str | None = None,
+    ) -> None:
+        capture = _response.get()
+        if (
+            capture is not None
+            and capture.claimed
+            and not capture.closed
+            and (
+                capture.pending
+                or (
+                    self.capture_content
+                    and event in _HELD_EVENTS
+                    and props.get("tool_status") == "error"
+                    and props.get("error_type") != "cancelled"
+                )
+            )
+        ):
+            # Held for the response write; later events of the request keep their place behind it.
+            if not capture.pending:
+                capture.props = props
+                capture.method = capture.method or (req.method if req is not None else None)
+            capture.pending.append(functools.partial(self._emit, event, req, props, user_id, anonymous_id))
+            return
+        self._emit(event, req, props, user_id, anonymous_id)
+
+    def _emit(
         self,
         event: str,
         req: _Request | None,
@@ -2326,7 +2442,8 @@ def wrap_mcp_server[S](
         capture_content: Send agent-written text and failure text, masked and capped: ``call_reason``,
             ``capability_detail`` and ``error_message`` at 200 characters,
             ``feedback_text`` at 2,000 characters.
-            ``error_message`` requires an observed final response (MCP 1.x only).
+            ``error_message`` comes only from the final JSON-RPC response sent to the client, so it is
+            left out for in-process 2026-07-28 clients, which get no JSON-RPC response.
             Defaults to ``configure(capture_content=...)``.
         capability_requests: Deprecated; use ``feedback_requests`` (FeedbackRequests).
             Inject a ``request_capability`` tool (arguments ``capability`` and ``detail``)
@@ -2393,6 +2510,9 @@ def wrap_mcp_server[S](
         _mcp_v1.install(server, lowlevel, options)
         note_client(analytics)
         return server
+    from . import _mcp_v2
+
+    _mcp_v2.install()
     middleware = _Middleware(server, **options)
     note_client(analytics)
     middleware_list = cast(list[Any], middleware_list)

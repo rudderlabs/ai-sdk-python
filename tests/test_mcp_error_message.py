@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import dataclasses
 import importlib
 import importlib.metadata
 import json
+import logging
+import warnings
 from pathlib import Path
 
 import anyio
@@ -25,6 +29,11 @@ CASES = json.loads((Path(__file__).parents[1] / "spec/fixtures/mcp-error-message
     "cases"
 ]
 TEXT = "Warehouse timed out for jane@example.com"
+
+
+def observed(mode):
+    """In-process 2026-07-28 clients get no JSON-RPC response, so error_message stays out."""
+    return V1 or mode == "legacy"
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case["name"])
@@ -201,7 +210,7 @@ async def test_failed_tool(local_analytics, mode, adapter, capture, global_captu
     assert result.isError if V1 else result.is_error
     props = properties(local_analytics)
     assert props["tool_status"] == "error"
-    if expected is None or not V1:
+    if expected is None or not observed(mode):
         assert "error_message" not in props
     else:
         # High-level servers prefix their own exception text before returning isError.
@@ -253,7 +262,7 @@ async def test_jsonrpc_errors(local_analytics, mode, capture, method, params, ev
     assert wire_message.replace("jane@example.com", "[email]") == message
     props = properties(local_analytics, event)
     assert props["tool_status"] == "error"
-    if capture and V1:
+    if capture and observed(mode):
         assert props["error_message"] == message
     else:
         assert "error_message" not in props
@@ -289,8 +298,8 @@ async def test_read_and_prompt_errors_use_wire_message(local_analytics, mode, ad
         with pytest.raises(Error) as failure:
             await getattr(client, method)(**params)
     props = properties(local_analytics, event)
-    if V1:
-        wire = failure.value.error.message
+    if observed(mode):
+        wire = failure.value.error.message if V1 else failure.value.message
         assert props["error_message"] == wire.replace("jane@example.com", "[email]").replace(
             "Resource", "[resource]"
         )
@@ -594,3 +603,448 @@ async def test_v1_suppressed_response_emits_before_connection_closes(local_analy
         with pytest.raises(Error, match="Prompt store unavailable"):
             await client.get_prompt("summary")
         assert properties(local_analytics, "mcp_prompt_used")["error_message"] == "Prompt store unavailable"
+
+
+V2 = pytest.mark.skipif(V1, reason="final-response observation on MCP 2.x")
+FINAL = {
+    "call_tool": {"content": [{"type": "text", "text": "Successful final tool text"}]},
+    "read_resource": {"contents": []},
+    "get_prompt": {"messages": []},
+}
+
+
+def outer_middleware(server, middleware):
+    # Runs outside the SDK's middleware, which wrap_mcp_server appends innermost.
+    server.middleware.insert(0, middleware)
+
+
+@V2
+@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
+@pytest.mark.parametrize("replacement", ["error", "success"])
+async def test_v2_outer_middleware_replaces_failure(local_analytics, method, params, event, replacement):
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+
+    async def outer(ctx, call_next):
+        try:
+            return await call_next(ctx)
+        except Error:
+            if replacement == "error":
+                raise Error(code=types.INTERNAL_ERROR, message="Resource unavailable") from None
+            return FINAL[method]
+
+    outer_middleware(server, outer)
+    async with connect(server, "legacy") as client:
+        if replacement == "error":
+            with pytest.raises(Error, match="Resource unavailable"):
+                await getattr(client, method)(**params)
+        else:
+            await getattr(client, method)(**params)
+        props = properties(local_analytics, event)
+    assert props["tool_status"] == "error"
+    if replacement == "error":
+        assert props["error_message"] == "Resource unavailable"
+    else:
+        assert "error_message" not in props
+
+
+@V2
+async def test_v2_outer_middleware_replaces_tool_error_result(local_analytics):
+    server = build("lowlevel", "error")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+
+    async def outer(ctx, call_next):
+        result = await call_next(ctx)
+        if ctx.method != "tools/call":
+            return result
+        return {
+            "isError": True,
+            "content": [{"type": "text", "text": "Final tool error for jane@example.com"}],
+        }
+
+    outer_middleware(server, outer)
+    async with connect(server, "legacy") as client:
+        result = await client.call_tool("lookup", {})
+    assert result.content[0].text == "Final tool error for jane@example.com"
+    assert properties(local_analytics)["error_message"] == "Final tool error for [email]"
+
+
+@V2
+async def test_v2_raise_exceptions_records_the_text_the_client_received(local_analytics):
+    async def crash(*args):
+        raise ValueError("Handler detail for jane@example.com")
+
+    server = Server("errors-mcp", on_call_tool=crash)
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    from mcp import Client
+
+    with contextlib.suppress(BaseException):
+        async with Client(server, mode="legacy", raise_exceptions=True) as client:
+            with pytest.raises(Error) as failure:
+                await client.call_tool("lookup", {})
+            wire = failure.value.message
+    props = properties(local_analytics)
+    assert props["tool_status"] == "error"
+    assert props["error_message"] == wire.replace("jane@example.com", "[email]")
+
+
+@V2
+async def test_v2_concurrent_errors_match_request_ids(local_analytics):
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    async with connect(server, "legacy") as client:
+
+        async def call(method, params, event):
+            with pytest.raises(Error) as failure:
+                await getattr(client, method)(**params)
+            assert properties(local_analytics, event)["error_message"] == failure.value.message.replace(
+                "jane@example.com", "[email]"
+            )
+
+        async with anyio.create_task_group() as group:
+            for method, params, event in REQUESTS:
+                group.start_soon(call, method, params, event)
+    ids = [properties(local_analytics, event)["request_id"] for _, _, event in REQUESTS]
+    assert len(set(ids)) == 3
+
+
+@V2
+@pytest.mark.parametrize("json_response", [True, False])
+@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
+async def test_v2_modern_http_uses_final_response(
+    local_analytics, monkeypatch, json_response, method, params, event
+):
+    from mcp import Client
+
+    from mcp_support import serve_http
+
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    modern = importlib.import_module("mcp.server._streamable_http_modern")
+    observed_response, served = modern._to_jsonrpc_response, []
+
+    async def counted(request_id, coro):
+        served.append(request_id)
+        return await observed_response(request_id, coro)
+
+    monkeypatch.setattr(modern, "_to_jsonrpc_response", counted)
+
+    async def outer(ctx, call_next):
+        try:
+            return await call_next(ctx)
+        except Error:
+            raise Error(code=types.INTERNAL_ERROR, message="Final text for jane@example.com") from None
+
+    outer_middleware(server, outer)
+    with serve_http(server.streamable_http_app(json_response=json_response)) as url:
+        async with Client(f"{url}/mcp", mode="2026-07-28") as client:
+            with pytest.raises(Error, match="Final text"):
+                await getattr(client, method)(**params)
+    assert served  # the modern entry, not the stream path
+    props = properties(local_analytics, event)
+    assert props["error_message"] == "Final text for [email]"
+
+
+def private_names():
+    dispatcher = importlib.import_module("mcp.shared.jsonrpc_dispatcher").JSONRPCDispatcher
+    modern = importlib.import_module("mcp.server._streamable_http_modern")
+    manager = importlib.import_module("mcp.server.streamable_http_manager")
+    return [
+        ("stream", dispatcher, "_handle_request"),
+        ("stream", dispatcher, "_write"),
+        ("modern", modern, "_to_jsonrpc_response"),
+        ("modern", modern, "handle_modern_request"),
+        ("modern", manager, "handle_modern_request"),
+    ]
+
+
+@V2
+def test_v2_install_is_idempotent(local_analytics):
+    from rudderstack.ai import _mcp_v2
+
+    for _ in range(2):
+        rmcp.wrap_mcp_server(build("lowlevel", "rpc"), analytics=local_analytics.client)
+    for _, owner, name in private_names():
+        patched = getattr(owner, name)
+        assert getattr(patched, _mcp_v2._PATCHED)
+        assert not getattr(patched.__wrapped__, _mcp_v2._PATCHED, False)
+
+
+@V2
+@pytest.mark.parametrize("missing", range(5))
+def test_v2_missing_private_name_is_logged_and_skipped(monkeypatch, caplog, missing):
+    from rudderstack.ai import _mcp_v2
+
+    names = private_names()
+    # Start from the unpatched library: earlier tests in this process installed the observers.
+    for _, owner, name in names:
+        current = getattr(owner, name)
+        if getattr(current, _mcp_v2._PATCHED, False):
+            monkeypatch.setattr(owner, name, current.__wrapped__)
+    monkeypatch.setattr(_mcp_v2, "_installed", False)
+    path, owner, name = names[missing]
+    monkeypatch.delattr(owner, name)
+    caplog.set_level(logging.DEBUG, logger="rudderstack.ai")
+
+    _mcp_v2.install()  # never raises
+
+    assert "error_message is left out on this path" in caplog.text
+    for other_path, other, other_name in names:
+        patched = getattr(getattr(other, other_name, None), _mcp_v2._PATCHED, False)
+        # The path missing a name stays unpatched; the other path is still observed.
+        assert patched == (other_path != path)
+
+
+@V2
+@pytest.mark.parametrize("failed_write", [False, True])
+async def test_v2_write_matches_raw_ids_and_flushes_failed_write(local_analytics, failed_write):
+    from mcp.shared.jsonrpc_dispatcher import JSONRPCDispatcher
+
+    rmcp.wrap_mcp_server(build("lowlevel", "rpc"), analytics=local_analytics.client)
+
+    class Stream:
+        async def send(self, message):
+            if failed_write:
+                raise anyio.BrokenResourceError
+
+    dispatcher = type("Dispatcher", (), {"_write_stream": Stream()})()
+    emitted = []
+    props = {"request_id": "1"}
+    capture = rmcp._ResponseCapture("1", "tools/call", [lambda: emitted.append(props.copy())], props)
+    capture.writer = dispatcher
+    token = rmcp._response.set(capture)
+    try:
+        # A server-to-client request, a numeric id and an unrelated id never consume the capture.
+        for message in (
+            types.JSONRPCRequest(jsonrpc="2.0", id="1", method="ping"),
+            types.JSONRPCError(jsonrpc="2.0", id=1, error=types.ErrorData(code=0, message="Numeric 1")),
+            types.JSONRPCError(jsonrpc="2.0", id="2", error=types.ErrorData(code=0, message="Other")),
+        ):
+            with contextlib.suppress(anyio.BrokenResourceError):
+                await JSONRPCDispatcher._write(dispatcher, message)
+        assert not emitted
+        final = types.JSONRPCError(jsonrpc="2.0", id="1", error=types.ErrorData(code=0, message="Final 1"))
+        with contextlib.suppress(anyio.BrokenResourceError):
+            await JSONRPCDispatcher._write(dispatcher, final)
+    finally:
+        rmcp._response.reset(token)
+    assert len(emitted) == 1
+    if failed_write:
+        assert "error_message" not in emitted[0]
+    else:
+        assert emitted[0]["error_message"] == "Final 1"
+
+
+@V2
+@pytest.mark.parametrize("outer_capture", [True, False])
+async def test_v2_nested_in_process_request_keeps_its_own_capture(local_analytics, outer_capture):
+    from mcp import Client
+
+    inner = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(inner, analytics=local_analytics.client, capture_content=True)
+    clients = {}
+
+    async def outer_tool(*args):
+        with contextlib.suppress(Error):
+            await clients["inner"].call_tool("lookup", {})  # runs inline in this request's task
+        raise Error(code=types.INTERNAL_ERROR, message="Outer final text")
+
+    outer = Server("outer-mcp", on_call_tool=outer_tool)
+    rmcp.wrap_mcp_server(outer, analytics=local_analytics.client, capture_content=outer_capture)
+    async with Client(inner, mode="2026-07-28") as clients["inner"], connect(outer, "legacy") as client:
+        with pytest.raises(Error, match="Outer final text"):
+            await client.call_tool("lookup", {})
+    events = {
+        e["properties"]["server_name"]: e["properties"] for e in local_analytics.named("mcp_tool_called")
+    }
+    assert "error_message" not in events["errors-mcp"]
+    if outer_capture:
+        assert events["outer-mcp"]["error_message"] == "Outer final text"
+    else:
+        assert "error_message" not in events["outer-mcp"]
+
+
+@V2
+async def test_v2_task_spawned_by_a_handler_emits_after_the_response(local_analytics):
+    from mcp import Client
+
+    inner = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(inner, analytics=local_analytics.client, capture_content=True)
+    gate, done, clients = anyio.Event(), anyio.Event(), {}
+
+    async def later():
+        await gate.wait()
+        with contextlib.suppress(Error):
+            await clients["inner"].call_tool("lookup", {})
+        done.set()
+
+    async def outer_tool(*args):
+        spawned.append(asyncio.ensure_future(later()))  # copies this request's context
+        raise Error(code=types.INTERNAL_ERROR, message="Outer final text")
+
+    spawned = []
+    outer = Server("outer-mcp", on_call_tool=outer_tool)
+    rmcp.wrap_mcp_server(outer, analytics=local_analytics.client, capture_content=True)
+    async with Client(inner, mode="2026-07-28") as clients["inner"], connect(outer, "legacy") as client:
+        with pytest.raises(Error):
+            await client.call_tool("lookup", {})
+        gate.set()
+        with anyio.fail_after(2):
+            await done.wait()
+    servers = sorted(e["properties"]["server_name"] for e in local_analytics.named("mcp_tool_called"))
+    assert servers == ["errors-mcp", "outer-mcp"]
+
+
+@V2
+async def test_v2_nested_request_before_call_next_cannot_take_the_capture(local_analytics):
+    from mcp import Client
+
+    inner = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(inner, analytics=local_analytics.client, capture_content=True)
+    clients = {}
+
+    async def outer_tool(*args):
+        raise Error(code=types.INTERNAL_ERROR, message="Outer final text")
+
+    async def before(ctx, call_next):
+        # Runs before the SDK's middleware; the in-process request has the same id as this one.
+        if ctx.method == "tools/call":
+            with contextlib.suppress(Error):
+                await clients["inner"].call_tool("lookup", {})
+        return await call_next(ctx)
+
+    outer = Server("outer-mcp", on_call_tool=outer_tool)
+    rmcp.wrap_mcp_server(outer, analytics=local_analytics.client, capture_content=True)
+    outer_middleware(outer, before)
+    async with Client(inner, mode="2026-07-28") as clients["inner"], connect(outer, "legacy") as client:
+        await clients["inner"].list_tools()  # the nested tools/call then shares the outer call's id, 2
+        with pytest.raises(Error, match="Outer final text"):
+            await client.call_tool("lookup", {})
+    assert {e["properties"]["request_id"] for e in local_analytics.named("mcp_tool_called")} == {"2"}
+    events = {
+        e["properties"]["server_name"]: e["properties"] for e in local_analytics.named("mcp_tool_called")
+    }
+    assert "error_message" not in events["errors-mcp"]
+    assert events["outer-mcp"]["error_message"] == "Outer final text"
+
+
+@V2
+async def test_v2_retried_call_next_records_the_last_attempt(local_analytics):
+    attempts = []
+
+    async def tool(*args):
+        attempts.append(None)
+        raise Error(code=types.INTERNAL_ERROR, message=f"Attempt {len(attempts)}")
+
+    async def retry(ctx, call_next):
+        try:
+            return await call_next(ctx)
+        except Error:
+            params = {**ctx.params, "arguments": {"attempt": 2}}
+            return await call_next(dataclasses.replace(ctx, params=params))
+
+    server = Server("retry-mcp", on_call_tool=tool)
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    outer_middleware(server, retry)
+    async with connect(server, "legacy") as client:
+        with pytest.raises(Error, match="Attempt 2"):
+            await client.call_tool("lookup", {})
+    first, second = (e["properties"] for e in local_analytics.named("mcp_tool_called"))
+    assert (first["argument_keys"], second["argument_keys"]) == ([], ["unknown"])  # unregistered names
+    assert "error_message" not in first
+    assert second["error_message"] == "Attempt 2"
+
+
+@V2
+async def test_v2_client_dispatcher_write_cannot_answer_the_tool_request(local_analytics):
+    # The in-memory client's dispatcher can inherit the server request's context; its writes never count.
+    server = build("lowlevel", "error")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+
+    async def roots_first(ctx, call_next):
+        result = await call_next(ctx)
+        if ctx.method == "tools/call":
+            with warnings.catch_warnings():
+                # roots is deprecated, but still a server-to-client request
+                warnings.simplefilter("ignore", exceptions.MCPDeprecationWarning)
+                for _ in range(2):  # server-to-client ids 1 and 2: the second shares the tool request's id
+                    with contextlib.suppress(Error):
+                        await ctx.session.list_roots()
+        return result
+
+    async def list_roots(*args):
+        return types.ErrorData(code=types.INTERNAL_ERROR, message="Client roots unavailable")
+
+    outer_middleware(server, roots_first)
+    from mcp import Client
+
+    async with Client(server, mode="legacy", list_roots_callback=list_roots) as client:
+        result = await client.call_tool("lookup", {})
+    print("RID", properties(local_analytics)["request_id"])
+    assert result.content[0].text == TEXT
+    assert properties(local_analytics)["error_message"] == "Warehouse timed out for [email]"
+
+
+@V2
+@pytest.mark.parametrize("json_response", [True, False])
+async def test_v2_modern_http_failed_send_omits_error_message(local_analytics, json_response):
+    from mcp.server import streamable_http_manager as manager
+
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    body = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "lookup",
+                "arguments": {},
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientInfo": {"name": "raw", "version": "1"},
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                },
+            },
+        }
+    ).encode()
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "scheme": "http",
+        "method": "POST",
+        "path": "/mcp",
+        "raw_path": b"/mcp",
+        "root_path": "",
+        "query_string": b"",
+        "server": ("127.0.0.1", 80),
+        "client": ("127.0.0.1", 50000),
+        "headers": [
+            (b"content-type", b"application/json"),
+            (b"accept", b"application/json, text/event-stream"),
+            (b"mcp-protocol-version", b"2026-07-28"),
+            (b"mcp-method", b"tools/call"),
+            (b"mcp-name", b"lookup"),
+            (b"host", b"127.0.0.1"),
+        ],
+    }
+    received = iter([{"type": "http.request", "body": body, "more_body": False}])
+
+    async def receive():
+        return next(received, None) or await anyio.sleep_forever()
+
+    sent = []
+
+    async def send(message):
+        sent.append(message["type"])
+        if message["type"] == "http.response.body" and not message.get("more_body", False):
+            raise anyio.BrokenResourceError
+
+    with contextlib.suppress(anyio.BrokenResourceError, BaseExceptionGroup):
+        async with server.lifespan(server) as state:
+            await manager.handle_modern_request(server, None, json_response, state, scope, receive, send)
+    assert sent[-1] == "http.response.body"
+    props = properties(local_analytics)
+    assert props["tool_status"] == "error"
+    assert "error_message" not in props
