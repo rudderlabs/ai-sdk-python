@@ -702,7 +702,7 @@ New since 0.2.0: identity from cookies and `rudderstack.ai.middleware`, intent c
 - The `.stream()` helpers are observed through a private attribute of the SDK; if a future SDK renames it, calls still work but go untracked (CI's latest-versions job catches it).
 - MCP: only servers are tracked (not MCP clients), on `mcp` 2.x and 1.x (2026-07-28 on 2.x only); windows and counters are in memory per server name, per process ([details](docs/mcp.md#limits)).
 - Python's own SDKs: the Claude Agent SDK's Python parser drops `mcp_tool_use` blocks before the SDK sees them; the OpenAI Agents SDK for Python drops a Chat Completions `finish_reason` (a completion cut off at the token limit is a `success` with `finish_reason: stop`) and reports a missing reasoning count as `0`.
-- Node.js only: Mastra (a Node.js framework) and the Vercel AI SDK integration (and with it the Vercel AI Gateway). Python only: the LiteLLM SDK integration (Node.js covers LiteLLM through its proxy), the Django and Flask middleware, and `aflush()` next to the synchronous `flush()`.
+- Node.js only: Mastra (a TypeScript framework; use `@rudderstack/ai`) and the Vercel AI SDK integration (and with it the Vercel AI Gateway). Python only: the LiteLLM SDK integration (Node.js covers LiteLLM through its proxy), the Django and Flask middleware, and `aflush()` next to the synchronous `flush()`.
 
 ## Contributing
 

@@ -151,15 +151,15 @@ pip install "rudderstack-ai[tracing]==0.13.0" "pydantic-ai-slim[anthropic]==2.68
 
 ```python
 import os
-from pydantic_ai import Agent
+from pydantic_ai import Agent, InstrumentationSettings
 
 os.environ["ANTHROPIC_OPEN_TELEMETRY"] = "false"
 tracing = register_tracing(analytics, product_events=True)
-Agent.instrument_all()
+Agent.instrument_all(InstrumentationSettings(include_content=False))
 agent = Agent("anthropic:claude-haiku-4-5", tools=[lookup_weather])
 ```
 
-Disable the Anthropic SDK's own spans before creating clients to avoid overlapping instrumentation. Pass the same conversation ID to Pydantic AI and the interaction:
+Keep `include_content=False`: Pydantic AI's default puts the conversation and answer on its agent spans (`pydantic_ai.all_messages`, `final_result`), which the SDK's content controls don't mask. Disable the Anthropic SDK's own spans before creating clients to avoid overlapping instrumentation. Pass the same conversation ID to Pydantic AI and the interaction:
 
 ```python
 with ai_interaction(user_id=user_id, conversation_id=chat_id):
