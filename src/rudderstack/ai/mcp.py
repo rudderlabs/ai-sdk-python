@@ -886,6 +886,53 @@ def _error_message(
     return masked[:TEXT_MAX_CHARS] or None
 
 
+_HELD_EVENTS = frozenset({"mcp_tool_called", "mcp_resource_read", "mcp_prompt_used"})
+
+
+@dataclass
+class _ResponseCapture:
+    """A request's failure event and those after it, held until its response write or request end."""
+
+    request_id: Any
+    method: str | None = None
+    pending: list[Callable[[], None]] = field(default_factory=list)
+    props: dict[str, Any] | None = None
+
+    def matches(self, response: Any) -> bool:
+        """``response`` is this request's JSON-RPC result or error (ids compared by type and value)."""
+        if type(response).__name__ not in {"JSONRPCResponse", "JSONRPCError"}:
+            return False
+        response_id = getattr(response, "id", None)
+        return type(response_id) is type(self.request_id) and response_id == self.request_id
+
+    def flush(self, response: Any = None) -> None:
+        pending, self.pending = self.pending, []
+        if not pending:
+            return
+        try:
+            if self.props is not None and response is not None:
+                result = _mapping(_wire(getattr(response, "result", None)))
+                message = _error_message(
+                    error=_wire(getattr(response, "error", None)),
+                    result=result if self.method == "tools/call" and result.get("isError") is True else None,
+                )
+                if message is not None:
+                    self.props["error_message"] = message
+        except Exception as exc:
+            report("internal", "mcp.response", exc)
+        for emit in pending:
+            try:
+                emit()
+            except Exception as exc:
+                report("internal", "mcp.response", exc)
+
+
+# Set per request by the response observers (_mcp_v1, _mcp_v2); the middleware runs in the same task.
+_response: contextvars.ContextVar[_ResponseCapture | None] = contextvars.ContextVar(
+    "mcp_response", default=None
+)
+
+
 def _error_type(exc: BaseException) -> str:
     code = getattr(exc, "code", None)
     if type(exc).__module__.startswith("mcp.") and isinstance(code, int):
@@ -1208,6 +1255,32 @@ class _Middleware:
     # ------------------------------------------------------------------ emission
 
     def _send(
+        self,
+        event: str,
+        req: _Request | None,
+        props: dict[str, Any],
+        user_id: str | None = None,
+        anonymous_id: str | None = None,
+    ) -> None:
+        capture = _response.get()
+        if capture is not None and (
+            capture.pending
+            or (
+                self.capture_content
+                and event in _HELD_EVENTS
+                and props.get("tool_status") == "error"
+                and props.get("error_type") != "cancelled"
+            )
+        ):
+            # Held for the response write; later events of the request keep their place behind it.
+            if not capture.pending:
+                capture.props = props
+                capture.method = capture.method or (req.method if req is not None else None)
+            capture.pending.append(functools.partial(self._emit, event, req, props, user_id, anonymous_id))
+            return
+        self._emit(event, req, props, user_id, anonymous_id)
+
+    def _emit(
         self,
         event: str,
         req: _Request | None,
@@ -2326,7 +2399,8 @@ def wrap_mcp_server[S](
         capture_content: Send agent-written text and failure text, masked and capped: ``call_reason``,
             ``capability_detail`` and ``error_message`` at 200 characters,
             ``feedback_text`` at 2,000 characters.
-            ``error_message`` requires an observed final response (MCP 1.x only).
+            ``error_message`` comes only from the final JSON-RPC response sent to the client, so it is
+            left out for in-process 2026-07-28 clients, which get no JSON-RPC response.
             Defaults to ``configure(capture_content=...)``.
         capability_requests: Deprecated; use ``feedback_requests`` (FeedbackRequests).
             Inject a ``request_capability`` tool (arguments ``capability`` and ``detail``)
@@ -2393,6 +2467,9 @@ def wrap_mcp_server[S](
         _mcp_v1.install(server, lowlevel, options)
         note_client(analytics)
         return server
+    from . import _mcp_v2
+
+    _mcp_v2.install()
     middleware = _Middleware(server, **options)
     note_client(analytics)
     middleware_list = cast(list[Any], middleware_list)
