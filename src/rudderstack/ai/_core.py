@@ -4142,9 +4142,9 @@ class Interaction:
                     self._seen_response_ids, key=lambda pair: tuple(_utf16_units(v) for v in pair)
                 )
             ]
-        calls = [*self._calls, *self._overflow.values()]
+        retained = [*self._calls, *self._overflow.values()]
         pending = []
-        for call in calls:
+        for call in retained:
             p = _pending_record(call, _PENDING_CALL_FIELDS)
             if call.span_source is not None:
                 p["span_source"] = call.span_source
@@ -4159,7 +4159,7 @@ class Interaction:
             (self._last_call, "last"),
             (self._last_ok[0] if self._last_ok else None, "last_ok"),
         ):
-            if selected is not None and not any(selected is c for c in calls):
+            if selected is not None and not any(selected is c for c in retained):
                 record = _pending_record(selected, _PENDING_CALL_FIELDS)
                 if selected.span_source is not None:
                     record["span_source"] = selected.span_source
