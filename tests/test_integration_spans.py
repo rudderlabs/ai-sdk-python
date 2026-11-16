@@ -242,7 +242,9 @@ def test_standalone_langchain_model_owns_wrapped_call(analytics: Any) -> None:
     assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
 
 
-def test_agents_late_parent_and_trace_identity(analytics: Any) -> None:
+@pytest.mark.parametrize("manual", [False, True])
+def test_agents_late_parent_and_trace_identity(manual: bool, analytics: Any) -> None:
+    import contextlib
     from types import SimpleNamespace
 
     from rudderstack.ai.openai_agents import RudderStackAgentsTraceProcessor
@@ -262,17 +264,21 @@ def test_agents_late_parent_and_trace_identity(analytics: Any) -> None:
             previous_span=SimpleNamespace(span_id="unrelated"),
         )
 
-    with ai.ai_interaction(user_id="u"):
+    with (
+        ai.ai_interaction(user_id="u"),
+        ai.span(name="outer", operation="retrieval") if manual else contextlib.nullcontext(),
+    ):
         child, parent = sdk("child", "parent"), sdk("parent", None)
         processor.on_span_start(child)
         processor.on_span_end(child)
         processor.on_span_start(parent)
         processor.on_span_end(parent)
         processor.on_trace_end(SimpleNamespace(trace_id="sdk-trace"))
-    child, parent = [e["properties"] for e in analytics.named("ai_otel_span")]
+    spans = {e["properties"]["span_name"]: e["properties"] for e in analytics.named("ai_otel_span")}
+    child, parent = spans["child"], spans["parent"]
     assert child["parent_span_id"] == parent["span_id"]
     assert child["trace_id"] == parent["trace_id"]
-    assert parent.get("parent_span_id") is None
+    assert parent.get("parent_span_id") == (spans["outer"]["span_id"] if manual else None)
     assert parent["duration_ms"] == 1000
     assert not processor._integration_spans.spans
     assert len(processor._integration_spans.ids) == 2
@@ -451,7 +457,7 @@ async def test_claude_background_parent_across_query_turns(owned: bool, status: 
     assert len(analytics.named("ai_response_received")) == (2 if owned else 1)
     assert worker["status_code"] == later["status_code"] == ("ok" if status == "completed" else "error")
     if status != "completed":
-        assert worker["status_message"] == ("cancelled" if status == "missing" else status)
+        assert worker["status_message"] == ("cancelled" if status in ("missing", "stopped") else status)
 
 
 @pytest.mark.parametrize("matching_usage", [False, True])
@@ -644,6 +650,138 @@ def test_agents_lazy_context_before_start_notification(analytics: Any) -> None:
     finally:
         processor.shutdown()
         set_trace_processors([])
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+@pytest.mark.parametrize("outer", ["manual", "wrapper", "integration"])
+def test_agents_root_inherits_active_sdk_span(outer: str, lazy: bool, analytics: Any) -> None:
+    from agents import set_trace_processors, set_tracing_disabled
+    from agents.tracing import generation_span, trace
+
+    from rudderstack.ai import _span
+    from rudderstack.ai.openai_agents import register_openai_agents_tracing
+    from test_emit_spans import intercepted
+
+    ai.configure(emit_spans=True)
+    set_tracing_disabled(False)
+    processor = register_openai_agents_tracing()
+    set_trace_processors([] if lazy else [processor])
+
+    def execute() -> dict[str, int]:
+        with trace("nested"), generation_span(model="m") as sdk:
+            if lazy:
+                assert processor._integration_spans.resolve() is not None
+        processor.on_span_end(sdk)
+        return {"input_tokens": 2, "output_tokens": 1}
+
+    try:
+        with ai.ai_interaction(user_id="u") as interaction:
+            if outer == "wrapper":
+                intercepted(lambda **kw: execute())(model="outer")
+            elif outer == "integration":
+                parent = _span.begin_integration(interaction, "outer", "invoke_agent")
+                with _span.activate(parent):
+                    execute()
+                _span.finish_integration(parent)
+            else:
+                with ai.span(name="outer", operation="retrieval"):
+                    execute()
+        spans = [e["properties"] for e in analytics.named("ai_otel_span")]
+        assert len(spans) == 2
+        root = next(s for s in spans if s["span_name"] == "generation")
+        parent = next(s for s in spans if s is not root)
+        assert root["trace_id"] == parent["trace_id"]
+        assert root["parent_span_id"] == parent["span_id"]
+    finally:
+        processor.shutdown()
+        set_trace_processors([])
+
+
+@pytest.mark.parametrize("owned", [False, True])
+@pytest.mark.parametrize("typed", [False, True])
+@pytest.mark.parametrize("notification", [False, True])
+@pytest.mark.parametrize("status", ["completed", "failed", "killed"])
+async def test_claude_background_settles_on_terminal_update(
+    owned: bool, typed: bool, notification: bool, status: str, analytics: Any
+) -> None:
+    import contextlib
+
+    from claude_agent_sdk import (
+        AssistantMessage,
+        ResultMessage,
+        SystemMessage,
+        TaskStartedMessage,
+        TaskUpdatedMessage,
+        ToolResultBlock,
+        ToolUseBlock,
+        UserMessage,
+    )
+
+    from rudderstack.ai.claude_agent_sdk import tracked_messages
+
+    ai.configure(emit_spans=True, capture_content=True)
+
+    async def messages() -> Any:
+        yield AssistantMessage(
+            content=[ToolUseBlock(id="launch", name="Task", input={"subagent_type": "worker"})],
+            message_id="main",
+            model="main-model",
+        )
+        data = {"task_id": "background-id", "tool_use_id": "launch"}
+        if typed:
+            yield TaskStartedMessage(
+                subtype="task_started", data=data, **data, description="worker", uuid="uuid", session_id="s"
+            )
+        else:
+            yield SystemMessage(subtype="task_started", data=data)
+        yield UserMessage(
+            content=[ToolResultBlock(tool_use_id="launch", content="background")],
+            tool_use_result={"detachedToolCall": True},
+        )
+        yield AssistantMessage(
+            content=[], model="worker-model", message_id="child", parent_tool_use_id="launch"
+        )
+        yield ResultMessage(
+            subtype="success",
+            duration_ms=0,
+            duration_api_ms=0,
+            is_error=False,
+            num_turns=1,
+            session_id="s",
+            usage={},
+            result="answer",
+            model_usage={},
+        )
+        for update_status in ("pending", "running", "paused", status, status):
+            data = {"task_id": "background-id", "patch": {"status": update_status}}
+            if typed:
+                yield TaskUpdatedMessage(subtype="task_updated", data=data, **data)
+            else:
+                yield SystemMessage(subtype="task_updated", data=data)
+            worker = [
+                e["properties"]
+                for e in analytics.named("ai_otel_span")
+                if e["properties"]["span_name"] == "worker"
+            ]
+            assert len(worker) == (1 if update_status == status else 0)
+            if worker:
+                assert worker[0]["status_code"] == ("ok" if status == "completed" else "error")
+                if status != "completed":
+                    assert worker[0]["status_message"] == ("cancelled" if status == "killed" else status)
+        if notification:
+            yield SystemMessage(
+                subtype="task_notification", data={"tool_use_id": "launch", "status": "failed"}
+            )
+
+    with contextlib.nullcontext() if owned else ai.ai_interaction(user_id="u"):
+        async for _ in tracked_messages(messages(), user_id="u"):
+            pass
+    spans = [e["properties"] for e in analytics.named("ai_otel_span")]
+    worker = [s for s in spans if s["span_name"] == "worker"]
+    child = [s for s in spans if s["span_name"] == "chat worker-model"]
+    assert len(worker) == len(child) == 1
+    assert worker[0]["status_code"] == child[0]["status_code"] == ("ok" if status == "completed" else "error")
+    assert child[0]["parent_span_id"] == worker[0]["span_id"]
 
 
 def test_langchain_capture_with_product_calls_disabled(analytics: Any) -> None:

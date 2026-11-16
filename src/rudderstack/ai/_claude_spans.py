@@ -24,6 +24,7 @@ class ClaudeIntegrationSpans:
         self.threads: BoundedDict[str, str] = BoundedDict("claude.spans.threads")
         self.usage: BoundedDict[str, Any] = BoundedDict("claude.spans.usage")
         self.background: BoundedSet[str] = BoundedSet("claude.spans.background")
+        self.tasks: BoundedDict[str, str] = BoundedDict("claude.spans.tasks")
 
     def start(self, interaction: Interaction) -> _span.SpanHandle | None:
         root = self.roots.get(interaction)
@@ -183,17 +184,42 @@ class ClaudeIntegrationSpans:
             self.finish(interaction, "query_error" if get(message, "is_error") else None, final=False)
 
     def settle_task(self, message: Any) -> None:
-        if get(message, "subtype") != "task_notification":
+        subtype = get(message, "subtype")
+        data = get(message, "data")
+        task_id = get(message, "task_id") or get(data, "task_id")
+        tool_id = get(message, "tool_use_id") or get(data, "tool_use_id")
+        if subtype == "task_started":
+            if task_id and tool_id:
+                self.tasks[str(task_id)] = str(tool_id)
             return
-        tool_id = str(get(message, "tool_use_id") or get(get(message, "data"), "tool_use_id"))
+        if subtype not in ("task_updated", "task_notification"):
+            return
+        patch = get(message, "patch") or get(data, "patch")
+        status = get(patch, "status") if subtype == "task_updated" else None
+        status = status or get(message, "status") or get(data, "status")
+        if status not in ("completed", "failed", "error", "cancelled", "killed", "stopped"):
+            return
+        tool_id = tool_id or self.tasks.get(str(task_id))
+        if not tool_id:
+            return
+        tool_id = str(tool_id)
+        self.background.discard(tool_id)
+        if task_id:
+            self.tasks.pop(str(task_id), None)
         tool = self.tools.get(tool_id)
-        status = get(message, "status") or get(get(message, "data"), "status")
-        error = None if status == "completed" else status
+        if tool is None or tool.ended:
+            return
+        error = (
+            None
+            if status == "completed"
+            else "cancelled"
+            if status in ("cancelled", "killed", "stopped")
+            else status
+        )
         for model in self.models.values():
-            if tool and model.parent is tool:
+            if model.parent is tool and not model.ended:
                 _span.finish_integration(model, error)
         _span.finish_integration(tool, error)
-        self.background.discard(tool_id)
 
     def finish(self, interaction: Interaction, error: Any = None, *, final: bool = True) -> None:
         for model_id, model in list(self.models.items()):
@@ -233,3 +259,4 @@ class ClaudeIntegrationSpans:
         self.threads.clear()
         self.usage.clear()
         self.background.clear()
+        self.tasks.clear()

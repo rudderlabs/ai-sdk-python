@@ -45,6 +45,7 @@ class AgentsIntegrationSpans:
         self.interactions: BoundedDict[str, _core.Interaction] = BoundedDict(
             "agents.integration.interactions"
         )
+        self.starting: set[tuple[str, str]] = set()
 
     def enable(self) -> None:
         _span._integration_resolvers.add(self.resolve)
@@ -54,6 +55,8 @@ class AgentsIntegrationSpans:
         if current is None:
             return None
         key = (current.trace_id, current.span_id)
+        if key in self.starting:
+            return None
         if key not in self.spans:
             self.start(current)
         return self.spans.get(key)
@@ -64,6 +67,16 @@ class AgentsIntegrationSpans:
         return self.ids[key].id
 
     def start(self, sdk: Any) -> None:
+        key = (sdk.trace_id, sdk.span_id)
+        if key in self.starting:
+            return
+        self.starting.add(key)
+        try:
+            self._start(sdk)
+        finally:
+            self.starting.discard(key)
+
+    def _start(self, sdk: Any) -> None:
         key = (sdk.trace_id, sdk.span_id)
         if key in self.spans:
             return
@@ -86,7 +99,7 @@ class AgentsIntegrationSpans:
             else "invoke_agent"
         )
         parent_id = get(sdk, "parent_id")
-        parent = self.spans.get((sdk.trace_id, parent_id)) if parent_id else None
+        parent = self.spans.get((sdk.trace_id, parent_id)) if parent_id else _span.active_parent(interaction)
         from .openai_agents import _runs
 
         run = _runs.get(interaction)
@@ -112,7 +125,13 @@ class AgentsIntegrationSpans:
             return
         handle.span_id = self.span_id(key, interaction)
         self.ids[key].span = handle
-        handle.parent_span_id = self.span_id((sdk.trace_id, parent_id), interaction) if parent_id else None
+        handle.parent_span_id = (
+            self.span_id((sdk.trace_id, parent_id), interaction)
+            if parent_id
+            else parent.span_id
+            if parent
+            else None
+        )
         self.spans[key], self.parents[key] = handle, parent_id
         self.sdk_spans[key] = sdk
         handle.detach_from_interaction()
