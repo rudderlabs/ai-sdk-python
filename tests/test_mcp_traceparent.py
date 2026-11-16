@@ -1,4 +1,4 @@
-"""Shared traceparent fixture: trace_id from an MCP request's _meta.traceparent."""
+"""Shared fixture: interaction_id and trace_id from an MCP request's _meta."""
 
 import json
 from pathlib import Path
@@ -13,10 +13,8 @@ FIXTURE = json.loads((Path(__file__).parents[1] / "spec/fixtures/mcp-traceparent
 
 
 @pytest.mark.parametrize("case", FIXTURE["cases"], ids=lambda case: case["name"])
-def test_trace_id_from_traceparent(case):
-    assert rmcp._trace_id({rmcp.META_TRACEPARENT: case["traceparent"]}) == case["expected"]
-
-
-def test_ignored_traceparent_falls_back_to_rudderstack_trace_id():
-    meta = {rmcp.META_TRACEPARENT: "ff-" + "1" * 32 + "-" + "2" * 16 + "-01", rmcp.META_TRACE_ID: "t-1"}
-    assert rmcp._trace_id(meta) == "t-1"
+def test_meta_join_keys(case):
+    # As _request reads them.
+    meta = rmcp._mapping(case["meta"])
+    got = {"interaction_id": rmcp._cap(meta.get(rmcp.META_INTERACTION_ID)), "trace_id": rmcp._trace_id(meta)}
+    assert {k: v for k, v in got.items() if v is not None} == case["expected"]

@@ -234,10 +234,10 @@ def _ms(seconds: float) -> int:
 
 
 def _cap(value: Any, limit: int = ID_MAX_CHARS) -> str | None:
-    """An opaque wire string, length-capped; ``None`` when absent or not a non-empty string."""
+    """An opaque wire string, trimmed of Unicode White_Space and length-capped; ``None`` when blank."""
     if not isinstance(value, str):
         return None
-    value = value.strip()
+    value = value.strip(_WHITE_SPACE)
     return value[:limit] or None
 
 
@@ -586,7 +586,7 @@ def _client_from_user_agent(user_agent: str | None) -> ClientInfo | None:
 
 def _raw_id(value: Any) -> str | None:
     """A session or interaction ID as sent: state is keyed by it, never by a capped copy."""
-    return value if isinstance(value, str) and value.strip() else None
+    return value if isinstance(value, str) and value.strip(_WHITE_SPACE) else None
 
 
 def _capability_names(capabilities: Any) -> list[str] | None:
