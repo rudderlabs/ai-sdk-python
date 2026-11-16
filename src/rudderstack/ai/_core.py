@@ -1569,7 +1569,7 @@ def _restore_pending_record(
             valid = isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
             v = v if valid else (1 if key == "call_count" else 0) if kind == "i" else None
             if v is not None and kind in ("i", "pi"):
-                v = int(v)
+                v = round_half_up(v) if key in ("latency_ms", "time_to_first_token_ms") else int(v)
         result[attr] = v
     return result
 

@@ -1013,6 +1013,42 @@ def test_r6_typed_nested_bytes_stay_out_of_telemetry(analytics, monkeypatch, mod
         assert "ok" in telemetry
 
 
+def test_r8_restored_fractional_timing_rounds_half_up_for_every_snapshot_writer(analytics):
+    fixture = json.loads(
+        (Path(__file__).parents[1] / "spec/fixtures/pause-pending-usage-v0.1.json").read_text()
+    )["fractional_timing"]
+    configure(emit_llm_calls=True)
+    for entry in fixture["snapshots"]:
+        before = len(analytics.named("ai_llm_response_received"))
+        interaction = start_interaction(resume=entry["snapshot"])
+        interaction.end()
+        response = segments(analytics)[-1]
+        assert {key: response.get(key) for key in fixture["expected"]["response"]} == fixture["expected"][
+            "response"
+        ]
+        calls = analytics.named("ai_llm_response_received")[before:]
+        assert len(calls) == 3
+        for event, expected in zip(calls, fixture["expected"]["call_events"], strict=True):
+            assert {key: event["properties"].get(key) for key in expected} == expected
+
+
+@pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
+def test_r8_fractional_call_windows_preserve_timing_across_resume(analytics, monkeypatch, mode):
+    configure(emit_llm_calls=True)
+    interaction = review_pending(
+        monkeypatch,
+        mode,
+        lambda i: i._record(
+            **CALL, from_span=True, started_ns=100_250_000, ended_ns=110_750_000, first_token_ns=110_750_000
+        ),
+    )
+    interaction.end()
+    events = analytics.named("ai_llm_response_received")
+    assert len(events) == 1
+    assert events[0]["properties"]["latency_ms"] == 11
+    assert events[0]["properties"]["time_to_first_token_ms"] == 11
+
+
 @pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
 @pytest.mark.parametrize("span", [False, True])
 @pytest.mark.parametrize("error", [None, "timeout", "cancelled"])
