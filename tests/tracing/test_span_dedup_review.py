@@ -150,3 +150,41 @@ def test_otel_exports_when_the_sdk_span_cannot_be_sent(
 ) -> None:
     got = _destination_case(kind, failure, inner, analytics)
     assert got == ["provider" if inner else "outer"]
+
+
+@pytest.mark.parametrize("inner", [False, True])
+@pytest.mark.parametrize("kind", ["wrapper", "integration"])
+def test_a_client_that_fails_at_delivery_loses_the_replacing_span(
+    analytics: Any, kind: str, inner: bool
+) -> None:
+    """Accepted limit: the SDK span is the one kept; if its own client fails, that span is lost."""
+    ai.configure(emit_spans=True)
+    attempts: list[str] = []
+
+    class Failing:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(analytics.client, name)
+
+        def track(self, *args: Any, **kwargs: Any) -> Any:
+            if kwargs.get("event") != "ai_otel_span":
+                return analytics.client.track(*args, **kwargs)
+            attempts.append("span")
+            raise RuntimeError("SDK delivery failed")
+
+    provider, _ = _provider(analytics)
+    tracer = provider.get_tracer("app")
+
+    def work() -> None:
+        if inner:
+            tracer.start_span("provider", attributes=MODEL).end()
+
+    with ai.ai_interaction(user_id="u", analytics=Failing()):  # type: ignore[arg-type]
+        if inner:
+            model_call(kind, work)
+        else:
+            with tracer.start_as_current_span("outer", attributes=MODEL):
+                model_call(kind, work)
+    assert provider.force_flush()
+    assert attempts == ["span"]
+    assert names(analytics) == []
+    provider.shutdown()

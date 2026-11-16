@@ -133,7 +133,7 @@ class RudderStackSpanProcessor(SpanProcessor):
         self._inner.on_start(span, parent_context=parent_context)
 
     def _dedup(self, span: Span) -> None:
-        """Observe nesting once: the SDK span is always the one sent for a call."""
+        """Observe nesting once: the SDK span is the one sent when it can be sent."""
         if self._closed:  # a shut-down processor exports nothing: it observes no call
             return
         interaction = current_interaction() or active_interaction()
