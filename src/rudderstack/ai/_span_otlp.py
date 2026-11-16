@@ -3,15 +3,51 @@
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
 from ._call_content import strip_binary
+from ._capture import SpanKinds
 from ._redact import mask_value
-from ._span_content import is_content_attribute, is_content_event, is_never_exported
+from ._span_content import (
+    HTTP_URL_ATTRIBUTE_KEYS,
+    TOOL_CALL_CONTENT_ATTRIBUTE_KEYS,
+    is_content_attribute,
+    is_content_event,
+    is_never_exported,
+)
 
 JsonDict = dict[str, Any]
 Mask = Callable[[str], str | None]
+_TOOL_CALL_KEYS = frozenset(TOOL_CALL_CONTENT_ATTRIBUTE_KEYS)
+_HTTP_KEYS = frozenset(HTTP_URL_ATTRIBUTE_KEYS)
+_URL_CUT = re.compile(r"[?#]")
+_ERROR_KEYS = frozenset({"exception.message", "exception.stacktrace", "error.message"})
+"""Error text keeps the messages kind even on a tool span."""
+
+
+def span_kinds(capture_content: bool | SpanKinds) -> SpanKinds:
+    """A boolean keeps (masked) or removes message and tool-call content; URLs need ``http``."""
+    if isinstance(capture_content, SpanKinds):
+        return capture_content
+    return SpanKinds(messages=bool(capture_content), tool_calls=bool(capture_content))
+
+
+def _url(key: str, value: Any, mask: Mask | None) -> Any:
+    """A kept URL attribute: query string and fragment cut (not ``url.path``), then masked.
+
+    Arrays are sanitized element by element; non-string values (or elements) are dropped.
+    """
+    if isinstance(value, list | tuple):
+        kept = [
+            v for v in (_url(key, item, mask) for item in value if isinstance(item, str)) if v is not None
+        ]
+        return kept or None
+    if not isinstance(value, str):
+        return None
+    url = value if key == "url.path" else _URL_CUT.split(value, maxsplit=1)[0]
+    return mask(url) if mask is not None else url
 
 
 def _any_value(value: Any) -> JsonDict:
@@ -50,21 +86,34 @@ def any_value(value: Any) -> JsonDict:
 def encode_span(
     span: Any,
     *,
-    capture_content: bool,
+    capture_content: bool | SpanKinds,
     mask: Mask | None = None,
     content_masked: bool = False,
     masked_content_keys: frozenset[str] = frozenset(),
 ) -> JsonDict:
     """Encode a normalised span or a ReadableSpan with the same content policy."""
     scope_name = getattr(span.instrumentation_scope, "name", None) or None
+    kinds = span_kinds(capture_content)
+    # A tool-execution span: its message content is the tool's arguments and result (tool_calls kind).
+    own = getattr(span, "attributes", None) or {}
+    tool_span = (
+        own.get("gen_ai.operation.name") == "execute_tool" or own.get("openinference.span.kind") == "TOOL"
+    )
 
-    def attributes(raw: Any, all_content: bool = False) -> list[JsonDict]:
+    def attributes(raw: Any, all_content: bool = False, span_level: bool = False) -> list[JsonDict]:
         out = []
         for key, value in (raw or {}).items():
             if is_never_exported(key):
+                if kinds.http and key in _HTTP_KEYS:
+                    kept = _url(key, value, mask)
+                    if kept is not None:
+                        out.append({"key": key, "value": any_value(kept)})
                 continue
             content = all_content or is_content_attribute(key, scope_name)
-            if content and not capture_content:
+            tool_kind = not all_content and (
+                key in _TOOL_CALL_KEYS or (span_level and tool_span and key not in _ERROR_KEYS)
+            )
+            if content and not (kinds.tool_calls if tool_kind else kinds.messages):
                 continue
             clean = strip_binary(value)
             # Error text (exception.*, Mirascope's scoped error.message) is masked even in masked content.
@@ -92,7 +141,7 @@ def encode_span(
         "kind": span.kind.value + 1,
         "startTimeUnixNano": str(span.start_time or 0),
         "endTimeUnixNano": str(span.end_time or span.start_time or 0),
-        "attributes": attributes(span.attributes),
+        "attributes": attributes(span.attributes, span_level=True),
         "droppedAttributesCount": getattr(span, "dropped_attributes", 0),
         "events": [],
         "droppedEventsCount": getattr(span, "dropped_events", 0),
@@ -106,7 +155,7 @@ def encode_span(
         encoded["parentSpanId"] = f"{span.parent.span_id:016x}"
     for event in span.events or []:
         content = is_content_event(event.name)
-        if content and not capture_content:
+        if content and not kinds.messages:
             continue
         encoded["events"].append(
             {
@@ -125,7 +174,7 @@ def encode_span(
                 "droppedAttributesCount": getattr(link, "dropped_attributes", 0),
             }
         )
-    message = span.status.description if capture_content else None
+    message = span.status.description if kinds.messages else None
     if message and mask:
         message = mask(message)
     encoded["status"] = {"code": span.status.status_code.value, **({"message": message} if message else {})}

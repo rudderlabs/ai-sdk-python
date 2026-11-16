@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
+from .._capture import CaptureContent, SpanKinds, capture_content_of, resolve_capture
 from .._core import (
     CLIENT_FLUSH_TIMEOUT,
     AnalyticsClient,
@@ -61,7 +62,9 @@ class RudderStackSpanExporter(SpanExporter):
         capture_content: Keep prompt, completion and error text (see ``CONTENT_ATTRIBUTE_KEYS``,
             ``CONTENT_ATTRIBUTE_PREFIXES`` and ``CONTENT_EVENT_NAMES``). Defaults to the
             :func:`rudderstack.ai.configure` setting, which is off by default. Kept content is
-            masked like the product events' opt-in text (``configure(redact=...)``).
+            masked like the product events' opt-in text (``configure(redact=...)``). Per kind with
+            ``{"spans": {"messages", "tool_calls", "http"}}``; unset keys follow ``configure()``. URLs
+            (``url.path``, and full URLs without the query) are kept only with ``spans["http"]``.
         export_all_spans: Export every span, not only AI spans.
         filter: Custom predicate deciding which spans are exported; takes precedence over
             ``export_all_spans`` and the default :func:`is_ai_span`.
@@ -80,7 +83,7 @@ class RudderStackSpanExporter(SpanExporter):
         self,
         analytics: AnalyticsClient | None = None,
         *,
-        capture_content: bool | None = None,
+        capture_content: bool | CaptureContent | None = None,
         export_all_spans: bool = False,
         filter: SpanFilter | None = None,
         resolve_identity: IdentityResolver | None = None,
@@ -99,7 +102,7 @@ class RudderStackSpanExporter(SpanExporter):
             raise TypeError("analytics must be a RudderStack client (an object with track and flush)")
         self._analytics = analytics
         note_client(analytics)  # rudderstack.ai.flush() flushes it too
-        self._capture_content = capture_content
+        self._capture_content = capture_content_of(capture_content)
         self._export_all_spans = export_all_spans
         self._filter = filter
         self._resolve_identity = resolve_identity
@@ -115,8 +118,13 @@ class RudderStackSpanExporter(SpanExporter):
 
     @property
     def capture_content(self) -> bool:
-        """Whether content is kept: the explicit option, else the :func:`rudderstack.ai.configure` one."""
-        return _config.capture_content if self._capture_content is None else self._capture_content
+        """Whether message or tool-call content is kept: per key, the option, else ``configure()``'s."""
+        kinds = self._span_kinds()
+        return kinds.messages or kinds.tool_calls
+
+    def _span_kinds(self) -> SpanKinds:
+        # Read now so a later configure() applies.
+        return resolve_capture([_config.capture_content, self._capture_content]).spans
 
     def should_export(self, span: ReadableSpan) -> bool:
         """Whether ``span`` passes ``filter``, ``export_all_spans`` or the default AI-span filter."""
@@ -156,7 +164,7 @@ class RudderStackSpanExporter(SpanExporter):
         """
         return span_message(
             span,
-            capture_content=self.capture_content,
+            capture_content=self._span_kinds(),
             event_name=self._event_name,
             max_event_bytes=self._max_event_bytes,
             identity=self._identity(span),

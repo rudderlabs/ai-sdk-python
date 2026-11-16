@@ -752,7 +752,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         info.content = (
             _Content()
             if info.interaction.captures_call_content
-            or (_core._config.emit_spans and info.interaction.capture_content)
+            or (_core._config.emit_spans and info.interaction.captures_span_content)
             else None
         )
         info.open_call = _OpenModelCall(self, run_id)

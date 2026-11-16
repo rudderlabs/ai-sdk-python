@@ -24,6 +24,7 @@ Django and Flask, taking the browser's identity from the RudderStack JavaScript 
 """
 
 from ._bounded import DEFAULT_LIMITS, Limits
+from ._capture import CaptureContent, SpanCapture
 from ._classify import Classifier, EvaluateFn, EvaluationTurn, Turn
 from ._core import (
     SPEC_VERSION,
@@ -90,6 +91,7 @@ __all__ = [
     "ActionType",
     "AnalyticsClient",
     "BlockReason",
+    "CaptureContent",
     "Classifier",
     "Confidence",
     "CreditCall",
@@ -107,6 +109,7 @@ __all__ = [
     "Price",
     "ResponseStatus",
     "RudderStackAIError",
+    "SpanCapture",
     "SpanHandle",
     "Surface",
     "ToolRule",

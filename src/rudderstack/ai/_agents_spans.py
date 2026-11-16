@@ -109,7 +109,7 @@ class AgentsIntegrationSpans:
             "gen_ai.tool.name": get(data, "name") if kind == "function" else None,
             "gen_ai.agent.name": get(data, "name") if kind == "agent" else None,
         }
-        if interaction.capture_content:
+        if interaction.captures_span_content:
             attrs["gen_ai.input.messages"] = get(data, "input")
         handle = _span.begin_integration(
             interaction,

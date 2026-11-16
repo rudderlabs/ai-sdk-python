@@ -467,6 +467,30 @@ Every `usage_breakdown` entry has `cache_write_tokens` (summed in `total_cache_w
 
 **Content capture.** `configure(capture_content=True)` adds `prompt_text`, `response_text` and `action_details.feedback_text`, and, with `emit_llm_calls`, each call's `input_messages`, `output_text` and `output_tool_calls`; `ai_interaction(capture_content=True)` turns it on for one interaction. `prompt_text` comes from `ai_interaction(prompt_text=...)` or the `tracked_query` prompt; `response_text` from `interaction.end(response_text=...)` or the Claude Agent SDK result. Treat captured text as personal data. With capture off, content-named custom properties are dropped regardless of camelCase, PascalCase, hyphens, spaces or casing; unrelated properties such as `promptLength` are kept. SDK-owned names are reserved under the same normalization even with capture on.
 
+**Per kind.** `capture_content` also takes a mapping that turns kinds on one at a time; unset kinds take `default`, then the level above:
+
+```python
+configure(capture_content={"default": False, "call_reason": True, "error_message": True})
+with ai_interaction(user_id="u", capture_content={"llm_calls": False}):  # the rest follows configure()
+    ...
+```
+
+| Key | Sends |
+| --- | --- |
+| `default` | Every key not set at this level (not `intent_summary` or `spans["http"]`). |
+| `answer_text` | `prompt_text` and `response_text`. |
+| `llm_calls` | `input_messages`, `input_truncated`, `output_text` and `output_tool_calls` (with `emit_llm_calls`). |
+| `spans` | Span content: a bool for all kinds but `http`, or `{"default", "messages", "tool_calls", "http"}`, see below. |
+| `feedback_text` | `feedback_text` (`track_action`, MCP `submit_feedback`) and `capability_detail`. |
+| `score_explanation` | Score `explanation`. |
+| `intent_summary` | `intent_summary`, only when set: `False` drops it; unset keeps the classifier's own `intent_summary`. |
+| `call_reason` | MCP `call_reason`, and its field in `request_context`. |
+| `error_message` | MCP `error_message`. |
+
+`spans` covers the [tracing exporter](docs/tracing.md) and SDK spans: `messages` is prompt, completion, instruction, retrieval and error text, `gen_ai.*.message` and `gen_ai.choice` events and the status message; `tool_calls` is tool arguments and results, and all message content on a tool-execution span (`gen_ai.operation.name: execute_tool` or OpenInference `TOOL`) except error text; unset kinds take `spans["default"]`, then `default`. `http: True` (off unless set) keeps `url.path` and `url.full` / `http.url` / `http.target` without the query string, masked. `url.query`, the user agent, client addresses and headers are never sent.
+
+Levels, most general first: `configure()`, then the interaction or task (it resolves when it starts), the MCP wrapper, or the tracing exporter (both read `configure()` on each request or export). A bool at any level sets every kind at that level, as before: `True` and `False` behave exactly as in earlier versions. Custom properties named like a content field follow that field's key. Masking and length caps always apply. In the mapping form, an unknown key or a non-bool value raises `TypeError`; any other value is read with `bool()` as before, with a warning when it is not a bool.
+
 **Masking** is on by default for all captured text, the classifier's `intent_summary` and captured span content:
 
 | Pattern | Replaced by |
@@ -546,7 +570,7 @@ Every event's `properties` stay within 30,000 serialized bytes, since RudderStac
 | --- | --- | --- |
 | `analytics` | none | Your RudderStack client (the `rudderstack.analytics` module or a `Client`). A client passed to an interaction, `ai_context` or integration wins. |
 | `prices` | none | USD per 1M tokens (`{"gpt-4.1-mini": {"input_per_mtok": 0.40, "output_per_mtok": 1.60}}`), merged into the registry. Your rates; none ship with the package. |
-| `capture_content` | `False` | Send prompt, response and feedback text (masked). |
+| `capture_content` | `False` | Send prompt, response and feedback text (masked); or per kind, see [Content capture](#privacy). |
 | `emit_llm_calls` | `False` | Also send `ai_llm_response_received` per model call. |
 | `emit_spans` | `False` | Send provider wrapper chat spans and manual `span()` operations, independently of `emit_llm_calls`; see [tracing](docs/tracing.md#sdk-wrapper-and-manual-spans). |
 | `tool_breakdown` | `False` | Add `tool_breakdown` to `ai_response_received`. |

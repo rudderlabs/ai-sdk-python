@@ -10,7 +10,9 @@ from rudderstack.ai._span_content import (
     CONTENT_ATTRIBUTE_PREFIXES,
     CONTENT_EVENT_NAME_PATTERN,
     CONTENT_EVENT_NAMES,
+    HTTP_URL_ATTRIBUTE_KEYS,
     SCOPED_CONTENT_ATTRIBUTE_KEYS,
+    TOOL_CALL_CONTENT_ATTRIBUTE_KEYS,
     is_content_attribute,
 )
 
@@ -29,6 +31,8 @@ def test_lists_match_the_shared_fixture() -> None:
     ]
     assert list(CONTENT_EVENT_NAMES) == FIXTURE["eventNames"]
     assert CONTENT_EVENT_NAME_PATTERN.pattern == FIXTURE["eventNamePattern"]
+    assert list(TOOL_CALL_CONTENT_ATTRIBUTE_KEYS) == FIXTURE["toolCallAttributeKeys"]
+    assert list(HTTP_URL_ATTRIBUTE_KEYS) == FIXTURE["httpAttributeKeys"]
 
 
 def test_scoped_keys_are_content_only_on_their_scope() -> None:

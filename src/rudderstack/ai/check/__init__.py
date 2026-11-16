@@ -13,10 +13,12 @@ The Node.js (``npx @rudderstack/ai check``) and Go (``aicheck``) checkers print 
 """
 
 import argparse
+import json
 import sys
 from collections.abc import Sequence
-from typing import NoReturn, TextIO
+from typing import Any, NoReturn, TextIO
 
+from .._capture import capture_content_of
 from ._capture import EXTRA_HINT, CaptureError, load
 from ._events import Options, check
 from ._what_changes import what_changes
@@ -31,6 +33,8 @@ check flags (repeat the list flags once per value):
   --spec <file>                 AI events spec schema (default: the one this SDK emits)
   --client-schema <file>        browser AI events schema (default: the one shipped with this SDK)
   --capture-content             the plan sets capture_content: true
+  --capture-policy <json>       the plan's capture_content object, snake_case keys
+                                ({"default": false, "call_reason": true}); over --capture-content
   --expect-legacy <event>       legacy event that must still be sent
   --absent <event>              legacy event that must not appear (its switch is off)
   --no-ai-events                captured with the AI events switch off: no AI event may appear
@@ -73,6 +77,14 @@ class _UsageError(Exception):
     pass
 
 
+def _capture_policy(value: str) -> Any:
+    """``--capture-policy`` JSON (snake_case keys, as in the AI events plan) as a capture policy."""
+    try:
+        return capture_content_of(json.loads(value))
+    except (ValueError, TypeError) as exc:
+        raise argparse.ArgumentTypeError(str(exc) or "invalid JSON") from exc
+
+
 def _check_parser() -> argparse.ArgumentParser:
     p = _Parser(add_help=False, allow_abbrev=False)
     p.add_argument("events")
@@ -88,6 +100,7 @@ def _check_parser() -> argparse.ArgumentParser:
     p.add_argument("--client-opt-out", action="append", default=[], choices=OPT_OUTS)
     p.add_argument("--feedback-endpoint", action="append", default=[])
     p.add_argument("--user-id")
+    p.add_argument("--capture-policy", type=_capture_policy)
     mcp_identity = p.add_mutually_exclusive_group()
     mcp_identity.add_argument("--mcp-user-id")
     mcp_identity.add_argument("--mcp-anonymous", action="store_true")

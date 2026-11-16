@@ -46,20 +46,20 @@ def start(self: Any, run_id: Any, name: str, args: Any, kwargs: Any) -> None:
     if "model" in name or "llm" in name:
         operation, span_name = "chat", f"chat {info.model or ''}".strip()
         attrs = {"gen_ai.provider.name": info.provider, "gen_ai.request.model": info.model}
-        if info.interaction.capture_content:
+        if info.interaction.captures_span_content:
             attrs["gen_ai.input.messages"] = info.content.input if info.content else args[1]
     elif "tool" in name:
         operation, span_name = "execute_tool", info.tool_name or "tool"
         attrs["gen_ai.tool.name"] = info.tool_name
-        if info.interaction.capture_content:
+        if info.interaction.captures_span_content:
             attrs["gen_ai.tool.call.arguments"] = args[1]
     elif "retriever" in name:
         operation, span_name = "retrieval", "retrieval"
-        if info.interaction.capture_content:
+        if info.interaction.captures_span_content:
             attrs["gen_ai.input.messages"] = args[1]
     else:
         operation, span_name = "invoke_agent", kwargs.get("name") or "chain"
-        if info.interaction.capture_content:
+        if info.interaction.captures_span_content:
             attrs["gen_ai.input.messages"] = args[1]
     info.span = _span.begin_integration(info.interaction, span_name, operation, parent, attrs)
     if info.span:
@@ -94,9 +94,9 @@ def finish(handle: _span.SpanHandle | None, info: Any, name: str, args: Any) -> 
             "gen_ai.usage.input_tokens": usage.get("input_tokens", tokens.get("prompt_tokens")),
             "gen_ai.usage.output_tokens": usage.get("output_tokens", tokens.get("completion_tokens")),
         }
-        if info.interaction.capture_content:
+        if info.interaction.captures_span_content:
             attrs["gen_ai.output.messages"] = getattr(generation, "text", None)
-    elif info.interaction.capture_content and name.endswith("_end"):
+    elif info.interaction.captures_span_content and name.endswith("_end"):
         attrs["gen_ai.output.messages"] = args[0]
     handle.set_attributes(attrs)
     _span.finish_integration(handle, error)
