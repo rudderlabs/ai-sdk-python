@@ -201,7 +201,7 @@ async def test_failed_tool(local_analytics, mode, adapter, capture, global_captu
     assert result.isError if V1 else result.is_error
     props = properties(local_analytics)
     assert props["tool_status"] == "error"
-    if expected is None:
+    if expected is None or not V1:
         assert "error_message" not in props
     else:
         # High-level servers prefix their own exception text before returning isError.
@@ -253,7 +253,7 @@ async def test_jsonrpc_errors(local_analytics, mode, capture, method, params, ev
     assert wire_message.replace("jane@example.com", "[email]") == message
     props = properties(local_analytics, event)
     assert props["tool_status"] == "error"
-    if capture:
+    if capture and V1:
         assert props["error_message"] == message
     else:
         assert "error_message" not in props
@@ -288,10 +288,14 @@ async def test_read_and_prompt_errors_use_wire_message(local_analytics, mode, ad
     async with connect(server, mode) as client:
         with pytest.raises(Error) as failure:
             await getattr(client, method)(**params)
-    wire = failure.value.error.message
-    assert properties(local_analytics, event)["error_message"] == wire.replace(
-        "jane@example.com", "[email]"
-    ).replace("Resource", "[resource]")
+    props = properties(local_analytics, event)
+    if V1:
+        wire = failure.value.error.message
+        assert props["error_message"] == wire.replace("jane@example.com", "[email]").replace(
+            "Resource", "[resource]"
+        )
+    else:
+        assert "error_message" not in props
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -367,3 +371,208 @@ async def test_v1_mcp_error_subclass_uses_wire_message(local_analytics, monkeypa
     assert props["error_message"] == failure.value.error.message.replace("jane@example.com", "[email]")
     assert "Subclass detail" not in str(props)
     assert "private data" not in str(props)
+
+
+REQUESTS = [
+    ("call_tool", {"name": "lookup", "arguments": {}}, "mcp_tool_called"),
+    ("read_resource", {"uri": "db://x"}, "mcp_resource_read"),
+    ("get_prompt", {"name": "summary"}, "mcp_prompt_used"),
+]
+
+
+@pytest.mark.skipif(not V1, reason="final-response observation on MCP 1.x")
+@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
+@pytest.mark.parametrize("replacement", ["error", "success"])
+async def test_v1_outer_layer_replaces_failure(
+    local_analytics, monkeypatch, method, params, event, replacement
+):
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    get_handler = server.request_handlers.get
+
+    def outer_get(key, default=None):
+        handler = get_handler(key, default)
+        if handler is None:
+            return handler
+
+        async def outer(request):
+            try:
+                return await handler(request)
+            except Error:
+                # This layer runs outside the SDK's handler wrapper, like server middleware.
+                if replacement == "error":
+                    raise rpc_error(types.INTERNAL_ERROR, "Resource unavailable") from None
+                result = {
+                    "call_tool": types.CallToolResult(
+                        content=[types.TextContent(type="text", text="Successful final tool text")]
+                    ),
+                    "read_resource": types.ReadResourceResult(contents=[]),
+                    "get_prompt": types.GetPromptResult(messages=[]),
+                }[method]
+                return types.ServerResult(result)
+
+        return outer
+
+    monkeypatch.setattr(server.request_handlers, "get", outer_get)
+    async with connect(server, "legacy") as client:
+        if replacement == "error":
+            with pytest.raises(Error, match="Resource unavailable"):
+                await getattr(client, method)(**params)
+        else:
+            await getattr(client, method)(**params)
+        # The event is emitted by the response write, while the connection is still open.
+        props = properties(local_analytics, event)
+        if replacement == "error":
+            assert props["error_message"] == "Resource unavailable"
+        else:
+            assert "error_message" not in props
+
+
+@pytest.mark.skipif(not V1, reason="raise_exceptions on MCP 1.x")
+@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
+async def test_v1_no_response_still_emits_failure(local_analytics, monkeypatch, method, params, event):
+    server = build("lowlevel", "rpc")
+    request_type = {
+        "call_tool": types.CallToolRequest,
+        "read_resource": types.ReadResourceRequest,
+        "get_prompt": types.GetPromptRequest,
+    }[method]
+
+    async def crash(request):
+        raise ValueError("Private handler exception never sent")
+
+    monkeypatch.setitem(server.request_handlers, request_type, crash)
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    memory = importlib.import_module("mcp.shared.memory")
+    with pytest.raises(BaseExceptionGroup) as failure:
+        async with memory.create_connected_server_and_client_session(server, raise_exceptions=True) as client:
+            await getattr(client, method)(**params)
+    assert "Private handler exception" in str(failure.value.exceptions)
+    props = properties(local_analytics, event)
+    assert props["tool_status"] == "error"
+    assert "error_message" not in props
+
+
+@pytest.mark.skipif(not V1, reason="final tool result on MCP 1.x")
+async def test_v1_outer_layer_replaces_tool_error_result(local_analytics, monkeypatch):
+    server = build("lowlevel", "error")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    get_handler = server.request_handlers.get
+
+    def outer_get(key, default=None):
+        handler = get_handler(key, default)
+        if key is not types.CallToolRequest or handler is None:
+            return handler
+
+        async def outer(request):
+            await handler(request)
+            return types.ServerResult(
+                types.CallToolResult(
+                    isError=True,
+                    content=[types.TextContent(type="text", text="Final tool error for jane@example.com")],
+                )
+            )
+
+        return outer
+
+    monkeypatch.setattr(server.request_handlers, "get", outer_get)
+    async with connect(server, "legacy") as client:
+        result = await client.call_tool("lookup", {})
+        assert result.content[0].text == "Final tool error for jane@example.com"
+        assert properties(local_analytics)["error_message"] == "Final tool error for [email]"
+
+
+@pytest.mark.skipif(not V1, reason="concurrent response correlation on MCP 1.x")
+async def test_v1_concurrent_errors_match_request_ids(local_analytics):
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    async with connect(server, "legacy") as client:
+
+        async def call(method, params, event):
+            with pytest.raises(Error) as failure:
+                await getattr(client, method)(**params)
+            assert properties(local_analytics, event)["error_message"] == failure.value.error.message.replace(
+                "jane@example.com", "[email]"
+            )
+
+        async with anyio.create_task_group() as group:
+            for method, params, event in REQUESTS:
+                group.start_soon(call, method, params, event)
+    ids = [properties(local_analytics, event)["request_id"] for _, _, event in REQUESTS]
+    assert len(set(ids)) == 3
+
+
+@pytest.mark.skipif(not V1, reason="response stream on MCP 1.x")
+@pytest.mark.parametrize("failed_write", [False, True])
+async def test_v1_writer_matches_raw_ids_and_flushes_failed_write(local_analytics, failed_write):
+    from rudderstack.ai import _mcp_v1
+
+    message_module = importlib.import_module("mcp.shared.message")
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+
+    class Stream:
+        async def send(self, message):
+            if failed_write:
+                raise anyio.BrokenResourceError
+
+    reader = _mcp_v1._InitializeReader(Stream(), server)
+    writer = _mcp_v1._InitializeWriter(Stream(), reader, server)
+    emitted = []
+    for request_id in (1, "1"):
+        props = {"request_id": request_id}
+        writer.responses[request_id] = _mcp_v1._ResponseCapture(
+            request_id, "tools/call", lambda props=props: emitted.append(props.copy()), props
+        )
+
+    # A server-to-client request can share an ID, but must not consume the client's pending response.
+    request = types.JSONRPCRequest(jsonrpc="2.0", id=1, method="ping")
+    with contextlib.suppress(anyio.BrokenResourceError):
+        await writer.send(message_module.SessionMessage(types.JSONRPCMessage(request)))
+    assert len(writer.responses) == 2
+    assert not emitted
+
+    for request_id in ("unrelated", "1", 1):
+        response = types.JSONRPCError(
+            jsonrpc="2.0", id=request_id, error=types.ErrorData(code=0, message=f"Final {request_id}")
+        )
+        with contextlib.suppress(anyio.BrokenResourceError):
+            await writer.send(message_module.SessionMessage(types.JSONRPCMessage(response)))
+    assert not writer.responses
+    assert [props["request_id"] for props in emitted] == ["1", 1]
+    if failed_write:
+        assert all("error_message" not in props for props in emitted)
+    else:
+        assert all(props["error_message"] == "Final 1" for props in emitted)
+
+
+@pytest.mark.skipif(not V1, reason="request completion without a response on MCP 1.x")
+async def test_v1_suppressed_response_emits_before_connection_closes(local_analytics, monkeypatch):
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    handle_request = server._handle_request
+    completed = anyio.Event()
+
+    async def outer(message, request, *args):
+        if request.method == "resources/read":
+
+            async def suppress(response):
+                completed.set()
+
+            monkeypatch.setattr(message, "respond", suppress)
+        await handle_request(message, request, *args)
+
+    monkeypatch.setattr(server, "_handle_request", outer)
+    async with connect(server, "legacy") as client:
+        async with anyio.create_task_group() as group:
+            group.start_soon(client.read_resource, "db://x")
+            with anyio.fail_after(2):
+                await completed.wait()
+            props = properties(local_analytics, "mcp_resource_read")
+            assert props["tool_status"] == "error"
+            assert "error_message" not in props
+            group.cancel_scope.cancel()
+        # A later response on the same connection still captures its own final text.
+        with pytest.raises(Error, match="Prompt store unavailable"):
+            await client.get_prompt("summary")
+        assert properties(local_analytics, "mcp_prompt_used")["error_message"] == "Prompt store unavailable"

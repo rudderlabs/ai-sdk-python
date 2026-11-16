@@ -1552,8 +1552,6 @@ class _Middleware:
         props["tool_status"] = "error" if is_error else "success"
         if is_error:
             props["error_type"] = self._tool_error_type(call.name, result, "invalid_arguments" in props)
-            if self.capture_content and props["error_type"] != "cancelled":
-                _put(props, "error_message", _error_message(result=result))
         props["is_error_result"] = is_error
         size = _result_size(result)
         props["result_size_bytes"] = size
@@ -1592,20 +1590,6 @@ class _Middleware:
             return "api_error"
         return "invalid_request" if invalid else "api_error"
 
-    def _failure_message(self, req: _Request, exc: BaseException) -> str | None:
-        """Use the MCP library's wire-message policy, including modern crash sanitization."""
-        from mcp.shared.jsonrpc_dispatcher import handler_exception_to_error_data
-
-        error = handler_exception_to_error_data(exc)
-        message = (
-            error.message
-            if error is not None
-            else "Internal server error"
-            if req.protocol_version == "2026-07-28"
-            else str(exc)
-        )
-        return _error_message(error={"message": message})
-
     def _tool_failed(self, req: _Request, call: _ToolCall, exc: BaseException) -> None:
         self._ended(req)
         # A raised error is not a failed argument check: only an error result names invalid_arguments.
@@ -1613,8 +1597,6 @@ class _Middleware:
         props["tool_status"] = "error"
         cancelled = _is_cancel(exc)
         props["error_type"] = "cancelled" if cancelled else _error_type(exc)
-        if not cancelled and self.capture_content:
-            _put(props, "error_message", self._failure_message(req, exc))
         if cancelled:  # how long it ran before the client cancelled it, instead of an execution time
             props["time_to_cancel_ms"] = props.pop("duration_ms")
         self._send("mcp_tool_called", req, props)
@@ -1826,7 +1808,7 @@ class _Middleware:
         except BaseException as exc:
             with guard("mcp.resource_or_prompt"):  # the server's own error is re-raised unchanged
                 kind = "cancelled" if _is_cancel(exc) else _error_type(exc)
-                self._read_or_used(req, resource, name, None, kind, exc)
+                self._read_or_used(req, resource, name, None, kind)
             raise
         with guard("mcp.resource_or_prompt"):
             if _mapping(result).get("resultType") == "input_required":
@@ -1842,15 +1824,12 @@ class _Middleware:
         name: str,
         result: Any,
         error: str | None,
-        exc: BaseException | None = None,
     ) -> None:
         props = self._common(req)
         _put(props, "request_id", req.request_id)
         props["resource_name" if resource else "prompt_name"] = name
         props["tool_status"] = "error" if error else "success"
         _put(props, "error_type", error)
-        if exc is not None and error != "cancelled" and self.capture_content:
-            _put(props, "error_message", self._failure_message(req, exc))
         props["duration_ms"] = _ms(_now() - req.started)
         if result is not None:
             props["result_size_bytes"] = _result_size(_mapping(result))
@@ -2347,6 +2326,7 @@ def wrap_mcp_server[S](
         capture_content: Send agent-written text and failure text, masked and capped: ``call_reason``,
             ``capability_detail`` and ``error_message`` at 200 characters,
             ``feedback_text`` at 2,000 characters.
+            ``error_message`` requires an observed final response (MCP 1.x only).
             Defaults to ``configure(capture_content=...)``.
         capability_requests: Deprecated; use ``feedback_requests`` (FeedbackRequests).
             Inject a ``request_capability`` tool (arguments ``capability`` and ``detail``)
