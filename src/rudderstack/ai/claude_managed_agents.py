@@ -199,14 +199,6 @@ class _PausedTurn:
     blocking: list[tuple[str, str]]
 
 
-@dataclass
-class _SessionState:
-    """What a session's streams share: event IDs already read and the subagent threads it started."""
-
-    seen: BoundedSet[str] = field(default_factory=lambda: BoundedSet("claude-managed-agents.events"))
-    children: BoundedSet[str] = field(default_factory=lambda: BoundedSet("claude-managed-agents.threads"))
-
-
 # Turns paused at requires_action, by session ID: a later stream of the session resumes them.
 _paused_turns: BoundedDict[str, _PausedTurn] = BoundedDict("claude-managed-agents.paused")
 
@@ -223,8 +215,12 @@ class _OpenBorrowedTurn:
 # By session ID: a later stream in the same caller's interaction settles those tools.
 _borrowed_turns: BoundedDict[str, _OpenBorrowedTurn] = BoundedDict("claude-managed-agents.borrowed")
 
-# Per session ID: a reconnect that reads history again counts each event once.
-_session_states: BoundedDict[str, _SessionState] = BoundedDict("claude-managed-agents.sessions")
+# Event IDs already read, by session: a reconnect that reads history again counts each event once.
+# One set for every session, so the whole process keeps at most limits.max_map_entries of them.
+_seen_events: BoundedSet[str] = BoundedSet("claude-managed-agents.events")
+
+# Subagent threads each session started, keyed like _seen_events.
+_child_threads: BoundedSet[str] = BoundedSet("claude-managed-agents.threads")
 
 
 class _SessionTracker:
@@ -251,12 +247,8 @@ class _SessionTracker:
         self._interaction = interaction
         self._conversation_id = conversation_id
         self._options = options
-        shared = _session_states.get(self._session_id) if self._session_id else None
-        if shared is None:
-            shared = _SessionState()
-            if self._session_id:
-                _session_states[self._session_id] = shared
-        self._shared = shared
+        # Key prefix in _seen_events and _child_threads: the session, else this stream.
+        self._scope = f"{self._session_id or f'stream:{uuid.uuid4()}'}\x00"
         self._turn: _Turn | None = None
         self._running_at: int | None = None  # the latest session.status_running outside a turn
         self._last_error: str | None = None
@@ -280,13 +272,13 @@ class _SessionTracker:
         event_id = _str(event.get("id"))
         if event_id is not None:
             # The consolidation pattern (stream + history) repeats events.
-            if event_id in self._shared.seen:
+            if self._scope + event_id in _seen_events:
                 return
-            self._shared.seen.add(event_id)
+            _seen_events.add(self._scope + event_id)
         at = _time_of(event)
         thread = _str(event.get("session_thread_id"))
         if thread and (
-            kind.startswith("agent.") or (kind.startswith("user.") and thread in self._shared.children)
+            kind.startswith("agent.") or (kind.startswith("user.") and self._scope + thread in _child_threads)
         ):
             # Cross-posted from a subagent thread (agent events), or aimed at one: not this thread's work.
             if self._turn is not None and event_id is not None:
@@ -297,7 +289,7 @@ class _SessionTracker:
             return
         if kind == "session.thread_created":
             if thread:
-                self._shared.children.add(thread)
+                _child_threads.add(self._scope + thread)
         elif kind == "session.status_running":
             if self._turn is not None:
                 self._turn.waiting = None

@@ -41,7 +41,8 @@ def _forget_sessions() -> Iterator[None]:
     yield
     claude_managed_agents._paused_turns.clear()
     claude_managed_agents._borrowed_turns.clear()
-    claude_managed_agents._session_states.clear()
+    claude_managed_agents._seen_events.clear()
+    claude_managed_agents._child_threads.clear()
 
 
 class _ShiftedClock:
@@ -1005,3 +1006,14 @@ def test_backdates_a_segment_restored_from_a_snapshot_like_one_resumed_in_proces
     # Real time between the calls adds to either figure, so only the lower bounds are exact.
     assert 10_000 <= final["latency_ms"] <= 10_000 + 1000
     assert 50_000 - 5 <= final["total_paused_ms"] <= 50_000 + 1000
+
+
+def test_keeps_at_most_max_map_entries_event_ids_for_the_whole_process(analytics):
+    events = SCENARIOS["text_turn_capture"]["streams"][0]["events"]
+    # One session's events fit; a second session's push the first one's oldest out.
+    rudderstack.ai.configure(limits={"max_map_entries": len(events) + 2})
+    for session_id in ("sesn_ids_a", "sesn_ids_b", "sesn_ids_a"):
+        for _ in track_session_events(events, session={"id": session_id}):
+            pass
+    rudderstack.ai.flush()
+    assert len([e for e in analytics.events if e["event"] == "ai_response_received"]) == 3
