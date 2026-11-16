@@ -249,3 +249,38 @@ def test_closing_the_tracked_stream_closes_its_source(analytics):
 
     asyncio.run(main())
     assert closed == ["sync", "async"]
+
+
+def test_sums_calls_past_the_call_cap(analytics):
+    rudderstack.ai.configure(limits={"max_calls_per_interaction": 2})
+    at = "2026-11-16T10:00:01.000Z"
+    usage = {"input_tokens": 10, "output_tokens": 1}
+    calls = [
+        {
+            "id": f"sevt_fold_{n}",
+            "type": "span.model_request_end",
+            "is_error": False,
+            "model_usage": usage,
+            "processed_at": at,
+        }
+        for n in range(5)
+    ]
+    events = [
+        {"id": "sevt_fold_u", "type": "user.message", "content": [], "processed_at": at},
+        *calls,
+        {
+            "id": "sevt_fold_i",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "end_turn"},
+            "processed_at": at,
+        },
+    ]
+    for _ in track_session_events(events, session={"id": "sesn_fold"}):
+        pass
+    rudderstack.ai.flush()
+    response = analytics.one("ai_response_received")["properties"]
+    assert (response["llm_call_count"], response["total_input_tokens"], response["total_output_tokens"]) == (
+        5,
+        50,
+        5,
+    )

@@ -60,8 +60,17 @@ _SETTLE_EVENTS = frozenset(
 # Turns paused at requires_action, by session ID: a later stream of the session resumes them.
 _paused_turns: BoundedDict[str, Interaction] = BoundedDict("claude-managed-agents.paused")
 
-# Event IDs already read, by session ID: a reconnect that reads history again counts them once.
-_seen_by_session: BoundedDict[str, BoundedSet[str]] = BoundedDict("claude-managed-agents.sessions")
+
+@dataclass
+class _SessionState:
+    """What a session's streams share: event IDs already read and the subagent threads it started."""
+
+    seen: BoundedSet[str] = field(default_factory=lambda: BoundedSet("claude-managed-agents.events"))
+    children: BoundedSet[str] = field(default_factory=lambda: BoundedSet("claude-managed-agents.threads"))
+
+
+# Per session ID: a reconnect that reads history again counts each event once.
+_session_states: BoundedDict[str, _SessionState] = BoundedDict("claude-managed-agents.sessions")
 
 # Events that start a new user turn.
 _PROMPT_EVENTS = frozenset({"user.message", "user.define_outcome"})
@@ -126,14 +135,28 @@ def _text_of(content: Any) -> str | None:
 
 @dataclass
 class _Call:
-    usage: dict[str, Any]
     model: str | None
     agent_name: str | None
+    input_tokens: int = 0  # including cache reads and writes
+    output_tokens: int = 0
+    cached_input_tokens: int = 0
+    cache_write_tokens: int = 0
     service_tier: str | None = None
     error_type: str | None = None
     output_text: str | None = None
     start_at: int | None = None
     end_at: int | None = None
+    call_count: int = 1
+
+
+def _with_usage(call: _Call, usage: Mapping[str, Any]) -> _Call:
+    """Sets the tokens of a ``model_usage`` (or grader ``usage``): input includes cache reads and writes."""
+    read = _num(usage.get("cache_read_input_tokens"))
+    write = _num(usage.get("cache_creation_input_tokens"))
+    call.input_tokens = _num(usage.get("input_tokens")) + read + write
+    call.output_tokens = _num(usage.get("output_tokens"))
+    call.cached_input_tokens, call.cache_write_tokens = read, write
+    return call
 
 
 @dataclass
@@ -148,7 +171,6 @@ class _Tool:
     duration_ms: float | None = None
     result: Any = None
     settled: bool = False
-    keep: bool = True  # arguments and result are kept (under the call cap)
 
 
 @dataclass
@@ -162,7 +184,11 @@ class _Turn:
     model_error: str | None = None  # a model failure session.error reported since the latest request started
     request_text: str | None = None  # agent text since the latest request started
     calls: list[_Call] = field(default_factory=list)
+    # Calls past the call cap, summed by model, agent, error and tier.
+    folded_calls: dict[tuple[str | None, ...], _Call] = field(default_factory=dict)
     tools: dict[str, _Tool] = field(default_factory=dict)
+    # Tools past the call cap, counted by name and server; their outcomes are not tracked.
+    folded_tools: dict[tuple[str | None, str | None], int] = field(default_factory=dict)
     blocking: dict[str, str] = field(default_factory=dict)  # blocking event IDs -> pause reason
     answer: str | None = None
     interrupted: bool = False
@@ -170,6 +196,7 @@ class _Turn:
     waiting: str | None = None  # the session is idle waiting on the app (requires_action)
     compactions: int = 0
     resumed: Interaction | None = None  # the paused answer this turn continues
+    abandoned: bool = False  # opened by an ending event to settle a paused turn
 
 
 class _SessionTracker:
@@ -196,12 +223,12 @@ class _SessionTracker:
         self._interaction = interaction
         self._conversation_id = conversation_id
         self._options = options
-        seen = _seen_by_session.get(self._session_id) if self._session_id else None
-        if seen is None:
-            seen = BoundedSet("claude-managed-agents.events")
+        shared = _session_states.get(self._session_id) if self._session_id else None
+        if shared is None:
+            shared = _SessionState()
             if self._session_id:
-                _seen_by_session[self._session_id] = seen
-        self._seen: BoundedSet[str] = seen
+                _session_states[self._session_id] = shared
+        self._shared = shared
         self._turn: _Turn | None = None
         self._running_at: int | None = None  # the latest session.status_running outside a turn
         self._last_error: str | None = None
@@ -213,19 +240,25 @@ class _SessionTracker:
         event_id = _str(event.get("id"))
         if event_id is not None:
             # The consolidation pattern (stream + history) repeats events.
-            if event_id in self._seen:
+            if event_id in self._shared.seen:
                 return
-            self._seen.add(event_id)
+            self._shared.seen.add(event_id)
         at = _time_of(event)
-        if _str(event.get("session_thread_id")) and kind.startswith(("agent.", "user.")):
-            # Cross-posted from, or aimed at, a subagent thread: not this thread's work.
+        thread = _str(event.get("session_thread_id"))
+        if thread and (
+            kind.startswith("agent.") or (kind.startswith("user.") and thread in self._shared.children)
+        ):
+            # Cross-posted from a subagent thread (agent events), or aimed at one: not this thread's work.
             if self._turn is not None and event_id is not None:
                 if kind == "agent.custom_tool_use":
                     self._turn.blocking[event_id] = "deferred_tool"
                 elif event.get("evaluated_permission") == "ask":
                     self._turn.blocking[event_id] = "approval"
             return
-        if kind == "session.status_running":
+        if kind == "session.thread_created":
+            if thread:
+                self._shared.children.add(thread)
+        elif kind == "session.status_running":
             if self._turn is None:
                 self._running_at = at
         elif kind in ("user.message", "user.define_outcome"):
@@ -243,6 +276,7 @@ class _SessionTracker:
             self._settle(self._open(kind, at), _str(event.get("tool_use_id")), event, at)
         elif kind == "user.tool_confirmation":
             turn = self._open(kind, at)
+            turn.blocking.pop(_str(event.get("tool_use_id")) or "", None)
             tool = turn.tools.get(_str(event.get("tool_use_id")) or "")
             if tool is not None and event.get("result") == "deny":
                 tool.error, tool.error_type = True, "denied"
@@ -256,9 +290,9 @@ class _SessionTracker:
         elif kind == "span.model_request_end":
             self._call(self._open(kind, at), event, at)
         elif kind == "span.outcome_evaluation_end":
-            turn = self._open(kind, at)
-            turn.calls.append(
-                _Call(usage=_obj(event.get("usage")) or {}, model=None, agent_name=GRADER, end_at=at)
+            self._push(
+                self._open(kind, at),
+                _with_usage(_Call(model=None, agent_name=GRADER, end_at=at), _obj(event.get("usage")) or {}),
             )
         elif kind == "agent.message":
             turn = self._open(kind, at)
@@ -275,19 +309,22 @@ class _SessionTracker:
         elif kind == "agent.thread_context_compacted":
             self._open(kind, at).compactions += 1
         elif kind == "session.error":
+            # An error while the session runs (a repository that cannot be cloned) is part of a turn.
+            if self._turn is None and self._running_at is not None:
+                self._open(kind, at)
             self._error(event)
         elif kind == "session.status_idle":
             self._idle(event, at)
         elif kind == "session.status_terminated":
-            if self._turn is not None:
-                error_type = self._turn.error_type
-                if error_type:
-                    self._finish("error", error_type, None, at)
-                elif self._turn.interrupted:
+            ending = self._ending(kind, at)
+            if ending is not None:
+                if ending.error_type:
+                    self._finish("error", ending.error_type, None, at)
+                elif ending.interrupted or ending.abandoned:
                     self._finish("cancelled", "cancelled", None, at)
                 else:
                     self._finish("success", None, None, at)
-        elif kind == "session.deleted" and self._turn is not None:
+        elif kind == "session.deleted" and self._ending(kind, at) is not None:
             self._finish("cancelled", "cancelled", None, at)
 
     def close(self, error: BaseException | None = None) -> None:
@@ -302,6 +339,16 @@ class _SessionTracker:
             self._finish("paused", None, turn.waiting, None)
         else:
             self._finish("cancelled", "cancelled", None, None)
+
+    def _ending(self, kind: str, at: int | None) -> _Turn | None:
+        """The turn an ending event ends: the open one, else this session's paused one (resumed)."""
+        if self._turn is not None:
+            return self._turn
+        if self._session_id is None or self._session_id not in _paused_turns:
+            return None
+        turn = self._open(kind, at)
+        turn.abandoned = True
+        return turn
 
     def _open(self, kind: str, at: int | None) -> _Turn:
         turn = self._turn
@@ -347,50 +394,64 @@ class _SessionTracker:
                 "claude-managed-agents: pass `session` or `model` to track_session_events; "
                 "calls are unpriced without a model",
             )
-        turn.calls.append(
-            _Call(
-                usage=usage,
-                model=self._model,
-                agent_name=self._agent_name,
-                service_tier=speed if speed in ("fast", "standard") else None,
-                error_type=(turn.model_error or "api_error") if failed else None,
-                # Past the call cap the core folds calls; their text is not kept.
-                output_text=turn.request_text
-                if len(turn.calls) < limits().max_calls_per_interaction
-                else None,
-                start_at=turn.starts.pop(start_id, None) if start_id else None,
-                end_at=at,
-            )
+        call = _Call(
+            model=self._model,
+            agent_name=self._agent_name,
+            service_tier=speed if speed in ("fast", "standard") else None,
+            error_type=(turn.model_error or "api_error") if failed else None,
+            output_text=turn.request_text,
+            start_at=turn.starts.pop(start_id, None) if start_id else None,
+            end_at=at,
         )
+        self._push(turn, _with_usage(call, usage))
         turn.model_error = turn.request_text = None
+
+    @staticmethod
+    def _push(turn: _Turn, call: _Call) -> None:
+        """Keeps a call, or past the call cap sums it into one aggregate per model, agent, error and tier."""
+        if len(turn.calls) < limits().max_calls_per_interaction:
+            turn.calls.append(call)
+            return
+        key = (call.model, call.agent_name, call.error_type, call.service_tier)
+        folded = turn.folded_calls.get(key)
+        if folded is None:
+            call.output_text = call.start_at = None
+            turn.folded_calls[key] = call
+            return
+        folded.call_count += 1
+        folded.input_tokens += call.input_tokens
+        folded.output_tokens += call.output_tokens
+        folded.cached_input_tokens += call.cached_input_tokens
+        folded.cache_write_tokens += call.cache_write_tokens
+        folded.end_at = call.end_at
 
     def _tool(
         self, turn: _Turn, kind: str, event: dict[str, Any], event_id: str | None, at: int | None
     ) -> None:
         key = event_id or f"local:{len(turn.tools)}"
-        tool = _Tool(
-            id=key,
-            name=_str(event.get("name")),
-            mcp_server=_str(event.get("mcp_server_name")) if kind == "agent.mcp_tool_use" else None,
-            # Arguments and results feed declared tool rules; past the call cap they are not kept.
-            args=event.get("input") if len(turn.tools) < limits().max_calls_per_interaction else None,
-            at=at,
-            keep=len(turn.tools) < limits().max_calls_per_interaction,
-        )
+        name = _str(event.get("name"))
+        mcp_server = _str(event.get("mcp_server_name")) if kind == "agent.mcp_tool_use" else None
+        if event_id and kind == "agent.custom_tool_use":
+            turn.blocking[event_id] = "deferred_tool"
+        elif event_id and event.get("evaluated_permission") == "ask":
+            turn.blocking[event_id] = "approval"
+        if len(turn.tools) >= limits().max_calls_per_interaction:
+            # Past the call cap: counted by name and server, without arguments, results or outcomes.
+            turn.folded_tools[(name, mcp_server)] = turn.folded_tools.get((name, mcp_server), 0) + 1
+            return
+        tool = _Tool(id=key, name=name, mcp_server=mcp_server, args=event.get("input"), at=at)
         if event.get("evaluated_permission") == "deny":
             tool.error, tool.error_type = True, "denied"
         turn.tools[key] = tool
-        if kind == "agent.custom_tool_use":
-            turn.blocking[key] = "deferred_tool"
-        elif event.get("evaluated_permission") == "ask":
-            turn.blocking[key] = "approval"
 
     def _settle(self, turn: _Turn, tool_id: str | None, event: dict[str, Any], at: int | None) -> None:
+        if tool_id:
+            turn.blocking.pop(tool_id, None)
         tool = turn.tools.get(tool_id) if tool_id else None
         if tool is None or tool.settled:
             return
         tool.settled = True
-        tool.result = event.get("content") if tool.keep else None
+        tool.result = event.get("content")
         if tool.error_type != "denied":
             tool.error = event.get("is_error") is True
         if tool.at is not None and at is not None:
@@ -411,11 +472,12 @@ class _SessionTracker:
             turn.error_type = error_type
 
     def _idle(self, event: dict[str, Any], at: int | None) -> None:
-        turn = self._turn
-        if turn is None:
-            return
         stop = _obj(event.get("stop_reason")) or {}
         reason = _str(stop.get("type"))
+        # Still waiting on the app: nothing to resume yet.
+        turn = self._turn if reason == "requires_action" else self._ending("session.status_idle", at)
+        if turn is None:
+            return
         if reason == "requires_action":
             ids = stop.get("event_ids")
             reasons = [turn.blocking.get(str(i)) for i in ids] if isinstance(ids, list) else []
@@ -476,18 +538,17 @@ class _SessionTracker:
                 interaction._started_ns = started_ns
         interaction.adopt_analytics(self._analytics)
         interaction.note_integration(INTEGRATION)
-        for call in turn.calls:
-            usage = call.usage
-            read = _num(usage.get("cache_read_input_tokens"))
-            write = _num(usage.get("cache_creation_input_tokens"))
+        calls = [*turn.calls, *turn.folded_calls.values()]
+        for call in calls:
             interaction.record_call(
                 provider="anthropic",
                 model=call.model,
                 agent_name=call.agent_name,
-                input_tokens=_num(usage.get("input_tokens")) + read + write,
-                output_tokens=_num(usage.get("output_tokens")),
-                cached_input_tokens=read,
-                cache_write_tokens=write,
+                input_tokens=call.input_tokens,
+                output_tokens=call.output_tokens,
+                cached_input_tokens=call.cached_input_tokens,
+                cache_write_tokens=call.cache_write_tokens,
+                call_count=call.call_count,
                 service_tier=call.service_tier,
                 error_type=call.error_type,
                 usage_known=call.error_type is None,
@@ -497,16 +558,17 @@ class _SessionTracker:
                 integration=INTEGRATION,
             )
         # The grader's model is unknown: it never becomes primary_model.
-        if turn.calls and turn.calls[-1].agent_name == GRADER and self._model:
+        if calls and calls[-1].agent_name == GRADER and self._model:
             interaction.set_primary_model(self._model, "anthropic")
         tools = list(turn.tools.values())
-        if tools:
+        folded = [key for key, count in turn.folded_tools.items() for _ in range(count)]
+        if tools or folded:
             interaction.record_tool_call(
-                len(tools),
-                tool_call_ids=[t.id for t in tools],
-                tool_names=[t.name for t in tools],
-                tool_args=[t.args for t in tools],
-                mcp_servers=[t.mcp_server for t in tools],
+                len(tools) + len(folded),
+                tool_call_ids=[*(t.id for t in tools), *(None for _ in folded)],
+                tool_names=[*(t.name for t in tools), *(name for name, _ in folded)],
+                tool_args=[*(t.args for t in tools), *(None for _ in folded)],
+                mcp_servers=[*(t.mcp_server for t in tools), *(server for _, server in folded)],
                 agent_name=self._agent_name,
             )
             for t in tools:
@@ -602,8 +664,9 @@ def track_session_events[T](
 
 def _tracked[T](events: Iterable[T], tracker: _SessionTracker) -> Iterator[T]:
     failure: BaseException | None = None
+    iterator = iter(events)
     try:
-        for event in events:
+        for event in iterator:
             data = safe_call(_event_dict, event)
             if data is not None:
                 safe_call(tracker.observe, data)
@@ -614,9 +677,11 @@ def _tracked[T](events: Iterable[T], tracker: _SessionTracker) -> Iterator[T]:
         raise
     finally:
         safe_call(tracker.close, failure)
-        close = getattr(events, "close", None)
-        if callable(close):
-            safe_call(close)  # as a `for await` loop closes its source in Node.js
+        # As a `for await` loop closes its source in Node.js: the iterator, and an SDK stream.
+        for source in (iterator, events) if iterator is not events else (iterator,):
+            close = getattr(source, "close", None)
+            if callable(close):
+                safe_call(close)
 
 
 async def _aclose(events: Any) -> None:
@@ -648,8 +713,9 @@ def atrack_session_events[T](
 
 async def _atracked[T](events: AsyncIterable[T], tracker: _SessionTracker) -> AsyncIterator[T]:
     failure: BaseException | None = None
+    iterator = aiter(events)
     try:
-        async for event in events:
+        async for event in iterator:
             data = safe_call(_event_dict, event)
             if data is not None:
                 safe_call(tracker.observe, data)
@@ -660,4 +726,6 @@ async def _atracked[T](events: AsyncIterable[T], tracker: _SessionTracker) -> As
         raise
     finally:
         safe_call(tracker.close, failure)
-        await _aclose(events)
+        await _aclose(iterator)
+        if iterator is not events:
+            await _aclose(events)

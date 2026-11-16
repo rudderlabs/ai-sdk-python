@@ -113,6 +113,7 @@ def main() -> int:
             code = 0 if event.stop_reason.type == "end_turn" else 1
             break
         elif event.type == "session.status_terminated":
+            code = 1
             break
     done = client.beta.sessions.retrieve(session.id)
     print(f"Session list cost: {done.usage.list_cost.amount if done.usage.list_cost else '0'} cents")
