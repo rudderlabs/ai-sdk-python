@@ -990,7 +990,8 @@ def test_capped_usage_is_published_before_on_error_can_pause(analytics, kind):
         interaction.record_tool_call(tool_call_ids=["a"], tool_names=["a"])
         # Ran already: the pause does not wait on it (SDK-6017).
         interaction.record_tool_result("a", error=False)
-        interaction.record_tool_call(tool_call_ids=["b"], tool_names=["b"])
+        # No ID: the pause does not wait on it either, so it is folded past the cap and counted now.
+        interaction.record_tool_call(tool_names=["b"])
     assert len(snapshots) == 1 and snapshots[0] is not None
     key = "llm_call_count" if kind == "call" else "tool_call_count"
     assert last(analytics)[key] == 2

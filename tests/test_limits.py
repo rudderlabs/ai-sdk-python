@@ -158,7 +158,8 @@ def test_totals_keep_growing_past_the_call_cap(analytics, errors):
     interaction.record_call(provider="anthropic", model="claude-x", input_tokens=1, error_type="rate_limit")
     interaction.record_tool_call(tool_call_ids=["t1"], tool_names=["a"])
     interaction.record_tool_call(tool_call_ids=["t2"], tool_names=["a"])
-    interaction.record_tool_call(tool_call_ids=["t3"], tool_names=["b"])
+    # No ID: nothing a pause could wait on, so it is folded (one with an ID and no outcome is kept).
+    interaction.record_tool_call(tool_names=["b"])
     assert len(interaction._calls) == 2
     assert len(interaction._tool_calls) == 2
     assert errors == [{"kind": "limit_reached", "where": "maxCallsPerInteraction"}]

@@ -1502,6 +1502,9 @@ class _ToolCall:
     order: int = 0  # in its segment; a carried tool starts the next segment at 0, before every new call
     # Stamp of the model call whose agent it took, so a merge that names that agent re-keys it.
     key_call: int | None = None
+    # Recorded past the cap but possibly waiting on an approval: kept so a pause can carry it. Until
+    # then it counts by identity only, with no outcome or event, as folded tools do.
+    capped: bool = False
 
 
 _PENDING_CALL_FIELDS = (
@@ -3438,7 +3441,7 @@ class Interaction:
 
     def _fold(self, call: _Call, cap: int) -> None:
         """A call past ``max_calls_per_interaction``: only its totals are kept, in its breakdown group."""
-        if not self._overflow and not self._tool_overflow:
+        if self._under_cap():
             self._cap_reached(cap)
         key = _breakdown_key(call)
         folded = self._overflow.get(key)
@@ -3658,6 +3661,12 @@ class Interaction:
                     and raw_name
                     == (_structured_tool_name or (_call_details.get() or {}).get("forced_tool_name"))
                 )
+                if seen is not None and seen.capped:
+                    # Counted when it was recorded; past the cap its outcome and event are dropped.
+                    self._resume_span(started_ns) if span else self.resume()
+                    if span:
+                        seen.span_matched = seen.resolved = True
+                    continue
                 if seen is not None and candidate:
                     seen.structured_candidate = True
                 if seen is not None and span:
@@ -3693,8 +3702,15 @@ class Interaction:
                 )
                 cap = _limits().max_calls_per_interaction
                 if len(self._tool_calls) >= cap:  # past the cap: counted in its breakdown identity only
-                    self._fold_tool(call, cap)
-                    continue
+                    # One that may wait on an approval is still stored, as many again at most, so that
+                    # a pause can carry it instead of counting it twice (SDK-6017).
+                    may_wait = provider_id is not None and not span and not candidate
+                    if not (may_wait and len(self._tool_calls) < 2 * cap):
+                        self._fold_tool(call, cap)
+                        continue
+                    if self._under_cap():
+                        self._cap_reached(cap)
+                    call.capped = True
                 # Wrappers record a call's tools right after it, so those take that call's agent.
                 call.agent_key = call.agent_name or self._last_agent
                 if not call.agent_name:
@@ -3738,8 +3754,13 @@ class Interaction:
         """Whether spans may complete a pending structured-output candidate (internal)."""
         return any(c.structured_candidate for c in self._tool_calls)
 
+    def _under_cap(self) -> bool:
+        """Nothing went past the cap in this segment yet: the first time is reported."""
+        stored = bool(self._tool_calls) and self._tool_calls[-1].capped
+        return not self._overflow and not self._tool_overflow and not stored
+
     def _fold_tool(self, call: _ToolCall, cap: int) -> None:
-        if not self._overflow and not self._tool_overflow:
+        if self._under_cap():
             self._cap_reached(cap)
         key = (call.agent_name, call.mcp_server, call.name or UNKNOWN_TOOL, call.parent_tool)
         folded = self._tool_overflow.get(key)
@@ -3794,6 +3815,10 @@ class Interaction:
                 )
             if call is None:
                 return False
+            if call.capped:
+                # It ran: counted when it was recorded, its outcome and event dropped past the cap.
+                call.resolved = True
+                return True
             call.result_seen = True
             call.output_error = call.output_error or _tool_output_error
             # A failure from any source sticks; the first measured duration wins (as in Node.js).
@@ -3829,7 +3854,7 @@ class Interaction:
             return
         with self._lock:
             # While paused, a settled tool's event waits for the run to go on, as in Node.js.
-            if call.fired or self._tool_events_closed or self._paused_at is not None:
+            if call.fired or call.capped or self._tool_events_closed or self._paused_at is not None:
                 return
             call.fired = True
         try:
@@ -4348,6 +4373,9 @@ class Interaction:
                     self._last_call = self._last_ok = self._outcome_hint = self._primary = None
                     self._tool_overflow = {}
                     carried = [c for c in self._tool_calls if self._carried(c)]
+                    for c in carried:
+                        # Carried into a new segment, it is an ordinary tool there, as after a JSON restore.
+                        c.capped = False
                     self._tool_calls = carried
                     self._tool_calls_by_id = {c.call_id: c for c in carried if c.call_id}
                     self._restart_order()
@@ -4540,9 +4568,13 @@ class Interaction:
             if "rule_outcome" in p:
                 tool.rule_outcome = dict(p["rule_outcome"])
             if p.get("overflow") is True:
-                key = (tool.agent_name, tool.mcp_server, tool.name or UNKNOWN_TOOL, tool.parent_tool)
-                self._tool_overflow[key] = tool
-                continue
+                # An overflow record with an ID that never ran was kept past the cap, in case a pause
+                # waits on it.
+                tool.capped = bool(tool.call_id) and not tool.resolved
+                if not tool.capped:
+                    key = (tool.agent_name, tool.mcp_server, tool.name or UNKNOWN_TOOL, tool.parent_tool)
+                    self._tool_overflow[key] = tool
+                    continue
             self._tool_calls.append(tool)
             if tool.call_id:
                 self._tool_calls_by_id[tool.call_id] = tool
@@ -4646,7 +4678,7 @@ class Interaction:
                 # An empty key differs from an agent named later: restore must not fall back to that name.
                 if tool.agent_key == "" and tool.agent_name:
                     p["agent_key"] = ""
-                if id(tool) in overflow_ids:
+                if id(tool) in overflow_ids or tool.capped:
                     p["overflow"] = True
                 if tool.rule_outcome is not None:
                     p["rule_outcome"] = tool.rule_outcome

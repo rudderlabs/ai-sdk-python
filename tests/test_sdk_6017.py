@@ -451,6 +451,122 @@ def test_a_call_from_another_thread_after_a_tool_pass_still_fires_the_tool_the_p
     assert len(analytics.named("Planned")) == 1
 
 
+def capped():
+    configure(
+        limits={"max_calls_per_interaction": 1},
+        event_rules={"tools": {"approve_me": {"event": "Approved"}, "lookup": {"event": "Looked Up"}}},
+        tool_breakdown=True,
+        on_error=lambda error, info: None,
+    )
+
+
+def capped_start():
+    """One settled tool fills the cap; the next one is recorded past it."""
+    i = start_interaction(user_id="u")
+    call(i)
+    tool(i, "done", "lookup")
+    i.record_tool_result("done", result="ok", error=False)
+    return i
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_tool_past_the_cap_is_carried_when_the_pause_waits_on_it_and_counted_once(analytics, mode):
+    capped()
+    first = capped_start()
+    tool(first, "wait", "approve_me")
+    i = continued(first, mode)
+    tool(i, "wait", "approve_me")
+    i.record_tool_result("wait", result="ok", error=False)
+    i.end()
+    assert tool_counts(analytics) == [1, 1]
+    # Carried into a segment with room: an ordinary tool there, with its event.
+    assert tool_events(analytics, "Approved") == [("wait", "success")]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_tool_past_the_cap_is_counted_at_pause_without_an_event_when_its_agent_made_a_later_call(
+    analytics, mode
+):
+    capped()
+    first = capped_start()
+    tool(first, "wait", "approve_me")
+    call(first)
+    i = continued(first, mode)
+    i.end()
+    assert tool_counts(analytics) == [2, 0]
+    assert analytics.named("Approved") == []
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("ran", ["record", "span", "result", "duration"])
+def test_a_tool_past_the_cap_is_counted_once_when_it_runs_in_the_segment_that_recorded_it(
+    analytics, mode, ran
+):
+    capped()
+    first = capped_start()
+    tool(first, "wait", "approve_me")
+    if ran == "record":
+        tool(first, "wait", "approve_me")
+    elif ran == "span":
+        first.record_tool_call(tool_names=["approve_me"], span=True)
+    elif ran == "result":
+        first.record_tool_result("wait", result="ok", error=False)
+    else:
+        first.record_tool_result("wait", duration_ms=5)
+    # A repeated record alone is not an execution: the pause still waits on the tool.
+    expected = [1, 1] if ran == "record" else [2, 0]
+    i = continued(first, mode)
+    i.end()
+    assert tool_counts(analytics) == expected
+    if ran != "record":
+        # Past the cap only its identity is counted: no outcome, no event.
+        breakdown = segments(analytics)[0]["tool_breakdown"]
+        assert len(breakdown) == 2
+        assert {"tool_name": "approve_me", "call_count": 1} in breakdown
+        assert analytics.named("Approved") == []
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_tool_past_the_cap_recorded_during_paused_delivery_stays_past_it(analytics, monkeypatch, mode):
+    capped()
+    first = start_interaction(user_id="u")
+    call(first)
+
+    def late():
+        tool(first, "kept", "lookup")
+        tool(first, "wait", "approve_me")
+
+    on_first_paused_response(monkeypatch, first, late)
+    second = continued(first, mode)
+    second.record_tool_result("kept", error=False)
+    third = continued(second, mode)
+    # No event while past the cap; the next pause waits on it and carries it.
+    assert tool_counts(analytics) == [0, 1]
+    third.record_tool_result("wait", error=False)
+    third.end()
+    assert tool_counts(analytics) == [0, 1, 1]
+    assert tool_events(analytics, "Looked Up") == [("kept", "success")]
+    assert tool_events(analytics, "Approved") == [("wait", "success")]
+
+
+def test_a_tool_past_the_cap_is_never_counted_when_the_run_ends_while_paused(analytics):
+    capped()
+    first = capped_start()
+    tool(first, "wait", "approve_me")
+    first.pause()
+    first.end()
+    assert tool_counts(analytics) == [1, 0]
+
+
+def test_a_tool_past_the_cap_counts_as_unknown_at_the_end_of_the_segment_that_recorded_it(analytics):
+    capped()
+    first = capped_start()
+    tool(first, "wait", "approve_me")
+    first.end()
+    assert tool_counts(analytics) == [2]
+    assert analytics.named("Approved") == []
+
+
 def test_never_counts_a_pending_tool_of_a_run_that_is_not_resumed(analytics):
     configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
     i = start_interaction(user_id="u")
