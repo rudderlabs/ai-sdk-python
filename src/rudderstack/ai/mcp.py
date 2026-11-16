@@ -1559,6 +1559,30 @@ class _Middleware:
 
     # ------------------------------------------------------------------ tools/call
 
+    def _registered_tool(self, name: str) -> tuple[bool, Mapping[str, Any] | None] | None:
+        """``(registered, input schema)`` from the server's own tool registry; ``None`` without one.
+
+        MCPServer (2.x) and FastMCP (1.x) have one; a low-level server does not.
+        """
+        manager = getattr(self.server, "_tool_manager", None)
+        if manager is None:
+            return None
+        try:
+            tool = manager.get_tool(name)
+        except Exception:
+            logger.debug("rudderstack.ai: could not read the tool registry", exc_info=True)
+            return None
+        schema = getattr(tool, "parameters", None)
+        return tool is not None, _mapping(schema) if tool is not None else None
+
+    def _native_tool(self, name: str) -> bool:
+        """Whether the server itself registers ``name``, as the Node.js SDK reads it.
+
+        The registry when the server has one, else (a low-level server) the tools seen in a listing.
+        """
+        registered = self._registered_tool(name)
+        return registered[0] if registered is not None else name in self.listing._tools
+
     def _owns_request_context(self, name: str) -> bool:
         # MCPServer (2.x) and FastMCP (1.x) both expose their current tools through this registry.
         manager = getattr(self.server, "_tool_manager", None)
@@ -1584,13 +1608,16 @@ class _Middleware:
             logger.debug("rudderstack.ai: could not read the tool call", exc_info=True)
             return await call_next(ctx)
         except BaseException as exc:
-            sdk_handled = name not in self.listing._tools and (
+            sdk_handled = not self._native_tool(name) and (
                 (self.capabilities is not None and name == CAPABILITY_TOOL)
                 or (self.feedback_capabilities is not None and name == FEEDBACK_TOOL)
             )
             if _is_cancel(exc) and not sdk_handled:
-                # The listing never resolved: count the cancelled call without authorizing its name.
-                prepared = safe_call(self._tool_call, ctx, req, name, None, defines_context=defines_context)
+                # The listing never resolved: count the cancelled call. Only a registry names it (as in
+                # Node.js); without one the name is not authorized.
+                registered = safe_call(self._registered_tool, name)
+                known = registered[1] if registered is not None and registered[0] else None
+                prepared = safe_call(self._tool_call, ctx, req, name, known, defines_context=defines_context)
                 if prepared is not None:
                     safe_call(self._tool_failed, req, prepared[1], exc)
             raise
