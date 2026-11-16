@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import json
 import threading
+import time
 from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -18,7 +19,13 @@ import httpx2
 import pytest
 
 import rudderstack.ai
-from rudderstack.ai import ai_context, ai_interaction, register_price, start_interaction
+from rudderstack.ai import (
+    ai_context,
+    ai_interaction,
+    claude_managed_agents,
+    register_price,
+    start_interaction,
+)
 from rudderstack.ai._core import suppress_tracking
 from rudderstack.ai.claude_managed_agents import atrack_session_events, track_session_events
 
@@ -26,6 +33,42 @@ SPEC = Path(__file__).resolve().parents[1] / "spec" / "fixtures"
 FIXTURE = json.loads((SPEC / "claude-managed-agents-v0.1.json").read_text())
 VOLATILE = {"interaction_id", "latency_ms", "total_paused_ms"}  # differ between runs
 SCENARIOS = {s["name"]: s for s in FIXTURE["scenarios"]}
+
+
+@pytest.fixture(autouse=True)
+def _forget_sessions() -> Iterator[None]:
+    """Each test reads its sessions afresh and leaves no session state or paused answer behind."""
+    yield
+    claude_managed_agents._paused_turns.clear()
+    claude_managed_agents._borrowed_turns.clear()
+    claude_managed_agents._session_states.clear()
+
+
+class _ShiftedClock:
+    """The time module, ``later`` seconds ahead."""
+
+    def __init__(self, later: float) -> None:
+        self._later = later
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(time, name)
+
+    def time(self) -> float:
+        return time.time() + self._later
+
+    def time_ns(self) -> int:
+        return time.time_ns() + int(self._later * 1e9)
+
+    def monotonic(self) -> float:
+        return time.monotonic() + self._later
+
+
+def _shift_clock(monkeypatch: pytest.MonkeyPatch, later: float) -> _ShiftedClock:
+    """Moves the clock of the code under test only: other threads keep the real one."""
+    clock = _ShiftedClock(later)
+    monkeypatch.setattr(rudderstack.ai._core, "time", clock)
+    monkeypatch.setattr(claude_managed_agents, "time", clock)
+    return clock
 
 
 def cassette_client(name: str) -> anthropic.Anthropic:
@@ -457,17 +500,11 @@ def test_id_less_tools_expose_no_local_id(analytics):
 
 
 def test_keeps_a_resumed_segment_read_from_history_to_its_own_latency(analytics, monkeypatch):
-    import time
-
     first, second = SCENARIOS["custom_tool_pause_resume"]["streams"]
     session = {"id": "sesn_history", "agent": {"model": "claude-haiku-5-5"}}
     for _ in track_session_events(first["events"], session=session):
         pass
-    real = (time.time, time.time_ns, time.monotonic)
-    later = 60.0
-    monkeypatch.setattr(time, "time", lambda: real[0]() + later)
-    monkeypatch.setattr(time, "time_ns", lambda: real[1]() + int(later * 1e9))
-    monkeypatch.setattr(time, "monotonic", lambda: real[2]() + later)
+    _shift_clock(monkeypatch, 60.0)
     for _ in track_session_events(second["events"], session=session):
         pass
     monkeypatch.undo()
@@ -577,18 +614,12 @@ def test_keeps_a_history_turns_latency_after_a_spill(analytics):
 
 
 def test_keeps_a_resumed_history_segments_latency_after_a_spill(analytics, monkeypatch):
-    import time
-
     rudderstack.ai.configure(limits={"max_calls_per_interaction": 1})
     first, second = SCENARIOS["custom_tool_pause_resume"]["streams"]
     session = {"id": "sesn_hist_resume_spill", "agent": {"model": "claude-haiku-5-5"}}
     for _ in track_session_events(first["events"], session=session):
         pass
-    real = (time.time, time.time_ns, time.monotonic)
-    later = 60.0
-    monkeypatch.setattr(time, "time", lambda: real[0]() + later)
-    monkeypatch.setattr(time, "time_ns", lambda: real[1]() + int(later * 1e9))
-    monkeypatch.setattr(time, "monotonic", lambda: real[2]() + later)
+    _shift_clock(monkeypatch, 60.0)
     for _ in track_session_events(second["events"], session=session):
         pass
     monkeypatch.undo()
@@ -962,17 +993,11 @@ def test_ends_a_turn_a_stream_timeout_stopped_with_the_timeout_status(analytics)
 
 
 def test_backdates_a_segment_restored_from_a_snapshot_like_one_resumed_in_process(analytics, monkeypatch):
-    import time
-
     first = start_interaction(user_id="u")
     snapshot = json.loads(json.dumps(first.pause()))
-    real = (time.time, time.time_ns, time.monotonic)
-    later = 60.0
-    monkeypatch.setattr(time, "time", lambda: real[0]() + later)
-    monkeypatch.setattr(time, "time_ns", lambda: real[1]() + int(later * 1e9))
-    monkeypatch.setattr(time, "monotonic", lambda: real[2]() + later)
+    clock = _shift_clock(monkeypatch, 60.0)
     restored = start_interaction(user_id="u", resume=snapshot)
-    restored._backdate(time.time_ns() - 10 * 10**9)
+    restored._backdate(clock.time_ns() - 10 * 10**9)
     restored.end(status="success")
     monkeypatch.undo()
     rudderstack.ai.flush()
