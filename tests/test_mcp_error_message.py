@@ -346,6 +346,24 @@ async def test_declared_error_message_dropped_with_capture_off(local_analytics, 
     assert name not in properties(local_analytics, "lookup_failed")
 
 
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("adapter", ["lowlevel", "highlevel"])
+@pytest.mark.parametrize("outcome", ["error", "rpc"])
+async def test_declared_event_follows_failed_tool_call(local_analytics, mode, adapter, outcome):
+    server = build(adapter, outcome)
+    rmcp.wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        capture_content=True,
+        event_rules={"tools": {"lookup": "lookup_failed"}},
+    )
+    async with connect(server, mode) as client:
+        with contextlib.suppress(Error):
+            await client.call_tool("lookup", {})
+    names = local_analytics.names()
+    assert names.index("mcp_tool_called") < names.index("lookup_failed")
+
+
 @pytest.mark.skipif(not V1, reason="McpError subclass regression on MCP 1.x")
 @pytest.mark.parametrize("method", ["call_tool", "read_resource", "get_prompt"])
 async def test_v1_mcp_error_subclass_uses_wire_message(local_analytics, monkeypatch, method):
@@ -522,7 +540,7 @@ async def test_v1_writer_matches_raw_ids_and_flushes_failed_write(local_analytic
     for request_id in (1, "1"):
         props = {"request_id": request_id}
         writer.responses[request_id] = _mcp_v1._ResponseCapture(
-            request_id, "tools/call", lambda props=props: emitted.append(props.copy()), props
+            request_id, "tools/call", [lambda props=props: emitted.append(props.copy())], props
         )
 
     # A server-to-client request can share an ID, but must not consume the client's pending response.

@@ -17,7 +17,7 @@ import importlib
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ._errors import report
@@ -145,16 +145,16 @@ class _Context:
 
 @dataclass
 class _ResponseCapture:
-    """A request's failure event, held only until its response write or request completion."""
+    """A request's failure event and those after it, held until its response write or request end."""
 
     request_id: Any
     method: str
-    emit: Callable[[], None] | None = None
+    pending: list[Callable[[], None]] = field(default_factory=list)
     props: dict[str, Any] | None = None
 
     def flush(self, response: Any = None) -> None:
-        emit, self.emit = self.emit, None
-        if emit is None:
+        pending, self.pending = self.pending, []
+        if not pending:
             return
         try:
             if self.props is not None and response is not None:
@@ -167,10 +167,11 @@ class _ResponseCapture:
                     self.props["error_message"] = message
         except Exception as exc:
             report("internal", "mcp.v1.response", exc)
-        try:
-            emit()
-        except Exception as exc:
-            report("internal", "mcp.v1.response", exc)
+        for emit in pending:
+            try:
+                emit()
+            except Exception as exc:
+                report("internal", "mcp.v1.response", exc)
 
 
 class _Stream:
@@ -385,15 +386,19 @@ class _V1Middleware(_Middleware):
         anonymous_id: str | None = None,
     ) -> None:
         capture = _response.get()
-        if (
-            self.capture_content
-            and capture is not None
-            and event in {"mcp_tool_called", "mcp_resource_read", "mcp_prompt_used"}
-            and props.get("tool_status") == "error"
-            and props.get("error_type") != "cancelled"
+        if capture is not None and (
+            capture.pending
+            or (
+                self.capture_content
+                and event in {"mcp_tool_called", "mcp_resource_read", "mcp_prompt_used"}
+                and props.get("tool_status") == "error"
+                and props.get("error_type") != "cancelled"
+            )
         ):
-            capture.props = props
-            capture.emit = functools.partial(super()._send, event, req, props, user_id, anonymous_id)
+            # Later events of the request (declared tool events) keep their place behind the held one.
+            if not capture.pending:
+                capture.props = props
+            capture.pending.append(functools.partial(super()._send, event, req, props, user_id, anonymous_id))
             return
         super()._send(event, req, props, user_id, anonymous_id)
 
