@@ -180,7 +180,8 @@ def mcp_server(name: str = "bench-mcp") -> Any:
 
     server = MCPServer(name, version="1.0.0")
 
-    @server.tool()
+    # Text content only, as the Node.js and Go fakes return.
+    @server.tool(structured_output=False)
     def lookup_order(order: str) -> str:
         """Order status."""
         return f"{order}: shipped"

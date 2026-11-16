@@ -42,8 +42,10 @@ from rudderstack.ai.openai import wrap_openai
 pytestmark = pytest.mark.load
 
 SECONDS = float(os.environ.get("LOAD_SECONDS", "30"))
-WORKERS = int(os.environ.get("LOAD_WORKERS", "100"))
-RATE = float(os.environ.get("LOAD_RATE", "200"))
+WORKERS = int(os.environ.get("LOAD_WORKERS", "200"))
+# The same target as the Node.js and Go SDKs; one CPython process reaches less, and the run checks
+# every event it did send.
+RATE = float(os.environ.get("LOAD_RATE", "500"))
 # Lowered from 10,000 so a short run fills the MCP maps and evicts from them.
 MAX_MAP_ENTRIES = 2_000
 # Allowed growth of live memory blocks from the end of warm-up to the end of the run, after a full GC.
@@ -121,13 +123,15 @@ async def test_memory_stays_bounded_and_every_event_arrives() -> None:
             async def worker(session: Client) -> None:
                 nonlocal seq, next_slot, warmed
                 while True:
-                    # Each worker takes the next slot of a shared schedule of RATE starts per second.
-                    slot = next_slot
-                    next_slot += 1 / RATE
+                    # Each worker takes the next slot of a shared schedule of RATE starts per second. A
+                    # late worker starts from now instead of catching up, so a busy machine lowers the
+                    # rate rather than sending a burst bigger than the client's queue.
+                    now = time.monotonic()
+                    slot = max(next_slot, now)
+                    next_slot = slot + 1 / RATE
                     if slot >= until:
                         return
-                    if (wait := slot - time.monotonic()) > 0:
-                        await asyncio.sleep(wait)
+                    await asyncio.sleep(slot - now)
                     n = seq
                     seq += 1
                     interaction_id = await turn(n)
@@ -139,7 +143,10 @@ async def test_memory_stays_bounded_and_every_event_arrives() -> None:
                         warmed = True
                         warmup()
 
-            await asyncio.gather(*(worker(s) for s in sessions))
+            # A TaskGroup cancels and waits for the other workers when one fails.
+            async with asyncio.TaskGroup() as group:
+                for s in sessions:
+                    group.create_task(worker(s))
             return time.monotonic() - started
 
         # One MCP server per connection, all with one name: their state is shared, as when a server is

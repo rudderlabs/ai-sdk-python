@@ -48,6 +48,17 @@ def _report() -> Iterator[None]:
     reset()
 
 
+def record(result: Result) -> None:
+    """Keeps the result for the report and, with BENCH_GATE=1, checks its memory ceiling."""
+    results.append(result)
+    if os.environ.get("BENCH_GATE") == "1":
+        ceiling = MEMORY_BUDGET[result.id]
+        assert result.peak_overhead_bytes <= ceiling, (
+            f"{result.id}: {result.peak_overhead_bytes} B extra peak memory per op, "
+            f"over memory_budget.json ({ceiling})"
+        )
+
+
 def settings(
     *, capture_content: bool = False, emit_spans: bool = False, emit_llm_calls: bool = False
 ) -> None:
@@ -100,12 +111,12 @@ def test_interaction_manual() -> None:
         with ai_interaction(**USER) as interaction:
             interaction.record_call(provider="openai", model="gpt-4.1-mini", input_tokens=12, output_tokens=5)
 
-    results.append(measure(Scenario("interaction/manual", "ai_interaction with one record_call", sdk=sdk)))
+    record(measure(Scenario("interaction/manual", "ai_interaction with one record_call", sdk=sdk)))
 
 
 def test_interaction_openai() -> None:
     settings()
-    results.append(measure(openai_scenario("interaction/openai", "one wrapped chat completion")))
+    record(measure(openai_scenario("interaction/openai", "one wrapped chat completion")))
 
 
 def test_interaction_openai_stream() -> None:
@@ -113,24 +124,24 @@ def test_interaction_openai_stream() -> None:
     scenario = stream_scenario(
         "interaction/openai-stream", f"one streamed chat completion, {STREAM_CHUNKS} chunks"
     )
-    results.append(measure(scenario))
+    record(measure(scenario))
 
 
 def test_interaction_openai_content() -> None:
     settings(capture_content=True, emit_llm_calls=True)
     what = "4 KB prompt and answer, capture_content and emit_llm_calls on, all text masked"
-    results.append(measure(openai_scenario("interaction/openai+content", what, long=True)))
+    record(measure(openai_scenario("interaction/openai+content", what, long=True)))
 
 
 def test_interaction_openai_spans() -> None:
     settings(emit_spans=True)
-    results.append(measure(openai_scenario("interaction/openai+spans", "interaction/openai with emit_spans")))
+    record(measure(openai_scenario("interaction/openai+spans", "interaction/openai with emit_spans")))
 
 
 def test_interaction_openai_stream_spans() -> None:
     settings(emit_spans=True)
     scenario = stream_scenario("interaction/openai-stream+spans", "interaction/openai-stream with emit_spans")
-    results.append(measure(scenario))
+    record(measure(scenario))
 
 
 async def test_mcp_tools_call() -> None:
@@ -151,13 +162,4 @@ async def test_mcp_tools_call() -> None:
             sdk=lambda: call(wrapped),
             baseline=lambda: call(plain),
         )
-        results.append(await ameasure(scenario))
-
-
-@pytest.mark.skipif(
-    os.environ.get("BENCH_GATE") != "1", reason="set BENCH_GATE=1 to check memory_budget.json"
-)
-def test_extra_peak_memory_within_budget() -> None:
-    """Runs last: the scenarios above that ran stay within their memory ceilings."""
-    over = {r.id: r.peak_overhead_bytes for r in results if r.peak_overhead_bytes > MEMORY_BUDGET[r.id]}
-    assert not over, f"extra peak memory per op over memory_budget.json: {over}"
+        record(await ameasure(scenario))
