@@ -753,3 +753,36 @@ def test_the_replaced_mark_is_released_with_the_span(analytics: Any) -> None:
     del outer
     gc.collect()
     assert not _span._otel_calls_by_key
+
+
+def test_concurrent_calls_each_take_their_own_otel_spans_ids(analytics: Any) -> None:
+    """The shared mark has no capacity: racing threads never lose or duplicate a call's span."""
+    import threading
+
+    ai.configure(emit_spans=True, limits=ai.Limits(max_map_entries=1))
+    provider = TracerProvider()
+    for _ in range(2):  # two RudderStack processors share one mark per span
+        provider.add_span_processor(create_span_processor(analytics.client, processor="simple"))
+    tracer = provider.get_tracer("app")
+    barrier = threading.Barrier(8)
+    outers: list[str] = []
+
+    def work(n: int) -> None:
+        with (
+            ai.ai_interaction(user_id=f"u{n}"),
+            tracer.start_as_current_span("chat outer", attributes=MODEL) as outer,
+        ):
+            outers.append(f"{outer.get_span_context().span_id:016x}")
+            barrier.wait(5)
+            wrapped(lambda **k: {"response_id": "r"})(model="gpt-4o-mini")
+
+    threads = [threading.Thread(target=work, args=(n,)) for n in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert provider.force_flush()
+    sent = [e["properties"] for e in analytics.named("ai_otel_span")]
+    assert sorted(s["span_id"] for s in sent) == sorted(outers)
+    assert {s["span_name"] for s in sent} == {"chat gpt-4o-mini"}
+    provider.shutdown()
