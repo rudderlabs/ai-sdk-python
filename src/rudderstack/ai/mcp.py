@@ -421,8 +421,8 @@ def _mapping(value: Any) -> Mapping[str, Any]:
 
 
 def _names(values: Any) -> list[str]:
-    """Names off the wire (scopes): each capped, at most ``LIST_MAX_ITEMS``."""
-    names = [name for value in values if (name := _cap(str(value), LABEL_MAX_CHARS)) is not None]
+    """Scopes: strings only, each trimmed and capped, blanks dropped, at most ``LIST_MAX_ITEMS``."""
+    names = [name for value in values if (name := _cap(value, LABEL_MAX_CHARS)) is not None]
     return names[:LIST_MAX_ITEMS]
 
 

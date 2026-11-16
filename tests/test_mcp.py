@@ -1835,7 +1835,7 @@ async def test_name_lists_are_capped(local_analytics):
         )
         == rmcp.LIST_MAX_ITEMS
     )
-    assert rmcp._names(["  ", "a" * 80, 7]) == ["a" * 64, "7"]
+    assert rmcp._names(["  ", "a" * 80, 7]) == ["a" * 64]  # strings only, as in Node.js and Go
 
 
 def test_mcp_events_identity_through_identify(local_analytics):
