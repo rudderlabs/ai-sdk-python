@@ -129,7 +129,14 @@ def _destination_case(kind: str, failure: str, inner: bool, analytics: Any) -> l
         if inner:
             tracer.start_span("provider", attributes=MODEL).end()
 
-    context = {"traits": {"blob": "a" * 40_000}} if failure == "oversized context" else None
+    blob = (
+        40_000
+        if failure == "oversized context"
+        else int(failure.removeprefix("context bytes="), 10)
+        if failure.startswith("context bytes=")
+        else 0
+    )
+    context = {"traits": {"blob": "a" * blob}} if blob else None
     with ai.ai_interaction(user_id="u", context=context):
         if inner:
             model_call(kind, work)
@@ -150,6 +157,64 @@ def test_otel_exports_when_the_sdk_span_cannot_be_sent(
 ) -> None:
     got = _destination_case(kind, failure, inner, analytics)
     assert got == ["provider" if inner else "outer"]
+
+
+@pytest.mark.parametrize("size", [28_000, 31_000, 31_500])
+@pytest.mark.parametrize("inner", [False, True])
+@pytest.mark.parametrize("kind", ["wrapper", "integration"])
+def test_eligibility_measures_the_whole_sdk_message(
+    analytics: Any, kind: str, inner: bool, size: int
+) -> None:
+    """A context that fits alone but not with the SDK span's envelope keeps OTel; 28,000 bytes fit."""
+    got = _destination_case(kind, f"context bytes={size}", inner, analytics)
+    sdk = "chat gpt-4o-mini" if kind == "wrapper" else "integration model"
+    assert got == [sdk if size == 28_000 else "provider" if inner else "outer"]
+
+
+@pytest.mark.parametrize("inner", [False, True])
+@pytest.mark.parametrize(
+    ("provider", "integration"),
+    [
+        ("openai", "openai"),
+        ("anthropic", "anthropic"),
+        ("google.genai", "google-genai"),
+        ("aws.bedrock", "bedrock"),
+    ],
+)
+def test_every_wrapper_shares_the_delivery_budget(
+    analytics: Any, provider: str, integration: str, inner: bool
+) -> None:
+    from rudderstack.ai._intercept import BaseStreamObserver, build_interceptor
+
+    ai.configure(emit_spans=True)
+    processor_provider = TracerProvider()
+    processor_provider.add_span_processor(create_span_processor(analytics.client, processor="simple"))
+    tracer = processor_provider.get_tracer("app")
+
+    def response(i: Any, result: Any, model: Any, started: int, kwargs: Any) -> None:
+        i.record_call(provider=provider, model=model, requested_model=model, started_ns=started, **result)
+
+    def create(**kwargs: Any) -> Any:
+        if inner:
+            tracer.start_span("provider", attributes=MODEL).end()
+        return {"response_id": "r1", "input_tokens": 2, "output_tokens": 1}
+
+    call = build_interceptor(
+        provider=provider,
+        integration=integration,
+        analytics=None,
+        on_response=response,
+        make_observer=lambda i, e, m, s, k: BaseStreamObserver(i, e, m, provider),
+    )(create)
+    with ai.ai_interaction(user_id="u", context={"traits": {"blob": "a" * 31_000}}):
+        if inner:
+            call(model="m")
+        else:
+            with tracer.start_as_current_span("outer", attributes=MODEL):
+                call(model="m")
+    assert processor_provider.force_flush()
+    assert names(analytics) == ["provider" if inner else "outer"]
+    processor_provider.shutdown()
 
 
 @pytest.mark.parametrize("inner", [False, True])

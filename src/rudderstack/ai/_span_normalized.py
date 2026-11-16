@@ -6,45 +6,54 @@ import logging
 from typing import Any
 
 from ._capture import SpanKinds
-from ._span_event import default_resolve_identity, message_size, summary_properties, truncate_to_fit
+from ._span_event import (
+    default_resolve_identity,
+    message_size,
+    summary_properties,
+    truncate_to_fit,
+    truncate_to_minimum,
+)
 from ._span_otlp import encode_span
 from ._version import __version__
 
 
-def span_destination_fits(identity: Any, track_context: Any, max_event_bytes: int = 32_000) -> bool:
-    """Whether the fields a span cannot trim (identity and message context) fit the size budget."""
-    from ._core import SYSTEM_ANONYMOUS_ID, WRAPPER_NAME
+def span_message(span: Any, *, max_event_bytes: int = 32_000, **options: Any) -> dict[str, Any] | None:
+    """One normalized span through the shared encoding, masking and size policy."""
+    message = _build_message(span, **options)
+    if not truncate_to_fit(message, max_event_bytes):
+        logging.getLogger("rudderstack.ai.tracing").warning(
+            "span %s (%s) exceeds max_event_bytes=%d after truncation; dropped",
+            message["properties"]["span_id"],
+            span.name,
+            max_event_bytes,
+        )
+        return None
+    return message
 
-    ids = identity or {}
-    message: dict[str, Any] = {
-        "anonymousId": ids.get("anonymous_id") or SYSTEM_ANONYMOUS_ID,
-        "context": {
-            **(track_context or {}),
-            "wrapperLibrary": {"name": WRAPPER_NAME, "version": __version__, "integration": "tracing"},
-        },
-    }
-    if ids.get("user_id"):
-        message["userId"] = ids["user_id"]
+
+def span_message_fits(span: Any, *, max_event_bytes: int = 32_000, **options: Any) -> bool:
+    """Whether delivery can send ``span``: its whole message, attribute values at the truncation floor."""
     try:
+        message = _build_message(span, **options)
+        truncate_to_minimum(message)
         return message_size(message) <= max_event_bytes
     except Exception:
         return False
 
 
-def span_message(
+def _build_message(
     span: Any,
     *,
     capture_content: bool | SpanKinds,
     content_masked: bool = False,
     masked_content_keys: frozenset[str] = frozenset(),
     event_name: str = "ai_otel_span",
-    max_event_bytes: int = 32_000,
     identity: Any = None,
     sdk_identity: bool = False,
     track_context: Any = None,
     extra_properties: Any = None,
-) -> dict[str, Any] | None:
-    """One normalized span through the shared encoding, masking and size policy."""
+) -> dict[str, Any]:
+    """The untruncated message: delivery and eligibility share every field they can't shorten."""
     from ._core import SYSTEM_ANONYMOUS_ID, WRAPPER_NAME, redact_text
 
     props = summary_properties(span)
@@ -76,12 +85,4 @@ def span_message(
         message["userId"] = ids["user_id"]
     elif sdk_identity and not ids.get("anonymous_id"):
         message["anonymousId"] = SYSTEM_ANONYMOUS_ID
-    if not truncate_to_fit(message, max_event_bytes):
-        logging.getLogger("rudderstack.ai.tracing").warning(
-            "span %s (%s) exceeds max_event_bytes=%d after truncation; dropped",
-            props["span_id"],
-            span.name,
-            max_event_bytes,
-        )
-        return None
     return message
