@@ -228,6 +228,7 @@ def _begin(
     wrapper: bool,
     allow_ended_interaction: bool = False,
     owner: Any = None,
+    innermost: bool = False,
 ) -> SpanHandle:
     from ._core import (
         AIContext,
@@ -248,7 +249,9 @@ def _begin(
         or (wrapper and interaction is None and not ended_owner)
     ):
         return SpanHandle()
-    active = active_parent(interaction)
+    # Wrapper and manual spans: the innermost active SDK span, ambient or framework, is the parent.
+    # A framework root keeps the ambient parent first: the framework's current span may be a sibling.
+    active = _innermost(interaction) if innermost and interaction is not None else active_parent(interaction)
     if active is not None and active.interaction is not interaction:
         active = None
     if owner is not None:
@@ -303,13 +306,17 @@ def begin_wrapper(
     """Allocate one invocation span before calling the provider."""
     from ._core import _config, safe_call
 
-    active: SpanHandle | None = safe_call(integration_parent, interaction)
-    if active is not None and active.attributes.get("gen_ai.operation.name") == "chat":
+    # A framework model run owns the call only when it is the innermost active SDK span.
+    newest: SpanHandle | None = safe_call(_innermost, interaction)
+    active = (newest.integration_span or newest) if newest is not None else None
+    if active is not None and _is_integration_chat(active):
         return replace(active, integration_span=active, completion_lock=threading.RLock())
     # An enclosing OTel model-call span owns the call too: join its ID, never touch the app's span.
     # Spans off: no lookup and no OpenTelemetry import, as on main.
     owner = safe_call(otel_call_owner, interaction) if _config.emit_spans else None
-    handle = safe_call(_begin, interaction, started_ns, wrapper=True, owner=owner) or SpanHandle()
+    handle = (
+        safe_call(_begin, interaction, started_ns, wrapper=True, owner=owner, innermost=True) or SpanHandle()
+    )
     if handle.span_id:
         handle.call = True
         handle.name = f"chat {model}" if model else "chat"
@@ -331,14 +338,19 @@ def _innermost(interaction: Any, extra: SpanHandle | None = None) -> SpanHandle 
     return max(found, key=lambda h: h.seq) if found else None
 
 
+def _is_integration_chat(handle: SpanHandle) -> bool:
+    attributes = handle.attributes or {}
+    return (
+        not handle.ended
+        and attributes.get("rudderstack.span_source") == "integration"
+        and attributes.get("gen_ai.operation.name") == "chat"
+    )
+
+
 def _owns_call(handle: SpanHandle | None) -> bool:
     if handle is None:
         return False
-    integration = handle.integration_span or handle
-    return handle.call or (
-        (integration.attributes or {}).get("rudderstack.span_source") == "integration"
-        and (integration.attributes or {}).get("gen_ai.operation.name") == "chat"
-    )
+    return handle.call or _is_integration_chat(handle.integration_span or handle)
 
 
 def sdk_owns_call(interaction: Any) -> bool:
@@ -632,7 +644,9 @@ class _SpanScope:
         if interaction is None:
             active = safe_call(active_parent)
             interaction = active.interaction if active else None
-        self.handle = safe_call(_begin, interaction, time.time_ns(), wrapper=False) or SpanHandle()
+        self.handle = (
+            safe_call(_begin, interaction, time.time_ns(), wrapper=False, innermost=True) or SpanHandle()
+        )
         self.handle.name = self.name
         self.handle.attributes = {
             "gen_ai.operation.name": self.operation,
