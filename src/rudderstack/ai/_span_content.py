@@ -47,6 +47,22 @@ CONTENT_ATTRIBUTE_KEYS: tuple[str, ...] = (
     # OpenLLMetry (Traceloop) workflow and task spans
     "traceloop.entity.input",
     "traceloop.entity.output",
+    # Pydantic AI (instrumentation v1-v5; tool keys before v3, gen_ai.tool.call.* after)
+    "pydantic_ai.all_messages",
+    "all_messages_events",
+    "final_result",
+    "tool_arguments",
+    "tool_response",
+    "pydantic_ai.tool.deferral.metadata",
+    "pydantic_ai.decision.state",
+    "pydantic_ai.decision.questions",
+    "pydantic_ai.decision.route_questions",
+    "pydantic_ai.decision.answers",
+    "model_request_parameters",
+    "model_settings",
+    "embedding_settings",
+    # Tool descriptions and schemas (GenAI semconv: opt-in, may be sensitive)
+    "gen_ai.tool.definitions",
 )
 """Known content keys removed from span, event, resource, scope and link attributes unless capture is on.
 
@@ -88,6 +104,12 @@ CONTENT_EVENT_NAME_PATTERN = re.compile(r"^gen_ai\..+\.message$")
 Deprecated as a ``rudderstack.ai.tracing`` export: internal, removed in 1.0.
 """
 
+SCOPED_CONTENT_ATTRIBUTE_KEYS: dict[str, tuple[str, ...]] = {
+    # Pydantic AI image generation prompts and embedding inputs
+    "pydantic-ai": ("prompt", "inputs"),
+}
+"""Generic attribute keys that are content only on spans from the named instrumentation scope."""
+
 _KEYS = frozenset(CONTENT_ATTRIBUTE_KEYS)
 
 NEVER_EXPORTED_ATTRIBUTE_PREFIXES: tuple[str, ...] = (
@@ -121,12 +143,16 @@ def is_never_exported(key: str) -> bool:
     return key in NEVER_EXPORTED_ATTRIBUTE_KEYS or key.startswith(NEVER_EXPORTED_ATTRIBUTE_PREFIXES)
 
 
-def is_content_attribute(key: str) -> bool:
-    """Whether the attribute ``key`` holds prompt, completion or error text.
+def is_content_attribute(key: str, scope: str | None = None) -> bool:
+    """Whether the attribute ``key`` holds prompt, completion or error text on a span from ``scope``.
 
     Deprecated as a ``rudderstack.ai.tracing`` export: internal, removed in 1.0.
     """
-    return key in _KEYS or key.startswith(CONTENT_ATTRIBUTE_PREFIXES)
+    return (
+        key in _KEYS
+        or key.startswith(CONTENT_ATTRIBUTE_PREFIXES)
+        or (scope is not None and key in SCOPED_CONTENT_ATTRIBUTE_KEYS.get(scope, ()))
+    )
 
 
 def is_content_event(name: str) -> bool:

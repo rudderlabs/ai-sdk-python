@@ -56,13 +56,14 @@ def encode_span(
     masked_content_keys: frozenset[str] = frozenset(),
 ) -> JsonDict:
     """Encode a normalised span or a ReadableSpan with the same content policy."""
+    scope_name = getattr(span.instrumentation_scope, "name", None) or None
 
     def attributes(raw: Any, all_content: bool = False) -> list[JsonDict]:
         out = []
         for key, value in (raw or {}).items():
             if is_never_exported(key):
                 continue
-            content = all_content or is_content_attribute(key)
+            content = all_content or is_content_attribute(key, scope_name)
             if content and not capture_content:
                 continue
             clean = strip_binary(value)
