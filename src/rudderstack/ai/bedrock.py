@@ -315,7 +315,10 @@ def _interceptor(analytics: AnalyticsClient | None, *, stream: bool) -> Intercep
                 if interaction is not None and interaction.captures_wrapper_content
                 else None
             )
+            from ._structured_output import forced_tool_name
+
             details = dict(_call_details.get() or {})
+            details["forced_tool_name"] = forced_tool_name(kwargs)
             if input_messages is not None and details is not None:
                 details["input_messages"] = input_messages  # read by record_call, error path included
             if not _config.emit_spans:

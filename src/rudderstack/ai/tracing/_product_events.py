@@ -17,8 +17,9 @@ from typing import TYPE_CHECKING, Any, Literal
 from opentelemetry.trace import StatusCode
 
 from .._core import error_type_for, open_interaction
+from .._structured_output import forced_tool_name
 from .._tool_results import parse_tool_output, tool_result_outcome
-from ._call_content import span_call_content
+from ._call_content import span_call_content, span_tool_messages
 from ._event import INTERACTION_ID_ATTRIBUTE, as_count, as_string, gen_ai_summary
 from ._exporter import INTEGRATION
 from ._span_source import span_source
@@ -174,6 +175,32 @@ def record_span(
         **fields,
         **content,
     )
+
+    # Read the original request attributes before tracing's content privacy filtering.
+    invocation = _mirascope_usage(a.get("llm.invocation_parameters"))
+    choice = a.get(
+        "gen_ai.request.tool_choice", a.get("gen_ai.request.toolChoice", a.get("ai.prompt.toolChoice"))
+    )
+    forced = forced_tool_name(invocation) or forced_tool_name(
+        {"tool_choice": _mirascope_usage(choice) or choice}
+    )
+    if forced or interaction.has_structured_tools:
+        inputs, outputs = span_tool_messages(span)
+        for message in inputs:
+            for part in message["parts"]:
+                if part.get("type") == "tool_call_response" and isinstance(part.get("id"), str):
+                    interaction.record_tool_result(
+                        part["id"], **tool_result_outcome(result=part.get("response"), error=False)
+                    )
+        for message in outputs:
+            for part in message["parts"]:
+                if forced and part.get("type") == "tool_call" and part.get("name") == forced:
+                    interaction.record_tool_call(
+                        tool_call_ids=[part.get("id")],
+                        tool_names=[forced],
+                        tool_args=[part.get("arguments")],
+                        _structured_tool_name=forced,
+                    )
 
 
 def call_fields(span: ReadableSpan) -> dict[str, Any]:
