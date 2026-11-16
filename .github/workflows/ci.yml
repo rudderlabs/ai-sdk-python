@@ -114,7 +114,7 @@ jobs:
             extras: all,tracing
           - resolution: highest
             python-version: '3.14'
-            groups: --group test --group frameworks
+            groups: --group test --group frameworks --group pydantic-ai
             extras: all,tracing
           - resolution: highest
             python-version: '3.12'

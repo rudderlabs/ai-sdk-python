@@ -65,6 +65,7 @@ dev = [
     { include-group = "lint" },
     { include-group = "test" },
     { include-group = "frameworks" },
+    { include-group = "pydantic-ai" },
 ]
 lint = [
     "ruff==0.16.10",
@@ -92,6 +93,11 @@ frameworks = [
     "langgraph>=1.0.0,<2",
     "deepagents>=0.7.0,<0.8",
     "langchain-openai>=1.0.0,<2",
+]
+# Pydantic AI's own instrumentation, for the span content policy tests. It pulls in OpenTelemetry,
+# so it stays out of the extras job that runs without it.
+pydantic-ai = [
+    "pydantic-ai-slim==2.68.0",
 ]
 # The LiteLLM tests on their own: LiteLLM 1.83.1+ requires openai<3, the rest of the workspace uses openai 3.
 litellm = [

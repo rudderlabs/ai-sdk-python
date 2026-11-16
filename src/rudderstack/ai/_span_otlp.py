@@ -56,20 +56,25 @@ def encode_span(
     masked_content_keys: frozenset[str] = frozenset(),
 ) -> JsonDict:
     """Encode a normalised span or a ReadableSpan with the same content policy."""
+    scope_name = getattr(span.instrumentation_scope, "name", None) or None
 
     def attributes(raw: Any, all_content: bool = False) -> list[JsonDict]:
         out = []
         for key, value in (raw or {}).items():
             if is_never_exported(key):
                 continue
-            content = all_content or is_content_attribute(key)
+            content = all_content or is_content_attribute(key, scope_name)
             if content and not capture_content:
                 continue
             clean = strip_binary(value)
+            # Error text (exception.*, Mirascope's scoped error.message) is masked even in masked content.
+            error_text = key.startswith("exception.") or (
+                key == "error.message" and is_content_attribute(key, scope_name)
+            )
             if (
                 content
                 and mask is not None
-                and ((not content_masked and key not in masked_content_keys) or key.startswith("exception."))
+                and ((not content_masked and key not in masked_content_keys) or error_text)
             ):
                 clean = mask_value(clean, mask)
                 if clean is None and value is not None:
