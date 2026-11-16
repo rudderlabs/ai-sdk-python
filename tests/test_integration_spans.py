@@ -706,16 +706,21 @@ async def test_claude_background_settles_on_terminal_update(
 ) -> None:
     import contextlib
 
+    import claude_agent_sdk
     from claude_agent_sdk import (
         AssistantMessage,
         ResultMessage,
         SystemMessage,
         TaskStartedMessage,
-        TaskUpdatedMessage,
         ToolResultBlock,
         ToolUseBlock,
         UserMessage,
     )
+
+    # Older SDKs within the supported range deliver task_updated only as a SystemMessage.
+    task_updated_message = getattr(claude_agent_sdk, "TaskUpdatedMessage", None)
+    if typed and task_updated_message is None:
+        pytest.skip("claude-agent-sdk has no TaskUpdatedMessage")
 
     from rudderstack.ai.claude_agent_sdk import tracked_messages
 
@@ -755,7 +760,8 @@ async def test_claude_background_settles_on_terminal_update(
         for update_status in ("pending", "running", "paused", status, status):
             data = {"task_id": "background-id", "patch": {"status": update_status}}
             if typed:
-                yield TaskUpdatedMessage(subtype="task_updated", data=data, **data)
+                assert task_updated_message is not None
+                yield task_updated_message(subtype="task_updated", data=data, **data)
             else:
                 yield SystemMessage(subtype="task_updated", data=data)
             worker = [
