@@ -698,6 +698,35 @@ def test_a_full_owner_registry_never_drops_an_owner_in_use(analytics: Any) -> No
 
 
 @pytest.mark.parametrize("joined", ["wrapper", "integration"])
+@pytest.mark.parametrize("closing", ["provider", "processor"])
+@pytest.mark.parametrize("kind", ["simple", "batch"])
+def test_a2_a_shut_down_processor_never_claims_a_call(
+    analytics: Any, joined: str, closing: str, kind: str
+) -> None:
+    from rudderstack.ai._span import begin_integration, finish_integration
+
+    ai.configure(emit_spans=True)
+    provider = TracerProvider()
+    processor = create_span_processor(analytics.client, processor=kind)
+    provider.add_span_processor(processor)
+    tracer = provider.get_tracer("app")
+    if closing == "provider":
+        provider.shutdown()
+    else:
+        processor.shutdown()
+    with (
+        ai.ai_interaction(user_id="u") as interaction,
+        tracer.start_as_current_span("chat outer", attributes=MODEL),
+    ):
+        if joined == "wrapper":
+            wrapped(lambda **k: {"response_id": "r1"})(model="gpt-4o-mini")
+        else:
+            finish_integration(begin_integration(interaction, "model", "chat"))
+    names = [e["properties"]["span_name"] for e in analytics.named("ai_otel_span")]
+    assert names == (["chat gpt-4o-mini"] if joined == "wrapper" else ["model"])
+
+
+@pytest.mark.parametrize("joined", ["wrapper", "integration"])
 @pytest.mark.parametrize("restore", ["in_process", "json"])
 def test_a3_a_joined_call_fixes_the_interactions_sdk_trace(analytics: Any, joined: str, restore: str) -> None:
     from rudderstack.ai._span import begin_integration, finish_integration

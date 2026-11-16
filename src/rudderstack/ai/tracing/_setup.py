@@ -109,6 +109,7 @@ class RudderStackSpanProcessor(SpanProcessor):
         self._covered: BoundedSet[tuple[int, int]] = BoundedSet("tracing.covered")
         # Spans that can own SDK calls, settled when they end.
         self._call_owners: BoundedDict[tuple[int, int], OtelCallOwner] = BoundedDict("tracing.callOwners")
+        self._closed = False
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
         # The OTel SDK calls processors unguarded: nothing here may raise into the app's span start.
@@ -130,6 +131,8 @@ class RudderStackSpanProcessor(SpanProcessor):
 
     def _dedup(self, span: Span) -> None:
         """One span per call: the outer of an SDK call span and an OTel model-call span owns it."""
+        if self._closed:  # a shut-down processor exports nothing: it can neither cover nor own a call
+            return
         interaction = current_interaction() or active_interaction()
         if interaction is None or interaction.ended or span_role(span) != "llm":
             return
@@ -270,6 +273,7 @@ class RudderStackSpanProcessor(SpanProcessor):
     def shutdown(self) -> None:
         # Owners still open never reach this exporter: their joined SDK spans go out instead.
         with self._lock:
+            self._closed = True
             owners = list(self._call_owners.values())
             self._call_owners.clear()
         for owner in owners:
