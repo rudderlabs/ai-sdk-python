@@ -3904,6 +3904,22 @@ class Interaction:
                 call.cost_usd = call.error_type = None
             if p.get("fees_unknown") is True:
                 call.server_tool_cost_usd = None
+            # Neither marker: a folded group's unsent call event, not the last call's outcome.
+            if (
+                p.get("history_only") is True
+                and call.call_event_pending
+                and p.get("last") is not True
+                and p.get("last_ok") is not True
+            ):
+                ok = call.error_type is None
+                call.fold = _Fold(
+                    ok,
+                    ok and call.cost_usd is None,
+                    p.get("fees_unknown") is True,
+                    ok and call.credits is None,
+                )
+                self._pending_overflow[_breakdown_key(call)] = call
+                continue
             if p.get("history_only") is not True:
                 self._calls.append(call)
                 self._call_count += call.call_count
@@ -4017,6 +4033,19 @@ class Interaction:
                 if not _config.emit_llm_calls:
                     record.pop("call_index", None)
                 pending.append({**record, "history_only": True, role: True})
+        # A folded group's unsent call event: it restores as that event and adds no totals.
+        for call in self._pending_overflow.values():
+            record = _pending_record(call, _PENDING_CALL_FIELDS)
+            fold = call.fold
+            pending.append(
+                {
+                    **record,
+                    "call_event_pending": True,
+                    "history_only": True,
+                    **({"unpriced": True} if fold and fold.unpriced_ok else {}),
+                    **({"fees_unknown": True} if fold and fold.unpriced_server_tools else {}),
+                }
+            )
         if pending:
             snapshot["pending_calls"] = pending
         tools = [*self._tool_calls, *self._tool_overflow.values()]

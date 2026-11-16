@@ -426,3 +426,48 @@ def test_f8_span_twin_of_a_wrapper_with_explicit_credits_does_not_run_the_credit
     last = segments(analytics)[-1]
     assert (last["llm_call_count"], last["total_input_tokens"], last["total_credits"]) == (1, 10, 7)
     assert hook_calls == []
+
+
+def test_f6_folded_call_event_restored_from_json_equals_the_one_sent_in_process(analytics, monkeypatch):
+    def window(start_ms):
+        return {"started_ns": start_ms * 1_000_000, "ended_ns": (start_ms + 10) * 1_000_000}
+
+    def run(restore):
+        sent = len(analytics.named("ai_llm_response_received"))
+        configure(emit_llm_calls=True, limits={"max_calls_per_interaction": 1})
+        interaction = start_interaction(
+            user_id="u", emit_prompt=False, interaction_id="run", conversation_id="thread"
+        )
+        model = "unpriced-model"
+        send = interaction._send
+
+        def deliver(event, props, timestamp=None):
+            send(event, props, timestamp)
+            if event == "ai_response_received" and props.get("response_status") == "paused":
+                # A held span, then two calls past the cap in one group: only the first is priced.
+                report(interaction, span=True, model=model, input_tokens=10)
+                report(interaction, model=model, input_tokens=20, cost_usd=0.002, credits=2, **window(200))
+                report(interaction, model=model, input_tokens=30, **window(300))
+
+        monkeypatch.setattr(interaction, "_send", deliver)
+        snapshot = interaction.pause()
+        monkeypatch.setattr(interaction, "_send", send)
+        if restore:
+            interaction = start_interaction(resume=json.loads(json.dumps(snapshot)))
+        # Folded after the restore into the same unsent event.
+        report(interaction, model=model, input_tokens=40, cost_usd=0.001, credits=1, **window(400))
+        interaction.end()
+        calls = [dict(e["properties"]) for e in analytics.named("ai_llm_response_received")[sent:]]
+        return calls, segments(analytics)[-1]
+
+    in_process, last = run(False)
+    assert [
+        (c["input_tokens"], c["call_index"], c.get("cost_usd"), c.get("credits")) for c in in_process
+    ] == [
+        (10, 1, None, None),
+        (90, 2, None, None),
+    ]
+    assert (last["llm_call_count"], last["total_input_tokens"]) == (4, 100)
+    restored, last = run(True)
+    assert restored == in_process
+    assert (last["llm_call_count"], last["total_input_tokens"]) == (4, 100)
