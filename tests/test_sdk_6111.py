@@ -479,10 +479,11 @@ CROSS_SDK = json.loads(
 
 
 @pytest.mark.parametrize("entry", CROSS_SDK["snapshots"], ids=lambda entry: entry["written_by"])
-def test_f11_restores_the_pending_calls_each_sdk_wrote_and_merges_their_twins(analytics, entry):
+@pytest.mark.parametrize("reverse", [False, True])
+def test_f11_restores_the_pending_calls_each_sdk_wrote_and_merges_their_twins(analytics, entry, reverse):
     configure(emit_llm_calls=True)
     interaction = start_interaction(resume=json.loads(json.dumps(entry["snapshot"])))
-    for item in CROSS_SDK["reports"]:
+    for item in reversed(CROSS_SDK["reports"]) if reverse else CROSS_SDK["reports"]:
         interaction._record(
             provider=item["provider"],
             model=item["model"],
@@ -520,8 +521,15 @@ def test_f11_writes_the_shared_pending_call_keys(analytics, monkeypatch):
                 ended_ns=210_000_000,
             )
 
+        interaction.set_primary_model("selected-model", "aws.bedrock", persistent=True)
+        interaction.note_outcome("cancelled", "cancelled")
+
     monkeypatch.setattr(interaction, "_send", deliver)
-    written = json.loads(json.dumps(interaction.pause()))["pending_calls"]
+    written_snapshot = json.loads(json.dumps(interaction.pause()))
+    own = next(entry["snapshot"] for entry in CROSS_SDK["snapshots"] if entry["written_by"] == "python")
+    assert written_snapshot["primary"] == own["primary"]
+    assert written_snapshot["outcome_hint"] == own["outcome_hint"]
+    written = written_snapshot["pending_calls"]
     fixture = {entry["written_by"]: entry["snapshot"]["pending_calls"] for entry in CROSS_SDK["snapshots"]}
     assert written == fixture["python"]
     # Every shared pending-call key, including raw_model, matches Node.js.
@@ -626,6 +634,74 @@ def test_gb_pending_raw_model_survives_restore(analytics, monkeypatch, mode, raw
     assert models == [first, first]
     assert segments(analytics)[-1]["total_credits"] == (7 if raw_first else 1)
     assert segments(analytics)[-1]["primary_model"] == "claude-sonnet-4-5"
+
+
+@pytest.mark.parametrize("mode", ["in-process", "json"])
+@pytest.mark.parametrize("hint_first", [False, True])
+def test_gc_primary_and_outcome_hints_preserve_call_ordering(analytics, monkeypatch, mode, hint_first):
+    interaction = start_interaction(user_id="u")
+    send = interaction._send
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if event != "ai_response_received" or props.get("response_status") != "paused":
+            return
+        interaction.set_primary_model("selected-model", "aws.bedrock", persistent=True)
+        if hint_first:
+            interaction.note_outcome("blocked", "content_filter")
+        interaction._record(**CALL, **WINDOW, response_id="resp_1")
+        if not hint_first:
+            interaction.note_outcome("blocked", "content_filter")
+
+    monkeypatch.setattr(interaction, "_send", deliver)
+    snapshot = json.loads(json.dumps(interaction.pause()))
+    monkeypatch.setattr(interaction, "_send", send)
+    assert snapshot["primary"] == {
+        "model": "selected-model",
+        "provider": "aws.bedrock",
+        "calls": 0,
+        "persistent": True,
+    }
+    if mode == "json":
+        interaction = start_interaction(resume=snapshot)
+    else:
+        interaction.resume()
+    interaction.end()
+    last = segments(analytics)[-1]
+    assert last["primary_model"] == "selected-model"
+    assert last["primary_provider"] == "aws.bedrock"
+    assert last["response_status"] == ("success" if hint_first else "blocked")
+
+
+@pytest.mark.parametrize("form", ["object", "snake_case", "list"])
+def test_gc_restores_pause_reason_from_selection_metadata(analytics, form):
+    snapshot = {
+        "interaction_id": "selection-run",
+        "conversation_id": "selection-thread",
+        "trigger": "user",
+        "user_id": "u",
+        "pause_count": 1,
+        "total_paused_ms": 0,
+        "paused_at": 1,
+        "primary": {"model": "selected-model", "provider": "aws.bedrock", "calls": 0},
+        "outcome_hint": {"status": "paused", "calls": 0, "pauseReason": "approval"},
+    }
+    if form == "list":
+        snapshot["primary"] = ["aws.bedrock", "selected-model", 0]
+        snapshot["outcome_hint"] = ["paused", None, 0, "approval"]
+    elif form == "snake_case":
+        snapshot["outcome_hint"] = {"status": "paused", "calls": 0, "pause_reason": "approval"}
+    interaction = start_interaction(resume=json.loads(json.dumps(snapshot)))
+    interaction.end()
+    last = segments(analytics)[-1]
+    assert {
+        key: last[key] for key in ("response_status", "pause_reason", "primary_model", "primary_provider")
+    } == {
+        "response_status": "paused",
+        "pause_reason": "approval",
+        "primary_model": "selected-model",
+        "primary_provider": "aws.bedrock",
+    }
 
 
 def test_ga_enriching_repeat_prices_larger_reported_count_without_replacing_usage(analytics):

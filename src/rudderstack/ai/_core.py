@@ -4042,12 +4042,19 @@ class Interaction:
         if self._last_ok is not None and "successful_call_sequence" in snapshot:
             self._last_ok = (self._last_ok[0], snapshot["successful_call_sequence"] - 1)
         primary = snapshot.get("primary")
+        if isinstance(primary, Mapping):
+            primary = [
+                primary.get("provider"),
+                primary.get("model"),
+                primary.get("calls"),
+                primary.get("persistent"),
+            ]
         if (
             isinstance(primary, list)
             and len(primary) in (3, 4)
             and isinstance(primary[2], int)
             and not isinstance(primary[2], bool)
-            and 0 <= primary[2] <= self._call_count
+            and primary[2] >= 0
         ):
             self._primary = (
                 _text_or_none(primary[0]),
@@ -4056,6 +4063,13 @@ class Interaction:
                 len(primary) == 4 and primary[3] is True,
             )
         hint = snapshot.get("outcome_hint")
+        if isinstance(hint, Mapping):
+            hint = [
+                hint.get("status"),
+                hint.get("errorType", hint.get("error_type")),
+                hint.get("calls"),
+                hint.get("pauseReason", hint.get("pause_reason")),
+            ]
         if (
             isinstance(hint, list)
             and len(hint) == 4
@@ -4063,7 +4077,7 @@ class Interaction:
             and hint[0] in _RESPONSE_STATUSES
             and isinstance(hint[2], int)
             and not isinstance(hint[2], bool)
-            and 0 <= hint[2] <= self._call_count
+            and hint[2] >= 0
         ):
             self._outcome_hint = (
                 cast("ResponseStatus", hint[0]),
@@ -4100,9 +4114,19 @@ class Interaction:
             snapshot["sdk_trace_id"] = self._sdk_trace_id
         snapshot.update({k: v for k in _RESUMED_FIELDS if (v := getattr(self, k))})
         if self._primary is not None:
-            snapshot["primary"] = list(self._primary if self._primary[3] else self._primary[:3])
+            provider, model, calls, persistent = self._primary
+            snapshot["primary"] = {"model": model, "calls": calls}
+            if provider is not None:
+                snapshot["primary"]["provider"] = provider
+            if persistent:
+                snapshot["primary"]["persistent"] = True
         if self._outcome_hint is not None:
-            snapshot["outcome_hint"] = list(self._outcome_hint)
+            status, error, calls, reason = self._outcome_hint
+            snapshot["outcome_hint"] = {"status": status, "calls": calls}
+            if error is not None:
+                snapshot["outcome_hint"]["errorType"] = error
+            if reason is not None:
+                snapshot["outcome_hint"]["pauseReason"] = reason
         if self._compactions:
             snapshot["pending_compactions"] = self._compactions
         if self._call_count:
