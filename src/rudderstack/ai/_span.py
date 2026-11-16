@@ -458,9 +458,13 @@ def begin_wrapper(
 
 
 def _innermost(interaction: Any, extra: SpanHandle | None = None) -> SpanHandle | None:
-    """The most recently started of the active SDK spans (ambient, framework or ``extra``)."""
+    """The most recently started of the active SDK spans (ambient, framework or ``extra``).
+
+    Nested spans start later. Start time first, as a framework span can be resolved lazily; start
+    order breaks ties.
+    """
     found = [h for h in (active_parent(interaction), integration_parent(interaction), extra) if h is not None]
-    return max(found, key=lambda h: h.seq) if found else None
+    return max(found, key=lambda h: (h.started_ns, h.seq)) if found else None
 
 
 def _is_integration_chat(handle: SpanHandle) -> bool:

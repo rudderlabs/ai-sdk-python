@@ -35,6 +35,8 @@ def _joined_parent(interaction: Interaction, span_id: Any) -> _span.SpanHandle |
     """New SDK spans nest under ``span_id`` in the interaction's SDK trace."""
     if not isinstance(span_id, str) or not _SPAN_ID.fullmatch(span_id) or not int(span_id, 16):
         return None
+    # Resolve framework spans active now first: one begun lazily must order before the join.
+    _span.integration_parent(interaction)
     with interaction._lock:
         if interaction._sdk_trace_id is None:
             interaction._sdk_trace_id = _span.new_trace_id()
@@ -42,6 +44,7 @@ def _joined_parent(interaction: Interaction, span_id: Any) -> _span.SpanHandle |
     return _span.SpanHandle(
         trace_id=trace_id,
         span_id=span_id,
+        started_ns=time.time_ns(),
         interaction=interaction,
         interaction_id=interaction.id,
         seq=next(_span._seq),

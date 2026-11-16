@@ -7,6 +7,7 @@ driven directly in R4.
 
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,7 +16,9 @@ from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.runnables import RunnableLambda
 
 import rudderstack.ai as ai
+from rudderstack.ai import _span
 from rudderstack.ai.langchain import RudderStackCallbackHandler
+from test_emit_spans import intercepted
 
 
 def total_calls(recorder: Any) -> int:
@@ -180,3 +183,30 @@ async def test_r6_a_tracked_agents_runs_own_generation_inside_a_join_counts_once
         spans = analytics.named("ai_otel_span")
         generation = next(e for e in spans if e["properties"]["gen_ai"]["operation_name"] == "chat")
         assert generation["userId"] == "original"
+
+
+def test_r5_a_lazily_resolved_older_framework_span_orders_before_the_join_parent(analytics: Any) -> None:
+    ai.configure(emit_spans=True)
+    started = time.time_ns()
+    with ai.ai_interaction(user_id="u") as interaction:
+        with ai.span(name="explicit", operation="retrieval") as explicit:
+            pass
+        lazy: dict[str, Any] = {}
+
+        def resolve() -> Any:
+            # A framework span the SDK learns about only now, though it started before the join.
+            if "span" not in lazy:
+                lazy["span"] = _span.begin_integration(
+                    interaction, "older-framework", "execute_tool", started_ns=started
+                )
+            return lazy["span"]
+
+        _span._integration_resolvers.add(resolve)
+        try:
+            with ai.join_interaction(interaction.id, parent_span_id=explicit.span_id):
+                intercepted(lambda **k: {"response_id": "r1"})(model="m")
+        finally:
+            _span._integration_resolvers.discard(resolve)
+            _span.finish_integration(lazy.get("span"))
+    spans = {e["properties"]["span_name"]: e["properties"] for e in analytics.named("ai_otel_span")}
+    assert spans["chat m"]["parent_span_id"] == spans["explicit"]["span_id"]
