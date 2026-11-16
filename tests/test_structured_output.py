@@ -43,7 +43,16 @@ def emit_tool_event(interaction, tool_id):
     interaction._fire_tool_event(call)
 
 
-@pytest.mark.parametrize("c", FIXTURE["cases"], ids=lambda c: c["name"])
+@pytest.mark.parametrize(
+    "c",
+    FIXTURE["cases"]
+    + [
+        variant
+        for c in FIXTURE["lifecycle_cases"]
+        for variant in (c, {**c, "name": f"{c['name']} on same instance", "in_process": True})
+    ],
+    ids=lambda c: c["name"],
+)
 def test_shared_lifecycle(analytics, caplog, c):
     from rudderstack.ai._structured_output import forced_tool_name
 
@@ -61,20 +70,26 @@ def test_shared_lifecycle(analytics, caplog, c):
             emit_tool_event(interaction, tool["id"])
         with call_details({"forced_tool_name": forced}):
             interaction.record_tool_call(**fields)
+    if c.get("result_before_pause"):
+        interaction.record_tool_result(tool.get("id"), result=c["result"])
     if c.get("pause"):
         snapshot = interaction.pause(reason="approval")
-        assert not analytics.named("schema_done")
+        assert len(analytics.named("schema_done")) == int(bool(c.get("result_before_pause")))
         assert not exclusions(caplog)
-        assert analytics.named("ai_response_received")[-1]["properties"]["tool_call_count"] == 1
-        assert snapshot["pending_tools"][0]["structured_candidate"] is True
-        assert "args" not in snapshot["pending_tools"][0]
+        if c.get("result_before_pause"):
+            assert not snapshot.get("pending_tools")
+        else:
+            assert len(snapshot["pending_tools"]) == 1
+            assert snapshot["pending_tools"][0]["tool_call_id"] == tool["id"]
+            assert snapshot["pending_tools"][0]["structured_candidate"] is True
+            assert "args" not in snapshot["pending_tools"][0]
         if c.get("in_process"):
             interaction.resume()
         else:
             interaction = ai.start_interaction(resume=json.loads(json.dumps(snapshot)))
     if c.get("empty_result"):
         interaction.record_tool_result(tool["id"])
-    if "result" in c:
+    if "result" in c and not c.get("result_before_pause"):
         kwargs = {"_tool_name": c["result_name"]} if c.get("result_name") else {}
         interaction.record_tool_result(tool.get("id"), result=c["result"], **kwargs)
     interaction.end()
@@ -82,6 +97,18 @@ def test_shared_lifecycle(analytics, caplog, c):
     final = analytics.named("ai_response_received")[-1]["properties"]
     assert final["tool_call_count"] == c["expected"]["tool_call_count"]
     assert sum(t["call_count"] for t in final.get("tool_breakdown", [])) == final["tool_call_count"]
+    if "segment_tool_call_counts" in c["expected"]:
+        segments = [event["properties"] for event in analytics.named("ai_response_received")]
+        counts = [segment["tool_call_count"] for segment in segments]
+        breakdowns = [
+            sum(tool["call_count"] for tool in segment.get("tool_breakdown", [])) for segment in segments
+        ]
+        assert (sum(counts), sum(breakdowns), counts, breakdowns) == (
+            c["expected"]["total_tool_call_count"],
+            c["expected"]["total_tool_call_count"],
+            c["expected"]["segment_tool_call_counts"],
+            c["expected"]["segment_tool_call_counts"],
+        )
     assert (
         len(analytics.named("schema_done") + analytics.named("lookup_done")) == c["expected"]["tool_events"]
     )

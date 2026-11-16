@@ -4355,6 +4355,9 @@ class Interaction:
             props["time_to_first_token_ms"] = round_half_up((self._first_token - self._started) * 1000)
 
         props["llm_call_count"] = sum(c.call_count for c in calls)
+        # Pending forced tools stay in the snapshot; count them once their outcome is known.
+        if status == "paused":
+            tool_calls = [c for c in tool_calls if not self._structured_pending(c)]
         props["tool_call_count"] = sum(c.calls for c in tool_calls)
         # A cancelled turn with no recorded call has unknown usage: omit it rather than report a free turn.
         if status != "cancelled" or recorded:
