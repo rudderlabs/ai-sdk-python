@@ -1,5 +1,6 @@
 """Shared caller-model fixture and caller_model on mcp_tool_called."""
 
+import asyncio
 import json
 import re
 from pathlib import Path
@@ -173,3 +174,21 @@ async def test_read_only_on_tool_calls(local_analytics, method):
     }
     req = await installed(build(local_analytics))._request(context(method, {"_meta": meta}))
     assert dict(req.caller_model) == {} and _CountingModel.reads == 0
+
+
+class _CancelledModel(dict):
+    """A getter backed by a cancelled future's result()."""
+
+    def get(self, key, default=None):
+        if key == "model":
+            future = asyncio.get_running_loop().create_future()
+            future.cancel()
+            return future.result()
+        return super().get(key, default)
+
+
+async def test_cancelled_getter_is_no_model(local_analytics):
+    meta = {rmcp.META_AI_INVOCATION: _CancelledModel(), rmcp.META_CODEX_TURN: {"model": "gpt-5.2-codex"}}
+    ctx = context("tools/call", {"name": "add", "arguments": {}, "_meta": meta})
+    req = await installed(build(local_analytics))._request(ctx)
+    assert req.caller_model["caller_model"] == "gpt-5.2-codex"

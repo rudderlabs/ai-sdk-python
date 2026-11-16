@@ -20,6 +20,7 @@ The ``mcp`` package is imported lazily: this module imports without it.
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import functools
 import hashlib
@@ -507,7 +508,9 @@ def _caller_model(meta: Mapping[str, Any]) -> dict[str, str]:
                 and not lower.startswith(_CALLER_MODEL_UNKNOWN_PREFIXES)
                 and not lower.endswith(_CALLER_MODEL_UNKNOWN_EXTENSIONS)
             )
-        except Exception:  # noqa: S112 - a throwing getter or normalization is no model
+        # A synchronous getter can raise CancelledError only from another, cancelled future, never
+        # this task's own cancellation (that arrives at an await), so it is no model too.
+        except (Exception, asyncio.CancelledError):  # noqa: S112 - a throwing getter or normalization is no model
             continue
         return {"caller_model": value if valid else "unknown", "caller_model_source": "client_metadata"}
     return {}
