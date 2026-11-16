@@ -803,6 +803,8 @@ def _waiting_response(body: httpx2.SyncByteStream | httpx2.AsyncByteStream) -> h
 
 
 def test_closing_from_another_thread_while_a_read_waits_on_an_sdk_stream_releases_it(analytics):
+    errors: list[Any] = []
+    rudderstack.ai.configure(on_error=lambda *args: errors.append(args))
     body = _WaitingBody()
     client = anthropic.Anthropic(api_key="test", http_client=httpx2.Client(transport=_waiting_response(body)))
     stream = client.beta.sessions.events.stream("sesn_wait")
@@ -814,11 +816,15 @@ def test_closing_from_another_thread_while_a_read_waits_on_an_sdk_stream_release
         pool.submit(tracked.close).result(timeout=5)  # type: ignore[attr-defined]  # does not wait for the read
         assert rest.result(timeout=5) == []  # closing the SDK stream's response ends the read
     rudderstack.ai.flush()
+    assert errors == []  # the running iterator is left to the closed response, not reported
     assert analytics.names() == ["ai_user_prompt_created", "ai_response_received"]
     assert analytics.one("ai_response_received")["properties"]["response_status"] == "cancelled"
 
 
 def test_aclosing_while_a_read_waits_on_an_sdk_stream_releases_it(analytics):
+    errors: list[Any] = []
+    rudderstack.ai.configure(on_error=lambda *args: errors.append(args))
+
     async def main() -> list[Any]:
         body = _AsyncWaitingBody()
         client = anthropic.AsyncAnthropic(
@@ -838,6 +844,7 @@ def test_aclosing_while_a_read_waits_on_an_sdk_stream_releases_it(analytics):
 
     assert asyncio.run(main()) == []
     rudderstack.ai.flush()
+    assert errors == []
     assert analytics.names() == ["ai_user_prompt_created", "ai_response_received"]
     assert analytics.one("ai_response_received")["properties"]["response_status"] == "cancelled"
 

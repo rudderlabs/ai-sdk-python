@@ -814,6 +814,7 @@ class _TrackedEvents[T]:
         self._tracker = tracker
         self._iterator: Iterator[T] | None = None
         self._done = False
+        self._pending = 0  # reads waiting on the source
 
     def __iter__(self) -> _TrackedEvents[T]:
         return self
@@ -823,14 +824,18 @@ class _TrackedEvents[T]:
             raise StopIteration
         if self._iterator is None:
             self._iterator = iter(self._source)
+        self._pending += 1
         try:
             event = next(self._iterator)
         except StopIteration:
             self._finish(None)
             raise
         except BaseException as exc:
-            self._finish(exc)
+            if not self._done:
+                self._finish(exc)
             raise
+        finally:
+            self._pending -= 1
         # Closed while the read waited: pass the event on, but its turn has ended.
         if not self._done:
             _observe(self._tracker, event)
@@ -848,7 +853,9 @@ class _TrackedEvents[T]:
             return
         self._finish(None)
         # As a `for await` loop closes its source in Node.js: the iterator, and an SDK stream.
-        sources: list[Any] = [self._iterator] if self._iterator is not None else []
+        # A read still waiting runs the iterator, which cannot close then: closing an SDK stream ends
+        # that read instead.
+        sources: list[Any] = [self._iterator] if self._iterator is not None and not self._pending else []
         if self._iterator is not self._source:
             sources.append(self._source)
         for source in sources:
@@ -874,6 +881,7 @@ class _AsyncTrackedEvents[T]:
         self._tracker = tracker
         self._iterator: AsyncIterator[T] | None = None
         self._done = False
+        self._pending = 0  # reads waiting on the source
 
     def __aiter__(self) -> _AsyncTrackedEvents[T]:
         return self
@@ -883,14 +891,18 @@ class _AsyncTrackedEvents[T]:
             raise StopAsyncIteration
         if self._iterator is None:
             self._iterator = aiter(self._source)
+        self._pending += 1
         try:
             event = await anext(self._iterator)
         except StopAsyncIteration:
             self._finish(None)
             raise
         except BaseException as exc:
-            self._finish(exc)
+            if not self._done:
+                self._finish(exc)
             raise
+        finally:
+            self._pending -= 1
         # Closed while the read waited: pass the event on, but its turn has ended.
         if not self._done:
             _observe(self._tracker, event)
@@ -907,7 +919,9 @@ class _AsyncTrackedEvents[T]:
         if self._done:
             return
         self._finish(None)
-        sources: list[Any] = [self._iterator] if self._iterator is not None else []
+        # A read still waiting runs the iterator, which cannot close then: closing an SDK stream ends
+        # that read instead.
+        sources: list[Any] = [self._iterator] if self._iterator is not None and not self._pending else []
         if self._iterator is not self._source:
             sources.append(self._source)
         for source in sources:
