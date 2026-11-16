@@ -210,3 +210,40 @@ def test_j5_an_interaction_that_is_pausing_is_not_joinable(analytics: Any, monke
     monkeypatch.setattr(Interaction, "_finish_pause", joining_mid_pause)
     interaction.pause()
     assert seen == [None]
+
+
+def test_j4_one_scope_object_is_reusable_re_entrant_and_shareable_across_threads(analytics: Any) -> None:
+    import threading
+
+    with ai.ai_interaction(user_id="u") as interaction:
+        scope = ai.join_interaction(interaction.id)
+    other = ai.start_interaction(user_id="v")
+    scope = ai.join_interaction(other.id)
+    with scope as first, scope as second:  # re-entrant
+        assert first is second is other
+    assert ai.current_interaction() is None
+    with scope:  # reusable
+        assert ai.current_interaction() is other
+    assert ai.current_interaction() is None
+    barrier = threading.Barrier(2)
+    seen: list[Any] = []
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        try:
+            with scope:
+                barrier.wait(timeout=5)  # both threads inside the same scope object at once
+                seen.append(ai.current_interaction())
+            seen.append(ai.current_interaction())
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not errors
+    assert sorted(seen, key=lambda i: i is None) == [other, other, None, None]
+    scope.__exit__(None, None, None)  # an unmatched exit never raises
+    other.end()

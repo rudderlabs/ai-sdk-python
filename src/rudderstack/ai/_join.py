@@ -48,6 +48,9 @@ def _joined_parent(interaction: Interaction, span_id: Any) -> _span.SpanHandle |
     )
 
 
+_Frame = tuple[tuple[contextvars.ContextVar[Any], contextvars.Token[Any]], ...]
+
+
 def _joinable(interaction: Interaction | None) -> bool:
     """Open and not pausing or paused, checked under the run's lock."""
     if interaction is None:
@@ -59,7 +62,10 @@ def _joinable(interaction: Interaction | None) -> bool:
 class _JoinScope:
     def __init__(self, interaction_id: Any, parent_span_id: Any) -> None:
         self.interaction_id, self.parent_span_id = interaction_id, parent_span_id
-        self.tokens: list[tuple[contextvars.ContextVar[Any], contextvars.Token[Any]]] = []
+        # One token frame per entry, per context: reusable, re-entrant and shareable across threads.
+        self._entered: contextvars.ContextVar[tuple[_Frame, ...]] = contextvars.ContextVar(
+            f"rudderstack_ai_join_{id(self)}", default=()
+        )
 
     def _resolve(self) -> tuple[Interaction, _span.SpanHandle | None] | None:
         found = open_interaction(self.interaction_id) if isinstance(self.interaction_id, str) else None
@@ -84,18 +90,26 @@ class _JoinScope:
 
     def __enter__(self) -> Interaction | None:
         joined: tuple[Interaction, _span.SpanHandle | None] | None = safe_call(self._resolve)
-        if joined is None:
-            return None
-        interaction, parent = joined
-        self.tokens.append((_interaction_var, _interaction_var.set(interaction)))
-        if parent is not None:
-            self.tokens.append((_span._active, _span._active.set(parent)))
-        return interaction
+        frame: _Frame = ()
+        if joined is not None:
+            interaction, parent = joined
+            frame = (
+                (_interaction_var, _interaction_var.set(interaction)),
+                *(((_span._active, _span._active.set(parent)),) if parent is not None else ()),
+            )
+        self._entered.set((*self._entered.get(), frame))
+        return joined[0] if joined is not None else None
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        while self.tokens:
-            var, token = self.tokens.pop()
-            var.reset(token)
+        entered = self._entered.get()
+        if not entered:
+            return
+        self._entered.set(entered[:-1])
+        for var, token in reversed(entered[-1]):
+            try:
+                var.reset(token)
+            except (ValueError, RuntimeError):
+                var.set(token.old_value if token.old_value is not contextvars.Token.MISSING else None)
 
     async def __aenter__(self) -> Interaction | None:
         return self.__enter__()
@@ -110,7 +124,8 @@ def join_interaction(interaction_id: str, *, parent_span_id: str | None = None) 
     Use it with ``with`` or ``async with`` where context variables are not copied: a bare thread, a
     callback library, an in-process job queue. Wrapper calls, :func:`span` and integrations inside
     the block report into the joined interaction, which wins over the current one; the block gets
-    it (or ``None``). With ``emit_spans``, ``parent_span_id`` (a span handle's ``span_id``, even of
+    it (or ``None``).
+    With ``emit_spans``, ``parent_span_id`` (a span handle's ``span_id``, even of
     a span that already ended) parents the SDK spans started directly in the block, in the
     interaction's trace, ahead of the current SDK or OpenTelemetry parent; it is ignored with spans
     off. An unknown, paused or ended ID, or a malformed ``parent_span_id``, logs a warning (at most
