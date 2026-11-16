@@ -1303,6 +1303,7 @@ class _Call:
     call_event_emitted: bool = False
     answer_text: str | None = None
     call_event_pending: bool = False
+    pricing_revision: int = 0
     report_sequence: int = -1
     credits: float | None = None
     credits_explicit: bool = False  # credits came from the report, not the hook: a twin never replaces them
@@ -1320,6 +1321,7 @@ class _Call:
 
     def merge_twin(self, later: _Call) -> None:
         """Absorb the same call reported by the other source (a wrapper and a span)."""
+        self.pricing_revision += 1
         self.matched = True
         self.span_id = self.span_id or later.span_id
         self.span_source = self.span_source or later.span_source
@@ -2501,22 +2503,26 @@ class Interaction:
             for old, new in (
                 (seen.agent_name, agent_name),
                 (seen.call_purpose, purpose),
-                (seen.fallback_used, fallback),
-                (seen.byok, own_byok),
             )
+        )
+        enriches = enriches or any(
+            isinstance(new, bool) and old != new
+            for old, new in ((seen.fallback_used, fallback), (seen.byok, own_byok))
         )
         if not enriches:
             return
         agent = seen.agent_name if seen.agent_name is not None else agent_name
         purpose = seen.call_purpose if seen.call_purpose is not None else purpose
-        fallback = seen.fallback_used if seen.fallback_used is not None else fallback
-        own_byok = seen.byok if seen.byok is not None else own_byok
+        fallback = fallback if isinstance(fallback, bool) else seen.fallback_used
+        own_byok = own_byok if isinstance(own_byok, bool) else seen.byok
         priced = None if seen.error_type == "cancelled" else credits_of(credits)
         explicit = priced is not None
         if priced is None and seen.error_type is not None and seen.error_type != "cancelled":
             priced = seen.credits
         hook = _config.credits
         metadata = (agent, purpose, fallback, own_byok)
+        seen.pricing_revision += 1
+        revision = seen.pricing_revision
         prior_credits = seen.credits
         # Nested repeats must see this enrichment and price the combined metadata.
         seen.agent_name, seen.call_purpose, seen.fallback_used, seen.byok = metadata
@@ -2527,26 +2533,25 @@ class Interaction:
             and seen.error_type is None
             and seen.usage_known
         ):
+            basis = CreditCall(
+                provider=seen.provider,
+                model=seen.raw_model or seen.model,
+                input_tokens=seen.input_tokens,
+                output_tokens=seen.output_tokens,
+                reasoning_tokens=seen.reasoning_tokens,
+                cached_input_tokens=seen.cached_input_tokens,
+                cache_write_tokens=seen.cache_write_tokens,
+                service_tier=seen.service_tier,
+                cost_usd=seen.cost_usd,
+                call_count=max(seen.call_count, _count(call_count), 1),
+                agent_name=agent,
+                call_purpose=purpose,
+                fallback_used=fallback,
+                byok=own_byok,
+            )
             self._lock.release()
             try:
-                raw = hook(
-                    CreditCall(
-                        provider=seen.provider,
-                        model=seen.raw_model or seen.model,
-                        input_tokens=seen.input_tokens,
-                        output_tokens=seen.output_tokens,
-                        reasoning_tokens=seen.reasoning_tokens,
-                        cached_input_tokens=seen.cached_input_tokens,
-                        cache_write_tokens=seen.cache_write_tokens,
-                        service_tier=seen.service_tier,
-                        cost_usd=seen.cost_usd,
-                        call_count=max(seen.call_count, _count(call_count), 1),
-                        agent_name=agent,
-                        call_purpose=purpose,
-                        fallback_used=fallback,
-                        byok=own_byok,
-                    )
-                )
+                raw = hook(basis)
                 priced = credits_of(raw)
                 if raw is not None and priced is None:
                     raise ValueError("credits hook must return a finite nonnegative amount or None")
@@ -2558,11 +2563,16 @@ class Interaction:
         if self._ended or not any(call is seen for call in self._calls):
             return
         if (
-            seen.agent_name,
-            seen.call_purpose,
-            seen.fallback_used,
-            seen.byok,
-        ) != metadata or seen.credits != prior_credits:
+            seen.pricing_revision != revision
+            or (
+                seen.agent_name,
+                seen.call_purpose,
+                seen.fallback_used,
+                seen.byok,
+            )
+            != metadata
+            or seen.credits != prior_credits
+        ):
             return  # newer enrichment has already priced the combined metadata
         if not seen.credits_explicit:
             seen.credits, seen.credits_explicit = priced, explicit

@@ -1,12 +1,14 @@
 """Second-review variants for SDK-6942."""
 
 import json
+import threading
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 
 import pytest
 
 from rudderstack.ai import configure, start_interaction
+from test_sdk_6111 import review_pending
 
 CALL = {
     "provider": "openai",
@@ -16,6 +18,84 @@ CALL = {
     "ended_ns": 110_000_000,
     "input_tokens": 10,
 }
+
+
+@pytest.mark.parametrize("threaded", [False, True])
+@pytest.mark.parametrize("same_credits", [False, True])
+def test_blocked_repeat_preserves_authoritative_twin(analytics, threaded, same_credits):
+    entered = threading.Event()
+    release = threading.Event()
+    nested = False
+
+    def hook(c):
+        nonlocal nested
+        if c.agent_name == "planner" and c.input_tokens == 10 and not nested:
+            nested = True
+            if threaded:
+                entered.set()
+                assert release.wait(3)
+            else:
+                i.record_call(**{**CALL, "input_tokens": 100, "call_purpose": "answer"})
+        return 10 if same_credits and c.input_tokens == 100 else c.input_tokens
+
+    configure(credits=hook, emit_llm_calls=True)
+    i = start_interaction(user_id="u", emit_prompt=False)
+    i.record_span_call(**CALL)
+    if threaded:
+        thread = threading.Thread(target=lambda: i.record_span_call(**CALL, agent_name="planner"))
+        thread.start()
+        assert entered.wait(3)
+        try:
+            i.record_call(**{**CALL, "input_tokens": 100, "call_purpose": "answer"})
+        finally:
+            release.set()
+            thread.join(3)
+        assert not thread.is_alive()
+    else:
+        i.record_span_call(**CALL, agent_name="planner")
+    i.end()
+    p = analytics.named("ai_response_received")[-1]["properties"]
+    assert p["total_input_tokens"] == 100
+    assert p["total_credits"] == (10 if same_credits else 100)
+    assert p["usage_breakdown"][0]["call_purpose"] == "answer"
+    assert p["usage_breakdown"][0]["agent_name"] == "planner"
+
+
+@pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
+@pytest.mark.parametrize("matched", [False, True])
+@pytest.mark.parametrize("initial", [False, True])
+@pytest.mark.parametrize("field", ["byok", "fallback_used"])
+def test_repeat_flags_update_held_events(analytics, monkeypatch, mode, matched, initial, field):
+    configure(emit_llm_calls=True, credits=lambda c: 20 if getattr(c, field) else 10)
+
+    def record(i):
+        i.record_span_call(
+            **{
+                **CALL,
+                "response_id": "barrier",
+                "model": "barrier",
+                "input_tokens": 0,
+                "cost_usd": 0,
+                "credits": 0,
+                "started_ns": 50_000_000,
+                "ended_ns": 60_000_000,
+            }
+        )
+        i.record_span_call(**CALL, **{field: initial})
+        if matched:
+            i.record_call(**CALL, **{field: initial})
+
+    i = review_pending(monkeypatch, mode, record)
+    i.record_span_call(**CALL, **{field: not initial})
+    i.end()
+    p = analytics.named("ai_response_received")[-1]["properties"]
+    assert p["total_credits"] == (10 if initial else 20)
+    event = next(
+        e["properties"]
+        for e in analytics.named("ai_llm_response_received")
+        if e["properties"].get("response_id") == "r"
+    )
+    assert event[field] is not initial
 
 
 def test_aggregate_pending_snapshots_rank_reports(analytics):
@@ -82,3 +162,23 @@ def test_credit_callback_is_immutable(analytics):
     i.end()
     p = analytics.named("ai_response_received")[-1]["properties"]
     assert p["total_cost_usd"] == 0.01 and p["total_reasoning_tokens"] == 2
+
+
+def test_pricing_revision_rejects_stale_equal_credits(analytics):
+    nested = False
+
+    def hook(c):
+        nonlocal nested
+        if c.input_tokens == 10 and c.agent_name == "planner" and not nested:
+            nested = True
+            i.record_call(**{**CALL, "input_tokens": 100})
+            return 10
+        return 5
+
+    configure(emit_llm_calls=True, credits=hook)
+    i = start_interaction(user_id="u", emit_prompt=False)
+    i.record_span_call(**CALL)
+    i.record_span_call(**CALL, agent_name="planner")
+    i.end()
+    p = analytics.named("ai_response_received")[-1]["properties"]
+    assert p["total_input_tokens"] == 100 and p["total_credits"] == 5
