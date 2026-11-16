@@ -24,7 +24,7 @@ import threading
 import time
 import uuid
 import weakref
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -61,6 +61,7 @@ from ._providers import canonical_model, normalize_service_tier, routed_model, r
 from ._redact import mask_builtin
 from ._sample import sample, sample_rates_of
 from ._span import complete_wrapper_call
+from ._span_call_rules import SpanCall, SpanSource, skipped_span_calls, valid_span_source
 from ._version import __version__
 
 logger = logging.getLogger("rudderstack.ai")
@@ -1279,6 +1280,9 @@ class _Call:
     ended_ns: int = 0
     matched: bool = False
     usage_known: bool = True
+    span_source: SpanSource | None = None
+    call_event_emitted: bool = False
+    answer_text: str | None = None
     call_event_pending: bool = False
     report_sequence: int = -1
     credits: float | None = None
@@ -1298,6 +1302,8 @@ class _Call:
         """Absorb the same call reported by the other source (a wrapper and a span)."""
         self.matched = True
         self.span_id = self.span_id or later.span_id
+        self.span_source = self.span_source or later.span_source
+        self.answer_text = later.answer_text if later.answer_text is not None else self.answer_text
         # The adapter's view of the call wins; a span fills in what it lacks.
         self.content = (self.content or later.content) if later.from_span else (later.content or self.content)
         self.call_count = max(self.call_count, later.call_count)
@@ -1466,6 +1472,7 @@ _PENDING_CALL_FIELDS = (
     ("ended_ns", "ended_ns", "i"),
     ("matched", "matched", "b"),
     ("call_event_pending", "call_event_pending", "b"),
+    ("call_event_emitted", "call_event_emitted", "b"),
     ("usage_known", "usage_known", "pb"),
     ("credits", "credits", "pf"),
     ("call_purpose", "call_purpose", "s"),
@@ -1676,6 +1683,12 @@ def _snapshot_extensions_valid(snapshot: Mapping[str, Any]) -> bool:
     for key in ("report_count", "successful_call_sequence", "pending_compactions", "call_sequence"):
         if key in snapshot and not _snapshot_integer(snapshot[key]):
             return False
+    for call in snapshot.get("pending_calls", []) if isinstance(snapshot.get("pending_calls"), list) else []:
+        if isinstance(call, Mapping):
+            if "span_source" in call and not valid_span_source(call["span_source"]):
+                return False
+            if "call_event_emitted" in call and not isinstance(call["call_event_emitted"], bool):
+                return False
     tools = snapshot.get("pending_tools")
     for tool in tools if isinstance(tools, list) else []:
         if not isinstance(tool, Mapping):
@@ -2003,6 +2016,8 @@ class Interaction:
         self._started_ns = time.time_ns()  # spans carry wall-clock times
         self._first_token: float | None = None
         self._span_response_text: str | None = None
+        self._span_response_source: _Call | None = None
+        self._answer_source: _Call | None = None
         self._calls: list[_Call] = []  # at most max_calls_per_interaction, then folded into _overflow
         self._overflow: dict[tuple[str | None, ...], _Call] = {}
         self._pending_overflow: dict[tuple[str | None, ...], _Call] = {}
@@ -2023,6 +2038,7 @@ class Interaction:
         self._prompt_time: datetime | None = None
         self._prompt_sent = False
         self._open_streams: list[_OpenStream] = []
+        self._span_parents: OrderedDict[tuple[str, str], str | None] = OrderedDict()
         self._tool_events_closed = False  # set once end() has sent the remaining tool events
         self._deferred = False
         self._ending = False
@@ -2332,9 +2348,9 @@ class Interaction:
         """
         self.note_integration(integration)
 
-        def publish() -> None:  # called with the lock held, before any callback can end the run
+        def publish(source: _Call | None) -> None:  # called with the lock held
             if error_type is None:
-                self._note_answer(output_text)
+                self._note_answer(output_text, source)
 
         recorded = self._record(
             publish=publish,
@@ -2370,7 +2386,7 @@ class Interaction:
         )
         if not recorded:  # rejected reports may still supply answer text
             with self._lock:
-                publish()
+                publish(None)
         return recorded
 
     @guarded("interaction.record_span_call", default=False)
@@ -2391,11 +2407,14 @@ class Interaction:
         Deprecated: internal (adapters only), removed in 1.0.
         """
 
-        def publish() -> None:  # called with the lock held
-            if self._untracked or self._ended or self._paused_at is not None:
+        def publish(source: _Call | None) -> None:  # called with the lock held
+            if self._untracked or not self.accepts_span_calls or self._paused_at is not None:
                 return
             if call.get("error_type") is None:
-                self._span_response_text = output_text  # the last successful call's text
+                if self.capture.answer_text:
+                    self._span_response_text = output_text  # the last successful call's text
+                    self._span_response_source = source
+                self._note_answer(output_text, source)
             if first_token_ns is not None:
                 mark = self._started + (first_token_ns - self._started_ns) / 1e9
                 # The earliest mark wins; one before the interaction started is not its first token.
@@ -2413,7 +2432,7 @@ class Interaction:
         )
         if not recorded:  # rejected reports may still supply span text or first-token timing
             with self._lock:
-                publish()
+                publish(None)
         return recorded
 
     def _record(
@@ -2439,6 +2458,7 @@ class Interaction:
         started_ns: int | None = None,
         ended_ns: int | None = None,
         from_span: bool = False,
+        span_source: SpanSource | None = None,
         service_tier: str | None = None,
         server_tool_calls: Mapping[str, int] | None = None,
         credits: float | None = None,
@@ -2449,7 +2469,7 @@ class Interaction:
         input_messages: list[dict[str, Any]] | None = None,
         output_text: str | None = None,
         output_tool_calls: list[dict[str, Any]] | None = None,
-        publish: Callable[[], None] | None = None,
+        publish: Callable[[_Call | None], None] | None = None,
     ) -> bool:
         from ._span import _completing
 
@@ -2479,7 +2499,9 @@ class Interaction:
                 output_tool_calls,
                 redact_text,
             )
-            if (self.captures_wrapper_content and not from_span) or self.captures_call_content
+            if (self.captures_wrapper_content and not from_span)
+            or self.captures_call_content
+            or (from_span and self.captures_span_call_content)
             else None
         )
         if handle is not None and handle.interaction is not self:
@@ -2488,7 +2510,7 @@ class Interaction:
             handle.content = content
             handle.content_captured = True
         with self._lock:
-            if self._ended:
+            if self._ended and not (from_span and self.accepts_span_calls):
                 logger.debug("rudderstack.ai: call reported after interaction %s ended", self.id)
                 return False
             timing_known = (
@@ -2582,7 +2604,11 @@ class Interaction:
                 server_tool_call_count=sum(server_tools.values()),
                 server_tool_cost_usd=server_tool_cost,
                 from_span=from_span,
-                content=content if self.captures_call_content else None,
+                span_source=span_source,
+                answer_text=output_text if self._wants_text or self.capture.answer_text else None,
+                content=content
+                if self.captures_call_content or (from_span and self.captures_span_call_content)
+                else None,
                 span_id=handle.span_id
                 if handle is not None and handle.span_id and not handle.ended
                 else None,
@@ -2653,7 +2679,7 @@ class Interaction:
                     report("user_callback", "credits", exc)
                 finally:
                     self._lock.acquire()
-                if self.ended:
+                if self.ended and not (from_span and self.accepts_span_calls):
                     return False
                 # Another thread can pause while the hook waits, detaching the selected twin.
                 # Compare identities: an equal call in a new segment is still a different report.
@@ -2726,6 +2752,7 @@ class Interaction:
                     self._calls.append(call)
                 else:
                     call.span_id = None
+                    call.answer_text = None
                     call.content = None  # calls past the cap only keep totals
                     self._fold(call, cap)
                     if _config.emit_llm_calls:
@@ -2735,6 +2762,8 @@ class Interaction:
                             self._pending_overflow[overflow_key] = replace(
                                 call,
                                 matched=True,
+                                span_source=None,
+                                answer_text=None,
                                 fold=_Fold(
                                     call.error_type is None,
                                     call.error_type is None and call.cost_usd is None,
@@ -2746,7 +2775,7 @@ class Interaction:
                             _fold_call(pending, call)
                 call.call_event_pending = _config.emit_llm_calls
             if publish is not None:  # before any callback below can pause or end
-                publish()
+                publish(duplicate if duplicate is not None else call)
         from ._span import finish_wrapper
 
         finish_wrapper(handle, self, call, content)
@@ -2768,6 +2797,121 @@ class Interaction:
                     self._last_ok = (prior, prior.report_sequence)
                     break
 
+    def record_span_ancestry(self, trace_id: str, span_id: str, parent_span_id: str | None = None) -> None:
+        """Keep bounded non-model ancestry without spans or user callbacks under the lock."""
+        with self._lock:
+            if not self.accepts_span_calls:
+                return
+            key = (trace_id, span_id)
+            self._span_parents[key] = parent_span_id
+            self._span_parents.move_to_end(key)
+            cap = _limits().max_map_entries
+            evicted = len(self._span_parents) > cap
+            while len(self._span_parents) > cap:
+                self._span_parents.popitem(last=False)
+        if evicted:
+            report_sdk(
+                "limit_reached",
+                "interaction.spanParents",
+                f"interaction.spanParents reached limits.max_map_entries ({cap}); dropped its oldest",
+            )
+
+    def _complete_span_ancestry(self) -> None:
+        """Resolve bridges before counting or snapshotting (interaction lock held)."""
+        parents = dict(self._span_parents)
+        for call in self._calls:
+            source = call.span_source
+            if source is not None:
+                parents[(source["traceId"], source["spanId"])] = source.get("parentSpanId")
+        for call in self._calls:
+            source = call.span_source
+            if source is None:
+                continue
+            ancestors = dict.fromkeys(source["ancestors"])
+            visited = {source["spanId"]}
+            parent = source.get("parentSpanId")
+            while parent and parent not in visited:
+                ancestors[parent] = None
+                visited.add(parent)
+                key = (source["traceId"], parent)
+                if key not in parents:
+                    break
+                parent = parents[key]
+            source["ancestors"] = list(ancestors)
+            source["ancestorsComplete"] = source.get("ancestorsComplete") is True or parent is None
+
+    def _filter_span_calls(self) -> None:
+        """Idempotently filter calls, retaining answer and ancestry evidence until capture finishes."""
+        self._complete_span_ancestry()
+        before = self._calls
+        skipped = skipped_span_calls(cast("list[SpanCall]", before), time.time_ns() // 1_000_000)
+        if not skipped:
+            return
+
+        def removed_before(n: int) -> int:
+            return sum(i in skipped for i in range(min(n, len(before))))
+
+        if self._primary is not None:
+            provider, model, count, explicit = self._primary
+            self._primary = (provider, model, count - removed_before(count), explicit)
+        if self._outcome_hint is not None:
+            status, error, count, reason = self._outcome_hint
+            self._outcome_hint = (status, error, count - removed_before(count), reason)
+        removed = sum(before[i].call_count for i in skipped)
+        self._call_seq -= removed
+        self._call_count -= len(skipped)
+        self._calls = [call for i, call in enumerate(before) if i not in skipped]
+        index = before[0].call_index or 1
+        for call in self._calls:
+            if not call.call_event_emitted:
+                call.call_index = index
+            index = (call.call_index or index) + call.call_count
+            call.report_sequence -= removed_before(call.report_sequence + 1)
+        if any(before[i] is self._last_call for i in skipped):
+            self._last_call = self._calls[-1] if self._calls else None
+        if self._last_ok is not None:
+            if any(before[i] is self._last_ok[0] for i in skipped):
+                self._last_ok = next(
+                    ((c, c.report_sequence) for c in reversed(self._calls) if c.error_type is None), None
+                )
+            else:
+                self._last_ok = (self._last_ok[0], self._last_ok[1] - removed_before(self._last_ok[1] + 1))
+        for call in self._pending_overflow.values():
+            if not call.call_event_emitted and call.call_index:
+                call.call_index -= removed
+        if any(before[i] is self._span_response_source for i in skipped):
+            kept_span = next((c for c in reversed(self._calls) if c.span_source and not c.error_type), None)
+            self._span_response_text = (
+                kept_span.answer_text if kept_span and self.capture.answer_text else None
+            )
+            self._span_response_source = kept_span
+        if any(before[i] is self._answer_source for i in skipped):
+            kept_answer = next((c for c in reversed(self._calls) if not c.error_type and c.answer_text), None)
+            self._answer_text = kept_answer.answer_text if kept_answer else None
+            self._answer_source = kept_answer
+        for i, call in enumerate(before):
+            if i in skipped:
+                call.answer_text = None
+                call.content = None
+                call.call_event_pending = False
+
+    def _capture_response(self, response_text: str | None, before_capture: Callable[[], None]) -> str | None:
+        """Redact the surviving answer and settle calls added by capture callbacks before emission."""
+        with self._lock:
+            selected = response_text if response_text is not None else self._span_response_text
+        while True:
+            masked = redact_text(selected) if selected is not None and self.capture.answer_text else None
+            before_capture()
+            with self._lock:
+                self._filter_span_calls()
+                current = response_text if response_text is not None else self._span_response_text
+                if current == selected:
+                    self._span_parents.clear()
+                    for call in self._calls:
+                        call.answer_text = None
+                    return masked
+                selected = current
+
     def _emit_pending_calls(self, *, ready_only: bool = False) -> None:
         """Emit each retained call once, preserving order and running delivery outside the lock."""
         while True:
@@ -2788,6 +2932,7 @@ class Interaction:
                 ):
                     return
                 call.call_event_pending = False
+                call.call_event_emitted = True
             self._emit_llm_call(call, call.response_id)
 
     def _fold(self, call: _Call, cap: int) -> None:
@@ -2806,7 +2951,7 @@ class Interaction:
                 unpriced_tools,
                 call.error_type is None and call.credits is None,
             )
-            self._overflow[key] = replace(call, matched=True, fold=fold)
+            self._overflow[key] = replace(call, matched=True, fold=fold, span_source=None, answer_text=None)
 
     def _cap_reached(self, cap: int) -> None:
         self._pending_cap = cap
@@ -3251,6 +3396,21 @@ class Interaction:
         return self.capture.spans.messages or self.capture.spans.tool_calls
 
     @property
+    def accepts_span_calls(self) -> bool:
+        """Accept span evidence through End's tool drain, independently of public ended timing."""
+        return not self._ended or (self._ending and not self._tool_events_closed)
+
+    @property
+    def captures_span_call_content(self) -> bool:
+        """Acquire product span-call content until End has drained its tool callbacks."""
+        return (
+            not self._untracked
+            and self.accepts_span_calls
+            and _config.emit_llm_calls
+            and self.capture.llm_calls
+        )
+
+    @property
     def captures_call_content(self) -> bool:
         """Whether integrations should hand over each call's input and output (internal).
 
@@ -3268,10 +3428,11 @@ class Interaction:
         if self._wants_text and messages is not None:
             self._request_messages = messages
 
-    def _note_answer(self, text: Any) -> None:
+    def _note_answer(self, text: Any, source: _Call | None = None) -> None:
         """Keep the latest model answer text, for intent classification (never sent)."""
         if self._wants_text and isinstance(text, str) and text:
             self._answer_text = text
+            self._answer_source = source
 
     @guarded("interaction.mark_first_token")
     def mark_first_token(self) -> None:
@@ -3516,21 +3677,39 @@ class Interaction:
             except Exception as exc:
                 report("internal", "interaction.pause.stream", exc)
         self.flush_prompt()
+        # Tool rules can report model spans. Retain their evidence until all callbacks finish.
+        visited: set[int] = set()
+        while True:
+            with self._lock:
+                unfired = [c for c in self._tool_calls if not c.fired and id(c) not in visited]
+            if not unfired:
+                break
+            for call in unfired:
+                visited.add(id(call))
+                self._fire_tool_event(call)
+        with self._lock:
+            self._filter_span_calls()
         if reason is not None and not (isinstance(reason, str) and reason in _PAUSE_REASONS):
             _warn_emit("invalid_pause_reason", "invalid pause reason %r; sent as other", reason)
             reason = None
-        if response_text is None:
-            response_text = self._span_response_text
-        masked = (
-            redact_text(response_text) if response_text is not None and self.capture.answer_text else None
-        )
+
+        def drain_tools() -> None:
+            while True:
+                with self._lock:
+                    pending = [c for c in self._tool_calls if not c.fired and id(c) not in visited]
+                if not pending:
+                    return
+                for call in pending:
+                    visited.add(id(call))
+                    self._fire_tool_event(call)
+
+        masked = self._capture_response(response_text, drain_tools)
         extras = {
             k: v
             for k, v in _drop_custom_content(extra_properties or {}, self.capture).items()
             if _property_name(k) not in _RESERVED_PROPERTIES
         }
         # Redactors may add tools. Drain their events outside the lock, including any added by rules.
-        visited: set[int] = set()
         while True:
             self._emit_pending_calls()
             with self._lock:
@@ -3550,6 +3729,7 @@ class Interaction:
                     self._client_disconnected = False
                     self._compactions = 0
                     self._first_token = self._span_response_text = self._answer_text = None
+                    self._span_response_source = self._answer_source = None
                     break
             for call in unfired:
                 visited.add(id(call))  # Calls without a declared rule do not become fired.
@@ -3615,6 +3795,8 @@ class Interaction:
                 restored["usage_known"] = True
             if not restored["call_index"]:
                 restored["call_index"] = None  # a positive integer
+            if valid_span_source(p.get("span_source")):
+                restored["span_source"] = p["span_source"]
             call = _Call(**restored)
             call.report_sequence = self._call_count
             if p.get("unpriced") is True:
@@ -3679,6 +3861,7 @@ class Interaction:
                 self._tool_calls_by_id[tool.call_id] = tool
 
     def _snapshot(self) -> dict[str, Any]:
+        self._complete_span_ancestry()
         snapshot: dict[str, Any] = {
             "interaction_id": self.id,
             "conversation_id": self.conversation_id,
@@ -3713,6 +3896,8 @@ class Interaction:
         pending = []
         for call in calls:
             p = _pending_record(call, _PENDING_CALL_FIELDS)
+            if call.span_source is not None:
+                p["span_source"] = call.span_source
             if not _config.emit_llm_calls:
                 p.pop("call_index", None)
             if call is self._last_call:
@@ -3726,6 +3911,8 @@ class Interaction:
         ):
             if selected is not None and not any(selected is c for c in calls):
                 record = _pending_record(selected, _PENDING_CALL_FIELDS)
+                if selected.span_source is not None:
+                    record["span_source"] = selected.span_source
                 if not _config.emit_llm_calls:
                     record.pop("call_index", None)
                 pending.append({**record, "history_only": True, role: True})
@@ -3918,19 +4105,30 @@ class Interaction:
             _open_interactions.pop(self.id, None)
         if trace_id:
             self.trace_id = trace_id
-        if response_text is None:
-            response_text = self._span_response_text  # only ever set with tracing product_events
         self.flush_prompt()
-        self._emit_pending_calls()
+        next_tool = 0
+
+        def drain_tools() -> None:
+            nonlocal next_tool
+            while True:
+                with self._lock:
+                    queued = self._tool_calls[next_tool:]
+                    next_tool += len(queued)
+                if not queued:
+                    return
+                for call in queued:
+                    self._fire_tool_event(call)
+
+        drain_tools()
         with self._lock:
-            unfired = [c for c in self._tool_calls if not c.fired]
-        for call in unfired:  # results never reported: sent with tool_status unknown
-            self._fire_tool_event(call)
+            self._filter_span_calls()
+        masked = self._capture_response(response_text, drain_tools)
         self._tool_events_closed = True
+        self._emit_pending_calls()
         try:
             try:
                 computed = self._build_response_properties(
-                    status, error_type, response_text, pause_reason, block_reason
+                    status, error_type, masked, pause_reason, block_reason
                 )
                 extras = {
                     k: v
@@ -3948,6 +4146,7 @@ class Interaction:
         finally:
             # The scheduled jobs took their copy: never keep the text, whether or not one runs.
             self._prompt_text = self._request_messages = self._answer_text = None
+            self._span_response_source = self._answer_source = None
 
     def _turn(self, classifier: Classifier | None, response_text: str | None) -> _classify.Turn:
         with self._lock:
@@ -4125,10 +4324,9 @@ class Interaction:
             props["usage_breakdown"] = breakdown
         if self.tool_breakdown and tool_calls:
             props["tool_breakdown"] = _tool_breakdown(tool_calls)
+        # _capture_response already redacted the surviving answer outside the lock.
         if response_text is not None and self.capture.answer_text:
-            masked = redact_text(response_text)
-            if masked is not None:
-                props["response_text"] = masked
+            props["response_text"] = response_text
         if self.trace_id:
             props["trace_id"] = self.trace_id
         if final and self._pause_count:

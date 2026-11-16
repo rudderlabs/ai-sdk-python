@@ -337,3 +337,52 @@ def test_the_cookie_identity_cache_is_capped(server: MockServer, rudder_client: 
     assert len(_setup._cookie_cache) <= 2
     assert seen == [{"kind": "limit_reached", "where": "tracing.cookies"}]
     rudderstack.ai.configure(on_error=None, limits=None)
+
+
+@pytest.mark.parametrize("store", ["owners", "suppressed", "pending"])
+def test_eviction_callback_can_process_spans_on_another_thread(rudder_client: Client, store: str) -> None:
+    import threading
+
+    from test_span_call_rules import fixture_span
+
+    from rudderstack.ai._core import suppress_tracking
+
+    provider = TracerProvider()
+    processor = create_span_processor(rudder_client, processor="simple", product_events=store == "owners")
+    provider.add_span_processor(processor)
+    completed = threading.Event()
+    observed = []
+    workers = []
+
+    def on_error(_error: BaseException, info: dict[str, Any]) -> None:
+        if info["where"] != f"tracing.{store}":
+            return
+
+        def process() -> None:
+            processor.on_end(fixture_span("other", 999))
+            completed.set()
+
+        worker = threading.Thread(target=process)
+        workers.append(worker)
+        worker.start()
+        observed.append(completed.wait(1))
+
+    _limited(1)
+    rudderstack.ai.configure(on_error=on_error)
+    tracer = provider.get_tracer("t")
+    with ai_interaction(user_id="u", emit_prompt=False):
+        if store == "suppressed":
+            with suppress_tracking():
+                spans = [tracer.start_span(f"suppressed {i}") for i in range(2)]
+        else:
+            spans = [
+                tracer.start_span(f"span {i}", attributes=GEN_AI_ATTRS if store == "owners" else {})
+                for i in range(2)
+            ]
+    for worker in workers:
+        worker.join(2)
+    for span in spans:
+        span.end()
+    rudderstack.ai.configure(on_error=None, limits=None)
+    provider.shutdown()
+    assert observed == [True]

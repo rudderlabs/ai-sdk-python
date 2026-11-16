@@ -97,6 +97,44 @@ CONTENT_ATTRIBUTE_PREFIXES: tuple[str, ...] = (
 Deprecated as a ``rudderstack.ai.tracing`` export: internal, removed in 1.0.
 """
 
+OUTPUT_ATTRIBUTE_KEYS: frozenset[str] = frozenset(
+    name
+    for name in CONTENT_ATTRIBUTE_KEYS
+    if name.startswith("ai.response.")
+    or name
+    in {
+        "gen_ai.output.messages",
+        "gen_ai.tool.call.result",
+        "output.value",
+        "ai.toolCall.result",
+        "ai.value",
+        "ai.values",
+        "ai.embedding",
+        "ai.embeddings",
+        "ai.ranking",
+        "ai.decision.answers",
+        "traceloop.entity.output",
+        "pydantic_ai.all_messages",
+        "all_messages_events",
+        "final_result",
+        "tool_response",
+        "pydantic_ai.decision.answers",
+        "mirascope.response.messages",
+        "mirascope.response.content",
+        "mirascope.trace.output",
+        "mirascope.annotation.reasoning",
+    }
+)
+"""Supported output content keys, shared with the privacy content key list."""
+
+OUTPUT_ATTRIBUTE_PREFIXES: tuple[str, ...] = tuple(
+    prefix
+    for prefix in CONTENT_ATTRIBUTE_PREFIXES
+    if prefix
+    in {"gen_ai.completion", "llm.output_messages", "embedding.embeddings", "reranker.output_documents"}
+)
+"""Supported output content prefixes, shared with the privacy content prefix list."""
+
 CONTENT_EVENT_NAMES: tuple[str, ...] = (
     "gen_ai.choice",
     "gen_ai.client.inference.operation.details",

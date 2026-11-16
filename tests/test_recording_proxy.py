@@ -9,8 +9,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import anthropic
 import httpx
 import openai
+import pytest
 
-from cassettes import RecordingProxy, provider_facts
+from cassettes import RecordingProxy, expected_interactions, provider_facts
+from rudderstack.ai import ai_interaction
+from rudderstack.ai.anthropic import wrap_anthropic
 
 
 def test_records_json_and_streamed_calls(server):
@@ -118,3 +121,42 @@ def test_records_a_stream_the_client_aborted_to_its_end():
     assert cassette["interactions"][0]["response"]["events"] == [
         {"event": name, "payload": {"type": name}} for name in names
     ]
+
+
+@pytest.mark.parametrize("exhausted", [False, True])
+def test_sdk_retry_is_one_recorded_call(server, analytics, exhausted):
+    failure = {"status": 500, "json": {"type": "error", "error": {"type": "api_error", "message": "retry"}}}
+    server.script("messages", *([failure] * (2 if exhausted else 1)))
+    with RecordingProxy(server.url) as proxy:
+        client = wrap_anthropic(anthropic.Anthropic(api_key="mock", base_url=proxy.url, max_retries=1))
+        with ai_interaction(user_id="u") as interaction:
+            try:
+                client.messages.create(model="m", max_tokens=10, messages=[{"role": "user", "content": "hi"}])
+            except anthropic.APIStatusError:
+                assert exhausted
+            properties = interaction.end()
+        cassette = proxy.cassette({})
+    assert len(cassette["interactions"]) == 2
+    assert properties is not None and properties["llm_call_count"] == 1
+    assert cassette["interactions"][1]["request"]["sdk_retry_count"] == 1
+    (expected,) = expected_interactions(provider_facts(cassette), [{"properties": properties}])
+    assert expected["status"] == properties["response_status"] == ("error" if exhausted else "success")
+    assert expected["usage"]["input"] == properties["total_input_tokens"]
+
+
+def test_separate_failed_invocation_is_not_a_retry(server, analytics):
+    server.script(
+        "messages",
+        {"status": 500, "json": {"type": "error", "error": {"type": "api_error", "message": "failure"}}},
+    )
+    with RecordingProxy(server.url) as proxy:
+        client = wrap_anthropic(anthropic.Anthropic(api_key="mock", base_url=proxy.url, max_retries=0))
+        with ai_interaction(user_id="u") as interaction:
+            with pytest.raises(anthropic.APIStatusError):
+                client.messages.create(model="m", max_tokens=10, messages=[{"role": "user", "content": "hi"}])
+            client.messages.create(model="m", max_tokens=10, messages=[{"role": "user", "content": "hi"}])
+            properties = interaction.end()
+        cassette = proxy.cassette({})
+    assert properties is not None and properties["llm_call_count"] == 2
+    assert [fact["status"] for fact in provider_facts(cassette)] == ["error", "success"]
+    expected_interactions(provider_facts(cassette), [{"properties": properties}])

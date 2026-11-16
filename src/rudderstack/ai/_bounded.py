@@ -95,15 +95,24 @@ class BoundedDict[K, V](OrderedDict[K, V]):
         self._max = max_entries
 
     def __setitem__(self, key: K, value: V) -> None:
+        self.report_eviction(self.set_silent(key, value))
+
+    def set_silent(self, key: K, value: V) -> int | None:
+        """Mutate without callbacks; return the exceeded cap for reporting outside a caller's lock."""
         if key in self:
             self.move_to_end(key)
         super().__setitem__(key, value)
         cap = self._max or _limits.max_map_entries
         if len(self) <= cap:
-            return
+            return None
         while len(self) > cap:
             self.popitem(last=False)
-        _evicted(self._where, cap)
+        return cap
+
+    def report_eviction(self, cap: int | None) -> None:
+        """Report an eviction after the caller releases its synchronization lock."""
+        if cap is not None:
+            _evicted(self._where, cap)
 
 
 class BoundedSet[T]:
@@ -114,6 +123,14 @@ class BoundedSet[T]:
 
     def add(self, item: T) -> None:
         self._items[item] = None
+
+    def add_silent(self, item: T) -> int | None:
+        """Add without callbacks, returning an exceeded cap for later reporting."""
+        return self._items.set_silent(item, None)
+
+    def report_eviction(self, cap: int | None) -> None:
+        """Report an eviction outside the caller's lock."""
+        self._items.report_eviction(cap)
 
     def discard(self, item: T) -> None:
         self._items.pop(item, None)
