@@ -860,6 +860,61 @@ def test_r3_repeat_hooks_retain_newer_enrichment_and_pricing(
 
 
 @pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
+@pytest.mark.parametrize("count", [3, 10])
+@pytest.mark.parametrize("late", [False, True])
+def test_r4_late_twins_after_aggregate_reports_preserve_primary_order(
+    analytics, monkeypatch, mode, count, late
+):
+    configure(emit_llm_calls=True)
+    older = {
+        **CALL,
+        "model": "older-model",
+        "response_id": "older",
+        "started_ns": 200_000_000,
+        "ended_ns": 210_000_000,
+        "cost_usd": 0.01,
+    }
+
+    def record(i):
+        i._record(
+            **{
+                **CALL,
+                **WINDOW,
+                "model": "aggregate-model",
+                "response_id": "aggregate",
+                "call_count": count,
+                "input_tokens": 30,
+                "cost_usd": 0.03,
+            }
+        )
+        i._record(**older, from_span=True, error_type="timeout")
+
+    interaction = review_pending(monkeypatch, mode, record)
+    if not late:
+        interaction._record(**older)
+    interaction._record(
+        **{
+            **CALL,
+            "model": "latest-model",
+            "response_id": "latest",
+            "started_ns": 300_000_000,
+            "ended_ns": 310_000_000,
+            "input_tokens": 20,
+            "cost_usd": 0.02,
+        }
+    )
+    if late:
+        interaction._record(**older)
+    interaction.end()
+    response = segments(analytics)[-1]
+    assert response["primary_model"] == "latest-model"
+    assert response["llm_call_count"] == count + 2
+    assert response["total_input_tokens"] == 60
+    assert response["total_cost_usd"] == 0.06
+    assert sum(p["llm_call_count"] for p in segments(analytics)) == count + 2
+
+
+@pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
 @pytest.mark.parametrize("span", [False, True])
 @pytest.mark.parametrize("error", [None, "timeout", "cancelled"])
 def test_r1_credits_follow_retained_status(analytics, monkeypatch, mode, span, error):

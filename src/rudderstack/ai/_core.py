@@ -1529,6 +1529,7 @@ _PENDING_TOOL_FIELDS = (
 def _pending_record(value: _Call | _ToolCall, fields: tuple[tuple[str, str, str], ...]) -> dict[str, Any]:
     record = {key: v for key, field, _ in fields if (v := getattr(value, field)) is not None and v != ""}
     if isinstance(value, _Call):
+        record["report_sequence"] = value.report_sequence + 1
         # Epoch milliseconds, the encoding shared with Node.js and Go.
         for key, ns in (("started_at", value.started_ns), ("ended_at", value.ended_ns)):
             ms = ns / 1e6
@@ -4019,7 +4020,19 @@ class Interaction:
             if "credits_explicit" not in p:
                 restored["credits_explicit"] = restored["credits"] is not None
             call = _Call(**restored)
-            call.report_sequence = self._call_count
+            sequence = p.get("report_sequence")
+            call.report_sequence = (
+                sequence - 1
+                if isinstance(sequence, int) and not isinstance(sequence, bool) and sequence > 0
+                else self._call_count
+            )
+            if p.get("history_only") is True:
+                if p.get("last") is True:
+                    call.report_sequence = snapshot.get("report_count", self._call_count + 1) - 1
+                if p.get("last_ok") is True:
+                    call.report_sequence = (
+                        snapshot.get("successful_call_sequence", call.report_sequence + 1) - 1
+                    )
             if p.get("unpriced") is True:
                 call.cost_usd = call.error_type = None
             if p.get("fees_unknown") is True:
@@ -4044,12 +4057,12 @@ class Interaction:
                 continue
             if p.get("history_only") is not True:
                 self._calls.append(call)
-                self._call_count += call.call_count
+                self._call_count += 1
             if p.get("last") is True:
                 self._last_call = call
             if p.get("last_ok") is True:
                 # A restored success precedes any override applied after restoration.
-                self._last_ok = (call, self._call_count - 1)
+                self._last_ok = (call, call.report_sequence)
         self._call_count = snapshot.get("report_count", self._call_count)
         self._call_seq = snapshot.get("call_sequence", 0)
         if self._last_ok is not None and "successful_call_sequence" in snapshot:
