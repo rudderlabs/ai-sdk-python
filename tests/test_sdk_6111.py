@@ -1,6 +1,7 @@
 """SDK-6111 / SDK-6017: call merging and pending usage across pause edge cases."""
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -185,3 +186,52 @@ def test_d3_shared_explicit_credits_pending_call_keeps_its_credits_through_a_spa
     interaction.end()
     last = segments(analytics)[-1]
     assert {key: last.get(key) for key in fixture["expected"]} == fixture["expected"]
+
+
+def test_nested_spans_recorded_during_paused_call_delivery_count_once(analytics, monkeypatch):
+    configure(emit_llm_calls=True)
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    now = time.time_ns()
+
+    def span(span_id, parent=None, tokens=0):
+        source = {
+            "traceId": "trace",
+            "spanId": span_id,
+            "requestModel": "m",
+            "start": now / 1e6 - 20,
+            "end": now / 1e6 - 10,
+            "usage": span_id == "child",
+            "output": False,
+            "error": False,
+            "llm": True,
+            "ancestors": [],
+        }
+        if parent:
+            source["parentSpanId"] = parent
+        assert interaction.record_span_call(
+            provider="openai",
+            model="m",
+            input_tokens=tokens,
+            started_ns=now - 20_000_000,
+            ended_ns=now - 10_000_000,
+            span_source=source,
+        )
+
+    # A held span: pause delivers its call event, whose callback reports one nested model call.
+    span("first", tokens=5)
+    send = interaction._send
+    entered = []
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if event == "ai_llm_response_received" and not entered:
+            entered.append(True)
+            span("prep")
+            span("child", parent="prep", tokens=10)
+
+    monkeypatch.setattr(interaction, "_send", deliver)
+    interaction.pause()
+    assert entered == [True]
+    paused = segments(analytics)[0]
+    assert (paused["llm_call_count"], paused["total_input_tokens"]) == (2, 15)
+    assert len(analytics.named("ai_llm_response_received")) == 2

@@ -199,3 +199,16 @@ async def test_c2_resumed_provider_hints_keyed_by_deployed_id(analytics, first_l
     assert sorted((r["provider"], r["call_count"]) for r in breakdown) == sorted(
         [(expected[first_label], 1), (expected[second_label], 1)]
     )
+
+
+def test_dated_rows_standalone_result_with_partial_call_counts_keeps_the_primary_provider(analytics):
+    """The costliest row is the primary; its provider stays its own when another row has counts."""
+    rudderstack.ai.configure(emit_llm_calls=True)
+    usage = {"input_tokens": 30, "output_tokens": 6}
+    model_usage = {
+        OLDER: _row(10, 2, 0, "firstParty", cost=0.002),
+        NEWER: _row(20, 4, 0, "bedrock", cost=0.001),
+    }
+    final = parse_message(_result(f"sdk-6111-primary-{uuid4()}", usage, model_usage, 0.003))
+    record_claude_result(final, user_id="u", calls_by_model={NEWER: 2})
+    assert analytics.one("ai_response_received")["properties"]["primary_provider"] == "anthropic"

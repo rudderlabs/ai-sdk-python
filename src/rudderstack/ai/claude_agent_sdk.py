@@ -1267,7 +1267,7 @@ class _Recorder:
                 usage_known=any(_number(get(usage, key)) for key in _USAGE_KEYS),
                 **_main_loop_extras(result),
             )
-        primary = main or (self._api_model(top) if top else None)
+        primary = main or (api_model(top) if top else None)
         if primary:
             primary_row = next((u for a, u in model_usage.items() if api_model(a) == primary), None)
             self._select_primary(interaction, primary, self._provider(get(primary_row, "provider"), primary))

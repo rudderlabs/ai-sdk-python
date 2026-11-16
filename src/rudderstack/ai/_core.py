@@ -57,7 +57,7 @@ from ._pricing import (
     set_azure_deployment_models,
     validate_azure_deployment_models,
 )
-from ._providers import canonical_model, normalize_service_tier, routed_model, router_vendor
+from ._providers import _same, canonical_model, normalize_service_tier, routed_model, router_vendor
 from ._redact import mask_builtin
 from ._sample import sample, sample_rates_of
 from ._span import complete_wrapper_call
@@ -1440,7 +1440,8 @@ def _same_model(a: str | None, b: str | None) -> bool:
     x, y = (canonical_model(a) or a).lower(), (canonical_model(b) or b).lower()
     if "claude" in x or "claude" in y:
         return x == y
-    return x.startswith(y) or y.startswith(x)
+    # A version suffix only: gpt-4o-mini is another model, not a dated gpt-4o.
+    return _same(x, y) or _same(y, x)
 
 
 @dataclass
@@ -2945,8 +2946,13 @@ class Interaction:
 
     def _emit_pending_calls(self, *, ready_only: bool = False) -> None:
         """Emit each retained call once, preserving order and running delivery outside the lock."""
+        filtered = -1
         while True:
             with self._lock:
+                # Calls recorded during delivery can be nested spans of one model call: filter first.
+                if not ready_only and filtered != self._call_count:
+                    self._filter_span_calls()
+                    filtered = self._call_count
                 call = next((c for c in self._calls if c.call_event_pending), None)
                 if call is None:
                     if not self._pending_overflow:
