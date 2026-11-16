@@ -274,7 +274,7 @@ reply = litellm.completion(
 )
 ```
 
-Tracks `litellm.completion` / `acompletion` (sync, async, streamed), and so the frameworks built on LiteLLM: smolagents, and CrewAI and DSPy once set to use LiteLLM ([setup](docs/integrations.md#crewai)). A call with `fallbacks=` is one call, from the model that answered. Cost is LiteLLM's `response_cost`, then a registered price. LiteLLM 1.83.1 and later require `openai<3`, so the `litellm` extra (`>=1.88.6`) cannot be installed alongside `openai` 3; that constraint is LiteLLM's. See [docs/integrations.md](docs/integrations.md#litellm) and the [fallback example](examples/litellm-quickstart).
+Tracks `litellm.completion` / `acompletion` (sync, async, streamed), and so the frameworks built on LiteLLM: smolagents, [CrewAI](docs/integrations.md#crewai) and [DSPy](docs/integrations.md#dspy) (each needs one setting to use LiteLLM). A call with `fallbacks=` is one call, from the model that answered. Cost is LiteLLM's `response_cost`, then a registered price. LiteLLM 1.83.1 to 1.106.x require `openai<3`; 1.108.0 and later allow `openai` 3. See [docs/integrations.md](docs/integrations.md#litellm) and the [fallback example](examples/litellm-quickstart).
 
 ### Cloud model IDs and pricing
 
