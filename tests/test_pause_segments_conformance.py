@@ -1,0 +1,100 @@
+"""Shared fixture: which segment counts usage recorded while pause or end delivers events."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from rudderstack.ai import configure, start_interaction
+
+FIXTURE = json.loads(
+    (Path(__file__).parent.parent / "spec" / "fixtures" / "pause-segments-v0.1.json").read_text(
+        encoding="utf-8"
+    )
+)
+
+
+@pytest.mark.parametrize("case", FIXTURE["cases"], ids=lambda case: case["name"])
+def test_pause_segments(analytics, monkeypatch, case):
+    config = case["config"]
+    rules = config.get("event_rules")
+    configure(
+        emit_llm_calls=config.get("emit_llm_calls", False),
+        **(
+            {"event_rules": {"tools": {name: {"event": event} for name, event in rules["tools"].items()}}}
+            if rules
+            else {}
+        ),
+    )
+    hooks = []
+    current = start_interaction(user_id="u", emit_prompt=False)
+
+    def watch(interaction):
+        send = interaction._send
+
+        def deliver(event, props, timestamp=None):
+            send(event, props, timestamp)
+            for n, hook in enumerate(hooks):
+                if hook["event"] == event:
+                    run(hooks.pop(n)["steps"])
+                    break
+
+        monkeypatch.setattr(interaction, "_send", deliver)
+        return interaction
+
+    def run(steps):
+        nonlocal current
+        for step in steps:
+            op = step["op"]
+            if op == "record_call":
+                current._record(
+                    provider=step["provider"],
+                    model=step["model"],
+                    from_span=step.get("source") == "span",
+                    input_tokens=step.get("input_tokens", 0),
+                    started_ns=step["started_ms"] * 1_000_000 if "started_ms" in step else None,
+                    ended_ns=step["ended_ms"] * 1_000_000 if "ended_ms" in step else None,
+                )
+            elif op == "record_tool_call":
+                for call in step["calls"]:
+                    current.record_tool_call(
+                        tool_call_ids=[call.get("id")],
+                        tool_names=[call["name"]],
+                        agent_name=call.get("agent_name"),
+                    )
+                    if "result" in call or "error" in call:
+                        current.record_tool_result(
+                            call.get("id"),
+                            error=call.get("error"),
+                            **({"result": call["result"]} if "result" in call else {}),
+                        )
+            elif op == "on_event":
+                hooks.append(step)
+            elif op == "pause":
+                snapshot = current.pause()
+                if step.get("json"):
+                    current = watch(start_interaction(resume=json.loads(json.dumps(snapshot))))
+            elif op == "resume":
+                current.resume()
+            else:
+                current.end()
+
+    watch(current)
+    run(case["steps"])
+    expected = case["expected"]
+    segments = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert len(segments) == len(expected["segments"])
+    for got, want in zip(segments, expected["segments"], strict=True):
+        assert {k: got.get(k) for k in want} == want
+    assert [e["properties"]["input_tokens"] for e in analytics.named("ai_llm_response_received")] == expected[
+        "call_events"
+    ]
+    tools = [e for e in analytics.events if not e["event"].startswith("ai_")]
+    assert [
+        {
+            "event": e["event"],
+            "tool_call_id": e["properties"].get("tool_call_id"),
+            "tool_status": e["properties"].get("tool_status"),
+        }
+        for e in tools
+    ] == expected["tool_events"]
