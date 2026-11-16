@@ -1,6 +1,7 @@
 """SDK-6111 / SDK-6017: call merging and pending usage across pause edge cases."""
 
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -235,3 +236,89 @@ def test_nested_spans_recorded_during_paused_call_delivery_count_once(analytics,
     paused = segments(analytics)[0]
     assert (paused["llm_call_count"], paused["total_input_tokens"]) == (2, 15)
     assert len(analytics.named("ai_llm_response_received")) == 2
+
+
+def _race_after_last_delivery_pass(interaction, monkeypatch, record):
+    """Run ``record`` on another thread once pause has drained call events but not yet taken its lock."""
+    drain = interaction._emit_pending_calls
+    raced = []
+
+    def emit(**kwargs):
+        drain(**kwargs)
+        if not kwargs.get("ready_only") and not raced:
+            raced.append(True)
+            thread = threading.Thread(target=record)
+            thread.start()
+            thread.join()
+
+    monkeypatch.setattr(interaction, "_emit_pending_calls", emit)
+    return raced
+
+
+@pytest.mark.parametrize("restore", [False, True], ids=["resume", "json"])
+@pytest.mark.parametrize("kind", ["span", "unknown-usage wrapper", "wrapper"])
+def test_f2_call_accepted_by_another_thread_before_pause_captures_totals_keeps_its_event(
+    analytics, monkeypatch, kind, restore
+):
+    configure(emit_llm_calls=True)
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    assert report(interaction, span=True, input_tokens=10)
+    late = {"input_tokens": 20, "started_ns": 300_000_000, "ended_ns": 310_000_000}
+    if kind == "unknown-usage wrapper":
+        late["usage_known"] = False
+    raced = _race_after_last_delivery_pass(
+        interaction, monkeypatch, lambda: report(interaction, span=kind == "span", **late)
+    )
+    snapshot = interaction.pause()
+    assert raced == [True]
+    if restore:
+        interaction = start_interaction(resume=json.loads(json.dumps(snapshot)))
+    else:
+        interaction.resume()
+    interaction.end()
+    sent = segments(analytics)
+    assert [p["llm_call_count"] for p in sent] == [2, 0]
+    assert [p["total_input_tokens"] for p in sent] == [30, 0]
+    assert call_tokens(analytics) == [10, 20]
+
+
+def test_f2_nested_spans_accepted_by_another_thread_before_pause_captures_totals_count_once(
+    analytics, monkeypatch
+):
+    # Without call events nothing is pending, so only the totals show the unfiltered parent.
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    assert report(interaction, span=True, input_tokens=10)
+
+    def span(span_id, parent=None, tokens=0):
+        source = {
+            "traceId": "trace",
+            "spanId": span_id,
+            "requestModel": "gpt-4.1",
+            "start": 300,
+            "end": 310,
+            "usage": bool(tokens),
+            "output": False,
+            "error": False,
+            "llm": True,
+            "ancestors": [],
+            **({"parentSpanId": parent} if parent else {}),
+        }
+        report(
+            interaction,
+            span=True,
+            input_tokens=tokens,
+            started_ns=300_000_000,
+            ended_ns=310_000_000,
+            span_source=source,
+        )
+
+    raced = _race_after_last_delivery_pass(
+        interaction, monkeypatch, lambda: (span("parent"), span("child", "parent", 20))
+    )
+    interaction.pause()
+    assert raced == [True]
+    interaction.resume()
+    interaction.end()
+    sent = segments(analytics)
+    assert [p["llm_call_count"] for p in sent] == [2, 0]
+    assert [p["total_input_tokens"] for p in sent] == [30, 0]

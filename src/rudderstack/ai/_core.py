@@ -3790,7 +3790,10 @@ class Interaction:
             self._emit_pending_calls()
             with self._lock:
                 unfired = [c for c in self._tool_calls if not c.fired and id(c) not in visited]
-                if not unfired:
+                # Another thread can record a call between the drain above and this lock.
+                self._filter_span_calls()
+                undelivered = self._pending_overflow or any(c.call_event_pending for c in self._calls)
+                if not unfired and not undelivered:
                     computed = self._build_response_properties("paused", None, None, reason, final=False)
                     extras = {k: v for k, v in extras.items() if _property_name(k) not in computed}
                     self._paused_properties = {**extras, **computed}
