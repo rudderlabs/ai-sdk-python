@@ -554,3 +554,113 @@ def test_a_joined_agents_model_span_keeps_the_otel_owners_parent_for_its_fallbac
     assert gen["parent_span_id"] == f"{root.get_span_context().span_id:016x}"
     processor.shutdown()
     provider.shutdown()
+
+
+def _rejects_errors(span: Any) -> bool:
+    from opentelemetry.trace import StatusCode
+
+    return span.status.status_code != StatusCode.ERROR
+
+
+def _throws(span: Any) -> bool:
+    raise ValueError("filter")
+
+
+@pytest.mark.parametrize("order", ["owner_ends_after", "owner_ends_before"])
+@pytest.mark.parametrize("joined", ["wrapper", "integration"])
+@pytest.mark.parametrize(
+    ("filters", "count", "kind"),
+    [
+        pytest.param((lambda s: True, _rejects_errors), 1, "otel", id="one-exports-one-rejects"),
+        pytest.param((_rejects_errors, _rejects_errors), 1, "fallback", id="both-reject"),
+        pytest.param((lambda s: True, lambda s: True), 2, "otel", id="both-export"),
+        pytest.param((_throws, _rejects_errors), 1, "fallback", id="one-throws-one-rejects"),
+    ],
+)
+def test_two_processors_settle_an_owner_once(
+    analytics: Any, filters: Any, count: int, kind: str, joined: str, order: str
+) -> None:
+    from rudderstack.ai._span import begin_integration, finish_integration
+
+    ai.configure(emit_spans=True)
+    calls = [0]
+
+    def deciding(chosen: Any) -> Any:
+        # Accept at start; decide only on the finished span (calls beyond the start checks).
+        def check(span: Any) -> bool:
+            calls[0] += 1
+            return True if calls[0] <= len(filters) else bool(chosen(span))
+
+        return check
+
+    provider = TracerProvider()
+    for chosen in filters:
+        provider.add_span_processor(
+            create_span_processor(analytics.client, processor="simple", filter=deciding(chosen))
+        )
+    with ai.ai_interaction(user_id="u") as interaction:
+        outer = provider.get_tracer("app").start_span("chat outer", attributes=MODEL)
+        with trace.use_span(outer, end_on_exit=False):
+            if joined == "wrapper":
+
+                def call(**kwargs: Any) -> Any:
+                    if order == "owner_ends_before":
+                        end_rejected(outer)
+                    return {"response_id": "r1"}
+
+                wrapped(call)(model="gpt-4o-mini")
+            else:
+                model = begin_integration(interaction, "model", "chat")
+                if order == "owner_ends_before":
+                    end_rejected(outer)
+                finish_integration(model)
+        if order == "owner_ends_after":
+            end_rejected(outer)
+    assert provider.force_flush()
+    sent = [e["properties"] for e in analytics.named("ai_otel_span")]
+    assert len(sent) == count
+    assert all(p["span_id"] == f"{outer.get_span_context().span_id:016x}" for p in sent)
+    assert any(source(p) is not None for p in sent) == (kind == "fallback")
+    provider.shutdown()
+
+
+def test_the_exporter_reuses_the_end_of_span_decision(analytics: Any) -> None:
+    ai.configure(emit_spans=True)
+    answers = [True, False, True]  # start, settlement, export
+    provider = TracerProvider()
+    provider.add_span_processor(
+        create_span_processor(
+            analytics.client, processor="simple", filter=lambda span: answers.pop(0) if answers else True
+        )
+    )
+    with (
+        ai.ai_interaction(user_id="u"),
+        provider.get_tracer("app").start_as_current_span("chat outer", attributes=MODEL),
+    ):
+        wrapped(lambda **k: {"response_id": "r1"})(model="gpt-4o-mini")
+    assert provider.force_flush()
+    # Rejected at settlement: only the SDK span goes out, never both.
+    [only] = [e["properties"] for e in analytics.named("ai_otel_span")]
+    assert source(only) is not None
+    provider.shutdown()
+
+
+@pytest.mark.parametrize("joined", ["wrapper", "integration"])
+def test_processor_shutdown_sends_the_joined_span_of_an_owner_that_never_ended(
+    analytics: Any, joined: str
+) -> None:
+    from rudderstack.ai._span import begin_integration, finish_integration
+
+    ai.configure(emit_spans=True)
+    setup = Setup(analytics)
+    with ai.ai_interaction(user_id="u") as interaction:
+        outer = setup.tracer.start_span("chat outer", attributes=MODEL)
+        with trace.use_span(outer, end_on_exit=False):
+            if joined == "wrapper":
+                wrapped(lambda **k: {"response_id": "r1"})(model="gpt-4o-mini")
+            else:
+                finish_integration(begin_integration(interaction, "model", "chat"))
+    setup.provider.shutdown()
+    [only] = [e["properties"] for e in analytics.named("ai_otel_span")]
+    assert only["span_id"] == f"{outer.get_span_context().span_id:016x}"
+    assert source(only) is not None

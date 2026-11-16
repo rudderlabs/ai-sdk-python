@@ -138,17 +138,30 @@ class RudderStackSpanProcessor(SpanProcessor):
                 evicted = self._covered.add_silent(_key(span))
             self._covered.report_eviction(evicted)
         # Only a span this processor will export can own a call; otherwise the SDK sends its own.
-        elif span.get_span_context().trace_flags.sampled and self.exporter.should_export(span):
+        elif span.get_span_context().trace_flags.sampled and self._exports(span):
             owner = register_otel_call(span, interaction.id)
             with self._lock:
                 evicted = self._call_owners.set_silent(_key(span), owner)
             self._call_owners.report_eviction(evicted)
 
-    def _settle_owner(self, span: ReadableSpan, owner: OtelCallOwner) -> None:
-        """An owner the filter rejects when it ends: its joined SDK spans send their own."""
-        exported = False
+    def _exports(self, span: ReadableSpan) -> bool:
+        """This processor's export filter on ``span``; a throwing filter means no."""
+        try:
+            return bool(self.exporter.should_export(span))
+        except Exception as exc:  # a broken filter can't say the span qualifies
+            report("user_callback", "tracing.filter", exc)
+            return False
+
+    def _settle_owner(self, span: ReadableSpan, owner: OtelCallOwner, exported: bool | None = None) -> None:
+        """Decide once whether this processor exports an owner span (a throwing filter means no).
+
+        Its exporter reuses the decision. Once every processor that registered the span has decided
+        and none exports it, the SDK spans that joined it are sent in its place.
+        """
+        if exported is None:
+            exported = self._exports(span)
         with guard("tracing.span_owner"):
-            exported = self.exporter.should_export(span)
+            self.exporter.settle_export(span, exported)
         settle_otel_owner(owner, exported)
 
     def _tag(self, span: Span, parent_context: Context | None) -> None:
@@ -244,6 +257,13 @@ class RudderStackSpanProcessor(SpanProcessor):
             self._inner.on_end(span)
 
     def shutdown(self) -> None:
+        # Owners still open never reach this exporter: their joined SDK spans go out instead.
+        with self._lock:
+            owners = list(self._call_owners.values())
+            self._call_owners.clear()
+        for owner in owners:
+            with guard("tracing.span_owner"):
+                settle_otel_owner(owner, False)
         with guard("tracing.shutdown"):
             _classify.wait(_default_wait())  # their events go out with the final flush
         self._inner.shutdown()

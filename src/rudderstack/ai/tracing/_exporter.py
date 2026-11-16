@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
+import weakref
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -105,6 +107,9 @@ class RudderStackSpanExporter(SpanExporter):
         self._capture_content = capture_content_of(capture_content)
         self._export_all_spans = export_all_spans
         self._filter = filter
+        # A span processor's end-of-span decision for an owner span, reused at export: made once.
+        self._decisions: weakref.WeakKeyDictionary[Any, bool] = weakref.WeakKeyDictionary()
+        self._decisions_lock = threading.Lock()
         self._resolve_identity = resolve_identity
         self._max_event_bytes = max_event_bytes
         self._event_name = event_name
@@ -128,9 +133,18 @@ class RudderStackSpanExporter(SpanExporter):
 
     def should_export(self, span: ReadableSpan) -> bool:
         """Whether ``span`` passes ``filter``, ``export_all_spans`` or the default AI-span filter."""
+        with self._decisions_lock:
+            decided = self._decisions.get(span)
+        if decided is not None:
+            return decided
         if self._filter is not None:
             return self._filter(span)
         return self._export_all_spans or is_ai_span(span)
+
+    def settle_export(self, span: ReadableSpan, exported: bool) -> None:
+        """Record a span processor's decision for ``span``; :meth:`should_export` returns it."""
+        with self._decisions_lock:
+            self._decisions[span] = exported
 
     def _identity(self, span: ReadableSpan) -> Identity:
         if self._resolve_identity is not None:

@@ -48,8 +48,14 @@ class OtelCallOwner:
 
     interaction_id: str
     seq: int
-    exported: bool | None = None
-    """Set when the span ends: whether the processor exports it."""
+    registered: int = 0
+    """Span processors that registered the span."""
+    settled: int = 0
+    """How many of them have decided, at the span's end."""
+    exported: bool = False
+    """Whether any of them exports it."""
+    done: bool = False
+    """Every registered processor has decided."""
     fallbacks: list[Callable[[], None]] | None = None
 
 
@@ -370,10 +376,12 @@ def active_interaction() -> Any:
 
 
 def register_otel_call(span: Any, interaction_id: str) -> OtelCallOwner:
-    """Remember an OTel model-call span a processor saw start outside any SDK call."""
-    owner = OtelCallOwner(interaction_id, next(_seq))
+    """Register a processor with an OTel model-call span it saw start outside any SDK call."""
     with _otel_calls_lock:
-        _otel_calls[span] = owner
+        owner = _otel_calls.get(span)
+        if owner is None:
+            owner = _otel_calls[span] = OtelCallOwner(interaction_id, next(_seq))
+        owner.registered += 1
     return owner
 
 
@@ -383,7 +391,7 @@ def _defer_to_owner(handle: SpanHandle, send: Callable[[], None]) -> None:
     if owner is None:
         return
     with _otel_calls_lock:
-        if owner.exported is None:
+        if not owner.done:
             owner.fallbacks = [*(owner.fallbacks or []), send]
             return
     if not owner.exported:
@@ -391,10 +399,15 @@ def _defer_to_owner(handle: SpanHandle, send: Callable[[], None]) -> None:
 
 
 def settle_otel_owner(owner: OtelCallOwner, exported: bool) -> None:
-    """An owner span ended: when the processor does not export it, its joined SDK spans send their own."""
+    """One registered processor decided; once all have and none exports it, its joined SDK spans send."""
     with _otel_calls_lock:
-        owner.exported = exported
+        owner.exported = owner.exported or exported
+        owner.settled += 1
+        if owner.settled < owner.registered:
+            return
+        owner.done = True
         fallbacks, owner.fallbacks = owner.fallbacks or [], None
+        exported = owner.exported
     if not exported:
         from ._core import safe_call
 
