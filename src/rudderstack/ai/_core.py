@@ -4592,6 +4592,9 @@ class Interaction:
                 if not tool.structured_candidate:
                     p.pop("result_seen", None)
                     p.pop("tool_event_emitted", None)
+                # An empty key differs from an agent named later: restore must not fall back to that name.
+                if tool.agent_key == "" and tool.agent_name:
+                    p["agent_key"] = ""
                 if id(tool) in overflow_ids:
                     p["overflow"] = True
                 if tool.rule_outcome is not None:

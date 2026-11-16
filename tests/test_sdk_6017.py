@@ -249,6 +249,23 @@ def test_snapshot_written_before_agent_key_keys_a_pending_tool_by_its_own_agent_
     assert tool_counts(analytics) == [0, 1]
 
 
+def test_writes_an_empty_agent_key_for_an_agentless_tool_that_was_given_an_agent_later(analytics):
+    configure()
+    i = start_interaction(user_id="u")
+    call(i)
+    tool(i, "keyless", "approve_me")
+    tool(i, "keyless", "approve_me", agent_name="researcher")
+    tool(i, "plain", "approve_me")
+    tool(i, "own", "approve_me", agent_name="planner")
+    tools = portable(i.pause())["pending_tools"]
+    assert [(t["tool_call_id"], t.get("agent_name"), t.get("agent_key")) for t in tools] == [
+        ("keyless", "researcher", ""),
+        # The key equals what restore falls back to: left out.
+        ("plain", None, None),
+        ("own", "planner", "planner"),
+    ]
+
+
 def test_recording_the_awaited_tool_resumes_the_paused_run(analytics):
     """As in Node.js, a record merged into a carried tool resumes the run, like any record."""
     configure()
