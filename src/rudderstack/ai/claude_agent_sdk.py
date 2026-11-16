@@ -712,6 +712,8 @@ class _Recorder:
         self.standalone = standalone or calls_by_model is None  # a result without its message stream
         self.calls = _Counts(calls_by_model or {})
         self.seen: BoundedSet[str] = BoundedSet("claude-agent-sdk.seenMessages")
+        # Assistant API IDs stay known for this stream across results, as in Node.js.
+        self.api_models: BoundedSet[str] = BoundedSet("claude-agent-sdk.apiModels")
         self.empty_calls = 0
         self.main_model: str | None = None
         self.session_id: str | None = None  # the stream's session, from its messages and results
@@ -812,6 +814,8 @@ class _Recorder:
             return
         self.session_id = _string(getattr(message, "session_id", None)) or self.session_id
         parent_tool_use_id = message.parent_tool_use_id
+        if message.model:
+            self.api_models.add(message.model)
         if parent_tool_use_id is None:
             self.main_model = message.model or self.main_model
         # The launching call's subagent_type, else the message's own (newer SDKs may expose it).
@@ -965,7 +969,7 @@ class _Recorder:
 
     def _api_model(self, alias: str, primary_model: str | None = None) -> str:
         """The CLI keys model_usage by alias (``claude-haiku-4-5``): report the API's model ID instead."""
-        seen = set(self.calls.models.values()) | {m for m in (self.main_model, primary_model) if m}
+        seen = set(self.api_models) | {m for m in (self.main_model, primary_model) if m}
         return _api_model_id(alias, seen)
 
     def _main_row(self, model_usage: Mapping[str, Any], main: str) -> str | None:
@@ -984,14 +988,14 @@ class _Recorder:
     def _is_internal_row(self, alias: str, primary_model: str | None = None) -> bool:
         """A ``model_usage`` row is the CLI's own bookkeeping call (e.g. its small-model haiku call).
 
-        True when this turn's stream shows no assistant message and no subagent on that model.
+        True when this stream has shown no assistant message and no current subagent on that model.
         Unknowable while a subagent's model is unknown, or without a stream: then every row is kept.
         """
         if self.standalone or not self.calls:
             return False
         if any(launch not in self.subagents_resolved for launch in self.subagent_launches):
             return False
-        seen = set(self.calls.models.values()) | {m for m in (self.main_model, primary_model) if m}
+        seen = set(self.api_models) | {m for m in (self.main_model, primary_model) if m}
         if any(_model_ids_match(alias, model) for model in seen):
             return False
         return not any(_model_ids_match(alias, model) for model in self.subagent_models)
@@ -1115,6 +1119,11 @@ class _Recorder:
             self.calls = _Counts({self._api_model(primary_alias, main): turns})
         stop_reason = get(result, "stop_reason")
         groups, _ = self._message_groups(result)
+        # Node visits first-seen model IDs, then each model's groups in first-seen order.
+        by_model: dict[str, list[_Group]] = {}
+        for group in groups:
+            by_model.setdefault(group.model, []).append(group)
+        groups = [group for same_model in by_model.values() for group in same_model]
         models = sorted(model_usage.items(), key=lambda kv: kv[0] == primary_alias)
         observed_by_alias: dict[str, list[_Group]] = {}
         for group in groups:

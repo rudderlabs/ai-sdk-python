@@ -366,3 +366,54 @@ def test_standalone_result_call_counts_are_per_usage_key_and_never_rename_a_row(
     props, credited = _standalone(model_usage, **options)
     assert credited == sorted(expected)
     assert props["llm_call_count"] == sum(count for _, count in expected)
+
+
+TURN_EDGES = json.loads(
+    (Path(__file__).parent.parent / "spec/fixtures/audit-normalisation-v0.1.json").read_text()
+)["claude_turn_edges"]
+
+
+@pytest.mark.parametrize("entry", TURN_EDGES, ids=lambda entry: entry["name"])
+@pytest.mark.parametrize("mode", ["in-process", "json"])
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_gd_alias_group_order_and_models_seen_across_results(analytics, entry, mode, reverse):
+    credited = []
+
+    def credits(call):
+        credited.append([call.model, call.agent_name, call.input_tokens])
+        return 1
+
+    rudderstack.ai.configure(emit_llm_calls=True, credits=credits)
+    interaction = rudderstack.ai.start_interaction(user_id="u")
+    snapshot = interaction.pause()
+    if mode == "json":
+        interaction = rudderstack.ai.start_interaction(resume=json.loads(json.dumps(snapshot)))
+    else:
+        interaction.resume()
+    frames = copy.deepcopy(entry["input"]["messages"])
+    session = str(uuid4())
+    for frame in frames:
+        frame["session_id"] = session
+    if reverse:
+        start, end = entry["input"]["reverse_range"]
+        frames[start:end] = reversed(frames[start:end])
+
+    async def messages():
+        for frame in frames:
+            yield parse_message(frame)
+
+    with interaction.activate():
+        async for _ in tracked_messages(messages(), usage_baseline={"model_usage": {}, "total_cost_usd": 0}):
+            pass
+    interaction.end()
+    expected = entry["expected"]
+    assert credited == (
+        expected.get("reverse_credit_calls", expected["credit_calls"])
+        if reverse
+        else expected["credit_calls"]
+    )
+    last = analytics.named("ai_response_received")[-1]["properties"]
+    assert {key: last[key] for key in expected["response"]} == expected["response"]
+    assert [event["properties"]["input_tokens"] for event in analytics.named("ai_llm_response_received")] == [
+        call[2] for call in credited
+    ]
