@@ -109,6 +109,7 @@ def skipped_span_calls(calls: list[SpanCall], ended_at: float) -> set[int]:
             overlaps = evidence["start"] <= node["end"] and node["start"] <= evidence["end"]
             nested = (
                 descendant(evidence, node) is True
+                and (not node.get("responseId") or node.get("responseId") == evidence.get("responseId"))
                 and (bool(evidence.get("responseId")) or evidence["usage"])
                 and (
                     evidence["error"] and same_model and overlaps

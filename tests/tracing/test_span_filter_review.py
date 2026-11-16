@@ -13,6 +13,58 @@ from rudderstack.ai import start_interaction
 from rudderstack.ai._span_call_rules import SpanSource
 
 
+@pytest.mark.parametrize(
+    ("parent_response_id", "child_response_id", "count"),
+    [
+        ("parent-response", "child-response", 2),
+        ("shared-response", "shared-response", 1),
+        (None, "child-response", 1),
+        ("parent-response", None, 2),
+    ],
+)
+def test_nested_response_ids(
+    analytics: Recorder, parent_response_id: str | None, child_response_id: str | None, count: int
+) -> None:
+    rudderstack.ai.configure(emit_llm_calls=True)
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    now = time.time_ns()
+    for name, response_id in [("child", child_response_id), ("parent", parent_response_id)]:
+        source: SpanSource = {
+            "traceId": "trace",
+            "spanId": name,
+            "start": (now - 20_000_000) / 1e6,
+            "end": (now - 10_000_000) / 1e6,
+            "requestModel": "model",
+            "usage": True,
+            "output": False,
+            "error": False,
+            "llm": True,
+            "ancestors": ["parent"] if name == "child" else [],
+        }
+        if name == "child":
+            source["parentSpanId"] = "parent"
+        if response_id is not None:
+            source["responseId"] = response_id
+        interaction.record_span_call(
+            provider="openai",
+            model="model",
+            response_id=response_id,
+            input_tokens=10,
+            output_tokens=2,
+            started_ns=now - 20_000_000,
+            ended_ns=now - 10_000_000,
+            span_source=source,
+        )
+    interaction.end()
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["llm_call_count"], props["total_input_tokens"], props["total_output_tokens"]) == (
+        count,
+        count * 10,
+        count * 2,
+    )
+    assert len(analytics.named("ai_llm_response_received")) == count
+
+
 def record(interaction: Any, name: str, answer: str | None = None, parent: str | None = None) -> None:
     now = time.time_ns()
     source: SpanSource = {
