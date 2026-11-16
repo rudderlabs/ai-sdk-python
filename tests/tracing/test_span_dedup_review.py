@@ -62,3 +62,56 @@ def test_inner_coverage_is_shared_across_processors(analytics: Any, kind: str, r
     assert [s.name for s in apm.get_finished_spans()] == ["provider"]
     assert names(analytics) == [("chat gpt-4o-mini" if kind == "wrapper" else "integration model")]
     provider.shutdown()
+
+
+def _provider(analytics: Any) -> tuple[TracerProvider, InMemorySpanExporter]:
+    provider = TracerProvider()
+    provider.add_span_processor(create_span_processor(analytics.client, processor="simple"))
+    apm = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(apm))
+    return provider, apm
+
+
+@pytest.mark.parametrize("adopt", [False, True])
+@pytest.mark.parametrize("operation", ["execute_tool", "retrieval", "invoke_agent"])
+@pytest.mark.parametrize("kind", ["wrapper", "integration"])
+def test_a_manual_span_inside_a_call_does_not_hide_it(
+    analytics: Any, kind: str, operation: str, adopt: bool
+) -> None:
+    ai.configure(emit_spans=True)
+    provider, apm = _provider(analytics)
+    tracer = provider.get_tracer("app")
+
+    def work() -> None:
+        with ai.span(name="middleware", operation=operation):  # type: ignore[arg-type]
+            tracer.start_span("provider", attributes=MODEL).end()
+
+    with ai.ai_interaction(user_id="u"):
+        if adopt:
+            with tracer.start_as_current_span("outer", attributes=MODEL):
+                model_call(kind, work)
+        else:
+            model_call(kind, work)
+    assert provider.force_flush()
+    assert len(apm.get_finished_spans()) == (2 if adopt else 1)
+    assert sorted(names(analytics)) == sorted(
+        ["middleware", "chat gpt-4o-mini" if kind == "wrapper" else "integration model"]
+    )
+    provider.shutdown()
+
+
+def test_call_ancestry_stops_at_the_interaction_boundary(analytics: Any) -> None:
+    ai.configure(emit_spans=True)
+    provider, _ = _provider(analytics)
+    tracer = provider.get_tracer("app")
+
+    def work() -> None:
+        with ai.ai_interaction(user_id="other"):
+            with ai.span(name="middleware", operation="retrieval"):
+                tracer.start_span("foreign provider", attributes=MODEL).end()
+
+    with ai.ai_interaction(user_id="u"):
+        model_call("wrapper", work)
+    assert provider.force_flush()
+    assert sorted(names(analytics)) == ["chat gpt-4o-mini", "foreign provider", "middleware"]
+    provider.shutdown()

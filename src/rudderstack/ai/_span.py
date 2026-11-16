@@ -346,15 +346,27 @@ def _is_integration_chat(handle: SpanHandle) -> bool:
     )
 
 
-def _owns_call(handle: SpanHandle | None) -> bool:
-    if handle is None:
-        return False
-    return handle.call or _is_integration_chat(handle.integration_span or handle)
+def _call_ancestor(handle: SpanHandle) -> SpanHandle | None:
+    """The call span a handle is or belongs to, if it is active."""
+    if handle.ended:
+        return None
+    call = handle.integration_span or handle
+    if call.ended:
+        return None
+    return call if (handle.call or _is_integration_chat(call)) else None
 
 
 def sdk_owns_call(interaction: Any) -> bool:
-    """Whether a model-call span starting now belongs to a call an SDK span already owns."""
-    return _owns_call(_innermost(interaction))
+    """Whether a model-call span starting now has an active SDK call ancestor.
+
+    A manual span between does not hide the call. The walk stops at the interaction boundary.
+    """
+    handle = _innermost(interaction)
+    while handle is not None and handle.interaction is interaction:
+        if _call_ancestor(handle) is not None:
+            return True
+        handle = handle.parent
+    return False
 
 
 def active_interaction() -> Any:
