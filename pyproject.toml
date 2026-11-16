@@ -90,6 +90,7 @@ test = [
     "starlette==1.7.0",
     "django==6.1.1",
     "flask==3.1.3",
+    "hypothesis==6.170.15",
 ]
 # Frameworks the LangChain tests drive end to end. Ranges, not pins: they must
 # co-resolve with the langchain extra at both ends of its range (uv.lock pins them).
@@ -240,13 +241,15 @@ warn_unreachable = true
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-addopts = ["--strict-markers", "--strict-config", "-ra", "-m", "not e2e and not live and not ollama and not litellm"]
+addopts = ["--strict-markers", "--strict-config", "-ra", "-m", "not e2e and not live and not ollama and not litellm and not bench and not load"]
 markers = [
     "e2e: runs the example apps against the local mock LLM server and data plane",
     "live: runs the example apps against real provider APIs and a real data plane",
     "ollama: runs the OpenAI-compatible example apps against a local Ollama model",
     "litellm: runs the Anthropic example app through LiteLLM backed by Ollama",
     "otlp_receiver: posts emitted OTLP payloads to a real OpenTelemetry Collector (OTLP_RECEIVER_URL)",
+    "bench: overhead benchmarks (tests/bench); run with -m bench",
+    "load: the load test (tests/load); run with -m load",
 ]
 # Sockets of provider clients the tests drop are reclaimed by GC; the library opens none itself.
 filterwarnings = [
