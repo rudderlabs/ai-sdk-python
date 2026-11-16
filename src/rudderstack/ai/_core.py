@@ -2908,7 +2908,7 @@ class Interaction:
         parent_tool: str | None = None,
         span: bool = False,
         started_ns: int | None = None,
-        replace_args: bool = False,
+        _replace_args: bool = False,
     ) -> None:
         """Count tool calls made while producing the answer.
 
@@ -2930,7 +2930,7 @@ class Interaction:
                 span, so it completes that call instead of counting again.
             started_ns: With ``span``, when the span started (internal); a paused run resumed by it
                 counts only the time from there as active.
-            replace_args: Replace a matched request's arguments with the execution's content-policy
+            _replace_args: Replace a matched request's arguments with the execution's content-policy
                 filtered arguments, including withheld values (internal).
         """
         if self._untracked:
@@ -2975,7 +2975,7 @@ class Interaction:
                 if seen is not None:  # already counted: a later source may know the name or args
                     seen.name = seen.name or name
                     seen.raw_name = seen.raw_name or raw_name
-                    seen.args = arg if replace_args or seen.args is None else seen.args
+                    seen.args = arg if _replace_args or seen.args is None else seen.args
                     seen.agent_name = seen.agent_name or agent_name or None
                     seen.mcp_server = seen.mcp_server or server
                     seen.parent_tool = seen.parent_tool or parent

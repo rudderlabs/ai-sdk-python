@@ -113,7 +113,14 @@ litellm = [
 dspy = [
     { include-group = "test" },
     "dspy==3.4.1",
+    "langchain-core==1.6.9",
     "litellm==1.109.1",
+]
+# Tool-only compatibility on DSPy's newer engine split, without LiteLLM.
+dspy-tools = [
+    { include-group = "test" },
+    "dspy==3.5.0",
+    "langchain-core==1.6.9",
 ]
 # The mcp 1.x line (FastMCP) on its own: the workspace locks mcp 2.x. CI runs the 1.x tests and example here.
 mcp1 = [
@@ -166,6 +173,7 @@ conflicts = [
     [{ group = "dspy" }, { group = "litellm" }],
     [{ group = "dspy" }, { group = "crewai" }],
     [{ group = "dspy" }, { extra = "crewai" }],
+    [{ group = "dspy" }, { group = "dspy-tools" }],
     [{ extra = "litellm" }, { package = "example-tracing-openai" }],
     [{ extra = "litellm" }, { package = "example-tracing-fastapi-chat" }],
     [{ extra = "all" }, { package = "example-tracing-openai" }],

@@ -22,6 +22,7 @@ __all__ = ["instrument_dspy", "uninstrument_dspy"]
 
 _lock = threading.RLock()
 _callback: Any = None
+_settings_get: Any = None
 
 
 def _finish_sentinel(instance: Any) -> bool:
@@ -35,10 +36,39 @@ def _finish_sentinel(instance: Any) -> bool:
     )
 
 
+def _langchain_owns(instance: Any) -> bool:
+    # DSPy's adapter closes over the actual BaseTool. Only delegate when the
+    # RudderStack handler is present in its own or inherited invocation config.
+    function = getattr(instance, "func", None)
+    if (
+        function is None
+        or getattr(function, "__module__", None) != "dspy.utils.langchain_tool"
+        or getattr(function, "__qualname__", None) != "convert_langchain_tool.<locals>.func"
+    ):
+        return False
+    from langchain_core.runnables.config import ensure_config
+
+    from .langchain import RudderStackCallbackHandler
+
+    closure = dict(zip(function.__code__.co_freevars, function.__closure__ or (), strict=True))
+    cell = closure.get("tool")
+    if cell is None:
+        return False
+    tool = cell.cell_contents
+    for callbacks in (getattr(tool, "callbacks", None), ensure_config().get("callbacks")):
+        handlers = callbacks if isinstance(callbacks, list) else getattr(callbacks, "handlers", [])
+        if any(
+            isinstance(handler, RudderStackCallbackHandler) and not getattr(handler, "ignore_tool", False)
+            for handler in handlers
+        ):
+            return True
+    return False
+
+
 class _Tools:
     def __init__(self) -> None:
         self.enabled = True
-        self.starts: BoundedDict[str, tuple[weakref.ReferenceType[Interaction], int, int]] = BoundedDict(
+        self.starts: BoundedDict[str, tuple[weakref.ReferenceType[Interaction], int, int, str]] = BoundedDict(
             "dspy.tool_starts"
         )
 
@@ -50,23 +80,35 @@ class _Tools:
             or interaction.ended
             or _core._suppressed.get()
             or _finish_sentinel(instance)
+            or _langchain_owns(instance)
         ):
             return
         started = time.perf_counter_ns()
+        name = getattr(instance, "name", None)
+        raw_args = inputs.get("kwargs")
+        record_id = "span:dspy:" + call_id
+        args = mask_value(raw_args, _core.redact_text) if interaction.capture_content else None
+        # Requests retain arguments for tool rules even with capture disabled.
+        # Compare those to execution inputs before masking; retain no extra content.
+        with interaction._lock:
+            requests = [c for c in interaction._tool_calls if c.name == name and c.call_id is not None]
+            pending = [c for c in requests if not c.resolved and not c.span_matched]
+            matches = [c for c in pending if c.args == raw_args] if len(requests) > 1 else pending
+            matched = matches[0] if len(matches) == 1 else None
+            if matched is not None and matched.call_id:
+                record_id = matched.call_id
+            interaction.note_integration("dspy")
+            interaction.record_tool_call(
+                tool_call_ids=[record_id],
+                tool_names=[name],
+                tool_args=[args],
+                # Ambiguous executions get their own outcome, never a guessed ID.
+                span=not pending or matched is not None,
+                started_ns=time.time_ns(),
+                _replace_args=True,
+            )
         with _lock:
-            self.starts[call_id] = (weakref.ref(interaction), threading.get_ident(), started)
-        interaction.note_integration("dspy")
-        interaction.record_tool_call(
-            tool_call_ids=["span:dspy:" + call_id],
-            tool_names=[getattr(instance, "name", None)],
-            # DSPy's **kwargs method is bound as {"kwargs": actual_arguments}.
-            tool_args=[
-                mask_value(inputs.get("kwargs"), _core.redact_text) if interaction.capture_content else None
-            ],
-            span=True,
-            started_ns=time.time_ns(),
-            replace_args=True,
-        )
+            self.starts[call_id] = (weakref.ref(interaction), threading.get_ident(), started, record_id)
 
     def end(self, call_id: str, outputs: Any, exception: BaseException | None) -> None:
         with _lock:
@@ -83,7 +125,7 @@ class _Tools:
         ):
             return
         interaction.record_tool_result(
-            "span:dspy:" + call_id,
+            start[3],
             error=exception is not None,
             error_type=_core.error_type_for_exception(exception) if exception is not None else None,
             duration_ms=max(0, (time.perf_counter_ns() - start[2]) / 1_000_000),
@@ -96,10 +138,13 @@ def instrument_dspy() -> None:
 
     Call from the thread/task that owns ``dspy.configure`` at startup. Only tool
     executions in an active interaction are recorded; no interaction is opened.
+    Context callback overrides keep their application semantics; our callback is
+    added at DSPy's settings.get dispatch boundary until uninstrumentation.
     Pair with ``instrument_litellm`` and ``dspy.LM(engine="litellm")`` for model calls.
     """
-    global _callback
+    global _callback, _settings_get
     dspy = importlib.import_module("dspy")
+    settings = importlib.import_module("dspy.dsp.utils.settings")
     base = importlib.import_module("dspy.utils.callback").BaseCallback
     with _lock:
         if _callback is not None:
@@ -115,7 +160,20 @@ def instrument_dspy() -> None:
 
         callback = Callback()
         callback.tools = tools
-        dspy.settings.configure(callbacks=[*dspy.settings.callbacks, callback])
+        dspy.settings.configure(callbacks=[*settings.main_thread_config["callbacks"], callback])
+        original_get = settings.Settings.get
+
+        def get(instance: Any, key: str, default: Any = None) -> Any:
+            value = original_get(instance, key, default)
+            # with_callbacks reads settings.get: context overrides REPLACE the
+            # global list in DSPy 3.4.1/3.5.0. Add only ours, without changing
+            # contextual lists or restoring app callbacks intentionally replaced.
+            if key == "callbacks" and tools.enabled and not any(c is callback for c in value):
+                return [*value, callback]
+            return value
+
+        _settings_get = original_get
+        settings.Settings.get = get
         _callback = callback
 
 
@@ -124,12 +182,17 @@ def uninstrument_dspy() -> None:
 
     Call from the same settings owner thread/task used for instrumentation.
     """
-    global _callback
+    global _callback, _settings_get
     with _lock:
         if _callback is None:
             return
         dspy = importlib.import_module("dspy")
-        dspy.settings.configure(callbacks=[c for c in dspy.settings.callbacks if c is not _callback])
+        settings = importlib.import_module("dspy.dsp.utils.settings")
+        dspy.settings.configure(
+            callbacks=[c for c in settings.main_thread_config["callbacks"] if c is not _callback]
+        )
+        settings.Settings.get = _settings_get
+        _settings_get = None
         _callback.tools.enabled = False
         _callback.tools.starts.clear()
         _callback = None
