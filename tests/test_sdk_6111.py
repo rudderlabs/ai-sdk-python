@@ -384,3 +384,45 @@ def test_f7_same_source_repeat_stays_a_repeat_and_never_reaches_a_pausing_credit
     assert sum(p["llm_call_count"] for p in sent) == 1
     assert sum(p["total_input_tokens"] for p in sent) == 10
     assert call_tokens(analytics) == [10]
+
+
+@pytest.mark.parametrize("mode", ["same segment", "pending in-process", "pending json"])
+@pytest.mark.parametrize("response_id", [None, "resp_1"], ids=["window", "response id"])
+def test_f8_span_twin_of_a_wrapper_with_explicit_credits_does_not_run_the_credits_hook(
+    analytics, monkeypatch, mode, response_id
+):
+    hook_calls = []
+
+    def credits(call):
+        hook_calls.append(call.input_tokens)
+        return 1
+
+    configure(credits=credits)
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+
+    def wrapper():
+        assert report(interaction, input_tokens=10, response_id=response_id, credits=7)
+
+    if mode == "same segment":
+        wrapper()
+    else:
+        send = interaction._send
+
+        def deliver(event, props, timestamp=None):
+            send(event, props, timestamp)
+            if event == "ai_response_received" and props.get("response_status") == "paused":
+                wrapper()  # accepted during paused delivery: pending for the next segment
+
+        monkeypatch.setattr(interaction, "_send", deliver)
+        snapshot = interaction.pause()
+        monkeypatch.setattr(interaction, "_send", send)
+        if mode == "pending json":
+            interaction = start_interaction(resume=json.loads(json.dumps(snapshot)))
+        else:
+            interaction.resume()
+    # The span stands for the same single call: the wrapper's own credits already cover it.
+    report(interaction, span=True, input_tokens=3, response_id=response_id)
+    interaction.end()
+    last = segments(analytics)[-1]
+    assert (last["llm_call_count"], last["total_input_tokens"], last["total_credits"]) == (1, 10, 7)
+    assert hook_calls == []

@@ -2674,8 +2674,14 @@ class Interaction:
                 and duplicate.call_count < call_count
                 else call
             )
-            # A twin's explicit credits already cover the calls a span stands for.
-            explicit_source = credit_source is not call and credit_source.credits_explicit
+            # A twin's explicit credits stand, unless this report's usage replaces the twin's.
+            replaces_twin = (
+                duplicate is not None
+                and usage_known
+                and error_type is None
+                and (not from_span or not duplicate.usage_known)
+            )
+            explicit_source = duplicate is not None and duplicate.credits_explicit and not replaces_twin
             credits_hook = _config.credits
             if (
                 credits is None
