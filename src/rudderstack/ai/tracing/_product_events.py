@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from opentelemetry.trace import StatusCode
 
 from .._core import error_type_for, open_interaction
+from .._tool_results import parse_tool_output, tool_result_outcome
 from ._call_content import span_call_content
 from ._event import INTERACTION_ID_ATTRIBUTE, as_count, as_string, gen_ai_summary
 from ._exporter import INTEGRATION
@@ -119,29 +120,36 @@ def record_span(
             interaction.record_tool_result(
                 tool_call_id,
                 # A finished span's outcome is known: ERROR on failure, otherwise left unset.
-                error=span.status.status_code == StatusCode.ERROR,
-                error_type=(span_error_type(span) if span.status.status_code == StatusCode.ERROR else None),
-                duration_ms=(span.end_time - span.start_time) / 1e6,
-                **(
-                    {
-                        "result": _decoded(
-                            a,
-                            "gen_ai.tool.call.result",
-                            "output.value",
-                            "ai.toolCall.result",
-                            "traceloop.entity.output",
+                **tool_result_outcome(
+                    result_parsed=True,
+                    error=span.status.status_code == StatusCode.ERROR,
+                    error_type=(
+                        span_error_type(span) if span.status.status_code == StatusCode.ERROR else None
+                    ),
+                    duration_ms=(span.end_time - span.start_time) / 1e6,
+                    **(
+                        {
+                            "result": parse_tool_output(
+                                _first_string(
+                                    a,
+                                    "gen_ai.tool.call.result",
+                                    "output.value",
+                                    "ai.toolCall.result",
+                                    "traceloop.entity.output",
+                                )
+                            )
+                        }
+                        if any(
+                            key in a
+                            for key in (
+                                "gen_ai.tool.call.result",
+                                "output.value",
+                                "ai.toolCall.result",
+                                "traceloop.entity.output",
+                            )
                         )
-                    }
-                    if any(
-                        key in a
-                        for key in (
-                            "gen_ai.tool.call.result",
-                            "output.value",
-                            "ai.toolCall.result",
-                            "traceloop.entity.output",
-                        )
-                    )
-                    else {}
+                        else {}
+                    ),
                 ),
             )
         return

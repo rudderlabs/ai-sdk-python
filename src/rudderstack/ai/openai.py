@@ -50,6 +50,7 @@ from ._intercept import (
 )
 from ._providers import reported_cost
 from ._proxy import ClientProxy, Interceptor, Path, unwrap
+from ._tool_results import parse_tool_output, tool_result_outcome
 
 __all__ = ["wrap_openai"]
 
@@ -220,12 +221,13 @@ def server_tool_calls(output: Any) -> dict[str, int] | None:
 def _record_chat_tool_results(interaction: Interaction, kwargs: dict[str, Any]) -> None:
     """Results of this interaction's tool calls, from the ``tool`` messages the next request sends back.
 
-    They carry no error flag, so the outcome stays unknown.
+    They carry no error flag; only top-level ``successful: false`` identifies a failed output.
     """
     for message in kwargs.get("messages") or []:
         if get(message, "role") == "tool" and get(message, "tool_call_id"):
             interaction.record_tool_result(
-                get(message, "tool_call_id"), result=parse_arguments(get(message, "content"))
+                get(message, "tool_call_id"),
+                **tool_result_outcome(result=parse_tool_output(get(message, "content")), result_parsed=True),
             )
 
 
@@ -496,7 +498,10 @@ def _record_response_tool_results(interaction: Interaction, kwargs: dict[str, An
         return
     for item in items:
         if str(get(item, "type") or "").endswith("_call_output") and get(item, "call_id"):
-            interaction.record_tool_result(get(item, "call_id"), result=parse_arguments(get(item, "output")))
+            interaction.record_tool_result(
+                get(item, "call_id"),
+                **tool_result_outcome(result=parse_tool_output(get(item, "output")), result_parsed=True),
+            )
 
 
 def _responses_text(output: Any) -> str:

@@ -41,6 +41,7 @@ from ._intercept import (
 )
 from ._proxy import ClientProxy, Interceptor, Path
 from ._span import begin_wrapper, finish_wrapper, wrapper_details
+from ._tool_results import parse_tool_output, tool_result_outcome
 
 __all__ = ["wrap_bedrock"]
 
@@ -82,7 +83,7 @@ def _tool_result_content(content: Any) -> Any:
         if get(block, "json") is not None:
             return get(block, "json")
         if get(block, "text") is not None:
-            return parse_arguments(get(block, "text"))
+            return parse_tool_output(get(block, "text"))
     return tool_result_value(content)
 
 
@@ -189,8 +190,11 @@ def _record_tool_results(interaction: Interaction, kwargs: dict[str, Any]) -> No
             if result is not None and get(result, "toolUseId"):
                 interaction.record_tool_result(
                     get(result, "toolUseId"),
-                    error=get(result, "status") == "error",
-                    result=_tool_result_content(get(result, "content")),
+                    **tool_result_outcome(
+                        result_parsed=True,
+                        error=get(result, "status") == "error",
+                        result=_tool_result_content(get(result, "content")),
+                    ),
                 )
 
 

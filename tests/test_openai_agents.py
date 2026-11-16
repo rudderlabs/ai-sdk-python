@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -1034,3 +1035,65 @@ async def test_a_failing_on_llm_start_hook_is_an_app_error_not_a_failed_call(
     p = analytics.one("ai_response_received")["properties"]
     assert (p["response_status"], p["error_type"]) == ("error", "app_error")
     assert p["llm_call_count"] == failing_call - 1
+
+
+async def test_composio_swallowed_tool_error_counts_as_api_error(analytics: Recorder) -> None:
+    import rudderstack.ai
+
+    rudderstack.ai.configure(
+        analytics=analytics.client,
+        tool_breakdown=True,
+        event_rules={"tools": {"lookup_order": "lookup_done"}},
+    )
+
+    @function_tool
+    def lookup_order() -> dict[str, Any]:
+        return {"successful": False, "error": "backend down"}
+
+    agent = Agent(
+        name="support",
+        model=ScriptedModel(call("resp-1", "lookup_order", "call-1"), message("resp-2")),
+        tools=[lookup_order],
+    )
+    await tracked_run(agent, "help", tracking=TRACKING)
+
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["tool_call_count"] == 1
+    entry = props["tool_breakdown"][0]
+    assert entry["call_count"] == 1
+    assert entry["error_count"] == 1
+    assert entry["error_types"] == {"api_error": 1}
+    event = analytics.one("lookup_done")["properties"]
+    assert event["tool_status"] == "error"
+    assert event["error_type"] == "api_error"
+
+
+@pytest.mark.parametrize(
+    ("output", "failed"),
+    [
+        (json.dumps('{"successful":false}'), False),
+        # Decoded for event rules as before the convention, so the check reads the decoded object.
+        ('{"successful":false,"data":"' + "x" * 65_536 + '"}', True),
+    ],
+    ids=["double-encoded", "oversized"],
+)
+async def test_tool_output_is_bounded_and_decoded_once(
+    analytics: Recorder, output: str, failed: bool
+) -> None:
+    from types import SimpleNamespace
+
+    import rudderstack.ai
+
+    rudderstack.ai.configure(
+        tool_breakdown=True,
+        event_rules={"tools": {"lookup": "lookup_done"}},
+    )
+    with ai_interaction() as interaction:
+        interaction.record_tool_call(tool_call_ids=["call-1"], tool_names=["lookup"])
+        hooks = RudderStackRunHooks(interaction)
+        await hooks.on_tool_end(SimpleNamespace(tool_call_id="call-1"), None, None, output)
+    event = analytics.one("lookup_done")["properties"]
+    assert event["tool_status"] == ("error" if failed else "success")
+    assert event.get("error_type") == ("api_error" if failed else None)
+    entry = analytics.one("ai_response_received")["properties"]["tool_breakdown"][0]
+    assert entry["error_count"] == int(failed)

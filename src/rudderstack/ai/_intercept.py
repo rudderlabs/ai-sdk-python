@@ -32,6 +32,7 @@ from ._core import (
 from ._proxy import AsyncStreamProxy, Interceptor, StreamObserver, SyncStreamProxy, is_async_stream
 from ._redact import MAX_CHARS
 from ._span import begin_wrapper, finish_wrapper, wrapper_details
+from ._tool_results import parse_tool_output
 
 # on_response(interaction, response, requested_model, started_ns, request_kwargs)
 OnResponse = Callable[[Interaction, Any, str | None, int, dict[str, Any]], None]
@@ -117,7 +118,7 @@ def tool_result_value(content: Any) -> Any:
     """
     if isinstance(content, list) and len(content) == 1 and get(content[0], "type") == "text":
         content = get(content[0], "text")
-    return parse_arguments(content)
+    return parse_tool_output(content)
 
 
 def build_interceptor(

@@ -102,6 +102,7 @@ from ._errors import guard, guarded, report, report_sdk
 from ._intercept import get, tool_result_value
 from ._pricing import round_cost, round_half_up
 from ._providers import normalize_provider
+from ._tool_results import tool_result_outcome
 
 __all__ = ["record_claude_result", "tracked_messages", "tracked_query", "usage_snapshot"]
 
@@ -944,10 +945,13 @@ class _Recorder:
             return
         interaction.record_tool_result(
             block.tool_use_id,
-            error=block.is_error is True,
-            error_type="api_error" if block.is_error is True else None,
-            duration_ms=(time.monotonic_ns() - started) / 1e6,
-            result=tool_result_value(block.content),
+            **tool_result_outcome(
+                result_parsed=True,
+                error=block.is_error is True,
+                error_type="api_error" if block.is_error is True else None,
+                duration_ms=(time.monotonic_ns() - started) / 1e6,
+                result=tool_result_value(block.content),
+            ),
         )
 
     # ------------------------------------------------------------ results

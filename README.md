@@ -583,6 +583,8 @@ from rudderstack.ai.testing import Recorder
 app.analytics = Recorder("events.jsonl")  # wherever the app's rudderstack.analytics client comes from
 ```
 
+The recorder creates the file in the current folder, where it's easy to commit by accident: record outside the repo (for example in a temp folder) or add the capture file to `.gitignore`.
+
 ```bash
 pip install "rudderstack-ai[check]"
 python -m rudderstack.ai.check events.jsonl --expect-legacy chatTurnCompleted \

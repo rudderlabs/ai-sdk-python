@@ -1422,6 +1422,7 @@ class _ToolCall:
     span_matched: bool = False  # a tool span already reported this call's execution
     calls: int = 1  # more than one: calls folded past max_calls_per_interaction (count only)
     rule_outcome: dict[str, Any] | None = None  # portable, evaluated before pause returns
+    output_error: bool = False  # the output convention was classified before recording
 
 
 _PENDING_CALL_FIELDS = (
@@ -1657,6 +1658,7 @@ def _snapshot_extensions_valid(snapshot: Mapping[str, Any]) -> bool:
                 not isinstance(outcome, Mapping)
                 or not isinstance(outcome.get("suppressed"), bool)
                 or not isinstance(outcome.get("properties"), Mapping)
+                or ("error_type" in outcome and outcome["error_type"] != "api_error")
                 or ("result_size_bytes" in outcome and not _snapshot_integer(outcome["result_size_bytes"]))
             ):
                 return False
@@ -3021,6 +3023,7 @@ class Interaction:
         error_type: str | None = None,
         duration_ms: float | None = None,
         result: Any = _UNSET,
+        _tool_output_error: bool = False,
     ) -> bool:
         """Add the outcome, measured duration or result of a tool call counted under ``tool_call_id``.
 
@@ -3041,6 +3044,7 @@ class Interaction:
             call = self._tool_calls_by_id.get(tool_call_id) if tool_call_id else None
             if call is None:
                 return False
+            call.output_error = call.output_error or _tool_output_error
             # A failure from any source sticks; the first measured duration wins (as in Node.js).
             if error is not None:
                 call.error = call.error is True or error
@@ -3116,6 +3120,11 @@ class Interaction:
                 if _property_name(k) not in _TOOL_EVENT_RESERVED or k in {"mcp_server", "result_size_bytes"}
             },
         }
+        # Freeze the vendor category without parsing tool output again.
+        if call.error_type == "api_error" and (
+            call.output_error or (isinstance(call.result, Mapping) and call.result.get("successful") is False)
+        ):
+            outcome["error_type"] = "api_error"
         if call.has_result:
             try:
                 text = (
@@ -3157,6 +3166,8 @@ class Interaction:
             if call.error
             else "success"
         )
+        if "error_type" in outcome:
+            props["error_type"] = outcome["error_type"]
         if call.mcp_server:
             props["mcp_server"] = call.mcp_server
             if "mcp_server" in custom_keys:

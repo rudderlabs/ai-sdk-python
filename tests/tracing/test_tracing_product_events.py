@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -825,3 +826,68 @@ def test_late_span_merged_into_a_pending_call_leaves_the_run_paused(analytics, t
     segments = [e["properties"] for e in analytics.named("ai_response_received")]
     assert [p["response_status"] for p in segments] == ["paused"]
     assert interaction._call_count == 1  # merged, not counted twice
+
+
+TOOL_OUTPUT_FIXTURE = json.loads(
+    (Path(__file__).resolve().parents[2] / "spec/fixtures/tool-output-failure-v0.1.json").read_text()
+)
+
+TOOL_OUTPUT_FIXTURE["cases"] += [
+    {
+        # Tool spans decode their result for event rules, as before the convention; the check reads it.
+        "name": "oversized object string",
+        "output": '{"successful":false,"data":"' + "x" * 65_536 + '"}',
+        "expected": {"error": True, "error_type": "api_error"},
+    },
+]
+
+
+@pytest.mark.parametrize("case", TOOL_OUTPUT_FIXTURE["cases"], ids=lambda case: case["name"])
+def test_tool_output_failure_fixture_from_spans(analytics, tracer, case):
+    rudderstack.ai.configure(tool_breakdown=True, event_rules={"tools": {"lookup": "lookup_done"}})
+    output = case["output"]
+    with ai_interaction():
+        span(
+            tracer,
+            "execute_tool lookup",
+            {
+                "gen_ai.operation.name": "execute_tool",
+                "gen_ai.tool.name": "lookup",
+                "gen_ai.tool.call.id": "call-1",
+                "gen_ai.tool.call.result": output if isinstance(output, str) else json.dumps(output),
+            },
+        )
+    expected = case["expected"]
+    event = analytics.one("lookup_done")["properties"]
+    assert event["tool_status"] == ("error" if expected["error"] else "success")
+    assert event.get("error_type") == expected.get("error_type")
+    props = answer(analytics)
+    assert props["tool_call_count"] == 1
+    entry = props["tool_breakdown"][0]
+    assert entry["error_count"] == int(expected["error"])
+    assert entry.get("error_types") == ({"api_error": 1} if expected["error"] else None)
+
+
+def test_framework_tool_failure_precedes_output_and_counts_once(analytics, tracer):
+    rudderstack.ai.configure(tool_breakdown=True, event_rules={"tools": {"lookup": "lookup_done"}})
+    with ai_interaction() as interaction:
+        # A wrapper and a tool span report the same call ID.
+        interaction.record_tool_call(tool_call_ids=["call-1"], tool_names=["lookup"])
+        span(
+            tracer,
+            "execute_tool lookup",
+            {
+                "gen_ai.operation.name": "execute_tool",
+                "gen_ai.tool.name": "lookup",
+                "gen_ai.tool.call.id": "call-1",
+                "gen_ai.tool.call.result": '{"successful":false}',
+            },
+            error=True,
+            exception="TimeoutError",
+        )
+    props = answer(analytics)
+    assert props["tool_call_count"] == 1
+    entry = props["tool_breakdown"][0]
+    assert entry["error_count"] == 1
+    assert entry["error_types"] == {"timeout": 1}
+    assert analytics.one("lookup_done")["properties"]["tool_status"] == "error"

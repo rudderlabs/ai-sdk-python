@@ -67,6 +67,7 @@ from ._core import (
 from ._errors import guard, guarded, report
 from ._intercept import get, parse_arguments
 from ._mcp_meta import mcp_meta
+from ._tool_results import parse_tool_output, tool_result_outcome
 from .openai import server_tool_calls
 
 __all__ = [
@@ -518,9 +519,12 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
                     self.interaction.record_tool_call(tool_call_ids=[call_id], mcp_servers=[server])
                 self.interaction.record_tool_result(
                     call_id,
-                    error=isinstance(result, str) and result.startswith(_TOOL_ERROR_PREFIX),
-                    duration_ms=(time.monotonic_ns() - started) / 1e6 if started is not None else None,
-                    result=parse_arguments(result),
+                    **tool_result_outcome(
+                        error=isinstance(result, str) and result.startswith(_TOOL_ERROR_PREFIX),
+                        duration_ms=(time.monotonic_ns() - started) / 1e6 if started is not None else None,
+                        result=parse_tool_output(result),
+                        result_parsed=True,
+                    ),
                 )
         await self._forward("on_tool_end", context, agent, tool, result)
 

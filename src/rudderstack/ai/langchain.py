@@ -87,6 +87,7 @@ from ._langchain_spans import callback as span_callback
 from ._providers import gemini_finish_reason, normalize_provider
 from ._redact import MAX_CHARS
 from ._span import SpanHandle
+from ._tool_results import tool_result_outcome
 
 if TYPE_CHECKING:
     from langchain_core.messages import BaseMessage
@@ -981,9 +982,11 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         safe_call(
             info.interaction.record_tool_result,
             info.tool_call_id,
-            error=error,
-            duration_ms=duration_ms,
-            **result,
+            **tool_result_outcome(
+                error=error,
+                duration_ms=duration_ms,
+                **result,
+            ),
         )
 
     # ------------------------------------------------------------ retrievers (keep the run tree intact)
