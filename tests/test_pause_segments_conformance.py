@@ -55,6 +55,20 @@ def test_pause_segments(analytics, monkeypatch, case):
                     "started_ns": step["started_ms"] * 1_000_000 if "started_ms" in step else None,
                     "ended_ns": step["ended_ms"] * 1_000_000 if "ended_ms" in step else None,
                 }
+                if "span_id" in step:
+                    fields["span_source"] = {
+                        "traceId": "trace",
+                        "spanId": step["span_id"],
+                        **({"parentSpanId": step["parent_span_id"]} if "parent_span_id" in step else {}),
+                        "requestModel": step["model"],
+                        "start": step.get("started_ms", 0),
+                        "end": step.get("ended_ms", 0),
+                        "usage": "input_tokens" in step,
+                        "output": "output_text" in step,
+                        "error": False,
+                        "llm": True,
+                        "ancestors": [],
+                    }
                 if step.get("source") == "span":
                     current.record_span_call(**fields, output_text=step.get("output_text"))
                 else:
