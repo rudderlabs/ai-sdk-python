@@ -417,3 +417,59 @@ async def test_gd_alias_group_order_and_models_seen_across_results(analytics, en
     assert [event["properties"]["input_tokens"] for event in analytics.named("ai_llm_response_received")] == [
         call[2] for call in credited
     ]
+
+
+@pytest.mark.parametrize("outer", [False, True])
+@pytest.mark.parametrize("after_result", [False, True])
+@pytest.mark.parametrize("error_class", [ValueError, TypeError, TimeoutError])
+async def test_r7_consumer_injected_exceptions_stay_app_errors(analytics, outer, after_result, error_class):
+    error = error_class("application failed")
+    session = str(uuid4())
+
+    async def consume():
+        async def messages():
+            if after_result:
+                yield parse_message(_assistant(session, "first", OLDER, 10, 2))
+                yield parse_message(
+                    _result(
+                        session,
+                        {"input_tokens": 10, "output_tokens": 2},
+                        {OLDER: _row(10, 2, 0, "firstParty", 0.01)},
+                        0.01,
+                    )
+                )
+            yield parse_message(_assistant(session, "next", OLDER, 20, 4))
+
+        tracked = tracked_messages(messages(), user_id="u")
+        await anext(tracked)
+        if after_result:
+            await anext(tracked)
+            await anext(tracked)
+        with pytest.raises(error_class) as raised:
+            await tracked.athrow(error)
+        assert raised.value is error
+
+    if outer:
+        with ai_interaction(user_id="u"):
+            await consume()
+    else:
+        await consume()
+    response = analytics.named("ai_response_received")[-1]["properties"]
+    assert response["response_status"] == "error"
+    assert response["error_type"] == "app_error"
+
+
+async def test_r7_provider_iteration_errors_keep_provider_classification(analytics):
+    error = ValueError("provider failed")
+
+    async def messages():
+        yield parse_message(_assistant(str(uuid4()), "first", OLDER, 10, 2))
+        raise error
+
+    tracked = tracked_messages(messages(), user_id="u")
+    await anext(tracked)
+    with pytest.raises(ValueError, match="provider failed") as raised:
+        await anext(tracked)
+    assert raised.value is error
+    response = analytics.named("ai_response_received")[-1]["properties"]
+    assert response["error_type"] == "api_error"

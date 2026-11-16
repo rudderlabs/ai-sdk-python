@@ -1788,6 +1788,7 @@ async def _track_run(
         if integration_spans:
             safe_call(integration_spans.start, outer)
         safe_call(outer.resume)  # the query is the work starting again after a pause
+    consumer_error = False
     try:
         async for message in messages:
             interaction = (turns[0] if turns else None) if owned else outer
@@ -1818,7 +1819,13 @@ async def _track_run(
                     else:
                         safe_call(interaction._note_answer, get(message, "result"))
                         safe_call(_conclude, interaction, message, False)
-            yield message
+            try:
+                yield message
+            except GeneratorExit:
+                raise
+            except BaseException:
+                consumer_error = True
+                raise
     except GeneratorExit:
         run_unfinished[0] = bool(turns) if owned else turn_open
         if integration_spans:
@@ -1835,9 +1842,14 @@ async def _track_run(
         raise
     except BaseException as exc:
         run_failed = True
-        status, error_type = "error", "api_error"
+        status: ResponseStatus = "error"
+        error_type = "api_error"
         with guard("claude_agent_sdk.stream_error"):  # the user's exception is re-raised whatever happens
-            status, error_type = status_for_exception(exc), error_type_for_exception(exc)
+            status, error_type = (
+                ("error", "app_error")
+                if consumer_error
+                else (status_for_exception(exc), error_type_for_exception(exc))
+            )
             # The SDK's own failure, not app code: an enclosing ai_interaction keeps this error_type.
             mark_recorded(exc)
         if integration_spans:
