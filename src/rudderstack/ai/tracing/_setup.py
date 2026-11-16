@@ -24,6 +24,7 @@ from .._core import (
     _default_wait,
     current_context,
     current_interaction,
+    open_interaction,
     tracking_suppressed,
 )
 from .._errors import guard, report
@@ -85,6 +86,7 @@ class RudderStackSpanProcessor(SpanProcessor):
     ) -> None:
         self.exporter = exporter
         self._product_events = product_events
+        self._lock = threading.RLock()
         self._link_trace_id = link_trace_id
         self._identity_keys = IDENTITY_ATTRIBUTES if propagate_identity else ()
         self._inner: SpanProcessor = (
@@ -106,9 +108,14 @@ class RudderStackSpanProcessor(SpanProcessor):
         # The OTel SDK calls processors unguarded: nothing here may raise into the app's span start.
         try:
             if tracking_suppressed():  # the classifier's own call: not exported, not a product event
-                self._suppressed.add(_key(span))
+                with self._lock:
+                    evicted = self._suppressed.add_silent(_key(span))
+                self._suppressed.report_eviction(evicted)
                 return
             self._tag(span, parent_context)
+            with self._lock:
+                origin = self._owners.get(_key(span))
+            self._record_ancestry(span, origin() if origin else current_interaction())
         except Exception as exc:
             report("internal", "tracing.on_start", exc)
         self._inner.on_start(span, parent_context=parent_context)
@@ -123,7 +130,9 @@ class RudderStackSpanProcessor(SpanProcessor):
             and interaction is not None
             and as_string(own.get(INTERACTION_ID_ATTRIBUTE)) in (None, interaction.id)
         ):
-            self._owners[_key(span)] = weakref.ref(interaction)
+            with self._lock:
+                evicted = self._owners.set_silent(_key(span), weakref.ref(interaction))
+            self._owners.report_eviction(evicted)
             if span_role(span) is not None:
                 interaction.resume()
         tags = _ai_context_attributes(interaction)
@@ -131,21 +140,42 @@ class RudderStackSpanProcessor(SpanProcessor):
             # Instrumentations usually set identity on the root span only. A background run (ai_task)
             # never inherits the requesting person's identity from the span that started it.
             parent = trace.get_current_span(parent_context)
-            inherited = self._identities.get(parent) or getattr(parent, "attributes", None) or {}
+            with self._lock:
+                inherited = self._identities.get(parent) or getattr(parent, "attributes", None) or {}
             for key in self._identity_keys:
                 if key not in tags and inherited.get(key) is not None:
                     tags[key] = inherited[key]
         tags = {k: v for k, v in tags.items() if k not in own}
         if self._identity_keys:
-            self._identities[span] = {k: v for k, v in {**tags, **own}.items() if k in self._identity_keys}
+            with self._lock:
+                self._identities[span] = {
+                    k: v for k, v in {**tags, **own}.items() if k in self._identity_keys
+                }
         # Only AI spans carry them: an HTTP or DB span stays as its instrumentation made it.
         if tags and is_ai_span(span):
             span.set_attributes(tags)
         elif tags:  # it may still become one (e.g. OpenInference sets its span kind after the start)
-            self._pending[_key(span)] = tags
+            with self._lock:
+                evicted = self._pending.set_silent(_key(span), tags)
+            self._pending.report_eviction(evicted)
         if self._link_trace_id and interaction is not None and not interaction.trace_id:
             interaction.set_trace_id(format(span.get_span_context().trace_id, "032x"))
             TRACE_LINKED.add(interaction)
+
+    def _record_ancestry(self, span: ReadableSpan, owner: Interaction | None) -> None:
+        if not self._product_events:
+            return
+        interaction_id = as_string((span.attributes or {}).get(INTERACTION_ID_ATTRIBUTE))
+        interaction = owner if owner and interaction_id in (None, owner.id) else None
+        if interaction is None and interaction_id:
+            interaction = open_interaction(interaction_id)
+        context = span.get_span_context()
+        if interaction is not None and context is not None:
+            interaction.record_span_ancestry(
+                format(context.trace_id, "032x"),
+                format(context.span_id, "016x"),
+                format(span.parent.span_id, "016x") if span.parent else None,
+            )
 
     def _on_ending(self, span: Span) -> None:
         on_ending = getattr(self._inner, "_on_ending", None)
@@ -155,20 +185,22 @@ class RudderStackSpanProcessor(SpanProcessor):
     def on_end(self, span: ReadableSpan) -> None:
         owner = None
         try:
-            key = _key(span)
-            if key in self._suppressed:
-                self._suppressed.discard(key)
-                return
-            pending = self._pending.pop(key, None)
-            if pending and is_ai_span(span):
-                span = _with_attributes(span, pending)
-            # The owner resumes a paused run only when recording accepts the span as new work.
-            origin = self._owners.pop(key, None)
-            owner = origin() if origin is not None else None
+            with self._lock:
+                key = _key(span)
+                if key in self._suppressed:
+                    self._suppressed.discard(key)
+                    return
+                pending = self._pending.pop(key, None)
+                if pending and is_ai_span(span):
+                    span = _with_attributes(span, pending)
+                # The owner resumes a paused run only when recording accepts the span as new work.
+                origin = self._owners.pop(key, None)
+                owner = origin() if origin is not None else None
         except Exception as exc:
             report("internal", "tracing.on_end", exc)
         if self._product_events:
             with guard("tracing.product_events"):
+                self._record_ancestry(span, owner)
                 record_span(span, self.exporter.analytics, owner)
         self._inner.on_end(span)
 

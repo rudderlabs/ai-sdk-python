@@ -21,6 +21,7 @@ from .._tool_results import parse_tool_output, tool_result_outcome
 from ._call_content import span_call_content
 from ._event import INTERACTION_ID_ATTRIBUTE, as_count, as_string, gen_ai_summary
 from ._exporter import INTEGRATION
+from ._span_source import span_source
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -91,7 +92,7 @@ def record_span(
     interaction = (
         owner if owner is not None and owner.id == interaction_id else open_interaction(interaction_id)
     )
-    if interaction is None or interaction.ended:
+    if interaction is None or not interaction.accepts_span_calls:
         logger.debug("span %r of an unknown or ended interaction (%s) ignored", span.name, interaction_id)
         return
     # Like Node and Go, a tool-only interaction still reports through the processor's client.
@@ -160,14 +161,17 @@ def record_span(
         ttft = _seconds(a.get("gen_ai.client.operation.time_to_first_chunk"))
     # Built only when the event will carry content; core masks and caps it.
     content: dict[str, Any] = {}
-    if interaction.captures_call_content:
+    if interaction.captures_span_call_content:
         content["input_messages"], content["output_tool_calls"] = span_call_content(span)
+    fields = call_fields(span)
+    output = output_text(a)
     interaction.record_span_call(
+        span_source=span_source(span, fields, output),
         started_ns=start,
         ended_ns=span.end_time or start,
-        output_text=output_text(a),
+        output_text=output,
         first_token_ns=None if ttft is None else start + round(ttft * 1e9),
-        **call_fields(span),
+        **fields,
         **content,
     )
 

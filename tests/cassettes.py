@@ -118,7 +118,15 @@ def scrub(cassette: dict[str, Any], env: Mapping[str, str]) -> dict[str, Any]:
             scrubbed["body"] = _scrub_value(response.get("body"), secrets)
         interactions.append(
             {
-                "request": {"method": request["method"], "path": request["path"].split("?", 1)[0]},
+                "request": {
+                    "method": request["method"],
+                    "path": request["path"].split("?", 1)[0],
+                    **(
+                        {"sdk_retry_count": request["sdk_retry_count"]}
+                        if "sdk_retry_count" in request
+                        else {}
+                    ),
+                },
                 "response": scrubbed,
             }
         )
@@ -350,7 +358,13 @@ def provider_facts(cassette: dict[str, Any]) -> list[dict[str, Any]]:
         served = response["headers"].get("x-litellm-model-name")
         if served and api.startswith("openai."):  # the LiteLLM proxy's served deployment
             fact["model"] = served
-        facts.append(fact)
+        # Stainless retries happen inside one wrapped SDK invocation. Keep every HTTP attempt in
+        # the cassette, but use only its final response when checking the logical call's event.
+        retry = interaction["request"].get("sdk_retry_count", 0)
+        if retry > 0 and facts and facts[-1]["api"] == api and facts[-1]["status"] == "error":
+            facts[-1] = fact
+        else:
+            facts.append(fact)
     return facts
 
 
@@ -561,9 +575,11 @@ class RecordingProxy:
                         except ValueError:
                             recorded["body"] = text
                     with proxy._condition:
-                        proxy.interactions.append(
-                            {"request": {"method": self.command, "path": self.path}, "response": recorded}
-                        )
+                        recorded_request: dict[str, Any] = {"method": self.command, "path": self.path}
+                        retry = self.headers.get("x-stainless-retry-count", "0")
+                        if retry.isdecimal() and int(retry) > 0:
+                            recorded_request["sdk_retry_count"] = int(retry)
+                        proxy.interactions.append({"request": recorded_request, "response": recorded})
                 finally:
                     with proxy._condition:
                         proxy._active_requests -= 1

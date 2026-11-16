@@ -31,6 +31,26 @@ from rudderstack.ai._core import (
 )
 
 
+@pytest.mark.parametrize("emit_llm_calls", [False, True])
+def test_end_tool_hook_rejects_manual_model_call(analytics, emit_llm_calls) -> None:
+    accepted = []
+
+    def hook(*_args):
+        accepted.append(interaction.record_call(provider="openai", model="model", input_tokens=1))
+        return True
+
+    rudderstack.ai.configure(
+        emit_llm_calls=emit_llm_calls,
+        event_rules={"tools": {"lookup": {"event": "lookup_done", "when": hook}}},
+    )
+    interaction = start_interaction(user_id="u")
+    interaction.record_tool_call(tool_names=["lookup"])
+    interaction.end()
+    assert accepted == [False]
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 0
+    assert not analytics.named("ai_llm_response_received")
+
+
 def test_response_token_totals_are_declared_in_the_public_schema() -> None:
     response_props = SCHEMA["$defs"]["ai_response_received"]["properties"]
     usage_props = SCHEMA["$defs"]["usage_entry"]["properties"]
