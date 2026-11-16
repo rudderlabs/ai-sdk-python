@@ -132,7 +132,7 @@ with ai_task("refund-approval", trigger_source="queue", resume=db.load(job_id)) 
         db.save(job_id, task.pause(reason="approval"))
 ```
 
-The same IDs and identity continue, without another prompt or task-started event. Each response counts only its segment's calls, tokens and cost; the final response adds `pause_count` and `total_paused_ms`. Returning normally leaves a paused run paused; errors still finalize it. Paused runs outlive TTL and shutdown. `configure(emit_task_started=True)` sends `ai_task_started` before a new task's work, off by default.
+The same IDs and identity continue, without another prompt or task-started event. Each response counts only its segment's calls, tokens and cost; the final response adds `pause_count` and `total_paused_ms`. Returning normally leaves a paused run paused; errors still finalize it. Paused runs outlive TTL and shutdown. A call counted before a pause and reported again after the resume (a manual `record_call`, a late span) is deduplicated only when both reports carry the same response ID; otherwise it counts again, so counting is not exactly-once across a pause. `configure(emit_task_started=True)` sends `ai_task_started` before a new task's work, off by default.
 
 Paused answers are unsampled by default. With `sample_rates`, kept events carry `sample_rate`; every segment and JSON restore uses the same draw on `interaction_id`. Configure resumed workers with the same rates.
 

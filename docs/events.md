@@ -347,7 +347,7 @@ Off by default (`configure(emit_llm_calls=True)`). One per model call, for debug
 - Masking is the same as `prompt_text` (built-ins, then your `redact` hook) on every string in messages and tool arguments. A string over 32,000 code points is shortened first (`input_truncated` true); if the hook fails or drops a string, the whole field (`input_messages` with `input_truncated`, `output_text` or `output_tool_calls`) is left out.
 - Size: the event stays within 30,000 bytes. Over it, `output_text` and `output_tool_calls` that fit nowhere go first; then the oldest messages after the leading system messages are dropped (the last message always stays), then the longest string loses its tail; `input_truncated` is true. Calls folded past `max_calls_per_interaction` send no content. Tool results and media never carry bytes: byte arrays are removed, `data:` URIs become `data:<media type>` and base64 payloads of media objects are dropped; media is `image`, `audio`, `video` or `document`, with `file` parts for provider-held file IDs. A pending call in a pause snapshot keeps its `call_index` and `span_id`; restoring it never replays the span.
 
-A call reported twice (a repeated response ID, or the same call from a wrapper and a span) is sent once. The Claude Agent SDK reports usage per model, not per call, so there it sends one per model.
+A call reported twice (a repeated response ID, or the same call from a wrapper and a span) is sent once. When the other report arrives after the call's event was sent, totals and `usage_breakdown` merge it, but the sent event is not updated. The Claude Agent SDK reports usage per model, not per call, so there it sends one per model.
 
 ## Declared tool events
 
