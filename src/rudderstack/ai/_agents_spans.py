@@ -123,7 +123,12 @@ class AgentsIntegrationSpans:
         )
         if handle is None:
             return
-        handle.span_id = self.span_id(key, interaction)
+        # A model span joined to an OTel span keeps its ID; one already reserved sends its own.
+        if handle.otel_owned and key not in self.ids:
+            self.ids[key] = _Reservation(handle.span_id, interaction)
+        else:
+            handle.otel_owned = False
+            handle.span_id = self.span_id(key, interaction)
         self.ids[key].span = handle
         if parent_id:
             handle.parent_span_id = self.span_id((sdk.trace_id, parent_id), interaction)

@@ -66,6 +66,7 @@ def source(properties: dict[str, Any]) -> Any:
 def test_shared_fixture(scenario: dict[str, Any], analytics: Any) -> None:
     ai.configure(emit_spans=scenario["emit_spans"], emit_llm_calls=True)
     setup = Setup(analytics)
+    integrations: dict[str, Any] = {}
 
     def run(node: dict[str, Any]) -> None:
         children = node.get("children", [])
@@ -79,15 +80,24 @@ def test_shared_fixture(scenario: dict[str, Any], analytics: Any) -> None:
                 for child in children:
                     run(child)
         elif kind == "integration":
-            handle = begin_integration(ai.current_interaction(), label, node["operation"])
+            handle = begin_integration(
+                ai.current_interaction(),
+                label,
+                node["operation"],
+                integrations.get(node.get("framework_parent", "")),
+            )
+            integrations[label] = handle
             with activate(handle):
                 for child in children:
                     run(child)
             finish_integration(handle)
         elif kind == "otel":
-            span = setup.tracer.start_span(
-                label, attributes={"gen_ai.operation.name": node["operation"], "gen_ai.system": "openai"}
+            attributes = (
+                {"llm.request.type": node["operation"]}
+                if node.get("legacy")
+                else {"gen_ai.operation.name": node["operation"], "gen_ai.system": "openai"}
             )
+            span = setup.tracer.start_span(label, attributes=attributes)
             if node.get("end_before_children"):
                 span.end()
             with trace.use_span(span, end_on_exit=False):
@@ -201,10 +211,14 @@ def test_wrapper_inside_framework_tool_owns_the_instrumentation_span(analytics: 
     setup.provider.shutdown()
 
 
+# The instrumentation is an example dependency: the e2e job (`uv sync --all-packages`) installs it.
+@pytest.mark.e2e
 def test_real_openai_instrumentation_inside_wrap_openai(analytics: Any, server: Any) -> None:
     """opentelemetry-instrumentation-openai-v2 patches create; the wrapper's span owns the call."""
     import openai
-    from opentelemetry.instrumentation.openai_v2 import OpenAIInstrumentor
+
+    instrumentation = pytest.importorskip("opentelemetry.instrumentation.openai_v2")
+    OpenAIInstrumentor = instrumentation.OpenAIInstrumentor
 
     from rudderstack.ai.openai import wrap_openai
 
@@ -249,4 +263,87 @@ def test_real_pydantic_ai_model_span_around_wrap_openai(analytics: Any, server: 
     assert len(chat) == 1
     assert source(chat[0]) is None
     assert analytics.one("ai_llm_response_received")["properties"]["span_id"] == chat[0]["span_id"]
+    setup.provider.shutdown()
+
+
+@pytest.mark.parametrize("unexported", ["filter", "record_only"])
+def test_a_span_this_processor_will_not_export_never_owns_a_call(analytics: Any, unexported: str) -> None:
+    from opentelemetry.sdk.trace.sampling import Decision, Sampler, SamplingResult
+
+    class RecordOnly(Sampler):
+        def should_sample(
+            self,
+            parent_context: Any,
+            trace_id: int,
+            name: str,
+            kind: Any = None,
+            attributes: Any = None,
+            *rest: Any,
+        ) -> SamplingResult:
+            return SamplingResult(Decision.RECORD_ONLY, attributes)  # keeps the span's attributes
+
+        def get_description(self) -> str:
+            return "record only"
+
+    ai.configure(emit_spans=True, emit_llm_calls=True)
+    provider = TracerProvider(sampler=RecordOnly()) if unexported == "record_only" else TracerProvider()
+    options: dict[str, Any] = {"filter": lambda span: False} if unexported == "filter" else {}
+    provider.add_span_processor(create_span_processor(analytics.client, processor="simple", **options))
+    with (
+        ai.ai_interaction(user_id="u"),
+        provider.get_tracer("app").start_as_current_span("chat outer", attributes=MODEL),
+    ):
+        wrapped(lambda **k: {"response_id": "r1"})(model="gpt-4o-mini")
+    assert provider.force_flush()
+    [wrapper] = [e["properties"] for e in analytics.named("ai_otel_span")]
+    assert source(wrapper) == {"stringValue": "wrapper"}
+    assert analytics.one("ai_llm_response_received")["properties"]["span_id"] == wrapper["span_id"]
+    provider.shutdown()
+
+
+def test_a_model_span_starting_after_its_interaction_ended_never_joins(analytics: Any) -> None:
+    ai.configure(emit_spans=True)
+    setup = Setup(analytics)
+    with (
+        ai.ai_interaction(user_id="u") as interaction,
+        setup.tracer.start_as_current_span("chat outer", attributes=MODEL),
+    ):
+        interaction.end()
+        late = begin_integration(interaction, "late", "chat", allow_ended_interaction=True)
+        finish_integration(late)
+    assert sorted(p["span_name"] for p in setup.spans()) == ["chat outer", "late"]
+    setup.provider.shutdown()
+
+
+def test_an_agents_model_span_joined_to_an_otel_span_reserves_that_span_id(analytics: Any) -> None:
+    from types import SimpleNamespace
+
+    from rudderstack.ai.openai_agents import RudderStackAgentsTraceProcessor
+
+    ai.configure(emit_spans=True)
+    setup = Setup(analytics)
+    processor = RudderStackAgentsTraceProcessor()
+
+    def sdk(span_id: str, parent: str | None, kind: str) -> Any:
+        return SimpleNamespace(
+            trace_id="sdk-trace",
+            span_id=span_id,
+            parent_id=parent,
+            started_at="2026-01-01T00:00:00+00:00",
+            ended_at="2026-01-01T00:00:01+00:00",
+            span_data=SimpleNamespace(type=kind, name=span_id, model="gpt-4o-mini"),
+            error=None,
+        )
+
+    with ai.ai_interaction(user_id="u"), setup.tracer.start_as_current_span("chat outer", attributes=MODEL):
+        generation, tool = sdk("gen", None, "generation"), sdk("tool", "gen", "function")
+        processor.on_span_start(generation)
+        processor.on_span_start(tool)
+        processor.on_span_end(tool)
+        processor.on_span_end(generation)
+        processor.on_trace_end(SimpleNamespace(trace_id="sdk-trace"))
+    spans = {p["span_name"]: p for p in setup.spans()}
+    assert sorted(spans) == ["chat outer", "tool"]
+    assert spans["tool"]["parent_span_id"] == spans["chat outer"]["span_id"]
+    processor.shutdown()
     setup.provider.shutdown()

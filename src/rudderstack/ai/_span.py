@@ -290,7 +290,7 @@ def begin_wrapper(
     if active is not None and active.attributes.get("gen_ai.operation.name") == "chat":
         return replace(active, integration_span=active, completion_lock=threading.RLock())
     # An enclosing OTel model-call span owns the call too: join its ID, never touch the app's span.
-    owner = safe_call(otel_call_owner, interaction, safe_call(_innermost, interaction))
+    owner = safe_call(otel_call_owner, interaction)
     handle = safe_call(_begin, interaction, started_ns, wrapper=True, owner=owner) or SpanHandle()
     if handle.span_id:
         handle.call = True
@@ -307,9 +307,9 @@ def begin_wrapper(
     return handle
 
 
-def _innermost(interaction: Any) -> SpanHandle | None:
-    """The most recently started unfinished SDK span of this interaction, ambient or framework."""
-    found = [h for h in (integration_parent(interaction), active_parent(interaction)) if h is not None]
+def _innermost(interaction: Any, extra: SpanHandle | None = None) -> SpanHandle | None:
+    """The most recently started of the active SDK spans (ambient, framework or ``extra``)."""
+    found = [h for h in (active_parent(interaction), integration_parent(interaction), extra) if h is not None]
     return max(found, key=lambda h: h.seq) if found else None
 
 
@@ -340,9 +340,9 @@ def register_otel_call(span: Any, interaction_id: str) -> None:
         _otel_calls[span] = (interaction_id, next(_seq))
 
 
-def otel_call_owner(interaction: Any, active: SpanHandle | None) -> Any:
-    """The active OTel model-call span of this interaction nested inside ``active``, if any."""
-    if interaction is None:
+def otel_call_owner(interaction: Any, extra: SpanHandle | None = None) -> Any:
+    """The active OTel model-call span of this interaction nested inside every active SDK span."""
+    if interaction is None or interaction.ended:
         return None
     try:
         current = importlib.import_module("opentelemetry.trace").get_current_span()
@@ -350,7 +350,8 @@ def otel_call_owner(interaction: Any, active: SpanHandle | None) -> Any:
             seen = _otel_calls.get(current)
         if seen is None or seen[0] != interaction.id or not current.is_recording():
             return None
-        if active is not None and active.seq > seen[1]:
+        newest = _innermost(interaction, extra)
+        if newest is not None and newest.seq > seen[1]:
             return None
         ctx = current.get_span_context()
         return SimpleNamespace(trace_id=f"{ctx.trace_id:032x}", span_id=f"{ctx.span_id:016x}")
@@ -718,11 +719,7 @@ def begin_integration(
 
     def begin() -> SpanHandle | None:
         # A model run inside an OTel model-call span joins that span, like a wrapper.
-        owner = (
-            otel_call_owner(interaction, None if root else parent or _innermost(interaction))
-            if operation == "chat"
-            else None
-        )
+        owner = otel_call_owner(interaction, None if root else parent) if operation == "chat" else None
         with activate(None if root else parent or active_parent(interaction)):
             handle = _begin(
                 interaction,
