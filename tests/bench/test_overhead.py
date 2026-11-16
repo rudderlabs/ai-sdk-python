@@ -78,7 +78,10 @@ def stream_scenario(scenario_id: str, what: str) -> Scenario:
     wrapped = wrap_openai(fake_openai(stream_chunks=STREAM_CHUNKS))
 
     def consume(client: Any) -> None:
-        for _ in client.chat.completions.create(**CHAT_PARAMS, stream=True):
+        # Ask for usage on both sides: the fake always sends it, and the wrapper would otherwise hide it.
+        for _ in client.chat.completions.create(
+            **CHAT_PARAMS, stream=True, stream_options={"include_usage": True}
+        ):
             pass
 
     def sdk() -> None:

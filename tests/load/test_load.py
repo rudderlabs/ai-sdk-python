@@ -12,12 +12,14 @@ SDKs.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import gc
 import os
 import platform
 import sys
 import time
 from collections import Counter
+from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
@@ -166,7 +168,7 @@ async def test_memory_stays_bounded_and_every_event_arrives() -> None:
             plane.failing = True
             phase2 = await phase(SECONDS / 2, sessions)
             plane.failing = False
-        rudderstack.ai.flush(timeout=60)
+        recovered = rudderstack.ai.flush(timeout=60)
         end_blocks = live_blocks()
         state = rmcp._states.get(SERVER)
         assert state is not None
@@ -206,6 +208,8 @@ async def test_memory_stays_bounded_and_every_event_arrives() -> None:
             "responses": sent1["interactions"],
             "mcp_calls": sent1["mcp_calls"],
         }
+        assert plane.rejected_batches > 0, "phase 2 never reached a failing data plane"
+        assert recovered, "flush after the data plane recovered"
         assert len(_core._open_interactions) == 0
         assert len(_core._paused_interactions) == 0
         assert all(size <= MAX_MAP_ENTRIES for size in maps.values()), maps
@@ -224,15 +228,8 @@ def _publish(summary: str) -> None:
             f.write(summary + "\n")
 
 
-class _sessions:
-    """Opens one in-memory MCP client per server and closes them all."""
-
-    def __init__(self, servers: list[Any]) -> None:
-        self._clients = [Client(s) for s in servers]
-
-    async def __aenter__(self) -> list[Client]:
-        return [await c.__aenter__() for c in self._clients]
-
-    async def __aexit__(self, *exc: object) -> None:
-        for c in reversed(self._clients):
-            await c.__aexit__(None, None, None)
+@contextlib.asynccontextmanager
+async def _sessions(servers: list[Any]) -> AsyncIterator[list[Client]]:
+    """One in-memory MCP client per server; all that opened are closed, even if a later one fails."""
+    async with contextlib.AsyncExitStack() as stack:
+        yield [await stack.enter_async_context(Client(s)) for s in servers]
