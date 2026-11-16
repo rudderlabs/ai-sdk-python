@@ -218,7 +218,7 @@ class SpanHandle:
                 ):
                     safe_call(self.interaction.untrack_stream, self)
                 with _pending_lock:
-                    _pending_wrappers.pop(self.span_id, None)
+                    _pending_wrappers.pop(_pending_key(self), None)
 
 
 def _begin(
@@ -326,10 +326,15 @@ def begin_wrapper(
             **({"gen_ai.provider.name": provider} if provider else {}),
             **({"gen_ai.request.model": model} if model else {}),
         }
-        if not handle.otel_owned:
-            with _pending_lock:
-                _pending_wrappers[handle.span_id] = handle
+        # Joined calls too: flush and shutdown finish them, and their owner decides what is sent.
+        with _pending_lock:
+            _pending_wrappers[_pending_key(handle)] = handle
     return handle
+
+
+def _pending_key(handle: SpanHandle) -> str:
+    # Calls joined to one OTel owner share its span ID.
+    return f"{handle.span_id}/{id(handle):x}" if handle.otel_owned else handle.span_id
 
 
 def _innermost(interaction: Any, extra: SpanHandle | None = None) -> SpanHandle | None:

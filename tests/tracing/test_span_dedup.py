@@ -408,3 +408,108 @@ def test_a_spans_off_wrapper_call_never_looks_up_an_owner_or_imports_opentelemet
     assert looked_up == []
     assert [name for name in imported if name.startswith("opentelemetry")] == []
     assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
+
+
+def rejecting_owner_setup(analytics: Any) -> TracerProvider:
+    """A processor that accepts the owner at start and rejects it once it ends with ERROR."""
+    from opentelemetry.trace import StatusCode
+
+    provider = TracerProvider()
+    provider.add_span_processor(
+        create_span_processor(
+            analytics.client,
+            processor="simple",
+            filter=lambda span: span.status.status_code != StatusCode.ERROR,
+        )
+    )
+    return provider
+
+
+def end_rejected(span: Any) -> None:
+    from opentelemetry.trace import Status, StatusCode
+
+    span.set_status(Status(StatusCode.ERROR))
+    span.end()
+
+
+@pytest.mark.parametrize("drain", ["flush", "aflush", "shutdown", "ashutdown"])
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_drain_finishes_an_unread_joined_stream_and_runs_its_owner_fallback(
+    analytics: Any, drain: str, asynchronous: bool
+) -> None:
+    """A joined stream that arrives after its interaction ended is finished only by a drain."""
+    import asyncio
+
+    from rudderstack.ai import _span
+    from test_emit_spans import intercepted
+
+    ai.configure(emit_spans=True)
+    provider = rejecting_owner_setup(analytics)
+    reads: list[bool] = []
+    interaction = ai.start_interaction(user_id="u")
+
+    def chunks() -> Any:
+        reads.append(True)
+        yield "chunk"
+
+    async def achunks() -> Any:
+        reads.append(True)
+        yield "chunk"
+
+    def respond(**kwargs: Any) -> Any:
+        interaction.end()
+        return chunks()
+
+    async def arespond(**kwargs: Any) -> Any:
+        interaction.end()
+        return achunks()
+
+    with interaction.activate():
+        outer = provider.get_tracer("app").start_span("chat outer", attributes=MODEL)
+        with trace.use_span(outer, end_on_exit=False):
+            if asynchronous:
+                stream = await intercepted(arespond)(model="m", stream=True)
+            else:
+                stream = intercepted(respond)(model="m", stream=True)
+        end_rejected(outer)
+    assert provider.force_flush()
+    assert not analytics.named("ai_otel_span")
+    result = getattr(ai, drain)()
+    assert await result if asyncio.iscoroutine(result) else result
+    [only] = [e["properties"] for e in analytics.named("ai_otel_span")]
+    assert only["span_id"] == f"{outer.get_span_context().span_id:016x}"
+    assert only["status_code"] == "error"
+    assert reads == []
+    assert not _span._pending_wrappers
+    await stream.aclose() if asynchronous else stream.close()
+    assert len(analytics.named("ai_otel_span")) == 1
+    provider.shutdown()
+
+
+@pytest.mark.parametrize("path", ["non_stream", "raw_response"])
+def test_a_settled_joined_call_leaves_nothing_pending(analytics: Any, path: str) -> None:
+    from types import SimpleNamespace
+
+    from rudderstack.ai import _span
+    from rudderstack.ai.openai import wrap_openai
+
+    ai.configure(emit_spans=True)
+    provider = rejecting_owner_setup(analytics)
+    create = (
+        (lambda **k: SimpleNamespace(status_code=200))
+        if path == "raw_response"
+        else (lambda **k: {"id": "r1", "model": "m", "choices": [], "usage": {"prompt_tokens": 1}})
+    )
+    completions = SimpleNamespace(create=create, with_raw_response=SimpleNamespace(create=create))
+    endpoint = wrap_openai(SimpleNamespace(chat=SimpleNamespace(completions=completions))).chat.completions
+    with ai.ai_interaction(user_id="u"):
+        outer = provider.get_tracer("app").start_span("chat outer", attributes=MODEL)
+        with trace.use_span(outer, end_on_exit=False):
+            target = endpoint.with_raw_response if path == "raw_response" else endpoint
+            target.create(model="m", messages=[])
+        assert not _span._pending_wrappers
+        end_rejected(outer)
+    assert provider.force_flush()
+    [only] = [e["properties"] for e in analytics.named("ai_otel_span")]
+    assert only["span_id"] == f"{outer.get_span_context().span_id:016x}"
+    provider.shutdown()
