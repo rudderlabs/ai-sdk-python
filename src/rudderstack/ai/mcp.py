@@ -551,7 +551,13 @@ _USER_AGENT_CLIENTS = {
     "openai-mcp": "openai-mcp",
     "codex_cli_rs": "codex-mcp-client",
     "opencode": "opencode",
+    "claude-user": "Anthropic/ClaudeAI",
+    "codex-mcp-client": "codex-mcp-client",
+    "copilot-cli": "copilot-cli",
+    "devin-mcp-client": "rmcp",
 }
+# Products whose User-Agent version is their own, not the clientInfo version of the name they map to.
+_USER_AGENT_VERSIONLESS = frozenset({"devin-mcp-client"})
 _USER_AGENT_VERSION = re.compile(r"^[0-9][0-9A-Za-z.+-]{0,31}$")
 
 
@@ -565,7 +571,9 @@ def _client_from_user_agent(user_agent: str | None) -> ClientInfo | None:
     name = _USER_AGENT_CLIENTS.get(key)
     if name is None:
         return {"name": "other"}
-    return {"name": name, "version": version} if _USER_AGENT_VERSION.fullmatch(version) else {"name": name}
+    if key in _USER_AGENT_VERSIONLESS or not _USER_AGENT_VERSION.fullmatch(version):
+        return {"name": name}
+    return {"name": name, "version": version}
 
 
 def _raw_id(value: Any) -> str | None:

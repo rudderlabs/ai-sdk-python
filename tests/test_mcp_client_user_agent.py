@@ -27,6 +27,7 @@ def test_client_from_user_agent(case):
 
 def test_products_match_shared_fixture():
     assert FIXTURE["products"] == rmcp._USER_AGENT_CLIENTS
+    assert set(FIXTURE["versionless_products"]) == rmcp._USER_AGENT_VERSIONLESS
     assert rmcp._USER_AGENT_VERSION.pattern == FIXTURE["version_pattern"]
 
 
