@@ -64,14 +64,15 @@ def span_or_resource_string(span: Any, key: str) -> str | None:
 
 
 def is_ai_span(span: Any) -> bool:
-    """Default export filter: GenAI, OpenInference and Vercel AI SDK spans.
+    """Default export filter: GenAI, OpenInference, Traceloop tools and Vercel AI SDK spans.
 
     True when the span has any ``gen_ai.*`` attribute, an ``openinference.span.kind`` attribute,
-    or a Vercel AI SDK ``ai.operationId`` attribute.
+    ``traceloop.span.kind = "tool"``, or a Vercel AI SDK ``ai.operationId`` attribute.
     """
-    return any(
-        key.startswith("gen_ai.") or key in ("openinference.span.kind", "ai.operationId")
-        for key in (span.attributes or {})
+    a = span.attributes or {}
+    return (
+        any(key.startswith("gen_ai.") or key in ("openinference.span.kind", "ai.operationId") for key in a)
+        or a.get("traceloop.span.kind") == "tool"
     )
 
 
@@ -115,6 +116,11 @@ def _string_list(value: object) -> list[str] | None:
 def gen_ai_summary(span: Any) -> JsonDict:
     """``properties.gen_ai`` from OpenTelemetry GenAI semantic-convention attributes."""
     a = strip_binary(span.attributes or {})
+    finish_reasons = _string_list(a.get("gen_ai.response.finish_reasons"))
+    if "gen_ai.response.finish_reasons" not in a:
+        singular = as_string(a.get("gen_ai.response.finish_reason"))
+        if singular is not None:
+            finish_reasons = [singular.rsplit(".", 1)[-1].lower()]
     fields: dict[str, object] = {
         "provider_name": as_string(a.get("gen_ai.provider.name")) or as_string(a.get("gen_ai.system")),
         "operation_name": as_string(a.get("gen_ai.operation.name")),
@@ -124,7 +130,7 @@ def gen_ai_summary(span: Any) -> JsonDict:
         "output_tokens": _first_count(
             a.get("gen_ai.usage.output_tokens"), a.get("gen_ai.usage.completion_tokens")
         ),
-        "finish_reasons": _string_list(a.get("gen_ai.response.finish_reasons")),
+        "finish_reasons": finish_reasons,
         "conversation_id": as_string(a.get("gen_ai.conversation.id")),
     }
     return {key: value for key, value in fields.items() if value is not None}

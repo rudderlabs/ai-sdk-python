@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import anthropic
@@ -552,7 +553,8 @@ def test_wrapper_and_span_of_one_tool_call_count_once(analytics: Recorder, trace
     ]
 
 
-def test_tool_spans_fire_declared_tool_events(analytics: Recorder, tracer: Tracer) -> None:
+@pytest.mark.parametrize("traceloop", [False, True])
+def test_tool_spans_fire_declared_tool_events(analytics: Recorder, tracer: Tracer, traceloop: bool) -> None:
     rudderstack.ai.configure(
         event_rules={
             "tools": {
@@ -570,12 +572,63 @@ def test_tool_spans_fire_declared_tool_events(analytics: Recorder, tracer: Trace
             "gen_ai.tool.call.arguments": json.dumps({"city": "Paris"}),
             "gen_ai.tool.call.result": "sunny",
         }
+        if traceloop:
+            attributes = {
+                "traceloop.span.kind": "tool",
+                "traceloop.entity.name": "weather",
+                "traceloop.entity.input": json.dumps({"city": "Paris"}),
+                "traceloop.entity.output": "sunny",
+            }
         span(tracer, "t", {**attributes, "gen_ai.tool.call.id": "c1"}, end=T0 + 20 * MS)
         span(tracer, "t", attributes, end=T0 + 5 * MS, error=True)  # no call ID: keyed by the span
     first, second = (e["properties"] for e in analytics.named("weather_checked"))
     assert (first["tool_call_id"], first["tool_status"], first["tool_duration_ms"]) == ("c1", "success", 20)
     assert (first["city"], first["r"]) == ("Paris", "sunny")
     assert "tool_call_id" not in second and second["tool_status"] == "error"
+
+
+def test_tool_only_interaction_reports_through_the_processor_client(analytics: Recorder) -> None:
+    rudderstack.ai.configure(analytics=None, tool_breakdown=True)
+    processor_client = type(analytics)(analytics.server)
+    provider = TracerProvider()
+    provider.add_span_processor(
+        create_span_processor(processor="simple", product_events=True, analytics=processor_client)
+    )
+    try:
+        with ai_interaction():
+            span(
+                provider.get_tracer("t"),
+                "weather",
+                {"traceloop.span.kind": "tool", "traceloop.entity.name": "weather"},
+            )
+    finally:
+        provider.shutdown()
+    assert processor_client.one("ai_response_received")["properties"]["tool_call_count"] == 1
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        '{"input_tokens":true,"output_tokens":false}',
+        '{"input_tokens":NaN,"output_tokens":Infinity}',
+        '{"input_tokens":42,"padding":NaN}',
+        "[" * 2000 + "]" * 2000,
+        '\ud800{"input_tokens":42}',
+        {"input_tokens": 42},
+    ],
+)
+def test_mirascope_invalid_usage_never_throws(usage: Any) -> None:
+    from rudderstack.ai.tracing._product_events import call_fields
+
+    fields = call_fields(
+        SimpleNamespace(
+            attributes={"mirascope.response.usage": usage},
+            status=Status(StatusCode.UNSET),
+            events=[],
+        )
+    )
+    assert fields["input_tokens"] == fields["output_tokens"] == 0
+    assert fields["usage_known"] is False
 
 
 def test_spans_of_the_classifier_call_are_dropped(analytics: Recorder, tracer: Tracer) -> None:

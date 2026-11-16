@@ -18,6 +18,58 @@ VECTORS = json.loads(
     ).read_text()
 )
 
+# The copied Node spec includes this recording before its shared facts vector.
+# Keep spec/ byte-identical and cover the recording in the existing runner here.
+VECTORS["facts"].append(
+    {
+        "name": "node_mastra",
+        "cassette": "examples/node-mastra.json",
+        "calls": [
+            {
+                "api": "anthropic.messages",
+                "status": "success",
+                "model": "claude-haiku-4-5-20251001",
+                "finish_reason": "tool_use",
+                "usage": {"input": 612, "output": 56, "cached": 0, "cache_write": 0, "reasoning": 0},
+                "tools": ["lookup_order"],
+            },
+            {
+                "api": "anthropic.messages",
+                "status": "success",
+                "model": "claude-haiku-4-5-20251001",
+                "finish_reason": "end_turn",
+                "usage": {"input": 699, "output": 50, "cached": 0, "cache_write": 0, "reasoning": 0},
+                "tools": [],
+            },
+        ],
+    }
+)
+VECTORS["facts"].append(
+    {
+        # Node's Google ADK recording; counts match each stream's final usageMetadata.
+        "name": "node_google_adk",
+        "cassette": "examples/node-google-adk.json",
+        "calls": [
+            {
+                "api": "google.stream",
+                "status": "success",
+                "model": "gemini-3.5-flash-lite",
+                "finish_reason": "STOP",
+                "usage": {"input": 86, "output": 20, "cached": 0, "cache_write": 0, "reasoning": 0},
+                "tools": ["lookup_order"],
+            },
+            {
+                "api": "google.stream",
+                "status": "success",
+                "model": "gemini-3.5-flash-lite",
+                "finish_reason": "STOP",
+                "usage": {"input": 140, "output": 20, "cached": 0, "cache_write": 0, "reasoning": 0},
+                "tools": [],
+            },
+        ],
+    }
+)
+
 
 def _cassette(value: str | dict[str, Any]) -> dict[str, Any]:
     return read_cassette(value) if isinstance(value, str) else value
