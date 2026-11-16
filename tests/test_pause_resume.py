@@ -179,7 +179,8 @@ def test_finalizer_supplied_pause_remains_resumable(analytics):
 
 def test_pause_redactor_added_tools_emit_before_segment_is_cleared(analytics):
     def redact(text):
-        interaction.record_tool_call(tool_names=["lookup"], tool_call_ids=["redactor-tool"])
+        # With an ID the pause would wait on it (SDK-6017); without one it is counted now.
+        interaction.record_tool_call(tool_names=["lookup"])
         return text
 
     configure(
@@ -891,7 +892,8 @@ def test_all_callback_types_release_lock_and_allow_lifecycle_reentry(analytics, 
     interaction.record_call(
         provider="openai", model="m", response_id="initial", input_tokens=10, output_tokens=2
     )
-    interaction.record_tool_call(tool_call_ids=["tool"], tool_names=["lookup"])
+    # No ID: the pause does not wait on it (SDK-6017), so its rules run at pause.
+    interaction.record_tool_call(tool_names=["lookup"])
 
     class BufferedStream:
         def finish_cancelled(self):
@@ -986,6 +988,8 @@ def test_capped_usage_is_published_before_on_error_can_pause(analytics, kind):
         record(interaction)
     else:
         interaction.record_tool_call(tool_call_ids=["a"], tool_names=["a"])
+        # Ran already: the pause does not wait on it (SDK-6017).
+        interaction.record_tool_result("a", error=False)
         interaction.record_tool_call(tool_call_ids=["b"], tool_names=["b"])
     assert len(snapshots) == 1 and snapshots[0] is not None
     key = "llm_call_count" if kind == "call" else "tool_call_count"
@@ -1269,8 +1273,8 @@ def test_snapshot_is_taken_with_the_last_pending_tool_check(analytics, monkeypat
     interaction = start_interaction(user_id="u", emit_prompt=False)
     prepare = interaction._prepare_pending_tool_rules
 
-    def prepare_then_race():
-        snapshot = prepare()
+    def prepare_then_race(awaited):
+        snapshot = prepare(awaited)
         interaction.record_tool_call(tool_names=["late"], tool_call_ids=["raced"])  # after the check
         return snapshot
 
@@ -1402,8 +1406,8 @@ def test_finished_pause_does_not_clear_a_later_pause_guard(analytics, monkeypatc
     interaction = start_interaction(user_id="u", emit_prompt=False)
     prepare = interaction._prepare_pending_tool_rules
 
-    def prepare_then_race():
-        snapshot = prepare()
+    def prepare_then_race(awaited):
+        snapshot = prepare(awaited)
         interaction.resume()
         with interaction._lock:  # a second pause begins before the first returns
             interaction._pausing = True

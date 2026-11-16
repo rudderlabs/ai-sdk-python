@@ -1496,6 +1496,9 @@ class _ToolCall:
     result_seen: bool | None = None
     tool_event_emitted: bool | None = None
     output_error: bool = False  # the output convention was classified before recording
+    # Its own agent, else the latest model call's: that agent's next call settles the wait.
+    agent_key: str | None = None
+    order: int = 0  # in its segment; a carried tool starts the next segment at 0, before every new call
 
 
 _PENDING_CALL_FIELDS = (
@@ -1541,6 +1544,7 @@ _PENDING_TOOL_FIELDS = (
     ("raw_name", "raw_name", "s"),
     ("tool_call_id", "call_id", "s"),
     ("agent_name", "agent_name", "s"),
+    ("agent_key", "agent_key", "s"),
     ("mcp_server", "mcp_server", "s"),
     ("parent_tool", "parent_tool", "s"),
     ("call_count", "calls", "i"),
@@ -2257,6 +2261,10 @@ class Interaction:
         self._seen_response_ids: set[tuple[str, str]] = set()
         self._tool_calls: list[_ToolCall] = []
         self._tool_calls_by_id: dict[str, _ToolCall] = {}
+        # Order of the latest model or tool call in this segment, and of each agent's latest model call.
+        self._order = 0
+        self._agent_calls: dict[str, int] = {}
+        self._last_agent = ""  # agent of the latest model call in this segment; "" when it had none
         self._outcome_hint: tuple[ResponseStatus, str | None, int, str | None] | None = None
         self._client_disconnected = False
         self._primary: tuple[str | None, str | None, int, bool] | None = None
@@ -3169,6 +3177,7 @@ class Interaction:
                 if key is not None and len(self._seen_response_ids) < cap:
                     self._seen_response_ids.add(key)
                 self._call_count += 1
+                self._stamp_call(call.agent_name)
                 call.report_sequence = self._call_count - 1
                 call.call_index = self._call_seq + 1
                 self._call_seq += call.call_count
@@ -3208,6 +3217,12 @@ class Interaction:
         self._emit_pending_calls(ready_only=True)
         self._report_cap()
         return True
+
+    def _stamp_call(self, agent_name: str | None) -> None:
+        """A model call by an agent settles the wait on that agent's earlier tool calls (SDK-6017)."""
+        self._last_agent = agent_name or ""
+        self._order += 1
+        self._agent_calls[self._last_agent] = self._order
 
     def _note_call_outcome(self, call: _Call, *, merged: bool = False) -> None:
         """Reconcile outcomes in first-report order, without promoting an older twin (lock held)."""
@@ -3644,6 +3659,10 @@ class Interaction:
                 if len(self._tool_calls) >= cap:  # past the cap: counted in its breakdown identity only
                     self._fold_tool(call, cap)
                     continue
+                # Wrappers record a call's tools right after it, so those take that call's agent.
+                call.agent_key = call.agent_name or self._last_agent
+                self._order += 1
+                call.order = self._order
                 self._tool_calls.append(call)
                 if tool_call_id:  # no (or an empty) ID: always counted
                     self._tool_calls_by_id[tool_call_id] = call
@@ -3654,6 +3673,27 @@ class Interaction:
     @staticmethod
     def _structured_pending(call: _ToolCall) -> bool:
         return call.structured_candidate is True and not call.result_seen and not call.tool_event_emitted
+
+    def _awaited(self, call: _ToolCall) -> bool:
+        """Whether the pause waits on this tool call (SDK-6017; lock held).
+
+        Requested by the model and not run yet (awaiting an approval), and its agent made no later
+        call: the segment that runs it counts it.
+        """
+        # A snapshot written before agent_key keys a restored tool by its own agent.
+        key = call.agent_key if call.agent_key is not None else call.agent_name or ""
+        return (
+            call.call_id is not None
+            and not call.resolved
+            and not call.result_seen
+            and not call.fired
+            and not call.structured_candidate
+            and self._agent_calls.get(key, 0) <= call.order
+        )
+
+    def _carried(self, call: _ToolCall) -> bool:
+        """Left out of a paused segment and kept for the next one (lock held)."""
+        return self._structured_pending(call) or self._awaited(call)
 
     @property
     def has_structured_tools(self) -> bool:
@@ -4148,8 +4188,8 @@ class Interaction:
     ) -> dict[str, Any]:
         snapshot: dict[str, Any] | None = None
         try:
-            self._finish_pause(open_streams, reason, response_text, extra_properties)
-            snapshot = self._prepare_pending_tool_rules()
+            awaited = self._finish_pause(open_streams, reason, response_text, extra_properties)
+            snapshot = self._prepare_pending_tool_rules(awaited)
         finally:
             if snapshot is None:  # preparation already released the guard when it returned a snapshot
                 with self._lock:
@@ -4157,7 +4197,7 @@ class Interaction:
                     self._pausing = False
         return snapshot
 
-    def _prepare_pending_tool_rules(self) -> dict[str, Any]:
+    def _prepare_pending_tool_rules(self, awaited: set[int]) -> dict[str, Any]:
         """Freeze rules for unfired tools accepted during delivery, then snapshot.
 
         The last pending check and the snapshot share one lock hold, so no tool slips in unfrozen.
@@ -4167,6 +4207,8 @@ class Interaction:
             with self._lock:
                 pending = [tool for tool in self._tool_calls if not tool.fired and id(tool) not in visited]
                 if not pending:
+                    # Delivery can record calls and tools: order them as a JSON restore does.
+                    self._restart_order()
                     snapshot = self._snapshot()
                     self._pausing = False
                     return snapshot
@@ -4175,7 +4217,8 @@ class Interaction:
                 rules = _config.tool_rules
                 name = tool.raw_name or tool.name
                 rule = rules.get(name) if rules and name else None
-                if rule is not None and not self._structured_pending(tool):
+                # An awaited tool's rules run when it settles, so they are not frozen here.
+                if rule is not None and not self._structured_pending(tool) and id(tool) not in awaited:
                     if tool.rule_outcome is None:
                         tool.rule_outcome = self._evaluate_tool_rule(rule, tool)
                     tool.args = tool.result = None
@@ -4187,7 +4230,8 @@ class Interaction:
         reason: PauseReason | None,
         response_text: str | None,
         extra_properties: Mapping[str, Any] | None,
-    ) -> None:
+    ) -> set[int]:
+        """Send the paused segment; returns the tools the pause waits on, whose rules are not frozen."""
         # Finalizers, tool callbacks, redaction and emission must run without the interaction lock.
         if _open_interactions.get(self.id) is self:
             _paused_interactions[self.id] = self
@@ -4200,6 +4244,14 @@ class Interaction:
         self.flush_prompt()
         # Capture the surviving answer before the first pause-time tool-event pass.
         visited: set[int] = set()
+        awaited: set[int] = set()
+
+        def unfired_tools() -> list[_ToolCall]:  # lock held
+            # Carried tools are checked on every pass: a later call by their agent ends the wait.
+            return [
+                c for c in self._tool_calls if not c.fired and id(c) not in visited and not self._carried(c)
+            ]
+
         with self._lock:
             self._filter_span_calls()
         if reason is not None and not (isinstance(reason, str) and reason in _PAUSE_REASONS):
@@ -4209,13 +4261,12 @@ class Interaction:
         def drain_tools() -> None:
             while True:
                 with self._lock:
-                    pending = [c for c in self._tool_calls if not c.fired and id(c) not in visited]
+                    pending = unfired_tools()
                 if not pending:
                     return
                 for call in pending:
                     visited.add(id(call))
-                    if not self._structured_pending(call):
-                        self._fire_tool_event(call)
+                    self._fire_tool_event(call)
 
         masked = self._capture_response(response_text, drain_tools, freeze=True)
         extras = {
@@ -4227,7 +4278,7 @@ class Interaction:
         while True:
             self._emit_pending_calls()
             with self._lock:
-                unfired = [c for c in self._tool_calls if not c.fired and id(c) not in visited]
+                unfired = unfired_tools()
                 # Another thread can record a call between the drain above and this lock.
                 self._filter_span_calls()
                 undelivered = self._pending_overflow or any(c.call_event_pending for c in self._calls)
@@ -4242,8 +4293,11 @@ class Interaction:
                     self._pending_overflow = {}
                     self._last_call = self._last_ok = self._outcome_hint = self._primary = None
                     self._tool_overflow = {}
-                    self._tool_calls = [c for c in self._tool_calls if self._structured_pending(c)]
-                    self._tool_calls_by_id = {c.call_id: c for c in self._tool_calls if c.call_id}
+                    carried = [c for c in self._tool_calls if self._carried(c)]
+                    awaited = {id(c) for c in carried if self._awaited(c)}
+                    self._tool_calls = carried
+                    self._tool_calls_by_id = {c.call_id: c for c in carried if c.call_id}
+                    self._restart_order()
                     self._client_disconnected = False
                     self._compactions = 0
                     self._first_token = self._span_response_text = self._answer_text = None
@@ -4251,14 +4305,14 @@ class Interaction:
                     break
             for tool_call in unfired:
                 visited.add(id(tool_call))  # Calls without a declared rule do not become fired.
-                if not self._structured_pending(tool_call):
-                    self._fire_tool_event(tool_call)
+                self._fire_tool_event(tool_call)
         self._send(
             "ai_response_received",
             fit_response_properties(self._paused_properties, set(extras) - set(computed)),
         )
         if _open_interactions.get(self.id) is self:
             _open_interactions.pop(self.id, None)
+        return awaited
 
     def resume(self) -> None:
         """Resume a paused run in this process: the next segment starts now.
@@ -4440,6 +4494,20 @@ class Interaction:
             self._tool_calls.append(tool)
             if tool.call_id:
                 self._tool_calls_by_id[tool.call_id] = tool
+        self._restart_order()
+
+    def _restart_order(self) -> None:
+        """Order a segment after a pause as a JSON snapshot can rebuild it, so both resume paths agree.
+
+        It starts with its carried and pending tools, then the calls recorded during pause delivery.
+        """
+        self._order = 0
+        self._agent_calls.clear()
+        self._last_agent = ""
+        for tool in self._tool_calls:
+            tool.order = 0
+        for call in self._all_calls():
+            self._stamp_call(call.agent_name)
 
     def _snapshot(self) -> dict[str, Any]:
         self._complete_span_ancestry()
@@ -4903,9 +4971,10 @@ class Interaction:
             props["time_to_first_token_ms"] = round_half_up((self._first_token - self._started) * 1000)
 
         props["llm_call_count"] = sum(c.call_count for c in calls)
-        # Pending forced tools stay in the snapshot; count them once their outcome is known.
+        # Pending forced tools and tools the pause waits on stay in the snapshot; a later segment counts them.
         if status == "paused":
-            tool_calls = [c for c in tool_calls if not self._structured_pending(c)]
+            with self._lock:
+                tool_calls = [c for c in tool_calls if not self._carried(c)]
         props["tool_call_count"] = sum(c.calls for c in tool_calls)
         # A cancelled turn with no recorded call has unknown usage: omit it rather than report a free turn.
         if status != "cancelled" or recorded:

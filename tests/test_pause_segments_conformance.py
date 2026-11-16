@@ -101,6 +101,7 @@ def test_pause_segments(analytics, monkeypatch, case):
                     "input_tokens": step.get("input_tokens", 0),
                     "started_ns": step["started_ms"] * 1_000_000 if "started_ms" in step else None,
                     "ended_ns": step["ended_ms"] * 1_000_000 if "ended_ms" in step else None,
+                    "agent_name": step.get("agent_name"),
                 }
                 if "span_id" in step:
                     fields["span_source"] = {
@@ -150,8 +151,16 @@ def test_pause_segments(analytics, monkeypatch, case):
                         current.record_tool_result(
                             call.get("id"),
                             error=call.get("error"),
+                            error_type=call.get("error_type"),
                             **({"result": call["result"]} if "result" in call else {}),
                         )
+            elif op == "record_tool_result":
+                current.record_tool_result(
+                    step["id"],
+                    error=step.get("error"),
+                    error_type=step.get("error_type"),
+                    **({"result": step["result"]} if "result" in step else {}),
+                )
             elif op == "on_event":
                 hooks.append(step)
             elif op == "on_redact":
