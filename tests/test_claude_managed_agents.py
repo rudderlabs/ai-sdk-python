@@ -17,6 +17,7 @@ import pytest
 
 import rudderstack.ai
 from rudderstack.ai import ai_interaction, register_price
+from rudderstack.ai._core import suppress_tracking
 from rudderstack.ai.claude_managed_agents import atrack_session_events, track_session_events
 
 SPEC = Path(__file__).resolve().parents[1] / "spec" / "fixtures"
@@ -284,3 +285,170 @@ def test_sums_calls_past_the_call_cap(analytics):
         50,
         5,
     )
+
+
+def test_tracks_nothing_inside_the_sdks_own_work(analytics):
+    events = SCENARIOS["text_turn_capture"]["streams"][0]["events"]
+
+    async def asource():
+        for event in events:
+            yield event
+
+    async def main() -> None:
+        with suppress_tracking():
+            async for _ in atrack_session_events(asource(), session={"id": "sesn_asuppressed"}):
+                pass
+
+    with suppress_tracking():
+        for _ in track_session_events(events, session={"id": "sesn_suppressed"}):
+            pass
+    asyncio.run(main())
+    rudderstack.ai.flush()
+    assert analytics.names() == []
+
+
+def test_closing_before_the_first_read_closes_the_source(analytics):
+    class Stream:
+        closed = False
+
+        def __iter__(self):
+            return iter([])
+
+        def close(self) -> None:
+            self.closed = True
+
+    class AsyncStream:
+        closed = False
+
+        def __aiter__(self):
+            raise AssertionError("never read")
+
+        async def close(self) -> None:
+            self.closed = True
+
+    stream, astream = Stream(), AsyncStream()
+    tracked = track_session_events(stream, session={"id": "sesn_unread"})
+    tracked.close()  # type: ignore[attr-defined]
+
+    async def main() -> None:
+        atracked = atrack_session_events(astream, session={"id": "sesn_aunread"})
+        await atracked.aclose()  # type: ignore[attr-defined]
+
+    asyncio.run(main())
+    assert (stream.closed, astream.closed) == (True, True)
+    assert list(tracked) == []
+
+
+def test_keeps_a_turn_in_the_answer_it_opened_in(analytics):
+    events = SCENARIOS["text_turn_capture"]["streams"][0]["events"]
+    tracked = track_session_events(events, session={"id": "sesn_owner"})
+    next(tracked)
+    next(tracked)
+    with ai_interaction(user_id="caller") as caller:
+        for _ in tracked:
+            pass
+        caller.end(status="success")
+    rudderstack.ai.flush()
+    responses = [e["properties"] for e in analytics.events if e["event"] == "ai_response_received"]
+    assert [r["llm_call_count"] for r in responses] == [1, 0]
+
+
+def test_prices_each_call_past_the_call_cap_on_its_own(analytics):
+    rudderstack.ai.configure(limits={"max_calls_per_interaction": 2})
+    register_price(
+        "claude-long",
+        provider="anthropic",
+        input_per_mtok=1,
+        output_per_mtok=1,
+        long_context={"threshold_tokens": 200_000, "input_per_mtok": 2, "output_per_mtok": 2},
+    )
+    at = "2026-11-16T10:00:01.000Z"
+    calls = [
+        {
+            "id": f"sevt_long_{n}",
+            "type": "span.model_request_end",
+            "is_error": False,
+            "model_usage": {"input_tokens": 150_000, "output_tokens": 0},
+            "processed_at": at,
+        }
+        for n in range(5)
+    ]
+    events = [
+        {"id": "sevt_long_u", "type": "user.message", "content": [], "processed_at": at},
+        *calls,
+        {
+            "id": "sevt_long_i",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "end_turn"},
+            "processed_at": at,
+        },
+    ]
+    for _ in track_session_events(events, session={"id": "sesn_long"}, model="claude-long"):
+        pass
+    rudderstack.ai.flush()
+    response = analytics.one("ai_response_received")["properties"]
+    assert (response["llm_call_count"], response["total_cost_usd"]) == (5, 0.75)
+
+
+def test_settles_tools_recorded_past_the_call_cap(analytics):
+    rudderstack.ai.configure(tool_breakdown=True, limits={"max_calls_per_interaction": 2})
+    at = "2026-11-16T10:00:0{}.000Z".format
+    uses = [
+        {
+            "id": f"sevt_spill_t{n}",
+            "type": "agent.tool_use",
+            "name": "bash",
+            "input": {},
+            "processed_at": at(1),
+        }
+        for n in range(3)
+    ]
+    results = [
+        {
+            "id": f"sevt_spill_r{n}",
+            "type": "agent.tool_result",
+            "tool_use_id": f"sevt_spill_t{n}",
+            "is_error": n == 0,
+            "processed_at": at(2),
+        }
+        for n in range(3)
+    ]
+    events = [
+        {"id": "sevt_spill_u", "type": "user.message", "content": [], "processed_at": at(1)},
+        *uses,
+        *results,
+        {
+            "id": "sevt_spill_i",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "end_turn"},
+            "processed_at": at(3),
+        },
+    ]
+    for _ in track_session_events(events, session={"id": "sesn_spill"}):
+        pass
+    rudderstack.ai.flush()
+    response = analytics.one("ai_response_received")["properties"]
+    assert response["tool_call_count"] == 3
+    assert (response["tool_breakdown"][0]["call_count"], response["tool_breakdown"][0]["error_count"]) == (
+        3,
+        1,
+    )
+
+
+def test_id_less_tools_expose_no_local_id(analytics):
+    rudderstack.ai.configure(capture_content=True)
+    at = "2026-11-16T10:00:01.000Z"
+    events = [
+        {"id": "sevt_noid_u", "type": "user.message", "content": [], "processed_at": at},
+        {"type": "agent.tool_use", "name": "bash", "input": {}, "processed_at": at},
+        {
+            "id": "sevt_noid_i",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "end_turn"},
+            "processed_at": at,
+        },
+    ]
+    for _ in track_session_events(events, session={"id": "sesn_noid"}):
+        pass
+    rudderstack.ai.flush()
+    assert "local:" not in json.dumps(analytics.events)
