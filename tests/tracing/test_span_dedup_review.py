@@ -115,3 +115,38 @@ def test_call_ancestry_stops_at_the_interaction_boundary(analytics: Any) -> None
     assert provider.force_flush()
     assert sorted(names(analytics)) == ["chat gpt-4o-mini", "foreign provider", "middleware"]
     provider.shutdown()
+
+
+def _destination_case(kind: str, failure: str, inner: bool, analytics: Any) -> list[str]:
+    ai.configure(emit_spans=True, analytics=None if failure == "no SDK client" else analytics.client)
+    provider = TracerProvider()
+    provider.add_span_processor(create_span_processor(analytics.client, processor="simple"))
+    tracer = provider.get_tracer("app")
+    calls: list[int] = []
+
+    def work() -> None:
+        calls.append(1)
+        if inner:
+            tracer.start_span("provider", attributes=MODEL).end()
+
+    context = {"traits": {"blob": "a" * 40_000}} if failure == "oversized context" else None
+    with ai.ai_interaction(user_id="u", context=context):
+        if inner:
+            model_call(kind, work)
+        else:
+            with tracer.start_as_current_span("outer", attributes=MODEL):
+                model_call(kind, work)
+    assert provider.force_flush()
+    assert calls == [1]
+    provider.shutdown()
+    return names(analytics)
+
+
+@pytest.mark.parametrize("inner", [False, True])
+@pytest.mark.parametrize("failure", ["no SDK client", "oversized context"])
+@pytest.mark.parametrize("kind", ["wrapper", "integration"])
+def test_otel_exports_when_the_sdk_span_cannot_be_sent(
+    analytics: Any, kind: str, failure: str, inner: bool
+) -> None:
+    got = _destination_case(kind, failure, inner, analytics)
+    assert got == ["provider" if inner else "outer"]

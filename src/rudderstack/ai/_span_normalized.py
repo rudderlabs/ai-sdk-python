@@ -6,9 +6,29 @@ import logging
 from typing import Any
 
 from ._capture import SpanKinds
-from ._span_event import default_resolve_identity, summary_properties, truncate_to_fit
+from ._span_event import default_resolve_identity, message_size, summary_properties, truncate_to_fit
 from ._span_otlp import encode_span
 from ._version import __version__
+
+
+def span_destination_fits(identity: Any, track_context: Any, max_event_bytes: int = 32_000) -> bool:
+    """Whether the fields a span cannot trim (identity and message context) fit the size budget."""
+    from ._core import SYSTEM_ANONYMOUS_ID, WRAPPER_NAME
+
+    ids = identity or {}
+    message: dict[str, Any] = {
+        "anonymousId": ids.get("anonymous_id") or SYSTEM_ANONYMOUS_ID,
+        "context": {
+            **(track_context or {}),
+            "wrapperLibrary": {"name": WRAPPER_NAME, "version": __version__, "integration": "tracing"},
+        },
+    }
+    if ids.get("user_id"):
+        message["userId"] = ids["user_id"]
+    try:
+        return message_size(message) <= max_event_bytes
+    except Exception:
+        return False
 
 
 def span_message(

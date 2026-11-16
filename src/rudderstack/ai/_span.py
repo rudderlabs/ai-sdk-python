@@ -20,7 +20,7 @@ from typing import Any, Literal, cast
 
 from ._call_content import strip_binary
 from ._capture import SpanKinds, resolve_capture
-from ._span_normalized import span_message
+from ._span_normalized import span_destination_fits, span_message
 from ._version import __version__
 
 Operation = Literal["execute_tool", "retrieval", "invoke_agent"]
@@ -220,6 +220,33 @@ class SpanHandle:
                     _pending_wrappers.pop(self.span_id, None)
 
 
+def _destination(interaction: Any) -> Any:
+    """Identity, analytics client and message context a span started now would be sent with."""
+    from ._core import AIContext, _config, _cookie_identity, _cookie_user, current_context
+
+    scope = current_context() or AIContext()
+    cookie = _cookie_identity(scope.cookies, scope.identity_from_cookies)
+    return SimpleNamespace(
+        identity={
+            "user_id": interaction.user_id
+            if interaction
+            else scope.user_id or _cookie_user(cookie, scope.anonymous_id),
+            "anonymous_id": interaction.anonymous_id
+            if interaction
+            else scope.anonymous_id or cookie.anonymous_id,
+        },
+        analytics=interaction.analytics if interaction else scope.analytics or _config.analytics,
+        track_context=strip_binary(interaction._track_context if interaction else scope.context),
+    )
+
+
+def _can_send(destination: Any) -> bool:
+    """An SDK span can replace or cover an OTel span only with a client and a message that fits."""
+    return destination.analytics is not None and span_destination_fits(
+        destination.identity, destination.track_context
+    )
+
+
 def _begin(
     interaction: Any,
     started_ns: int,
@@ -229,14 +256,7 @@ def _begin(
     owner: Any = None,
     innermost: bool = False,
 ) -> SpanHandle:
-    from ._core import (
-        AIContext,
-        _config,
-        _cookie_identity,
-        _cookie_user,
-        current_context,
-        tracking_suppressed,
-    )
+    from ._core import _config, tracking_suppressed
 
     ended_owner = interaction is not None and interaction.ended
     if ended_owner and not wrapper and not allow_ended_interaction:
@@ -268,8 +288,7 @@ def _begin(
         if parent and parent.trace_id != trace_id:
             parent = None
             active = None
-    scope = current_context() or AIContext()
-    cookie = _cookie_identity(scope.cookies, scope.identity_from_cookies)
+    destination = _destination(interaction)
     kinds = interaction.capture.spans if interaction else resolve_capture([_config.capture_content]).spans
     return SpanHandle(
         trace_id=trace_id,
@@ -281,16 +300,9 @@ def _begin(
         parent_span_id=owner.parent_span_id if owner is not None else parent.span_id if parent else None,
         parent=active,
         interaction=interaction,
-        identity={
-            "user_id": interaction.user_id
-            if interaction
-            else scope.user_id or _cookie_user(cookie, scope.anonymous_id),
-            "anonymous_id": interaction.anonymous_id
-            if interaction
-            else scope.anonymous_id or cookie.anonymous_id,
-        },
-        analytics=interaction.analytics if interaction else scope.analytics or _config.analytics,
-        track_context=strip_binary(interaction._track_context if interaction else scope.context),
+        identity=destination.identity,
+        analytics=destination.analytics,
+        track_context=destination.track_context,
         capture_content=kinds.messages or kinds.tool_calls,
         capture_kinds=kinds,
         interaction_id=interaction.id if interaction else None,
@@ -347,17 +359,17 @@ def _is_integration_chat(handle: SpanHandle) -> bool:
 
 
 def _call_ancestor(handle: SpanHandle) -> SpanHandle | None:
-    """The call span a handle is or belongs to, if it is active."""
+    """The sendable call span a handle is or belongs to, if it is active."""
     if handle.ended:
         return None
     call = handle.integration_span or handle
     if call.ended:
         return None
-    return call if (handle.call or _is_integration_chat(call)) else None
+    return call if (handle.call or _is_integration_chat(call)) and _can_send(call) else None
 
 
 def sdk_owns_call(interaction: Any) -> bool:
-    """Whether a model-call span starting now has an active SDK call ancestor.
+    """Whether a model-call span starting now has an active, sendable SDK call ancestor.
 
     A manual span between does not hide the call. The walk stops at the interaction boundary.
     """
@@ -436,6 +448,8 @@ def otel_call_context(interaction: Any, extra: SpanHandle | None = None) -> Any:
     if interaction is None or interaction.ended:
         return None
     try:
+        if not _can_send(_destination(interaction)):  # the SDK span could not be sent: OTel exports it
+            return None
         current = importlib.import_module("opentelemetry.trace").get_current_span()
         with _otel_calls_lock:
             seen = _otel_calls.get(current)
