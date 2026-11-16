@@ -18,6 +18,61 @@ _ids = itertools.count(1)
 _clients = []
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("override", [False, True])
+async def test_forced_chat_named_result_or_override(analytics, server, stream, asynchronous, override):
+    rudderstack.ai.configure(tool_breakdown=True, event_rules={"tools": {"Schema": "schema_done"}})
+    usage = {"promptTokenCount": 10, "candidatesTokenCount": 5}
+    response = reply([{"functionCall": {"name": "Schema", "args": {"answer": "yes"}}}], usage)
+    answer = reply([{"text": "Done."}], usage)
+    encode = as_sse if stream else as_json
+    server.script("google.stream" if stream else "google.generate", encode(response), encode(answer))
+    tools = [{"function_declarations": [{"name": "Schema"}]}]
+    config = types.GenerateContentConfig(
+        tools=tools,
+        tool_config={"function_calling_config": {"mode": "ANY", "allowed_function_names": ["Schema"]}},
+    )
+    google = wrap_google_genai(client(server))
+    chats = google.aio.chats if asynchronous else google.chats
+    chat = chats.create(model=MODEL, config=config)
+
+    async def send(message, **kwargs):
+        if asynchronous:
+            if stream:
+                async for _ in await chat.send_message_stream(message, **kwargs):
+                    pass
+            else:
+                await chat.send_message(message, **kwargs)
+        elif stream:
+            list(chat.send_message_stream(message, **kwargs))
+        else:
+            chat.send_message(message, **kwargs)
+
+    with ai_interaction(user_id="u"):
+        if override:
+            await send("Answer?", config=types.GenerateContentConfig(tools=tools, temperature=0.2))
+        else:
+            await send("Answer?")
+            await send(
+                [
+                    types.Part(
+                        function_response=types.FunctionResponse(
+                            name="Schema", response={"output": {"answer": "yes"}}
+                        )
+                    )
+                ]
+            )
+    if override:
+        assert server.requests[0]["tools"] == [{"functionDeclarations": [{"name": "Schema"}]}]
+        assert server.requests[0]["generationConfig"]["temperature"] == 0.2
+        assert "toolConfig" not in server.requests[0]
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["tool_call_count"] == 1
+    assert p["tool_breakdown"][0]["call_count"] == 1
+    assert len(analytics.named("schema_done")) == 1
+
+
 def client(server, vertexai=False):
     # Kept alive: a genai.Client closes its HTTP client when it is garbage-collected.
     made = genai.Client(vertexai=vertexai, api_key="test-key", http_options={"base_url": server.url})

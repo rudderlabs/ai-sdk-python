@@ -35,6 +35,14 @@ def exclusions(caplog):
     return [r.getMessage() for r in caplog.records if REASON in r.getMessage()]
 
 
+def emit_tool_event(interaction, tool_id):
+    # The fixture reports an event independently of a result or execution span.
+    call = interaction._tool_calls_by_id[tool_id]
+    call.error = False
+    call.resolved = True
+    interaction._fire_tool_event(call)
+
+
 @pytest.mark.parametrize("c", FIXTURE["cases"], ids=lambda c: c["name"])
 def test_shared_lifecycle(analytics, caplog, c):
     from rudderstack.ai._structured_output import forced_tool_name
@@ -46,11 +54,11 @@ def test_shared_lifecycle(analytics, caplog, c):
     interaction = ai.start_interaction(user_id="u")
     interaction.record_call(provider="openai", model="gpt-4o", input_tokens=10, output_tokens=5)
     tool = c["response_tool"]
-    fields = {"tool_call_ids": [tool["id"]], "tool_names": [tool["name"]], "tool_args": [tool["args"]]}
+    fields = {"tool_call_ids": [tool.get("id")], "tool_names": [tool["name"]], "tool_args": [tool["args"]]}
     if not c.get("no_tool"):
         if c.get("emitted"):
             interaction.record_tool_call(**fields)
-            interaction.record_tool_result(tool["id"], error=False)
+            emit_tool_event(interaction, tool["id"])
         with call_details({"forced_tool_name": forced}):
             interaction.record_tool_call(**fields)
     if c.get("pause"):
@@ -67,7 +75,8 @@ def test_shared_lifecycle(analytics, caplog, c):
     if c.get("empty_result"):
         interaction.record_tool_result(tool["id"])
     if "result" in c:
-        interaction.record_tool_result(tool["id"], result=c["result"])
+        kwargs = {"_tool_name": c["result_name"]} if c.get("result_name") else {}
+        interaction.record_tool_result(tool.get("id"), result=c["result"], **kwargs)
     interaction.end()
     interaction.end()
     final = analytics.named("ai_response_received")[-1]["properties"]
@@ -226,7 +235,7 @@ async def test_langchain_structured_output_through_provider_wrapper(analytics, s
         answer: str
 
     setup()
-    c = FIXTURE["cases"][0]
+    c = next(c for c in PROVIDERS if c["provider"] == "openai-chat")
     server.script("chat", {"json": c["provider_response"]})
     model = ChatOpenAI(model="gpt-4o", api_key="test", base_url=f"{server.url}/v1", max_retries=0)
     if asynchronous:
@@ -292,4 +301,45 @@ def test_gemini_python_config_and_chat_defaults(analytics, typed, chat, override
     with ai.ai_interaction(user_id="u"):
         assert method(**params) is response
     p = analytics.one("ai_response_received")["properties"]
-    assert p["tool_call_count"] == 0 and p["llm_call_count"] == 1
+    assert p["tool_call_count"] == int(chat and override) and p["llm_call_count"] == 1
+
+
+@pytest.mark.parametrize(
+    ("events", "outcome"),
+    [(events, outcome) for events in [False, True] for outcome in ["result", "empty result", "span"]]
+    + [(True, "emitted event")],
+)
+def test_outcome_before_candidate_recognition(analytics, events, outcome):
+    ai.configure(tool_breakdown=True, event_rules={"tools": {"Schema": "schema_done"}} if events else None)
+    interaction = ai.start_interaction(user_id="u")
+    fields = {"tool_call_ids": ["schema"], "tool_names": ["Schema"]}
+    interaction.record_tool_call(**fields)
+    if outcome == "result":
+        interaction.record_tool_result("schema", result={"ok": True})
+    elif outcome == "empty result":
+        interaction.record_tool_result("schema")
+    elif outcome == "span":
+        interaction.record_tool_call(**fields, span=True)
+    else:
+        emit_tool_event(interaction, "schema")
+        assert len(analytics.named("schema_done")) == int(events)
+    with call_details({"forced_tool_name": "Schema"}):
+        interaction.record_tool_call(**fields)
+    interaction.end()
+    p = analytics.one("ai_response_received")["properties"]
+    assert p["tool_call_count"] == 1
+    assert p["tool_breakdown"][0]["call_count"] == 1
+    assert len(analytics.named("schema_done")) == int(events)
+
+
+@pytest.mark.parametrize("events", [False, True])
+def test_span_recorded_before_candidate_call(analytics, events):
+    ai.configure(tool_breakdown=True, event_rules={"tools": {"Schema": "schema_done"}} if events else None)
+    interaction = ai.start_interaction(user_id="u")
+    fields = {"tool_call_ids": ["schema"], "tool_names": ["Schema"]}
+    interaction.record_tool_call(**fields, span=True)
+    with call_details({"forced_tool_name": "Schema"}):
+        interaction.record_tool_call(**fields)
+    interaction.end()
+    assert analytics.one("ai_response_received")["properties"]["tool_call_count"] == 1
+    assert len(analytics.named("schema_done")) == int(events)

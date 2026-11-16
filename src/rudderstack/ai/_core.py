@@ -3165,8 +3165,7 @@ class Interaction:
                     seen.structured_candidate = True
                 if seen is not None and span:
                     seen.span_matched = True
-                    if seen.structured_candidate:
-                        seen.result_seen = True
+                    seen.result_seen = True
                 if seen is not None:  # already counted: a later source may know the name or args
                     seen.name = seen.name or name
                     seen.raw_name = seen.raw_name or raw_name
@@ -3192,7 +3191,7 @@ class Interaction:
                     parent_tool=parent,
                     span_matched=span,
                     structured_candidate=True if candidate else None,
-                    result_seen=True if candidate and span else None,
+                    result_seen=True if span else None,
                 )
                 cap = _limits().max_calls_per_interaction
                 if len(self._tool_calls) >= cap:  # past the cap: counted in its breakdown identity only
@@ -3227,13 +3226,14 @@ class Interaction:
     @guarded("interaction.record_tool_result", default=False)
     def record_tool_result(
         self,
-        tool_call_id: str,
+        tool_call_id: str | None,
         *,
         error: bool | None = None,
         error_type: str | None = None,
         duration_ms: float | None = None,
         result: Any = _UNSET,
         _tool_output_error: bool = False,
+        _tool_name: str | None = None,
     ) -> bool:
         """Add the outcome, measured duration or result of a tool call counted under ``tool_call_id``.
 
@@ -3246,16 +3246,29 @@ class Interaction:
             duration_ms: Measured execution time; ``None`` when not measured.
             result: What the tool returned. Only passed to the declared tool events' ``properties``
                 and ``when`` callbacks; never sent.
+            _tool_name: Internal Gemini fallback for a forced call and result without IDs.
 
         Returns:
             ``False`` when no call of this interaction has that ID (e.g. a result from an earlier turn).
         """
         with self._lock:
             call = self._tool_calls_by_id.get(tool_call_id) if tool_call_id else None
+            # Gemini can omit both IDs. Ordinary id-less calls keep their existing accounting.
+            if not tool_call_id and _tool_name:
+                call = next(
+                    (
+                        c
+                        for c in self._tool_calls
+                        if not c.call_id
+                        and c.raw_name == _tool_name
+                        and c.structured_candidate
+                        and not c.resolved
+                    ),
+                    None,
+                )
             if call is None:
                 return False
-            if call.structured_candidate:
-                call.result_seen = True
+            call.result_seen = True
             call.output_error = call.output_error or _tool_output_error
             # A failure from any source sticks; the first measured duration wins (as in Node.js).
             if error is not None:
@@ -3959,6 +3972,7 @@ class Interaction:
             for tool in tools:
                 p = _pending_record(tool, _PENDING_TOOL_FIELDS)
                 if not tool.structured_candidate:
+                    p.pop("result_seen", None)
                     p.pop("tool_event_emitted", None)
                 if id(tool) in overflow_ids:
                     p["overflow"] = True
