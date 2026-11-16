@@ -15,9 +15,44 @@ What each integration tracks, and its edge cases. Setup snippets are in the [REA
 - The wrapper is a proxy and never modifies the client: `isinstance(client, OpenAI)` is `False`. Pass `rudderstack.ai.unwrap(client)` (or `client.unwrapped`) to code that checks the class.
 - Gateways: a gateway's own cost wins over a registered price: `usage.cost` (OpenRouter, a LiteLLM proxy's streamed usage), then the LiteLLM proxy's `x-litellm-response-cost` header (`str(float)`, scientific notation too). A blank or invalid value falls back to the registered price. A LiteLLM proxy rewrites the body's `model` to the alias you asked for: the `x-litellm-model-name` header names the deployment that served it, and becomes `model`. With `provider="openrouter"` or `"litellm"`, a call with a vendor-prefixed model (`openai/gpt-4o`) is reported under that vendor (`openai`), with the full name in `model`; `requested_model` is added when a router or fallback served another model (not for a dated version of the same one). OpenRouter's final streamed chunk (usage plus one empty choice repeating `finish_reason`) is counted once.
 
+## CrewAI
+
+```python
+from rudderstack.ai.crewai import instrument_crewai
+
+instrument_crewai()  # once, before kickoff; uses the configured analytics client
+crew.kickoff()
+```
+
+`instrument_crewai(*, analytics=None)` observes CrewAI's process-global event bus at emission, including its default native providers. The `is_litellm=True` workaround is no longer needed. Importing `rudderstack.ai` or `rudderstack.ai.crewai` does not import CrewAI; installing the `crewai` extra enables instrumentation.
+
+- **Scope:** every event belongs only to the interaction copied from its emit site. `Crew.kickoff` and native `Crew.akickoff` establish an interaction when none is active, and wait only for SDK recording before ending it; `kickoff_async` delegates to the patched kickoff. Within an explicit interaction the caller owns the answer boundary. No global "current crew" fallback is used. Crew streaming workers own their kickoff boundary; finish consuming the stream inside your explicit interaction.
+- **Model calls:** one record per provider request; local function-result completions are excluded. Native requests using `available_functions` are recorded from response metadata before execution when CrewAI omits their provider completion event. Provider comes from the emitting LLM's provider/class, or the LiteLLM model prefix, through the shared provider aliases. Model comes from the event. Usage is per request, not the crew's cumulative usage; Anthropic input already includes cache reads and writes. OpenAI cached/reasoning tokens, Gemini prompt/thinking tokens and Bedrock Converse cache usage are mapped too. Response IDs deduplicate native-client wrappers and `instrument_litellm()`, in either recording order. Failures are left to the wrapper only when the client serving that sync or async request is wrapped (or LiteLLM is instrumented), so a wrapped sync client does not hide an unwrapped async failure. Calls carry `agent_role` as `agent_name`, normalised finish reasons and start/end timing paired by `call_id`.
+- **Cost:** register prices for your models. CrewAI events have token usage, but no billed cost. Cache reads and writes receive their registered rates. Anthropic's event does not retain cache-write TTL, so this integration uses the default cache-write rate; one-hour cache writes cannot be priced separately from these events.
+- **Errors:** LLM failures carry only a string, with no exception/status attribute on the source. Explicit HTTP codes and exception names in it feed the shared classifier: a 401 is `auth_error`, a 429 `rate_limit`; a missing model's 404 and unstructured text become `api_error`. Tool error events retain exceptions and use the full classifier. Error strings are never stored as content.
+- **Tools:** requested tools in native responses count even with content capture off or when execution never follows. Provider request IDs and tool names join them with usage events so each execution counts once. Usage events record the name, agent, outcome and measured duration. `ToolUsageErrorEvent`, `ToolUsageFinishedEvent.failure` and `ToolFailureDetectedEvent` mark failures; cache hits count as successful logical uses with zero execution duration. Started/error/finished events of the same execution are counted once, including provider-wrapper tool calls matched through the core. Failure-detected events join the execution by agent identity and tool name even though CrewAI emits them from the agent rather than the tool. Args/results reach declared tool-event rules only with `capture_content=True`; emitted content uses the shared masking pipeline. With content capture off, no prompt, answer, tool args or result text is retained by this integration.
+- **Lifecycle:** instrumentation is idempotent. `uninstrument_crewai()` flushes, restores emit and kickoff methods it still owns. The tested floor is CrewAI 1.15.39 (`>=1.15.39,<2`). Its dependency constraints require OpenAI 2, MCP 1 and Pydantic below 2.13; the repository tests it in a separate pinned `crewai` group.
+
+For `Agent.kickoff`, `LiteAgent` or `Flow.kickoff` without a crew, flush explicitly **before leaving the interaction**, even on failures. RudderStack's general `flush()` does not wait for CrewAI event recording:
+
+```python
+from rudderstack.ai import ai_interaction
+from rudderstack.ai.crewai import flush
+
+with ai_interaction(user_id="user_42"):
+    try:
+        result = agent.kickoff("Explain the result")  # or flow.kickoff()
+    finally:
+        flush()  # waits only for SDK recording; preserves the run's outcome
+```
+
+`flush()` waits up to one second for SDK event recording in the current interaction (or all SDK recording when called outside an interaction). It never waits for application handlers. Events are recorded synchronously at emission, so completed direct runs normally have no pending SDK work. Concurrent emitters are tracked with a per-interaction counter. The return value reports whether SDK recording completed; a timeout never changes the run's outcome, and tracking errors never raise into the caller. Only timing and pairing metadata is bounded by the SDK's configured map limit.
+
+CrewAI 1.15.39 already drains its bus before emitting `CrewKickoffCompletedEvent`. The kickoff wrappers add no bus-wide wait: they wait only for SDK recording, using a worker thread for async kickoffs. An application completion handler may keep running after kickoff returns. A successful kickoff records success and, with capture enabled, takes the final answer text from the kickoff return value (including after-kickoff callbacks). A raised kickoff retains the exception's outcome mapping. SDK wait timeouts never mark a successful kickoff cancelled.
+
 ## LiteLLM
 
-`instrument_litellm(module=None, *, analytics=None)` replaces `completion` and `acompletion` on the `litellm` module (a monkeypatch, unlike the other integrations' proxies); sync and async, streamed or not. Frameworks that call `litellm.completion` / `acompletion` are covered too: smolagents, and [CrewAI](#crewai) and [DSPy](#dspy) once set to use LiteLLM; a `from litellm import completion` bound before `instrument_litellm()` is not. Other functions (`responses`, `text_completion`, `embedding`) pass through untracked. The Node.js SDK has no LiteLLM SDK: it tracks a LiteLLM proxy through `wrapOpenAI`.
+`instrument_litellm(module=None, *, analytics=None)` replaces `completion` and `acompletion` on the `litellm` module (a monkeypatch, unlike the other integrations' proxies); sync and async, streamed or not. Frameworks that call `litellm.completion` / `acompletion` are covered too: smolagents, [DSPy](#dspy) once set to use LiteLLM, and CrewAI with `is_litellm=True` (use [`instrument_crewai()`](#crewai) instead, which also covers CrewAI's native providers); a `from litellm import completion` bound before `instrument_litellm()` is not. Other functions (`responses`, `text_completion`, `embedding`) pass through untracked. The Node.js SDK has no LiteLLM SDK: it tracks a LiteLLM proxy through `wrapOpenAI`.
 
 - One call per `completion`: with `fallbacks=`, LiteLLM calls `litellm.acompletion` again for each attempt, and those attempts are not reported on their own. The call is reported from the model that answered, with `requested_model` naming the one asked for.
 - Provider: LiteLLM's `custom_llm_provider` through the shared alias table (`gemini` -> `gcp.gemini`, `vertex_ai` -> `gcp.vertex_ai`, `bedrock` -> `aws.bedrock`), else the vendor prefix of the routed model (`anthropic/...` -> `anthropic`).
@@ -28,29 +63,9 @@ What each integration tracks, and its edge cases. Setup snippets are in the [REA
 - `instrument_litellm()` is idempotent; `uninstrument_litellm()` restores the original functions unless your code replaced them since. The `litellm` extra allows `>=1.88.6,<2` (1.88.6 is the first release without the open LiteLLM security advisories); tested with 1.103.1 and 1.88.6.
 - LiteLLM 1.83.1 to 1.106.x require `openai<3`; 1.108.0 and later allow `openai` 3. With an older LiteLLM, install `openai` 2, or track a LiteLLM proxy through `wrap_openai` instead.
 
-### CrewAI
+### CrewAI through LiteLLM
 
-Verified with `crewai` 1.15.39 and `litellm` 1.105.3 on Anthropic: tool calls, streaming, prompt caching, provider errors and structured-output re-asks. Each `completion` is one call, and each re-ask another; capture off kept prompts, answers and tool arguments out of the events.
-
-```sh
-pip install "crewai[litellm]==1.15.39" "litellm==1.105.3" "rudderstack-ai[litellm]==0.13.0"
-```
-
-```python
-from rudderstack.ai import ai_interaction
-from rudderstack.ai.litellm import instrument_litellm
-
-instrument_litellm()  # before importing CrewAI
-from crewai import LLM
-
-llm = LLM(model="anthropic/claude-haiku-4-5", is_litellm=True)  # give it to your agents
-with ai_interaction(user_id=user_id, conversation_id=chat_id):
-    result = crew.kickoff()
-```
-
-- Set `is_litellm=True`. Without it, CrewAI sends Anthropic (and other providers it supports natively) through the provider's own SDK, which this integration does not see; the `anthropic/` prefix alone does not route through LiteLLM.
-- Instructor re-asks for structured output are separate calls. Instructor encodes the output schema as a tool, so it appears in `tool_breakdown`. Tool calls carry no success, error or duration, as for every LiteLLM call.
-- `capture_content` covers RudderStack events only. CrewAI's own tracing and telemetry (`CREWAI_TRACING_ENABLED`, `share_crew`) can send prompts and task text elsewhere; turn them off separately.
+Use [`instrument_crewai()`](#crewai) instead: it tracks CrewAI's native providers too, so the `is_litellm=True` workaround is no longer needed. With both on, each call is counted once.
 
 ### DSPy
 

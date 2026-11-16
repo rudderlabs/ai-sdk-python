@@ -14,6 +14,7 @@ from conftest import has_tracing_extra
 # The integration module, and the provider package it is used with.
 INTEGRATIONS = {
     "rudderstack.ai": None,
+    "rudderstack.ai.crewai": None,
     "rudderstack.ai.openai": "openai",
     "rudderstack.ai.anthropic": "anthropic",
     "rudderstack.ai.langchain": "langchain_core",

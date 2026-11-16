@@ -112,6 +112,7 @@ Integration = Literal[
     "claude-agent-sdk",
     "openai-agents",
     "litellm",
+    "crewai",
     "mcp",
     "manual",
     "tracing",

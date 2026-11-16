@@ -1,0 +1,5 @@
+{
+  "native-only": {"llm_call_count": 1, "total_input_tokens": 60, "total_output_tokens": 4},
+  "litellm+crewai": {"llm_call_count": 1, "total_input_tokens": 60, "total_output_tokens": 4},
+  "wrapper+crewai": {"llm_call_count": 1, "total_input_tokens": 60, "total_output_tokens": 4}
+}

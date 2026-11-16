@@ -40,6 +40,8 @@ google-genai = ["google-genai>=2.0.0,<3"]
 openai-agents = ["openai-agents>=0.8.4,<0.25"]
 # 1.88.6: the first release without the open LiteLLM security advisories (GHSA-3cv6-jpf6-8222 and older).
 litellm = ["litellm>=1.88.6,<2"]
+# Native-provider event bus fields verified on 1.15.39.
+crewai = ["crewai>=1.15.39,<2"]
 # rudderstack.ai.mcp: the official MCP Python SDK. 2.x serves the handshake versions (2025-11-25 and
 # earlier) and the stateless 2026-07-28; 1.x (FastMCP) the handshake versions only. 1.30.0: the tested floor.
 mcp = ["mcp>=1.30.0,<3"]
@@ -110,6 +112,12 @@ mcp1 = [
     { include-group = "test" },
     "mcp==1.30.0",
 ]
+crewai = [
+    { include-group = "test" },
+    "crewai==1.15.39",
+    "anthropic==1.12.1",
+    "litellm==1.105.3",
+]
 release = [
     "twine==7.0.0",
     "check-wheel-contents==0.6.3",
@@ -124,6 +132,28 @@ required-version = "==0.12.24"
 default-groups = ["dev"]
 # LiteLLM requires openai<3; the tracing examples pin openai 3. uv locks each side separately.
 conflicts = [
+    [{ extra = "crewai" }, { group = "dev" }],
+    [{ group = "crewai" }, { group = "dev" }],
+    [{ extra = "crewai" }, { group = "pydantic-ai" }],
+    [{ group = "crewai" }, { group = "pydantic-ai" }],
+    # CrewAI requires openai<3 and mcp<2; its tests run in a separate environment.
+    [{ extra = "crewai" }, { package = "example-tracing-openai" }],
+    [{ extra = "crewai" }, { package = "example-tracing-fastapi-chat" }],
+    [{ extra = "crewai" }, { package = "example-mcp-server" }],
+    [{ extra = "crewai" }, { package = "example-mcp-server-lowlevel" }],
+    [{ extra = "crewai" }, { package = "example-openai-agents-mcp" }],
+    [{ extra = "crewai" }, { package = "example-claude-agent-sdk-quickstart" }],
+    [{ extra = "crewai" }, { extra = "mcp" }],
+    [{ extra = "crewai" }, { extra = "all" }],
+    [{ group = "crewai" }, { package = "example-tracing-openai" }],
+    [{ group = "crewai" }, { package = "example-tracing-fastapi-chat" }],
+    [{ group = "crewai" }, { package = "example-mcp-server" }],
+    [{ group = "crewai" }, { package = "example-mcp-server-lowlevel" }],
+    [{ group = "crewai" }, { package = "example-openai-agents-mcp" }],
+    [{ group = "crewai" }, { package = "example-claude-agent-sdk-quickstart" }],
+    [{ group = "crewai" }, { extra = "mcp" }],
+    [{ group = "crewai" }, { extra = "all" }],
+    [{ group = "crewai" }, { group = "litellm" }],
     [{ extra = "litellm" }, { package = "example-tracing-openai" }],
     [{ extra = "litellm" }, { package = "example-tracing-fastapi-chat" }],
     [{ extra = "all" }, { package = "example-tracing-openai" }],
@@ -201,6 +231,8 @@ markers = [
 # Sockets of provider clients the tests drop are reclaimed by GC; the library opens none itself.
 filterwarnings = [
     "error",
+    # CrewAI seals rag but Python attaches imported child modules.
+    "ignore:Cannot set an attribute on .crewai.rag.:ImportWarning",
     "ignore::ResourceWarning",
     # Minimum botocore signs real requests with utcnow(); keep testing that supported version.
     'ignore:datetime.datetime.utcnow\(\) is deprecated.*:DeprecationWarning:botocore.auth',
