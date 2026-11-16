@@ -146,7 +146,7 @@ When Clerk, WorkOS, Auth0 or Stytch protects your server, each request already c
 
 Clerk issues OAuth access tokens to MCP clients as JWTs by default; `sub` is the Clerk user ID (`user_...`). Enable `user:org:read` on the OAuth application and list it in the protected resource metadata's `scopes_supported`. When the client requests that scope, the consent screen lets the user pick an organisation and the token includes a top-level `org_id`; with consent disabled, it uses the user's last active organisation. Without that scope, there is no `org_id` and `account_id` stays unset ([Clerk's organisation scope](https://clerk.com/changelog/2026-05-14-oauth-organizations)).
 
-For JWT tokens, install `PyJWT[crypto]==2.15.1` (this sample uses `mcp==2.2.0`). Pass this `TokenVerifier` as `token_verifier` when constructing your HTTP `MCPServer` with its `AuthSettings`; the MCP bearer middleware calls it before `identify`. It uses Clerk's [JWKS URL](https://clerk.com/docs/guides/sessions/manual-jwt-verification) and verifies the signature, expiry and audience (your MCP resource URL) before reading claims.
+For JWT tokens, install `PyJWT[crypto]==2.15.1` (this sample uses `mcp==2.2.0`). Pass this `TokenVerifier` as `token_verifier` when constructing your HTTP `MCPServer` with its `AuthSettings`; the MCP bearer middleware calls it before `identify`. It uses Clerk's [JWKS URL](https://clerk.com/docs/guides/sessions/manual-jwt-verification) and verifies the signature, expiry and audience (your MCP resource URL) before reading claims. Clerk adds `aud` only after you add that URL under **Agents → MCP servers** in the Clerk Dashboard; until then, audience verification rejects every token.
 
 ```python
 from asyncio import to_thread
