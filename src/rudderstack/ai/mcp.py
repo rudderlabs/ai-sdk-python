@@ -898,6 +898,8 @@ class _ResponseCapture:
     pending: list[Callable[[], None]] = field(default_factory=list)
     props: dict[str, Any] | None = None
     dispatch: Any = None  # the request's dispatch context, when the observer knows it
+    writer: Any = None  # the object whose write answers the request, when the observer checks it
+    response: Any = None  # the final response, held until it is written
     claimed: bool = False
     closed: bool = False
 

@@ -9,6 +9,7 @@ import importlib
 import importlib.metadata
 import json
 import logging
+import warnings
 from pathlib import Path
 
 import anyio
@@ -744,52 +745,54 @@ async def test_v2_modern_http_uses_final_response(
     assert props["error_message"] == "Final text for [email]"
 
 
+def private_names():
+    dispatcher = importlib.import_module("mcp.shared.jsonrpc_dispatcher").JSONRPCDispatcher
+    modern = importlib.import_module("mcp.server._streamable_http_modern")
+    manager = importlib.import_module("mcp.server.streamable_http_manager")
+    return [
+        ("stream", dispatcher, "_handle_request"),
+        ("stream", dispatcher, "_write"),
+        ("modern", modern, "_to_jsonrpc_response"),
+        ("modern", modern, "handle_modern_request"),
+        ("modern", manager, "handle_modern_request"),
+    ]
+
+
 @V2
 def test_v2_install_is_idempotent(local_analytics):
-    from mcp.server import _streamable_http_modern as modern
-    from mcp.shared.jsonrpc_dispatcher import JSONRPCDispatcher
-
     from rudderstack.ai import _mcp_v2
 
     for _ in range(2):
         rmcp.wrap_mcp_server(build("lowlevel", "rpc"), analytics=local_analytics.client)
-    handle = JSONRPCDispatcher._handle_request
-    for patched in (handle, JSONRPCDispatcher._write, modern._to_jsonrpc_response):
+    for _, owner, name in private_names():
+        patched = getattr(owner, name)
         assert getattr(patched, _mcp_v2._PATCHED)
         assert not getattr(patched.__wrapped__, _mcp_v2._PATCHED, False)
 
 
 @V2
-@pytest.mark.parametrize(
-    ("path", "name"),
-    [
-        ("stream", "_handle_request"),
-        ("stream", "_write"),
-        ("modern", "_to_jsonrpc_response"),
-    ],
-)
-def test_v2_missing_private_name_is_logged_and_skipped(monkeypatch, caplog, path, name):
+@pytest.mark.parametrize("missing", range(5))
+def test_v2_missing_private_name_is_logged_and_skipped(monkeypatch, caplog, missing):
     from rudderstack.ai import _mcp_v2
 
-    dispatcher = importlib.import_module("mcp.shared.jsonrpc_dispatcher").JSONRPCDispatcher
-    modern = importlib.import_module("mcp.server._streamable_http_modern")
-    names = [(dispatcher, "_handle_request"), (dispatcher, "_write"), (modern, "_to_jsonrpc_response")]
+    names = private_names()
     # Start from the unpatched library: earlier tests in this process installed the observers.
-    for owner, attr in names:
-        current = getattr(owner, attr)
+    for _, owner, name in names:
+        current = getattr(owner, name)
         if getattr(current, _mcp_v2._PATCHED, False):
-            monkeypatch.setattr(owner, attr, current.__wrapped__)
+            monkeypatch.setattr(owner, name, current.__wrapped__)
     monkeypatch.setattr(_mcp_v2, "_installed", False)
-    monkeypatch.delattr(dispatcher if path == "stream" else modern, name)
+    path, owner, name = names[missing]
+    monkeypatch.delattr(owner, name)
     caplog.set_level(logging.DEBUG, logger="rudderstack.ai")
 
     _mcp_v2.install()  # never raises
 
     assert "error_message is left out on this path" in caplog.text
-    for owner, attr in names:
-        patched = getattr(getattr(owner, attr, None), _mcp_v2._PATCHED, False)
+    for other_path, other, other_name in names:
+        patched = getattr(getattr(other, other_name, None), _mcp_v2._PATCHED, False)
         # The path missing a name stays unpatched; the other path is still observed.
-        assert patched == ((owner is modern) == (path == "stream"))
+        assert patched == (other_path != path)
 
 
 @V2
@@ -808,6 +811,7 @@ async def test_v2_write_matches_raw_ids_and_flushes_failed_write(local_analytics
     emitted = []
     props = {"request_id": "1"}
     capture = rmcp._ResponseCapture("1", "tools/call", [lambda: emitted.append(props.copy())], props)
+    capture.writer = dispatcher
     token = rmcp._response.set(capture)
     try:
         # A server-to-client request, a numeric id and an unrelated id never consume the capture.
@@ -949,3 +953,98 @@ async def test_v2_retried_call_next_records_the_last_attempt(local_analytics):
     assert (first["argument_keys"], second["argument_keys"]) == ([], ["unknown"])  # unregistered names
     assert "error_message" not in first
     assert second["error_message"] == "Attempt 2"
+
+
+@V2
+async def test_v2_client_dispatcher_write_cannot_answer_the_tool_request(local_analytics):
+    # The in-memory client's dispatcher can inherit the server request's context; its writes never count.
+    server = build("lowlevel", "error")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+
+    async def roots_first(ctx, call_next):
+        result = await call_next(ctx)
+        if ctx.method == "tools/call":
+            with warnings.catch_warnings():
+                # roots is deprecated, but still a server-to-client request
+                warnings.simplefilter("ignore", exceptions.MCPDeprecationWarning)
+                for _ in range(2):  # server-to-client ids 1 and 2: the second shares the tool request's id
+                    with contextlib.suppress(Error):
+                        await ctx.session.list_roots()
+        return result
+
+    async def list_roots(*args):
+        return types.ErrorData(code=types.INTERNAL_ERROR, message="Client roots unavailable")
+
+    outer_middleware(server, roots_first)
+    from mcp import Client
+
+    async with Client(server, mode="legacy", list_roots_callback=list_roots) as client:
+        result = await client.call_tool("lookup", {})
+    print("RID", properties(local_analytics)["request_id"])
+    assert result.content[0].text == TEXT
+    assert properties(local_analytics)["error_message"] == "Warehouse timed out for [email]"
+
+
+@V2
+@pytest.mark.parametrize("json_response", [True, False])
+async def test_v2_modern_http_failed_send_omits_error_message(local_analytics, json_response):
+    from mcp.server import streamable_http_manager as manager
+
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    body = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "lookup",
+                "arguments": {},
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientInfo": {"name": "raw", "version": "1"},
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                },
+            },
+        }
+    ).encode()
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "scheme": "http",
+        "method": "POST",
+        "path": "/mcp",
+        "raw_path": b"/mcp",
+        "root_path": "",
+        "query_string": b"",
+        "server": ("127.0.0.1", 80),
+        "client": ("127.0.0.1", 50000),
+        "headers": [
+            (b"content-type", b"application/json"),
+            (b"accept", b"application/json, text/event-stream"),
+            (b"mcp-protocol-version", b"2026-07-28"),
+            (b"mcp-method", b"tools/call"),
+            (b"mcp-name", b"lookup"),
+            (b"host", b"127.0.0.1"),
+        ],
+    }
+    received = iter([{"type": "http.request", "body": body, "more_body": False}])
+
+    async def receive():
+        return next(received, None) or await anyio.sleep_forever()
+
+    sent = []
+
+    async def send(message):
+        sent.append(message["type"])
+        if message["type"] == "http.response.body" and not message.get("more_body", False):
+            raise anyio.BrokenResourceError
+
+    with contextlib.suppress(anyio.BrokenResourceError, BaseExceptionGroup):
+        async with server.lifespan(server) as state:
+            await manager.handle_modern_request(server, None, json_response, state, scope, receive, send)
+    assert sent[-1] == "http.response.body"
+    props = properties(local_analytics)
+    assert props["tool_status"] == "error"
+    assert "error_message" not in props
