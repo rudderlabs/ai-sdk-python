@@ -2510,7 +2510,7 @@ class Interaction:
         purpose = seen.call_purpose if seen.call_purpose is not None else purpose
         fallback = seen.fallback_used if seen.fallback_used is not None else fallback
         own_byok = seen.byok if seen.byok is not None else own_byok
-        priced = None if error_type == "cancelled" else credits_of(credits)
+        priced = None if seen.error_type == "cancelled" else credits_of(credits)
         explicit = priced is not None
         hook = _config.credits
         if (

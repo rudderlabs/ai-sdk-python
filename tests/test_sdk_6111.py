@@ -719,3 +719,96 @@ def test_ga_enriching_repeat_prices_larger_reported_count_without_replacing_usag
     assert priced == [(10, 1), (10, 3)]
     last = segments(analytics)[-1]
     assert (last["llm_call_count"], last["total_input_tokens"], last["total_credits"]) == (1, 10, 3)
+
+
+@pytest.mark.parametrize("field", ["agent_name", "call_purpose", "fallback_used", "byok"])
+@pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
+@pytest.mark.parametrize("span", [False, True])
+def test_r1_cancelled_calls_never_gain_credits(analytics, monkeypatch, field, mode, span):
+    configure(emit_llm_calls=True, credits=lambda _: pytest.fail("cancelled call priced"))
+    original = start_interaction(user_id="u")
+    first = {**CALL, **WINDOW, "from_span": span, "response_id": "r1", "error_type": "cancelled"}
+    interaction = original
+    if mode == "segment":
+        original._record(**first)
+    else:
+        send = original._send
+
+        def deliver(event, props, timestamp=None):
+            send(event, props, timestamp)
+            if props.get("response_status") == "paused":
+                original._record(**first)
+
+        monkeypatch.setattr(original, "_send", deliver)
+        snapshot = original.pause()
+        monkeypatch.setattr(original, "_send", send)
+        if mode == "json":
+            interaction = start_interaction(resume=json.loads(json.dumps(snapshot)))
+        else:
+            original.resume()
+    interaction._record(
+        **{
+            **first,
+            "error_type": None,
+            "credits": 7,
+            field: True if field in ("fallback_used", "byok") else "answer",
+        }
+    )
+    interaction.end()
+    sent = segments(analytics)
+    assert sum(p["llm_call_count"] for p in sent) == 1
+    assert sum(p["total_input_tokens"] for p in sent) == 10
+    assert sent[-1]["response_status"] == "cancelled"
+    assert all("total_credits" not in p for p in sent)
+    assert all("credits" not in e["properties"] for e in analytics.named("ai_llm_response_received"))
+
+
+def review_pending(monkeypatch, mode, record):
+    original = start_interaction(user_id="u")
+    if mode == "segment":
+        record(original)
+        return original
+    send = original._send
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if props.get("response_status") == "paused":
+            record(original)
+
+    monkeypatch.setattr(original, "_send", deliver)
+    snapshot = original.pause()
+    monkeypatch.setattr(original, "_send", send)
+    if mode == "json":
+        return start_interaction(resume=json.loads(json.dumps(snapshot)))
+    original.resume()
+    return original
+
+
+
+@pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
+@pytest.mark.parametrize("span", [False, True])
+@pytest.mark.parametrize("error", [None, "timeout", "cancelled"])
+def test_r1_credits_follow_retained_status(analytics, monkeypatch, mode, span, error):
+    configure(credits=lambda _: 1)
+    call = {**CALL, **WINDOW, "from_span": span, "response_id": "status"}
+    interaction = review_pending(monkeypatch, mode, lambda i: i._record(**call, error_type=error))
+    interaction._record(**call, error_type="cancelled", agent_name="agent", credits=7)
+    interaction.end()
+    response = segments(analytics)[-1]
+    if error == "cancelled":
+        assert "total_credits" not in response
+    else:
+        assert response["total_credits"] == 7
+
+
+@pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
+def test_r1_successful_twin_replacement_keeps_explicit_credits(analytics, monkeypatch, mode):
+    configure(credits=lambda _: 1)
+    call = {**CALL, **WINDOW, "response_id": "status-twin"}
+    interaction = review_pending(
+        monkeypatch, mode, lambda i: i._record(**call, from_span=True, error_type="cancelled")
+    )
+    interaction._record(**call, agent_name="agent", credits=7)
+    interaction.end()
+    assert segments(analytics)[-1]["response_status"] == "success"
+    assert segments(analytics)[-1]["total_credits"] == 7
