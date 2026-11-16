@@ -1,6 +1,7 @@
 """Shared User-Agent fixture and HTTP fallback parity on both MCP SDK lines."""
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,6 +30,7 @@ def test_products_match_shared_fixture():
     assert FIXTURE["products"] == rmcp._USER_AGENT_CLIENTS
     assert set(FIXTURE["versionless_products"]) == rmcp._USER_AGENT_VERSIONLESS
     assert rmcp._USER_AGENT_VERSION.pattern == FIXTURE["version_pattern"]
+    assert rmcp._USER_AGENT_VERSION.flags == re.UNICODE  # no flags beyond the str default
 
 
 @pytest.mark.parametrize(
