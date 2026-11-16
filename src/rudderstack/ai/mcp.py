@@ -149,6 +149,9 @@ META_TRACEPARENT = "traceparent"
 META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion"
 META_CLIENT_INFO = "io.modelcontextprotocol/clientInfo"
 META_CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
+# Only `model` is read under these, in order: SEP-2817, then Codex CLI.
+META_AI_INVOCATION = "io.modelcontextprotocol/aiInvocation"
+META_CODEX_TURN = "x-codex-turn-metadata"
 
 ID_MAX_CHARS = 256
 """Cap for opaque IDs read off the wire (interaction_id, trace_id, session ID)."""
@@ -466,6 +469,21 @@ def _protocol_version(value: Any) -> str | None:
     if value is None:
         return None
     return value if isinstance(value, str) and _PROTOCOL_VERSION.fullmatch(value) else "unknown"
+
+
+_CALLER_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]*(?:@[0-9]+)?")
+
+
+def _caller_model(meta: Mapping[str, Any]) -> dict[str, str]:
+    """``caller_model`` from the known ``_meta`` keys' ``model`` only (shared fixture); client-asserted."""
+    for key in (META_AI_INVOCATION, META_CODEX_TURN):
+        holder = meta.get(key)
+        model = holder.get("model") if isinstance(holder, Mapping) else None
+        if not isinstance(model, str) or not (value := model.strip(_WHITE_SPACE)):
+            continue
+        valid = len(value) <= LABEL_MAX_CHARS and _CALLER_MODEL.fullmatch(value) is not None
+        return {"caller_model": value if valid else "unknown", "caller_model_source": "client_metadata"}
+    return {}
 
 
 def _client_label(value: Any) -> str | None:
@@ -1775,6 +1793,7 @@ class _Middleware:
             props["call_index"] = call.position.call_index
             _put(props, "ms_since_previous_call", call.position.ms_since_previous_call)
         props["progress_requested"] = req.progress_requested
+        props.update(_caller_model(_mapping(req.params.get("_meta"))))
         props.update(self._context_fields(call.context))
         return props
 
