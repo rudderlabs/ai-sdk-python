@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib
 import importlib.metadata
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -299,3 +301,37 @@ def test_non_mapping_interaction_policy_keeps_bool_coercion(analytics, entry):
     else:
         with rudderstack.ai.ai_task("t", capture_content=0) as i:
             assert i.capture_content is False
+
+
+_FIXTURE = json.loads((Path(__file__).parents[1] / "spec/fixtures/capture-policy-v0.1.json").read_text())
+
+
+_ENTRIES = {"interaction": ("start_interaction", "ai_interaction"), "task": ("ai_task",)}
+
+
+@pytest.mark.parametrize(
+    ("case", "entry"),
+    [
+        pytest.param(c, entry, id=f"{c['name']}-{entry}")
+        for c in _FIXTURE["invalid_at_call_site"]
+        if "python" not in (c.get("not_applicable") or {})
+        for entry in _ENTRIES[c["level"]]
+    ],
+)
+def test_fixture_invalid_at_call_site(analytics, case, entry):
+    """capture-policy-v0.1.json invalid_at_call_site: TypeError from the call that opens it, nothing sent."""
+    value = case["capture_content"]
+
+    def call() -> None:
+        if entry == "start_interaction":
+            start_interaction(user_id="u", capture_content=value)
+        elif entry == "ai_interaction":
+            with ai_interaction(user_id="u", capture_content=value):
+                pytest.fail("the body must not run")
+        else:
+            with rudderstack.ai.ai_task("t", capture_content=value):
+                pytest.fail("the body must not run")
+
+    with pytest.raises(TypeError):
+        call()
+    assert not analytics.events
