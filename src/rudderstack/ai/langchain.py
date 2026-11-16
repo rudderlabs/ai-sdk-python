@@ -77,6 +77,7 @@ from ._core import (
     Interaction,
     Trigger,
     _call_details,
+    _join_var,
     answer_error_type_for_exception,
     call_details,
     current_interaction,
@@ -548,7 +549,16 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             if parent_run_id in self._closed_runs or (parent is not None and parent.interaction.ended):
                 self._remember_closed_locked(run_id)
                 return None
-            if parent is not None:
+            # A run started inside join_interaction counts there, though its span keeps its real parent.
+            joined = _join_var.get()
+            if (
+                joined is not None
+                and not joined.ended
+                and parent is not None
+                and parent.interaction is not joined
+            ):
+                info = _RunInfo(joined, owned=False)
+            elif parent is not None:
                 info = _RunInfo(parent.interaction, owned=False)
             else:
                 active = current_interaction()

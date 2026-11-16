@@ -85,12 +85,19 @@ class AgentsIntegrationSpans:
         reserved = self.ids.get(key)
         if reserved and reserved.span and reserved.span.ended:
             return
+        # A span started inside join_interaction counts there, without moving its trace's owner.
+        joined = _core._join_var.get()
+        joins = reserved is None and joined is not None and not joined.ended
         interaction = (
-            reserved.interaction if reserved else self.interactions.get(sdk.trace_id)
-        ) or _core.current_interaction()
+            joined
+            if joins
+            else (reserved.interaction if reserved else self.interactions.get(sdk.trace_id))
+            or _core.current_interaction()
+        )
         if interaction is None:
             return
-        self.interactions[sdk.trace_id] = interaction
+        if not joins or sdk.trace_id not in self.interactions:
+            self.interactions[sdk.trace_id] = interaction
         data = sdk.span_data
         kind = get(data, "type")
         operation = (

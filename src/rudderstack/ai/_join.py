@@ -10,7 +10,7 @@ import time
 from typing import Any
 
 from . import _span
-from ._core import Interaction, _config, _ctx_var, _interaction_var, open_interaction, safe_call
+from ._core import Interaction, _config, _ctx_var, _interaction_var, _join_var, open_interaction, safe_call
 
 logger = logging.getLogger("rudderstack.ai")
 _SPAN_ID = re.compile(r"[0-9a-f]{16}")
@@ -93,10 +93,11 @@ class _JoinScope:
         frame: _Frame = ()
         if joined is not None:
             interaction, parent = joined
-            # The run's own context, never the caller's metadata.
+            # The run's own context, never the caller's metadata; framework runs started here count there.
             context = safe_call(interaction._saved_context)
             frame = (
                 (_interaction_var, _interaction_var.set(interaction)),
+                (_join_var, _join_var.set(interaction)),
                 *(((_ctx_var, _ctx_var.set(context)),) if context is not None else ()),
                 *(((_span._active, _span._active.set(parent)),) if parent is not None else ()),
             )
@@ -128,7 +129,8 @@ def join_interaction(interaction_id: str, *, parent_span_id: str | None = None) 
     callback library, an in-process job queue. Wrapper calls, :func:`span` and integrations inside
     the block report into the joined interaction, which wins over the current one; the block gets
     it (or ``None``) and runs in its own context (identity, account, agent version, variant,
-    conversation, session), never the caller's.
+    conversation, session), never the caller's. A framework run started in the block counts for
+    the joined interaction even when its parent run belongs to another one, and keeps its span parent.
     With ``emit_spans``, ``parent_span_id`` (a span handle's ``span_id``, even of
     a span that already ended) parents the SDK spans started directly in the block, in the
     interaction's trace, ahead of the current SDK or OpenTelemetry parent; it is ignored with spans

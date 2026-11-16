@@ -333,9 +333,10 @@ Joining an open interaction, and optionally a parent SDK span, by ID where the S
 - `lost`: children run with no interaction, context or SDK span, as on a bare worker thread, a callback library or a goroutine on a fresh context;
 - `join`: the join API with the ID of interaction `interaction` (`"unknown"` is an ID no interaction has) and, when present, the span ID of manual span `parent` (`"invalid"` is the malformed ID `xyz`; with spans off, pass whatever the no-op handle returns);
 - `manual`: a `span()` named `label` with operation `execute_tool`;
-- `wrapper`: one provider wrapper call for model `label`.
+- `wrapper`: one provider wrapper call for model `label`;
+- `framework_run`: a framework integration run named `label` (a chain run, or with `model: true` one model run reporting one call), started inside the current scope with `parent` naming an earlier `framework_run` as its framework parent run. Scenarios with it have `requires: "integration"`; drivers without framework integrations skip them.
 
-`expected.answers` is the `llm_call_count` summed over each labelled interaction's `ai_response_received`; `other_answers` counts `ai_response_received` events of any other interaction. `warnings` is the number of join warnings, with each warning kind re-armed before the scenario. `spans` lists every exported `ai_otel_span` by label (a wrapper span's `chat <model>` name maps to its model label) with its parent's label, or `null` for a root; every exported span belongs to the first interaction in `answers`.
+`expected.answers` is the `llm_call_count` summed over each labelled interaction's `ai_response_received`; `other_answers` counts `ai_response_received` events of any other interaction. `warnings` is the number of join warnings, with each warning kind re-armed before the scenario. `spans` lists every exported `ai_otel_span` by label (a wrapper span's `chat <model>` name maps to its model label) with its parent's label, or `null` for a root; every exported span belongs to its `interaction` label when given, else to the first interaction in `answers`. A framework run started inside a join counts for the joined interaction, while its span keeps its framework parent.
 
 ## Tool output failure fixture
 

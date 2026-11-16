@@ -1267,6 +1267,10 @@ _ctx_var: contextvars.ContextVar[AIContext | None] = contextvars.ContextVar(
 _interaction_var: contextvars.ContextVar[Interaction | None] = contextvars.ContextVar(
     "rudderstack_ai_interaction", default=None
 )
+# The interaction of the innermost join_interaction scope: framework runs started in it count there.
+_join_var: contextvars.ContextVar[Interaction | None] = contextvars.ContextVar(
+    "rudderstack_ai_join", default=None
+)
 
 
 @contextlib.contextmanager

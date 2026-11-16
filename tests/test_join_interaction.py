@@ -6,11 +6,14 @@ import asyncio
 import contextvars
 import json
 import logging
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import pytest
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, LLMResult
 
 import rudderstack.ai as ai
 from rudderstack.ai import _join
@@ -49,6 +52,11 @@ def test_shared_fixture(scenario: dict[str, Any], analytics: Any, caplog: Any) -
     caplog.set_level(logging.WARNING, logger="rudderstack.ai")
     interactions: dict[str, str] = {}
     spans: dict[str, str] = {}
+    # LangChain stands in for every framework integration: runs linked by their parent run IDs.
+    from rudderstack.ai.langchain import RudderStackCallbackHandler
+
+    handler = RudderStackCallbackHandler()
+    runs: dict[str, Any] = {}
 
     def run_all(steps: list[dict[str, Any]]) -> None:
         for step in steps:
@@ -75,6 +83,30 @@ def test_shared_fixture(scenario: dict[str, Any], analytics: Any, caplog: Any) -
             with ai.span(name=step["label"], operation="execute_tool") as handle:
                 spans[step["label"]] = handle.span_id
                 run_all(children)
+        elif kind == "framework_run":
+            label = step["label"]
+            runs[label] = uuid.uuid4()
+            parent = runs.get(step.get("parent", ""))
+            if step.get("model"):
+                handler.on_chat_model_start(
+                    {},
+                    [],
+                    run_id=runs[label],
+                    parent_run_id=parent,
+                    metadata={"ls_provider": "openai", "ls_model_name": label},
+                )
+                handler.on_llm_end(
+                    LLMResult(
+                        generations=[[ChatGeneration(message=AIMessage("ok"))]],
+                        llm_output={"token_usage": {"prompt_tokens": 1, "completion_tokens": 1}},
+                    ),
+                    run_id=runs[label],
+                    parent_run_id=parent,
+                )
+                return
+            handler.on_chain_start({}, {}, run_id=runs[label], parent_run_id=parent, name=label)
+            run_all(children)
+            handler.on_chain_end({}, run_id=runs[label], parent_run_id=parent)
         else:
             call(step["label"])
 
@@ -105,9 +137,12 @@ def test_shared_fixture(scenario: dict[str, Any], analytics: Any, caplog: Any) -
         }
         for p in exported
     ]
-    assert sorted(got, key=json.dumps) == sorted(expected["spans"], key=json.dumps)
+    want = [{"label": s["label"], "parent": s["parent"]} for s in expected["spans"]]
+    assert sorted(got, key=json.dumps) == sorted(want, key=json.dumps)
     first = next(iter(expected["answers"]))
-    assert all(labels.get(p["interaction_id"]) == first for p in exported)
+    owners = {s["label"]: s.get("interaction", first) for s in expected["spans"]}
+    for p in exported:
+        assert labels.get(p["interaction_id"]) == owners[p["span_name"].removeprefix("chat ")]
 
 
 def test_a_bare_thread_pool_joins_by_id_with_its_parent_span(analytics: Any) -> None:
@@ -194,59 +229,35 @@ async def test_async_with_joins_and_restores_the_context(analytics: Any) -> None
     assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
 
 
-def test_j5_an_interaction_that_is_pausing_is_not_joinable(analytics: Any, monkeypatch: Any) -> None:
-    from rudderstack.ai._core import Interaction
-
-    seen: list[Any] = []
-    interaction = ai.start_interaction(user_id="u")
-    finish = Interaction._finish_pause
-
-    def joining_mid_pause(self: Any, *args: Any) -> Any:
-        # The pause has begun but the run is still listed as open: another thread joins here.
-        with ai.join_interaction(self.id) as joined:
-            seen.append(joined)
-        return finish(self, *args)
-
-    monkeypatch.setattr(Interaction, "_finish_pause", joining_mid_pause)
-    interaction.pause()
-    assert seen == [None]
+def spans_by_name(analytics: Any) -> dict[str, dict[str, Any]]:
+    return {e["properties"]["span_name"]: e["properties"] for e in analytics.named("ai_otel_span")}
 
 
-def test_j4_one_scope_object_is_reusable_re_entrant_and_shareable_across_threads(analytics: Any) -> None:
-    import threading
+def test_j1_an_explicit_parent_wins_over_an_older_openai_agents_function_tool_span(analytics: Any) -> None:
+    from agents import set_trace_processors, set_tracing_disabled
+    from agents.tracing import function_span, trace
 
+    from rudderstack.ai.openai_agents import register_openai_agents_tracing
+
+    ai.configure(emit_spans=True)
+    set_tracing_disabled(False)
+    set_trace_processors([register_openai_agents_tracing()])
     with ai.ai_interaction(user_id="u") as interaction:
-        scope = ai.join_interaction(interaction.id)
-    other = ai.start_interaction(user_id="v")
-    scope = ai.join_interaction(other.id)
-    with scope as first, scope as second:  # re-entrant
-        assert first is second is other
-    assert ai.current_interaction() is None
-    with scope:  # reusable
-        assert ai.current_interaction() is other
-    assert ai.current_interaction() is None
-    barrier = threading.Barrier(2)
-    seen: list[Any] = []
-    errors: list[BaseException] = []
-
-    def worker() -> None:
-        try:
-            with scope:
-                barrier.wait(timeout=5)  # both threads inside the same scope object at once
-                seen.append(ai.current_interaction())
-            seen.append(ai.current_interaction())
-        except BaseException as exc:
-            errors.append(exc)
-
-    threads = [threading.Thread(target=worker) for _ in range(2)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    assert not errors
-    assert sorted(seen, key=lambda i: i is None) == [other, other, None, None]
-    scope.__exit__(None, None, None)  # an unmatched exit never raises
-    other.end()
+        with ai.span(name="p", operation="retrieval") as parent:
+            pass
+        with (
+            trace("run"),
+            function_span(name="lookup"),
+            ai.join_interaction(interaction.id, parent_span_id=parent.span_id),
+        ):
+            call("m")
+            with ai.span(name="inner", operation="execute_tool"):
+                call("n")
+    got = spans_by_name(analytics)
+    assert got["chat m"]["parent_span_id"] == got["p"]["span_id"]
+    # Normal nesting resumes below the joined parent.
+    assert got["inner"]["parent_span_id"] == got["p"]["span_id"]
+    assert got["chat n"]["parent_span_id"] == got["inner"]["span_id"]
 
 
 def test_j3_joined_work_runs_in_the_joined_runs_context_not_the_callers(
@@ -308,3 +319,94 @@ def test_j3_a_resumed_run_joins_with_its_own_fields_only(analytics: Any) -> None
     assert scope is not None
     assert (scope.user_id, scope.account_id, scope.cookies) == ("b-user", "b-account", None)
     resumed.end()
+
+
+def test_j4_one_scope_object_is_reusable_re_entrant_and_shareable_across_threads(analytics: Any) -> None:
+    import threading
+
+    with ai.ai_interaction(user_id="u") as interaction:
+        scope = ai.join_interaction(interaction.id)
+    other = ai.start_interaction(user_id="v")
+    scope = ai.join_interaction(other.id)
+    with scope as first, scope as second:  # re-entrant
+        assert first is second is other
+    assert ai.current_interaction() is None
+    with scope:  # reusable
+        assert ai.current_interaction() is other
+    assert ai.current_interaction() is None
+    barrier = threading.Barrier(2)
+    seen: list[Any] = []
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        try:
+            with scope:
+                barrier.wait(timeout=5)  # both threads inside the same scope object at once
+                seen.append(ai.current_interaction())
+            seen.append(ai.current_interaction())
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not errors
+    assert sorted(seen, key=lambda i: i is None) == [other, other, None, None]
+    scope.__exit__(None, None, None)  # an unmatched exit never raises
+    other.end()
+
+
+def test_j5_an_interaction_that_is_pausing_is_not_joinable(analytics: Any, monkeypatch: Any) -> None:
+    from rudderstack.ai._core import Interaction
+
+    seen: list[Any] = []
+    interaction = ai.start_interaction(user_id="u")
+    finish = Interaction._finish_pause
+
+    def joining_mid_pause(self: Any, *args: Any) -> Any:
+        # The pause has begun but the run is still listed as open: another thread joins here.
+        with ai.join_interaction(self.id) as joined:
+            seen.append(joined)
+        return finish(self, *args)
+
+    monkeypatch.setattr(Interaction, "_finish_pause", joining_mid_pause)
+    interaction.pause()
+    assert seen == [None]
+
+
+def test_j7_an_openai_agents_span_started_inside_a_join_counts_there_and_keeps_its_trace_parent(
+    analytics: Any,
+) -> None:
+    from types import SimpleNamespace
+
+    from rudderstack.ai.openai_agents import RudderStackAgentsTraceProcessor
+
+    ai.configure(emit_spans=True)
+    processor = RudderStackAgentsTraceProcessor()
+
+    def sdk(span_id: str, parent: str | None, kind: str) -> Any:
+        return SimpleNamespace(
+            trace_id="sdk-trace",
+            span_id=span_id,
+            parent_id=parent,
+            started_at="2026-01-01T00:00:00+00:00",
+            ended_at="2026-01-01T00:00:01+00:00",
+            span_data=SimpleNamespace(type=kind, name=span_id),
+            error=None,
+        )
+
+    with ai.ai_interaction(user_id="b") as b, ai.ai_interaction(user_id="a"):
+        run, child = sdk("run-a", None, "agent"), sdk("child", "run-a", "function")
+        processor.on_span_start(run)
+        with ai.join_interaction(b.id):
+            processor.on_span_start(child)
+        processor.on_span_end(child)
+        processor.on_span_end(run)
+        processor.on_trace_end(SimpleNamespace(trace_id="sdk-trace"))
+    got = spans_by_name(analytics)
+    assert got["child"]["interaction_id"] == b.id
+    assert got["run-a"]["interaction_id"] != b.id
+    assert got["child"]["parent_span_id"] == got["run-a"]["span_id"]
+    processor.shutdown()
