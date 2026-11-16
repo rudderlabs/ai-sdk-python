@@ -4036,16 +4036,7 @@ class Interaction:
         # A folded group's unsent call event: it restores as that event and adds no totals.
         for call in self._pending_overflow.values():
             record = _pending_record(call, _PENDING_CALL_FIELDS)
-            fold = call.fold
-            pending.append(
-                {
-                    **record,
-                    "call_event_pending": True,
-                    "history_only": True,
-                    **({"unpriced": True} if fold and fold.unpriced_ok else {}),
-                    **({"fees_unknown": True} if fold and fold.unpriced_server_tools else {}),
-                }
-            )
+            pending.append({**record, "call_event_pending": True, "history_only": True})
         if pending:
             snapshot["pending_calls"] = pending
         tools = [*self._tool_calls, *self._tool_overflow.values()]
