@@ -16,6 +16,7 @@ Pass :func:`rudderstack_mcp_tool_meta` as an MCP server's ``tool_meta_resolver``
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import inspect
 import logging
@@ -386,6 +387,16 @@ class _Run:
 # Strong keys: a _Run's hooks hold its interaction, so weak keys never let go. Bounded (oldest go), and
 # runs whose interaction ended (also by the TTL sweep) are forgotten when a new run starts.
 _runs: BoundedDict[Interaction, _Run] = BoundedDict("openai-agents.runs")
+# The interaction of the tracked run executing in this context: its work counts there, even inside a join.
+_running: contextvars.ContextVar[Interaction | None] = contextvars.ContextVar(
+    "rudderstack_ai_agents_run", default=None
+)
+
+
+def running_interaction() -> Interaction | None:
+    """The tracked run's interaction while that run is executing here and has not finished."""
+    interaction = _running.get()
+    return interaction if interaction is not None and interaction in _runs and not interaction.ended else None
 
 
 def _forget_ended_runs() -> None:
@@ -656,7 +667,8 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
         self._integration_spans.start(span)
 
     def _start(self, span: Any) -> None:
-        interaction = current_interaction()
+        # Work of a tracked run counts for that run, even inside join_interaction.
+        interaction = running_interaction() or current_interaction()
         if interaction is None or interaction not in _runs:
             return  # only spans of tracked runs are ever recorded or walked
         data = get(span, "span_data")
@@ -816,6 +828,7 @@ class _Tracking:
         _forget_ended_runs()
         _runs[interaction] = _Run(provider=provider, hooks=self.hooks)
         self._activation: Any = interaction.activate()
+        self._running: contextvars.Token[Interaction | None] | None = None
         self._active = False
         self._finished = False
 
@@ -823,12 +836,19 @@ class _Tracking:
     def enter(self) -> None:
         if not self._active:
             self._activation.__enter__()
+            self._running = _running.set(self.interaction)
             self._active = True
 
     @guarded("openai_agents.run.exit")
     def exit(self) -> None:
         if self._active:
             self._active = False
+            if self._running is not None:
+                try:
+                    _running.reset(self._running)
+                except ValueError:  # exited in another context than it entered
+                    _running.set(None)
+                self._running = None
             self._activation.__exit__(None, None, None)
 
     @guarded("openai_agents.run.cancel")

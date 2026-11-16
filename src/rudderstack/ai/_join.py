@@ -93,11 +93,12 @@ class _JoinScope:
         frame: _Frame = ()
         if joined is not None:
             interaction, parent = joined
+            outer = _interaction_var.get()
             # The run's own context, never the caller's metadata; framework runs started here count there.
             context = safe_call(interaction._saved_context)
             frame = (
                 (_interaction_var, _interaction_var.set(interaction)),
-                (_join_var, _join_var.set(interaction)),
+                (_join_var, _join_var.set((interaction, outer if outer is not interaction else None))),
                 *(((_ctx_var, _ctx_var.set(context)),) if context is not None else ()),
                 *(((_span._active, _span._active.set(parent)),) if parent is not None else ()),
             )

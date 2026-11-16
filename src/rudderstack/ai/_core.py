@@ -1267,8 +1267,9 @@ _ctx_var: contextvars.ContextVar[AIContext | None] = contextvars.ContextVar(
 _interaction_var: contextvars.ContextVar[Interaction | None] = contextvars.ContextVar(
     "rudderstack_ai_interaction", default=None
 )
-# The interaction of the innermost join_interaction scope: framework runs started in it count there.
-_join_var: contextvars.ContextVar[Interaction | None] = contextvars.ContextVar(
+# The innermost join_interaction scope: the joined interaction, and the one it was entered from.
+# Framework runs started in it count for the joined one; their trace keeps its owner.
+_join_var: contextvars.ContextVar[tuple[Interaction, Interaction | None] | None] = contextvars.ContextVar(
     "rudderstack_ai_join", default=None
 )
 

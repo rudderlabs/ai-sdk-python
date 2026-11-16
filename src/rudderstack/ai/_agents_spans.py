@@ -26,7 +26,8 @@ class _Reservation:
     """A bounded ID and destination retained for delayed ancestor callbacks."""
 
     id: str
-    interaction: _core.Interaction
+    interaction: _core.Interaction | None
+    """None when a joined child reserved it: the parent's own start decides its interaction."""
     span: _span.SpanHandle | None = None
     parent_id: str | None = None
     """The framework parent of the span that took it: reservations outlive finished spans."""
@@ -63,7 +64,7 @@ class AgentsIntegrationSpans:
             self.start(current)
         return self.spans.get(key)
 
-    def span_id(self, key: tuple[str, str], interaction: _core.Interaction) -> str:
+    def span_id(self, key: tuple[str, str], interaction: _core.Interaction | None) -> str:
         if key not in self.ids:
             self.ids[key] = _Reservation(_span.new_span_id(), interaction)
         return self.ids[key].id
@@ -85,19 +86,30 @@ class AgentsIntegrationSpans:
         reserved = self.ids.get(key)
         if reserved and reserved.span and reserved.span.ended:
             return
-        # A span started inside join_interaction counts there, without moving its trace's owner.
-        joined = _core._join_var.get()
-        joins = reserved is None and joined is not None and not joined.ended
+        # Work of a tracked run counts for that run. Other spans started inside join_interaction count
+        # there, without moving their trace's owner.
+        from .openai_agents import running_interaction
+
+        run_interaction = running_interaction()
+        scope = _core._join_var.get()
+        joined, outer = scope if scope is not None else (None, None)
+        joins = (reserved is None or reserved.interaction is None) and run_interaction is None
+        joins = joins and joined is not None and not joined.ended
+        # The trace keeps its owner: a joined span seen first takes the interaction it was entered from.
+        trace_owner = self.interactions.get(sdk.trace_id) or (outer if joins else None)
         interaction = (
             joined
             if joins
-            else (reserved.interaction if reserved else self.interactions.get(sdk.trace_id))
+            else (reserved.interaction if reserved else None)
+            or run_interaction
+            or trace_owner
             or _core.current_interaction()
         )
         if interaction is None:
             return
-        if not joins or sdk.trace_id not in self.interactions:
-            self.interactions[sdk.trace_id] = interaction
+        owner = trace_owner if joins else interaction
+        if owner is not None:
+            self.interactions[sdk.trace_id] = owner
         data = sdk.span_data
         kind = get(data, "type")
         operation = (
@@ -160,9 +172,16 @@ class AgentsIntegrationSpans:
         if handle.otel_replaced:
             pass
         elif parent_id:
-            handle.parent_span_id = self.span_id((sdk.trace_id, parent_id), interaction)
+            # A joined span never decides its not-yet-seen parent's interaction.
+            handle.parent_span_id = self.span_id((sdk.trace_id, parent_id), None if joins else interaction)
         elif parent is not None:
             handle.parent_span_id = parent.span_id
+        # A joined span whose framework parent is not seen yet stays in its trace owner's trace.
+        if joins and trace_owner is not None and parent_id and parent is None:
+            with trace_owner._lock:
+                if trace_owner._sdk_trace_id is None:
+                    trace_owner._sdk_trace_id = _span.new_trace_id()
+                handle.trace_id = trace_owner._sdk_trace_id
         # Otherwise keep the parent begin_integration took from an active OpenTelemetry span, like Node.
         self.spans[key], self.parents[key] = handle, parent_id
         self.sdk_spans[key] = sdk

@@ -546,11 +546,12 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         self._sweep()
         with self._lock:
             parent = self._runs.get(parent_run_id) if parent_run_id else None
+            # A run started inside join_interaction counts there, though its span keeps its real parent.
             if parent_run_id in self._closed_runs or (parent is not None and parent.interaction.ended):
                 self._remember_closed_locked(run_id)
                 return None
-            # A run started inside join_interaction counts there, though its span keeps its real parent.
-            joined = _join_var.get()
+            scope = _join_var.get()
+            joined = scope[0] if scope is not None else None
             if (
                 joined is not None
                 and not joined.ended
