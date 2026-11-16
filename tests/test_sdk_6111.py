@@ -809,6 +809,55 @@ def review_pending(monkeypatch, mode, record):
     return original
 
 
+@pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
+@pytest.mark.parametrize("span", [False, True])
+@pytest.mark.parametrize("threaded", [False, True])
+@pytest.mark.parametrize("field", ["agent_name", "call_purpose", "fallback_used", "byok"])
+def test_r3_repeat_hooks_retain_newer_enrichment_and_pricing(
+    analytics, monkeypatch, mode, span, threaded, field
+):
+    fields = ["agent_name", "call_purpose", "fallback_used", "byok"]
+    inner = fields[(fields.index(field) + 1) % 4]
+
+    def value(f):
+        return True if f in ("byok", "fallback_used") else "answer"
+
+    inject = False
+    call = {**CALL, **WINDOW, "from_span": span, "response_id": "r3"}
+
+    def credits(c):
+        nonlocal inject
+        if inject:
+            inject = False
+
+            def record():
+                interaction._record(**call, **{inner: value(inner)})
+
+            if threaded:
+                thread = threading.Thread(target=record)
+                thread.start()
+                thread.join(timeout=2)
+                assert not thread.is_alive(), "credits hook deadlocked"
+            else:
+                record()
+        return 7 if getattr(c, field) is not None and getattr(c, inner) is not None else 1
+
+    configure(emit_llm_calls=True, credits=credits)
+    interaction = review_pending(monkeypatch, mode, lambda i: i._record(**call))
+    inject = True
+    interaction._record(**call, **{field: value(field)})
+    interaction.end()
+    response = segments(analytics)[-1]
+    assert response["llm_call_count"] == 1
+    assert response["total_input_tokens"] == 10
+    assert response["total_credits"] == 7
+    assert sum(p["llm_call_count"] for p in segments(analytics)) == 1
+    if span:
+        event = analytics.named("ai_llm_response_received")[-1]["properties"]
+        assert event[field] == value(field)
+        assert event[inner] == value(inner)
+        assert event["credits"] == 7
+
 
 @pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
 @pytest.mark.parametrize("span", [False, True])

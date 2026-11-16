@@ -2515,6 +2515,10 @@ class Interaction:
         if priced is None and seen.error_type is not None and seen.error_type != "cancelled":
             priced = seen.credits
         hook = _config.credits
+        metadata = (agent, purpose, fallback, own_byok)
+        prior_credits = seen.credits
+        # Nested repeats must see this enrichment and price the combined metadata.
+        seen.agent_name, seen.call_purpose, seen.fallback_used, seen.byok = metadata
         if (
             priced is None
             and not seen.credits_explicit
@@ -2552,8 +2556,13 @@ class Interaction:
         # A hook can close the segment. Its tombstone still deduplicates this repeat.
         if self._ended or not any(call is seen for call in self._calls):
             return
-        seen.agent_name, seen.call_purpose = agent, purpose
-        seen.fallback_used, seen.byok = fallback, own_byok
+        if (
+            seen.agent_name,
+            seen.call_purpose,
+            seen.fallback_used,
+            seen.byok,
+        ) != metadata or seen.credits != prior_credits:
+            return  # newer enrichment has already priced the combined metadata
         if not seen.credits_explicit:
             seen.credits, seen.credits_explicit = priced, explicit
 
