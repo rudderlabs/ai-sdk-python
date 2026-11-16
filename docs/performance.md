@@ -56,7 +56,7 @@ One process with one event loop tops out at about 400 interactions per second on
 | --- | --- | --- |
 | Open interactions | 10,000 | `limits={"max_open_interactions": ...}` ([details](api.md)) |
 | Interaction lifetime | 1 hour | `interaction_ttl_ms` |
-| Calls kept one by one per interaction | 1,000 | `max_calls_per_interaction` |
+| Model and tool calls kept one by one per interaction | 1,000 each; tool calls still awaiting an outcome may keep up to that many more records, identity only (name, ID, agent, MCP server, parent tool) | `max_calls_per_interaction` |
 | Entries per in-memory map (MCP and integrations) | 10,000 | `max_map_entries` |
 | Event properties | 30,000 serialized bytes | fixed ([details](events.md)) |
 | RudderStack client queue | 10,000 events | the client's `max_queue_size` |
