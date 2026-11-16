@@ -1058,3 +1058,52 @@ def test_keeps_a_history_turns_latency_when_the_reader_falls_behind_after_a_spil
     rudderstack.ai.flush()
     # The turn ran 2 s on the server; real reading time adds to it, so only the lower bound is exact.
     assert 2000 - 5 <= analytics.one("ai_response_received")["properties"]["latency_ms"] <= 2000 + 1000
+
+
+def test_closes_the_source_once_after_it_ended_or_failed(analytics):
+    closed: list[str] = []
+
+    class Source:
+        def __init__(self, name: str, fail: bool) -> None:
+            self.name, self.fail = name, fail
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            if self.fail:
+                raise RuntimeError("read failed")
+            raise StopIteration
+
+        def close(self) -> None:
+            closed.append(self.name)
+
+    class AsyncSource(Source):
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if self.fail:
+                raise RuntimeError("read failed")
+            raise StopAsyncIteration
+
+        async def aclose(self) -> None:
+            closed.append(self.name)
+
+    ended = track_session_events(Source("ended", False), session={"id": "sesn_eof_close"})
+    assert list(ended) == []
+    ended.close()  # type: ignore[attr-defined]
+    ended.close()  # type: ignore[attr-defined]
+    failed = track_session_events(Source("failed", True), session={"id": "sesn_fail_close"})
+    with pytest.raises(RuntimeError):
+        next(failed)
+    failed.close()  # type: ignore[attr-defined]
+
+    async def main() -> None:
+        aended = atrack_session_events(AsyncSource("aended", False), session={"id": "sesn_eof_aclose"})
+        assert [e async for e in aended] == []
+        await aended.aclose()  # type: ignore[attr-defined]
+        await aended.aclose()  # type: ignore[attr-defined]
+
+    asyncio.run(main())
+    assert closed == ["ended", "failed", "aended"]

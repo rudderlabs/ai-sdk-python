@@ -810,6 +810,7 @@ class _TrackedEvents[T]:
         self._iterator: Iterator[T] | None = None
         self._done = False
         self._pending = 0  # reads waiting on the source
+        self._source_closed = False  # close() closed the source; once is enough
 
     def __iter__(self) -> _TrackedEvents[T]:
         return self
@@ -844,9 +845,12 @@ class _TrackedEvents[T]:
 
     def close(self) -> None:
         """Stops reading: ends tracking and closes the source, also before the first read."""
-        if self._done:
+        if not self._done:
+            self._finish(None)
+        # Also after the source ended or failed: its own close may release resources.
+        if self._source_closed:
             return
-        self._finish(None)
+        self._source_closed = True
         # As a `for await` loop closes its source in Node.js: the iterator, and an SDK stream.
         # A read still waiting runs the iterator, which cannot close then: closing an SDK stream ends
         # that read instead.
@@ -877,6 +881,7 @@ class _AsyncTrackedEvents[T]:
         self._iterator: AsyncIterator[T] | None = None
         self._done = False
         self._pending = 0  # reads waiting on the source
+        self._source_closed = False  # close() closed the source; once is enough
 
     def __aiter__(self) -> _AsyncTrackedEvents[T]:
         return self
@@ -911,9 +916,12 @@ class _AsyncTrackedEvents[T]:
 
     async def aclose(self) -> None:
         """Stops reading: ends tracking and closes the source, also before the first read."""
-        if self._done:
+        if not self._done:
+            self._finish(None)
+        # Also after the source ended or failed: its own close may release resources.
+        if self._source_closed:
             return
-        self._finish(None)
+        self._source_closed = True
         # A read still waiting runs the iterator, which cannot close then: closing an SDK stream ends
         # that read instead.
         sources: list[Any] = [self._iterator] if self._iterator is not None and not self._pending else []
