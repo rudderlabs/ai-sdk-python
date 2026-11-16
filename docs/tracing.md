@@ -131,8 +131,14 @@ from rudderstack.ai import ai_interaction, configure, register_price
 from rudderstack.ai.tracing import register_tracing
 
 configure(analytics=analytics, tool_breakdown=True)
-register_price("claude-haiku-4-5", provider="anthropic", input_per_mtok=1, output_per_mtok=5,
-               cached_input_per_mtok=0.1, cache_write_per_mtok=1.25)
+register_price(
+    "claude-haiku-4-5",
+    provider="anthropic",
+    input_per_mtok=1,
+    output_per_mtok=5,
+    cached_input_per_mtok=0.1,
+    cache_write_per_mtok=1.25,
+)
 ```
 
 ### Pydantic AI
@@ -175,8 +181,7 @@ from google.adk.agents import Agent
 from google.adk.models.lite_llm import LiteLlm
 
 tracing = register_tracing(analytics, product_events=True)
-agent = Agent(name="weather", model=LiteLlm(model="anthropic/claude-haiku-4-5"),
-              tools=[lookup_weather])
+agent = Agent(name="weather", model=LiteLlm(model="anthropic/claude-haiku-4-5"), tools=[lookup_weather])
 ```
 
 Use the ADK session's ID as `conversation_id`, because native spans already carry it. After creating the session and runner:
