@@ -4166,11 +4166,11 @@ class Interaction:
             if refused is None:
                 if self._ending or self._pausing or self._ended:
                     return None
-                if self._paused_at is not None:
-                    return self._snapshot()
-                open_streams, self._open_streams = self._open_streams, []
+                paused = self._paused_at is not None
                 self._pausing = True
-                self._pause_count += 1
+                if not paused:
+                    open_streams, self._open_streams = self._open_streams, []
+                    self._pause_count += 1
         if refused is not None:
             report(
                 "pause_refused",
@@ -4179,6 +4179,9 @@ class Interaction:
                 reason=refused,
             )
             return None
+        if paused:
+            # Freeze the rules of tools settled since the pause into the snapshot.
+            return self._frozen_snapshot()
         return self._complete_pause(open_streams, reason, response_text, extra_properties)
 
     def _complete_pause(
@@ -4188,9 +4191,16 @@ class Interaction:
         response_text: str | None,
         extra_properties: Mapping[str, Any] | None,
     ) -> dict[str, Any]:
+        return self._frozen_snapshot(
+            lambda: self._finish_pause(open_streams, reason, response_text, extra_properties)
+        )
+
+    def _frozen_snapshot(self, finish: Callable[[], None] | None = None) -> dict[str, Any]:
+        """Run ``finish``, freeze the pending tool rules and snapshot; always releases the pause guard."""
         snapshot: dict[str, Any] | None = None
         try:
-            self._finish_pause(open_streams, reason, response_text, extra_properties)
+            if finish is not None:
+                finish()
             snapshot = self._prepare_pending_tool_rules()
         finally:
             if snapshot is None:  # preparation already released the guard when it returned a snapshot
