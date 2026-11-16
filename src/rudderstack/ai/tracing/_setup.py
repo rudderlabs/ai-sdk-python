@@ -30,7 +30,14 @@ from .._core import (
 )
 from .._errors import guard, report
 from .._mcp_meta import TRACE_LINKED
-from .._span import active_interaction, otel_call_replaced, register_otel_call, sdk_owns_call
+from .._span import (
+    active_interaction,
+    cover_otel_call,
+    otel_call_covered,
+    otel_call_replaced,
+    register_otel_call,
+    sdk_owns_call,
+)
 from ._event import (
     ANONYMOUS_ID_ATTRIBUTE,
     CONVERSATION_ID_ATTRIBUTE,
@@ -105,9 +112,6 @@ class RudderStackSpanProcessor(SpanProcessor):
         self._pending: BoundedDict[tuple[int, int], dict[str, Any]] = BoundedDict("tracing.pending")
         # Every product span retains its owner, even if that owner pauses before the span ends.
         self._owners: BoundedDict[tuple[int, int], weakref.ref[Interaction]] = BoundedDict("tracing.owners")
-        # Model-call spans inside a call an SDK span sends: recorded, never exported. Kept until the span
-        # ends or is collected, never evicted, so a span in use is never exported twice.
-        self._covered: set[tuple[int, int]] = set()
         self._closed = False
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
@@ -136,16 +140,9 @@ class RudderStackSpanProcessor(SpanProcessor):
         if interaction is None or interaction.ended or span_role(span) != "llm":
             return
         if sdk_owns_call(interaction):
-            key = _key(span)
-            with self._lock:
-                self._covered.add(key)
-            weakref.finalize(span, self._uncover, key)
+            cover_otel_call(span)  # shared: every RudderStack processor drops it at its end
         else:
             register_otel_call(span, interaction.id)
-
-    def _uncover(self, key: tuple[int, int]) -> None:
-        with self._lock:
-            self._covered.discard(key)
 
     def _tag(self, span: Span, parent_context: Context | None) -> None:
         """Identity, conversation and interaction on AI spans; other spans keep theirs for children only."""
@@ -219,15 +216,13 @@ class RudderStackSpanProcessor(SpanProcessor):
                     self._suppressed.discard(key)
                     return
                 # Inside an SDK call, or replaced by one: the SDK span is the one sent.
-                dropped = key in self._covered
-                self._covered.discard(key)
                 pending = self._pending.pop(key, None)
                 if pending and is_ai_span(span):
                     span = _with_attributes(span, pending)
                 # The owner resumes a paused run only when recording accepts the span as new work.
                 origin = self._owners.pop(key, None)
                 owner = origin() if origin is not None else None
-            dropped = dropped or otel_call_replaced(key)
+            dropped = otel_call_covered(key) or otel_call_replaced(key)
         except Exception as exc:
             report("internal", "tracing.on_end", exc)
         if self._product_events:

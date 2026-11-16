@@ -57,6 +57,8 @@ class OtelCallOwner:
 _otel_calls: weakref.WeakKeyDictionary[Any, OtelCallOwner] = weakref.WeakKeyDictionary()
 _otel_calls_by_key: dict[tuple[int, int], OtelCallOwner] = {}
 _otel_calls_lock = threading.Lock()
+# Inner model-call spans an SDK call covers, by span key, shared by every RudderStack processor.
+_covered_otel_calls: set[tuple[int, int]] = set()
 
 
 class _Kind(Enum):
@@ -378,6 +380,30 @@ def _forget_otel_call(key: tuple[int, int], owner: OtelCallOwner) -> None:
     with _otel_calls_lock:
         if _otel_calls_by_key.get(key) is owner:
             del _otel_calls_by_key[key]
+
+
+def cover_otel_call(span: Any) -> None:
+    """Mark an inner model-call span covered by a sendable SDK call: every processor drops it at its end."""
+    context = span.get_span_context()
+    key = (context.trace_id, context.span_id)
+    with _otel_calls_lock:
+        if key in _covered_otel_calls:
+            return
+        _covered_otel_calls.add(key)
+    weakref.finalize(span, _uncover_otel_call, key)
+
+
+def _uncover_otel_call(key: tuple[int, int]) -> None:
+    with _otel_calls_lock:
+        _covered_otel_calls.discard(key)
+
+
+def otel_call_covered(key: tuple[int, int]) -> bool:
+    """Whether any processor saw this span start inside an SDK call."""
+    if not _covered_otel_calls:
+        return False
+    with _otel_calls_lock:
+        return key in _covered_otel_calls
 
 
 def otel_call_replaced(key: tuple[int, int]) -> bool:
