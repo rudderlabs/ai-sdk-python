@@ -347,3 +347,43 @@ def test_an_agents_model_span_joined_to_an_otel_span_reserves_that_span_id(analy
     assert spans["tool"]["parent_span_id"] == spans["chat outer"]["span_id"]
     processor.shutdown()
     setup.provider.shutdown()
+
+
+@pytest.mark.parametrize("order", ["after", "before"])
+def test_the_joined_span_is_sent_in_place_of_an_owner_the_filter_rejects_at_end(
+    analytics: Any, order: str
+) -> None:
+    from opentelemetry.trace import Status, StatusCode
+
+    ai.configure(emit_spans=True, emit_llm_calls=True)
+    provider = TracerProvider()
+    # Accepts the span at start, rejects it once it ends with ERROR.
+    provider.add_span_processor(
+        create_span_processor(
+            analytics.client,
+            processor="simple",
+            filter=lambda span: span.status.status_code != StatusCode.ERROR,
+        )
+    )
+    outer: Any = None
+
+    def call(**kwargs: Any) -> Any:
+        if order == "before":
+            outer.set_status(Status(StatusCode.ERROR))
+            outer.end()
+        return {"response_id": "r1", "input_tokens": 1, "output_tokens": 1}
+
+    with ai.ai_interaction(user_id="u"):
+        outer = provider.get_tracer("app").start_span("chat outer", attributes=MODEL)
+        with trace.use_span(outer, end_on_exit=False):
+            wrapped(call)(model="gpt-4o-mini")
+        if order == "after":
+            outer.set_status(Status(StatusCode.ERROR))
+            outer.end()
+    assert provider.force_flush()
+    [only] = [e["properties"] for e in analytics.named("ai_otel_span")]
+    assert source(only) == {"stringValue": "wrapper"}
+    ids = outer.get_span_context()
+    assert (only["trace_id"], only["span_id"]) == (f"{ids.trace_id:032x}", f"{ids.span_id:016x}")
+    assert analytics.one("ai_llm_response_received")["properties"]["span_id"] == f"{ids.span_id:016x}"
+    provider.shutdown()

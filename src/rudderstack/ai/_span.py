@@ -40,8 +40,21 @@ _completing: contextvars.ContextVar[SpanHandle | None] = contextvars.ContextVar(
 )
 # Start order of SDK spans and of the OTel model-call spans a span processor saw, to tell nesting.
 _seq = itertools.count(1)
-# OTel model-call spans a span processor saw start outside any SDK call: interaction ID, start order.
-_otel_calls: weakref.WeakKeyDictionary[Any, tuple[str, int]] = weakref.WeakKeyDictionary()
+
+
+@dataclass(eq=False)
+class OtelCallOwner:
+    """An OTel model-call span that can own SDK calls, and the SDK spans to send if it is not exported."""
+
+    interaction_id: str
+    seq: int
+    exported: bool | None = None
+    """Set when the span ends: whether the processor exports it."""
+    fallbacks: list[Callable[[], None]] | None = None
+
+
+# OTel model-call spans a span processor saw start outside any SDK call.
+_otel_calls: weakref.WeakKeyDictionary[Any, OtelCallOwner] = weakref.WeakKeyDictionary()
 _otel_calls_lock = threading.Lock()
 
 
@@ -135,7 +148,8 @@ class SpanHandle:
     call: bool = False
     """A provider wrapper's model call."""
     otel_owned: bool = False
-    """The call joined an enclosing OTel model-call span: its IDs, and nothing is sent."""
+    """The call joined an enclosing OTel model-call span: its IDs, sent only if that span is not exported."""
+    otel_owner: OtelCallOwner | None = None
 
     def set_attributes(self, attributes: dict[str, Any]) -> None:
         """Add attributes while retaining the operation and source chosen at entry."""
@@ -179,9 +193,7 @@ class SpanHandle:
                 return
             self.sending = True
             try:
-                if self.otel_owned:
-                    pass
-                elif self.integration_span is not None:
+                if self.integration_span is not None:
                     self.integration_span.set_attributes(self.attributes or {})
                     if content_masked:
                         self.integration_span.masked_content_keys.update(
@@ -189,6 +201,10 @@ class SpanHandle:
                             for k in ("gen_ai.input.messages", "gen_ai.output.messages")
                             if k in (self.attributes or {})
                         )
+                elif self.otel_owned:
+                    if self.finished_ns is None:
+                        self.finished_ns = time.time_ns()
+                    _defer_to_owner(self, lambda: safe_call(_send, self, error, failed, content_masked))
                 else:
                     safe_call(_send, self, error, failed, content_masked)
             finally:
@@ -258,8 +274,9 @@ def _begin(
         span_id=owner.span_id if owner is not None else new_span_id(),
         seq=next(_seq),
         otel_owned=owner is not None,
+        otel_owner=owner.owner if owner is not None else None,
         started_ns=started_ns,
-        parent_span_id=parent.span_id if parent else None,
+        parent_span_id=owner.parent_span_id if owner is not None else parent.span_id if parent else None,
         parent=active,
         interaction=interaction,
         identity={
@@ -334,10 +351,37 @@ def active_interaction() -> Any:
     return active.interaction if active is not None else None
 
 
-def register_otel_call(span: Any, interaction_id: str) -> None:
+def register_otel_call(span: Any, interaction_id: str) -> OtelCallOwner:
     """Remember an OTel model-call span a processor saw start outside any SDK call."""
+    owner = OtelCallOwner(interaction_id, next(_seq))
     with _otel_calls_lock:
-        _otel_calls[span] = (interaction_id, next(_seq))
+        _otel_calls[span] = owner
+    return owner
+
+
+def _defer_to_owner(handle: SpanHandle, send: Callable[[], None]) -> None:
+    """Send a joined SDK span in its OTel owner's place, only if the processor does not export the owner."""
+    owner = handle.otel_owner
+    if owner is None:
+        return
+    with _otel_calls_lock:
+        if owner.exported is None:
+            owner.fallbacks = [*(owner.fallbacks or []), send]
+            return
+    if not owner.exported:
+        send()
+
+
+def settle_otel_owner(owner: OtelCallOwner, exported: bool) -> None:
+    """An owner span ended: when the processor does not export it, its joined SDK spans send their own."""
+    with _otel_calls_lock:
+        owner.exported = exported
+        fallbacks, owner.fallbacks = owner.fallbacks or [], None
+    if not exported:
+        from ._core import safe_call
+
+        for send in fallbacks:
+            safe_call(send)
 
 
 def otel_call_owner(interaction: Any, extra: SpanHandle | None = None) -> Any:
@@ -348,13 +392,19 @@ def otel_call_owner(interaction: Any, extra: SpanHandle | None = None) -> Any:
         current = importlib.import_module("opentelemetry.trace").get_current_span()
         with _otel_calls_lock:
             seen = _otel_calls.get(current)
-        if seen is None or seen[0] != interaction.id or not current.is_recording():
+        if seen is None or seen.interaction_id != interaction.id or not current.is_recording():
             return None
         newest = _innermost(interaction, extra)
-        if newest is not None and newest.seq > seen[1]:
+        if newest is not None and newest.seq > seen.seq:
             return None
         ctx = current.get_span_context()
-        return SimpleNamespace(trace_id=f"{ctx.trace_id:032x}", span_id=f"{ctx.span_id:016x}")
+        parent = getattr(current, "parent", None)
+        return SimpleNamespace(
+            trace_id=f"{ctx.trace_id:032x}",
+            span_id=f"{ctx.span_id:016x}",
+            parent_span_id=f"{parent.span_id:016x}" if parent is not None and parent.span_id else None,
+            owner=seen,
+        )
     except Exception:
         return None
 
@@ -440,9 +490,6 @@ def _finish_wrapper(
 ) -> None:
     """Complete independently of product-call admission and retention."""
     if handle is None or handle.interaction is not interaction or handle.ended or not handle.span_id:
-        return
-    if handle.otel_owned:
-        handle._end()
         return
     from ._call_content import capture_call_content
     from ._core import redact_text

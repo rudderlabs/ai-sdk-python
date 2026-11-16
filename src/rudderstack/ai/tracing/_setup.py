@@ -30,7 +30,7 @@ from .._core import (
 )
 from .._errors import guard, report
 from .._mcp_meta import TRACE_LINKED
-from .._span import active_interaction, register_otel_call, sdk_owns_call
+from .._span import OtelCallOwner, active_interaction, register_otel_call, sdk_owns_call, settle_otel_owner
 from ._event import (
     ANONYMOUS_ID_ATTRIBUTE,
     CONVERSATION_ID_ATTRIBUTE,
@@ -107,6 +107,8 @@ class RudderStackSpanProcessor(SpanProcessor):
         self._owners: BoundedDict[tuple[int, int], weakref.ref[Interaction]] = BoundedDict("tracing.owners")
         # Model-call spans inside a call an SDK span already sends: recorded, never exported.
         self._covered: BoundedSet[tuple[int, int]] = BoundedSet("tracing.covered")
+        # Spans that can own SDK calls, settled when they end.
+        self._call_owners: BoundedDict[tuple[int, int], OtelCallOwner] = BoundedDict("tracing.callOwners")
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
         # The OTel SDK calls processors unguarded: nothing here may raise into the app's span start.
@@ -137,7 +139,17 @@ class RudderStackSpanProcessor(SpanProcessor):
             self._covered.report_eviction(evicted)
         # Only a span this processor will export can own a call; otherwise the SDK sends its own.
         elif span.get_span_context().trace_flags.sampled and self.exporter.should_export(span):
-            register_otel_call(span, interaction.id)
+            owner = register_otel_call(span, interaction.id)
+            with self._lock:
+                evicted = self._call_owners.set_silent(_key(span), owner)
+            self._call_owners.report_eviction(evicted)
+
+    def _settle_owner(self, span: ReadableSpan, owner: OtelCallOwner) -> None:
+        """An owner the filter rejects when it ends: its joined SDK spans send their own."""
+        exported = False
+        with guard("tracing.span_owner"):
+            exported = self.exporter.should_export(span)
+        settle_otel_owner(owner, exported)
 
     def _tag(self, span: Span, parent_context: Context | None) -> None:
         """Identity, conversation and interaction on AI spans; other spans keep theirs for children only."""
@@ -204,6 +216,7 @@ class RudderStackSpanProcessor(SpanProcessor):
     def on_end(self, span: ReadableSpan) -> None:
         owner = None
         covered = False
+        call_owner: OtelCallOwner | None = None
         try:
             with self._lock:
                 key = _key(span)
@@ -212,6 +225,7 @@ class RudderStackSpanProcessor(SpanProcessor):
                     return
                 covered = key in self._covered
                 self._covered.discard(key)
+                call_owner = self._call_owners.pop(key, None) if self._call_owners else None
                 pending = self._pending.pop(key, None)
                 if pending and is_ai_span(span):
                     span = _with_attributes(span, pending)
@@ -224,6 +238,8 @@ class RudderStackSpanProcessor(SpanProcessor):
             with guard("tracing.product_events"):
                 self._record_ancestry(span, owner)
                 record_span(span, self.exporter.analytics, owner)
+        if call_owner is not None:
+            self._settle_owner(span, call_owner)
         if not covered:
             self._inner.on_end(span)
 
