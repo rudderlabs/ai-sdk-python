@@ -722,3 +722,23 @@ def test_a3_a_joined_call_fixes_the_interactions_sdk_trace(analytics: Any, joine
     after = next(e for e in analytics.named("ai_otel_span") if e["properties"]["span_name"] == "after")
     assert after["properties"]["trace_id"] == owner_trace
     setup.provider.shutdown()
+
+
+def test_a6_the_held_sends_of_an_owner_are_capped(analytics: Any) -> None:
+    kinds: list[str] = []
+    ai.configure(
+        emit_spans=True,
+        limits={"max_map_entries": 1},
+        on_error=lambda error, info: kinds.append(info["kind"]),
+    )
+    provider = rejecting_owner_setup(analytics)
+    with ai.ai_interaction(user_id="u"):
+        outer = provider.get_tracer("app").start_span("chat outer", attributes=MODEL)
+        with trace.use_span(outer, end_on_exit=False):
+            wrapped(lambda **k: {"response_id": "r1"})(model="gpt-4o-mini")
+            wrapped(lambda **k: {"response_id": "r2"})(model="gpt-4o-mini")
+        end_rejected(outer)
+    assert provider.force_flush()
+    assert len(analytics.named("ai_otel_span")) == 1
+    assert "limit_reached" in kinds
+    provider.shutdown()

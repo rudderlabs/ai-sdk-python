@@ -392,14 +392,24 @@ def register_otel_call(span: Any, interaction_id: str) -> OtelCallOwner:
 
 def _defer_to_owner(handle: SpanHandle, send: Callable[[], None]) -> None:
     """Send a joined SDK span in its OTel owner's place, only if the processor does not export the owner."""
+    from ._bounded import limits
+    from ._errors import report_sdk
+
     owner = handle.otel_owner
     if owner is None:
         return
+    cap = limits().max_map_entries
     with _otel_calls_lock:
-        if not owner.done:
+        held = not owner.done
+        full = held and len(owner.fallbacks or []) >= cap
+        if held and not full:
             owner.fallbacks = [*(owner.fallbacks or []), send]
-            return
-    if not owner.exported:
+        exported = owner.exported
+    if full:  # past the cap this call has no span if the owner is not exported
+        report_sdk(
+            "limit_reached", "tracing.heldSpans", f"tracing.heldSpans reached limits.max_map_entries ({cap})"
+        )
+    elif not held and not exported:
         send()
 
 
