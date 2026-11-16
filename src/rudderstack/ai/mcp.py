@@ -1080,6 +1080,10 @@ class _Middleware:
             "prompts/get": self._resource_or_prompt,
         }
 
+    def _error_message_allowed(self) -> bool:
+        """``error_message`` per the wrapper installed on the server now (a rewrap replaces this one)."""
+        return (_installed(self.server) or self).capture.error_message
+
     @property
     def capture(self) -> ResolvedCapture:
         """The policy per request: per key, the wrapper's option, else ``configure()``'s (read now)."""
@@ -1324,7 +1328,7 @@ class _Middleware:
             if not capture.pending:
                 capture.props = props
                 capture.method = capture.method or (req.method if req is not None else None)
-                capture.allows = lambda: self.capture.error_message
+                capture.allows = self._error_message_allowed
             capture.pending.append(functools.partial(self._emit, event, req, props, user_id, anonymous_id))
             return
         self._emit(event, req, props, user_id, anonymous_id)
