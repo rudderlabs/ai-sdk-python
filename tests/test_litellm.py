@@ -380,14 +380,17 @@ async def test_responses_usage_tools_results_and_content(
         p["total_cached_input_tokens"],
         p["total_reasoning_tokens"],
     ) == (2400, 80, 2048, 16)
-    assert p["total_cost_usd"] == pytest.approx(
-        sum(
-            r._hidden_params.get(
-                "response_cost", (r.usage if isinstance(r.usage, dict) else r.usage.model_dump()).get("cost")
-            )
-            for r in results
+    costs = [
+        r._hidden_params.get(
+            "response_cost", (r.usage if isinstance(r.usage, dict) else r.usage.model_dump()).get("cost")
         )
-    )
+        for r in results
+    ]
+    # Older LiteLLM sends no cost on streamed Responses; unpriced without a registered price.
+    if any(c is None for c in costs):
+        assert "total_cost_usd" not in p
+    else:
+        assert p["total_cost_usd"] == pytest.approx(sum(costs))
     assert p["tool_breakdown"][0]["error_count"] == 1
     assert analytics.one("weather_checked")["properties"]["tool_status"] == "error"
     assert all("stream_options" not in r for r in server.requests)
@@ -661,13 +664,16 @@ async def test_responses_failed_stream_keeps_retained_usage(
     }
     server.script("responses", {"sse": responses_sse(reply)})
     with ai_interaction(user_id="u"):
+        # Newer LiteLLM raises on response.failed; older versions yield the failed event.
+        failure = getattr(litellm.exceptions, "MidStreamFallbackError", None)
+        expected = (failure,) if failure else ()
         if is_async:
             result = await litellm.aresponses(model="openai/gpt-4o-mini", input="hi", stream=True, **lite)
-            with pytest.raises(litellm.exceptions.MidStreamFallbackError):
+            with contextlib.suppress(*expected):
                 _ = [chunk async for chunk in result]
         else:
             result = litellm.responses(model="openai/gpt-4o-mini", input="hi", stream=True, **lite)
-            with pytest.raises(litellm.exceptions.MidStreamFallbackError):
+            with contextlib.suppress(*expected):
                 list(result)
     p = analytics.one("ai_response_received")["properties"]
     assert (p["llm_call_count"], p["response_status"]) == (1, "error")
