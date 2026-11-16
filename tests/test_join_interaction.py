@@ -192,3 +192,21 @@ async def test_async_with_joins_and_restores_the_context(analytics: Any) -> None
 
         await asyncio.get_running_loop().run_in_executor(None, lambda: asyncio.run(job()))
     assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
+
+
+def test_j5_an_interaction_that_is_pausing_is_not_joinable(analytics: Any, monkeypatch: Any) -> None:
+    from rudderstack.ai._core import Interaction
+
+    seen: list[Any] = []
+    interaction = ai.start_interaction(user_id="u")
+    finish = Interaction._finish_pause
+
+    def joining_mid_pause(self: Any, *args: Any) -> Any:
+        # The pause has begun but the run is still listed as open: another thread joins here.
+        with ai.join_interaction(self.id) as joined:
+            seen.append(joined)
+        return finish(self, *args)
+
+    monkeypatch.setattr(Interaction, "_finish_pause", joining_mid_pause)
+    interaction.pause()
+    assert seen == [None]

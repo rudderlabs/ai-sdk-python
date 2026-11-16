@@ -48,13 +48,22 @@ def _joined_parent(interaction: Interaction, span_id: Any) -> _span.SpanHandle |
     )
 
 
+def _joinable(interaction: Interaction | None) -> bool:
+    """Open and not pausing or paused, checked under the run's lock."""
+    if interaction is None:
+        return False
+    with interaction._lock:
+        return not interaction.ended and not interaction.paused
+
+
 class _JoinScope:
     def __init__(self, interaction_id: Any, parent_span_id: Any) -> None:
         self.interaction_id, self.parent_span_id = interaction_id, parent_span_id
         self.tokens: list[tuple[contextvars.ContextVar[Any], contextvars.Token[Any]]] = []
 
     def _resolve(self) -> tuple[Interaction, _span.SpanHandle | None] | None:
-        interaction = open_interaction(self.interaction_id) if isinstance(self.interaction_id, str) else None
+        found = open_interaction(self.interaction_id) if isinstance(self.interaction_id, str) else None
+        interaction = found if _joinable(found) else None
         if interaction is None:
             _warn(
                 "join:unknown",
