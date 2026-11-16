@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import importlib
 import importlib.metadata
@@ -827,3 +828,63 @@ async def test_v2_write_matches_raw_ids_and_flushes_failed_write(local_analytics
         assert "error_message" not in emitted[0]
     else:
         assert emitted[0]["error_message"] == "Final 1"
+
+
+@V2
+@pytest.mark.parametrize("outer_capture", [True, False])
+async def test_v2_nested_in_process_request_keeps_its_own_capture(local_analytics, outer_capture):
+    from mcp import Client
+
+    inner = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(inner, analytics=local_analytics.client, capture_content=True)
+    clients = {}
+
+    async def outer_tool(*args):
+        with contextlib.suppress(Error):
+            await clients["inner"].call_tool("lookup", {})  # runs inline in this request's task
+        raise Error(code=types.INTERNAL_ERROR, message="Outer final text")
+
+    outer = Server("outer-mcp", on_call_tool=outer_tool)
+    rmcp.wrap_mcp_server(outer, analytics=local_analytics.client, capture_content=outer_capture)
+    async with Client(inner, mode="2026-07-28") as clients["inner"], connect(outer, "legacy") as client:
+        with pytest.raises(Error, match="Outer final text"):
+            await client.call_tool("lookup", {})
+    events = {
+        e["properties"]["server_name"]: e["properties"] for e in local_analytics.named("mcp_tool_called")
+    }
+    assert "error_message" not in events["errors-mcp"]
+    if outer_capture:
+        assert events["outer-mcp"]["error_message"] == "Outer final text"
+    else:
+        assert "error_message" not in events["outer-mcp"]
+
+
+@V2
+async def test_v2_task_spawned_by_a_handler_emits_after_the_response(local_analytics):
+    from mcp import Client
+
+    inner = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(inner, analytics=local_analytics.client, capture_content=True)
+    gate, done, clients = anyio.Event(), anyio.Event(), {}
+
+    async def later():
+        await gate.wait()
+        with contextlib.suppress(Error):
+            await clients["inner"].call_tool("lookup", {})
+        done.set()
+
+    async def outer_tool(*args):
+        spawned.append(asyncio.ensure_future(later()))  # copies this request's context
+        raise Error(code=types.INTERNAL_ERROR, message="Outer final text")
+
+    spawned = []
+    outer = Server("outer-mcp", on_call_tool=outer_tool)
+    rmcp.wrap_mcp_server(outer, analytics=local_analytics.client, capture_content=True)
+    async with Client(inner, mode="2026-07-28") as clients["inner"], connect(outer, "legacy") as client:
+        with pytest.raises(Error):
+            await client.call_tool("lookup", {})
+        gate.set()
+        with anyio.fail_after(2):
+            await done.wait()
+    servers = sorted(e["properties"]["server_name"] for e in local_analytics.named("mcp_tool_called"))
+    assert servers == ["errors-mcp", "outer-mcp"]

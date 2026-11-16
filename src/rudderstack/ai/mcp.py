@@ -897,6 +897,15 @@ class _ResponseCapture:
     method: str | None = None
     pending: list[Callable[[], None]] = field(default_factory=list)
     props: dict[str, Any] | None = None
+    claimed: bool = False
+    closed: bool = False
+
+    def claim(self, request_id: Any) -> bool:
+        """Bind to the middleware run for this request; a nested in-process request never matches."""
+        if self.claimed or self.closed or type(request_id) is not type(self.request_id):
+            return False
+        self.claimed = request_id == self.request_id
+        return self.claimed
 
     def matches(self, response: Any) -> bool:
         """``response`` is this request's JSON-RPC result or error (ids compared by type and value)."""
@@ -906,6 +915,7 @@ class _ResponseCapture:
         return type(response_id) is type(self.request_id) and response_id == self.request_id
 
     def flush(self, response: Any = None) -> None:
+        self.closed = True  # tasks spawned by the handler still hold it; their events go out directly
         pending, self.pending = self.pending, []
         if not pending:
             return
@@ -1077,6 +1087,17 @@ class _Middleware:
     # ------------------------------------------------------------------ entry
 
     async def __call__(self, ctx: Any, call_next: Callable[[Any], Awaitable[Any]]) -> Any:
+        capture = _response.get()
+        if capture is None or capture.claim(getattr(ctx, "request_id", None)):
+            return await self._serve(ctx, call_next)
+        # A request this capture is not for, e.g. an in-process server called from a handler.
+        token = _response.set(None)
+        try:
+            return await self._serve(ctx, call_next)
+        finally:
+            _response.reset(token)
+
+    async def _serve(self, ctx: Any, call_next: Callable[[Any], Awaitable[Any]]) -> Any:
         if getattr(ctx, "request_id", None) is None:  # a notification
             return await call_next(ctx)
         try:
@@ -1263,13 +1284,18 @@ class _Middleware:
         anonymous_id: str | None = None,
     ) -> None:
         capture = _response.get()
-        if capture is not None and (
-            capture.pending
-            or (
-                self.capture_content
-                and event in _HELD_EVENTS
-                and props.get("tool_status") == "error"
-                and props.get("error_type") != "cancelled"
+        if (
+            capture is not None
+            and capture.claimed
+            and not capture.closed
+            and (
+                capture.pending
+                or (
+                    self.capture_content
+                    and event in _HELD_EVENTS
+                    and props.get("tool_status") == "error"
+                    and props.get("error_type") != "cancelled"
+                )
             )
         ):
             # Held for the response write; later events of the request keep their place behind it.
