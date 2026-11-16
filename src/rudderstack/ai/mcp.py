@@ -473,7 +473,7 @@ def _protocol_version(value: Any) -> str | None:
     return value if isinstance(value, str) and _PROTOCOL_VERSION.fullmatch(value) else "unknown"
 
 
-_CALLER_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]*(?:@[0-9]+)?")
+_CALLER_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+-]*(@[0-9]+)?$")  # used with fullmatch
 
 
 def _caller_model(meta: Mapping[str, Any]) -> dict[str, str]:
