@@ -226,4 +226,6 @@ def captures_field(capture: ResolvedCapture, field: str) -> bool:
         return capture.call_reason
     if field == "error_message":
         return capture.error_message
+    if field in ("input_messages", "output_text", "output_tool_calls"):
+        return capture.llm_calls
     return capture.any

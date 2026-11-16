@@ -1584,6 +1584,10 @@ _CONTENT_FIELDS = frozenset(
         "call_reason",
         "capability_detail",
         "error_message",
+        # Per-call content (llm_calls); input_truncated is a boolean marker, not content.
+        "input_messages",
+        "output_text",
+        "output_tool_calls",
     }
 )
 

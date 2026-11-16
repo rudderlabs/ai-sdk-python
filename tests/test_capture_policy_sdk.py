@@ -68,6 +68,25 @@ def test_custom_properties_follow_their_own_flag(analytics):
     assert "errorMessage" not in p
 
 
+@pytest.mark.parametrize(
+    ("capture", "kept"),
+    [
+        (False, False),
+        (True, True),
+        ({"llm_calls": True}, True),
+        ({"default": True, "llm_calls": False}, False),
+    ],
+)
+def test_per_call_content_names_follow_llm_calls(analytics, capture, kept):
+    configure(capture_content=capture)
+    i = start_interaction(user_id="u")
+    extra = {"input_messages": "x", "outputText": "x", "output_tool_calls": "x", "input_truncated": True}
+    i.end(extra_properties=extra)
+    p = analytics.one("ai_response_received")["properties"]
+    assert all((name in p) is kept for name in ("input_messages", "outputText", "output_tool_calls"))
+    assert p["input_truncated"] is True  # a boolean marker, not content
+
+
 def test_score_explanation_uses_the_current_interaction(analytics):
     configure(capture_content=True)
     score = {"evaluation_name": "helpful", "score_value": 1, "evaluator": "code", "explanation": "because"}

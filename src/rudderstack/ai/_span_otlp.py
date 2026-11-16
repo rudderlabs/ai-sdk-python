@@ -100,7 +100,7 @@ def encode_span(
         own.get("gen_ai.operation.name") == "execute_tool" or own.get("openinference.span.kind") == "TOOL"
     )
 
-    def attributes(raw: Any, all_content: bool = False, span_level: bool = False) -> list[JsonDict]:
+    def attributes(raw: Any, all_content: bool = False, tool_scope: bool = False) -> list[JsonDict]:
         out = []
         for key, value in (raw or {}).items():
             if is_never_exported(key):
@@ -111,7 +111,7 @@ def encode_span(
                 continue
             content = all_content or is_content_attribute(key, scope_name)
             tool_kind = not all_content and (
-                key in _TOOL_CALL_KEYS or (span_level and tool_span and key not in _ERROR_KEYS)
+                key in _TOOL_CALL_KEYS or (tool_scope and tool_span and key not in _ERROR_KEYS)
             )
             if content and not (kinds.tool_calls if tool_kind else kinds.messages):
                 continue
@@ -141,7 +141,7 @@ def encode_span(
         "kind": span.kind.value + 1,
         "startTimeUnixNano": str(span.start_time or 0),
         "endTimeUnixNano": str(span.end_time or span.start_time or 0),
-        "attributes": attributes(span.attributes, span_level=True),
+        "attributes": attributes(span.attributes, tool_scope=True),
         "droppedAttributesCount": getattr(span, "dropped_attributes", 0),
         "events": [],
         "droppedEventsCount": getattr(span, "dropped_events", 0),
@@ -161,7 +161,8 @@ def encode_span(
             {
                 "name": event.name,
                 "timeUnixNano": str(event.timestamp or 0),
-                "attributes": attributes(event.attributes, content),
+                # On a tool span, content inside a non-content event is tool content too.
+                "attributes": attributes(event.attributes, content, tool_scope=not content),
                 "droppedAttributesCount": getattr(event, "dropped_attributes", 0),
             }
         )
