@@ -31,7 +31,7 @@ Nesting uses `contextvars`: the nearest active, unfinished SDK span is a parent 
 
 Span ownership, identity, client, capture policy, trace and parent are captured when provider work starts: context entry for stream managers, and awaiting for deferred async calls. Span identity and conversation come from that owning interaction. A standalone manual span captures identity from the start context, including cookie identity; without identity it uses `ai_system`, the same fallback as product events. Ending or parsing under another user's context cannot change them.
 
-SDK spans carry `context.wrapperLibrary.integration: "tracing"`, span schema v0.1 and OTLP `rudderstack.span_source: "wrapper"` or `"manual"`. Chat spans contain `gen_ai.operation.name: "chat"`, provider, requested/served model, available usage, response ID, finish reasons and status/error. The shared OTel-independent builder handles OTLP encoding, masking, sensitive-attribute stripping and truncation for both SDK spans and the tracing exporter. Content follows `capture_content`, including when `emit_llm_calls=False`, and is masked once with the current masking pipeline and redact hook. Bytes nested in mappings, lists, tuples, sets, dataclasses and objects are stripped; primitive mapping keys are stringified, other keys dropped, sets become arrays, cyclic edges are omitted, and unsupported array items become null placeholders. Ordinary numeric dictionaries remain dictionaries.
+SDK spans carry `context.wrapperLibrary.integration: "tracing"`, span schema v0.1 and OTLP `rudderstack.span_source: "wrapper"`, `"manual"` or `"integration"`. Chat spans contain `gen_ai.operation.name: "chat"`, provider, requested/served model, available usage, response ID, finish reasons and status/error. The shared OTel-independent builder handles OTLP encoding, masking, sensitive-attribute stripping and truncation for both SDK spans and the tracing exporter. Content follows `capture_content`, including when `emit_llm_calls=False`, and is masked once with the current masking pipeline and redact hook. Bytes nested in mappings, lists, tuples, sets, dataclasses and objects are stripped; primitive mapping keys are stringified, other keys dropped, sets become arrays, cyclic edges are omitted, and unsupported array items become null placeholders. Ordinary numeric dictionaries remain dictionaries.
 
 Retained `ai_llm_response_received` events carry the matching `span_id`, including delayed pending events and JSON-restored events. Overflow aggregates omit it; spans still emit. Restoring pending events never replays a span. A call settling after its interaction ended emits with its original interaction, trace and parent; its product event remains dropped. Two invocations returning the same response ID emit separate spans while the deduplicated product call joins the first one.
 
@@ -192,3 +192,43 @@ SDK spans and the exporter keep the event the SDK builds, including properties, 
 | | Supported | Tested in CI |
 | --- | --- | --- |
 | `opentelemetry-api` / `-sdk` / `-exporter-otlp-proto-common` | `>=1.30.0,<2` | 1.30.0 and latest |
+
+
+With `emit_spans=True`, framework integrations emit spans with
+`rudderstack.span_source: integration`. LangChain chains use `invoke_agent`, model
+runs use `chat`, tools use `execute_tool`, and retrievers use `retrieval`; parents
+follow `parent_run_id`. Inline callbacks enter the invocation context before model
+or tool execution, including LangChain batch/runnable executors that copy
+`contextvars`. Pass the handler in the invocation configuration to observe the
+whole tree. A manual `span()` inside a standalone run inherits its interaction,
+trace and parent. OpenAI Agents follows SDK `parent_id`, including late parents,
+handoffs, agents used as tools, function tools, generation/response spans, and
+structural/custom nodes. Agents SDK tracing must be enabled.
+
+Integration model spans own their calls. Wrapped provider clients executing in
+these model contexts enrich the same span ID instead of emitting another model
+span. Wrappers inside a chain, tool or agent emit children. This deduplication
+requires framework context; explicit-ID fallback for lost context is out of scope.
+Inputs, outputs, tool arguments/results and retrieved documents require
+`capture_content`. With spans off, ordinary product events retain their behavior.
+
+Claude queries emit a `Claude query` root with `invoke_agent` per query turn.
+Task/Agent launches emit subagent `invoke_agent` spans; models and tools follow
+`parent_tool_use_id`. Background Task IDs remain parents across query results and
+later turns until completion or stream close. The CLI owns provider execution, so
+spans time message observations rather than unseen provider requests. Streamed
+message starts and repeated assistant fragments share a model span by message ID.
+Model turns settle at the next turn, subagent completion or query result. An
+unobserved launch attaches to the query root. A subagent answer exposed only as
+tool-result usage gets a model span under its launch; matching input/cache usage
+joins the last streamed model turn. A result without a message stream cannot
+reconstruct this tree.
+
+Vercel AI SDK is Node-only and has no Python equivalent. Its model middleware
+cannot observe local tool execution start/end; use manual spans for those tools
+in Node. Python supports LangChain, OpenAI Agents SDK and Claude Agent SDK;
+LangGraph and Deep Agents are covered through LangChain. Go has none of these
+four framework integrations. Express/Connect and Node HTTP middleware are also
+Node-only. The shared integration fixture is run by Python for all supported
+frameworks; Python executor cases live alongside it without changing the shared
+language-neutral fixture.

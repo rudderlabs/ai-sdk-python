@@ -1,0 +1,102 @@
+"""Inline LangChain callback span context, including its context-copying executors."""
+
+from __future__ import annotations
+
+import functools
+from collections.abc import Callable
+from typing import Any
+
+from . import _core, _span
+
+
+def callback[F: Callable[..., Any]](fn: F) -> F:
+    """Branch once so disabled callbacks execute their original implementation."""
+    from typing import cast
+
+    @functools.wraps(fn)
+    def call(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if not _core._config.emit_spans:
+            return fn(self, *args, **kwargs)
+        return enabled(self, args, kwargs)
+
+    def enabled(self: Any, args: Any, kwargs: Any) -> Any:
+        run_id = kwargs.get("run_id")
+        name = fn.__name__
+        starting = name.endswith("_start")
+        info = self._runs.get(run_id)
+        handle = getattr(info, "span", None)
+        # Finish before the original callback can end its owned interaction.
+        if not starting:
+            _core.safe_call(finish, handle, info, name, args)
+        result = fn(self, *args, **kwargs)
+        if starting:
+            _core.safe_call(start, self, run_id, name, args, kwargs)
+        return result
+
+    return cast(F, call)
+
+
+def start(self: Any, run_id: Any, name: str, args: Any, kwargs: Any) -> None:
+    info = self._runs.get(run_id)
+    if info is None:
+        return
+    parent_info = self._runs.get(kwargs.get("parent_run_id"))
+    parent = getattr(parent_info, "span", None)
+    attrs: dict[str, Any] = {}
+    if "model" in name or "llm" in name:
+        operation, span_name = "chat", f"chat {info.model or ''}".strip()
+        attrs = {"gen_ai.provider.name": info.provider, "gen_ai.request.model": info.model}
+        if info.interaction.capture_content:
+            attrs["gen_ai.input.messages"] = info.content.input if info.content else args[1]
+    elif "tool" in name:
+        operation, span_name = "execute_tool", info.tool_name or "tool"
+        attrs["gen_ai.tool.name"] = info.tool_name
+        if info.interaction.capture_content:
+            attrs["gen_ai.tool.call.arguments"] = args[1]
+    elif "retriever" in name:
+        operation, span_name = "retrieval", "retrieval"
+        if info.interaction.capture_content:
+            attrs["gen_ai.input.messages"] = args[1]
+    else:
+        operation, span_name = "invoke_agent", kwargs.get("name") or "chain"
+        if info.interaction.capture_content:
+            attrs["gen_ai.input.messages"] = args[1]
+    info.span = _span.begin_integration(info.interaction, span_name, operation, parent, attrs)
+    if info.span:
+        _span._active.set(info.span)
+
+
+def finish(handle: _span.SpanHandle | None, info: Any, name: str, args: Any) -> None:
+    if handle is None:
+        return
+    error = _core.error_type_for_exception(args[0]) if name.endswith("_error") else None
+    if name == "on_chain_error":
+        from .langchain import _is_interrupt
+
+        if _is_interrupt(args[0]):
+            error = None
+    if name == "on_tool_end" and getattr(args[0], "status", None) == "error":
+        error = "api_error"
+    attrs: dict[str, Any] = {}
+    if name == "on_llm_end":
+        response = args[0]
+        generation = next((p[0] for p in response.generations if p), None)
+        from .langchain import _sum_usage, _with_thinking
+
+        usages = [
+            _with_thinking(u, info.provider)
+            for prompt in response.generations
+            if prompt and (u := getattr(getattr(prompt[0], "message", None), "usage_metadata", None))
+        ]
+        usage = _sum_usage(usages) if usages else {}
+        tokens = (response.llm_output or {}).get("token_usage") or {}
+        attrs = {
+            "gen_ai.usage.input_tokens": usage.get("input_tokens", tokens.get("prompt_tokens")),
+            "gen_ai.usage.output_tokens": usage.get("output_tokens", tokens.get("completion_tokens")),
+        }
+        if info.interaction.capture_content:
+            attrs["gen_ai.output.messages"] = getattr(generation, "text", None)
+    elif info.interaction.capture_content and name.endswith("_end"):
+        attrs["gen_ai.output.messages"] = args[0]
+    handle.set_attributes(attrs)
+    _span.finish_integration(handle, error)

@@ -5432,6 +5432,11 @@ def resolve_interaction_for_call(
     if _suppressed.get():
         return None
     active = _interaction_var.get()
+    if active is None and _config.emit_spans:
+        from ._span import integration_parent
+
+        span_parent = safe_call(integration_parent)
+        active = span_parent.interaction if span_parent else None
     if active is not None and not active.ended:
         active.resume()
         active.note_integration(integration)

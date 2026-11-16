@@ -35,6 +35,8 @@ from agents.exceptions import (
 from agents.lifecycle import RunHooksBase
 from agents.tracing import TracingProcessor, get_current_span
 
+from . import _core
+from ._agents_spans import AgentsIntegrationSpans
 from ._bounded import BoundedDict, BoundedSet
 from ._call_content import (
     audio_mime,
@@ -610,6 +612,7 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
     """
 
     def __init__(self) -> None:
+        self._integration_spans: AgentsIntegrationSpans | None = None
         self._spans: BoundedDict[str, _SpanNode] = BoundedDict("openai-agents.spans")
         self._traces: BoundedDict[str, BoundedSet[str]] = BoundedDict("openai-agents.traces")
 
@@ -619,12 +622,21 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
     @guarded("openai_agents.on_trace_end")
     def on_trace_end(self, trace: Any) -> None:
         """Forget the trace's spans."""
+        if _core._config.emit_spans and self._integration_spans:
+            safe_call(self._integration_spans.close, get(trace, "trace_id"))
         for span_id in self._traces.pop(get(trace, "trace_id"), None) or ():
             self._spans.pop(span_id, None)
 
     def on_span_start(self, span: Any) -> None:
         """Remember a span of a tracked run, for its children's attribution."""
+        if _core._config.emit_spans:
+            safe_call(self._start_integration, span)
         safe_call(self._start, span)
+
+    def _start_integration(self, span: Any) -> None:
+        if self._integration_spans is None:
+            self._integration_spans = AgentsIntegrationSpans()
+        self._integration_spans.start(span)
 
     def _start(self, span: Any) -> None:
         interaction = current_interaction()
@@ -649,10 +661,14 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
 
     def on_span_end(self, span: Any) -> None:
         """Record a nested run's model call from its span."""
+        if _core._config.emit_spans and self._integration_spans:
+            safe_call(self._integration_spans.end, span)
         safe_call(self._record, span)
 
     def shutdown(self) -> None:
         """Forget every span."""
+        if self._integration_spans:
+            safe_call(self._integration_spans.close)
         self._spans.clear()
         self._traces.clear()
 
@@ -729,6 +745,10 @@ def register_openai_agents_tracing() -> RudderStackAgentsTraceProcessor:
     if _processor is None:
         _processor = RudderStackAgentsTraceProcessor()
         add_trace_processor(_processor)
+    if _core._config.emit_spans:
+        if _processor._integration_spans is None:
+            _processor._integration_spans = AgentsIntegrationSpans()
+        _processor._integration_spans.enable()
     return _processor
 
 
