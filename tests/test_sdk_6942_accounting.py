@@ -1,6 +1,8 @@
 """Second-review variants for SDK-6942."""
 
+import json
 from dataclasses import FrozenInstanceError
+from pathlib import Path
 
 import pytest
 
@@ -14,6 +16,37 @@ CALL = {
     "ended_ns": 110_000_000,
     "input_tokens": 10,
 }
+
+
+def test_aggregate_pending_snapshots_rank_reports(analytics):
+    fixture = json.loads(
+        (Path(__file__).parents[1] / "spec/fixtures/pause-pending-usage-v0.1.json").read_text()
+    )["cross_sdk"]["aggregate_report_order"]
+    configure(emit_llm_calls=True)
+    for entry in fixture["snapshots"]:
+        i = start_interaction(resume=entry["snapshot"])
+        i.record_call(
+            **{
+                **CALL,
+                "model": "gpt-4.1",
+                "response_id": "second",
+                "started_ns": 200_000_000,
+                "ended_ns": 210_000_000,
+            }
+        )
+        i.record_call(
+            **{
+                **CALL,
+                "model": "gpt-4o-mini",
+                "response_id": "third",
+                "input_tokens": 20,
+                "started_ns": 300_000_000,
+                "ended_ns": 310_000_000,
+            }
+        )
+        i.end()
+        p = analytics.named("ai_response_received")[-1]["properties"]
+        assert {k: p.get(k) for k in fixture["expected"]} == fixture["expected"]
 
 
 @pytest.mark.parametrize("response_id", [None, "r"])
