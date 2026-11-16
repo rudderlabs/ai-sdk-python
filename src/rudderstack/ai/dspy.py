@@ -124,12 +124,15 @@ class _Tools:
             or _core._suppressed.get()
         ):
             return
+        content: dict[str, Any] = (
+            {"result": mask_value(outputs, _core.redact_text)} if interaction.capture_content else {}
+        )
         interaction.record_tool_result(
             start[3],
             error=exception is not None,
             error_type=_core.error_type_for_exception(exception) if exception is not None else None,
             duration_ms=max(0, (time.perf_counter_ns() - start[2]) / 1_000_000),
-            **({"result": mask_value(outputs, _core.redact_text)} if interaction.capture_content else {}),
+            **content,
         )
 
 
