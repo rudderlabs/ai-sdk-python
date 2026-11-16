@@ -1492,8 +1492,6 @@ _PENDING_CALL_FIELDS = (
     ("server_tool_call_count", "server_tool_call_count", "i"),
     ("server_tool_cost_usd", "server_tool_cost_usd", "pf"),
     ("from_span", "from_span", "b"),
-    ("started_ns", "started_ns", "i"),
-    ("ended_ns", "ended_ns", "i"),
     ("matched", "matched", "b"),
     ("call_event_pending", "call_event_pending", "b"),
     ("call_event_emitted", "call_event_emitted", "b"),
@@ -1530,12 +1528,30 @@ _PENDING_TOOL_FIELDS = (
 
 def _pending_record(value: _Call | _ToolCall, fields: tuple[tuple[str, str, str], ...]) -> dict[str, Any]:
     record = {key: v for key, field, _ in fields if (v := getattr(value, field)) is not None and v != ""}
-    if isinstance(value, _Call) and value.fold is not None:
-        if value.fold.unpriced_ok:
-            record["unpriced"] = True
-        if value.fold.unpriced_server_tools:
-            record["fees_unknown"] = True
+    if isinstance(value, _Call):
+        # Epoch milliseconds, the encoding shared with Node.js and Go.
+        for key, ns in (("started_at", value.started_ns), ("ended_at", value.ended_ns)):
+            ms = ns / 1e6
+            record[key] = int(ms) if ms.is_integer() else ms
+        if value.fold is not None:
+            if value.fold.unpriced_ok:
+                record["unpriced"] = True
+            if value.fold.unpriced_server_tools:
+                record["fees_unknown"] = True
     return record
+
+
+def _pending_time_ns(record: Mapping[str, Any], edge: str) -> int:
+    """A pending call's start or end: epoch ms, or Go's RFC 3339 and Python's ns from before SDK-6111."""
+    at = record.get(f"{edge}_at", record.get(f"{edge}_ns"))
+    try:
+        if isinstance(at, str):
+            return max(0, round(datetime.fromisoformat(at).timestamp() * 1e9))
+        if isinstance(at, int | float) and not isinstance(at, bool) and math.isfinite(at) and at >= 0:
+            return round(at * 1e6) if f"{edge}_at" in record else int(at)
+    except (ValueError, OverflowError):
+        pass
+    return 0
 
 
 def _restore_pending_record(
@@ -3889,11 +3905,15 @@ class Interaction:
                 continue
             restored = _restore_pending_record(p, _PENDING_CALL_FIELDS)
             restored["raw_model"] = restored["raw_model"] or restored["model"]
+            restored["started_ns"] = _pending_time_ns(p, "started")
+            restored["ended_ns"] = _pending_time_ns(p, "ended")
             # Older snapshots have no matching window and must not match an unrelated span.
             if "matched" not in p:
-                restored["matched"] = True
+                twin_matched = p.get("twin_matched")  # Go's key before SDK-6111
+                restored["matched"] = twin_matched if isinstance(twin_matched, bool) else True
             if restored["usage_known"] is None:
-                restored["usage_known"] = True
+                usage_unknown = p.get("usage_unknown")  # Go's key before SDK-6111
+                restored["usage_known"] = not usage_unknown if isinstance(usage_unknown, bool) else True
             if not restored["call_index"]:
                 restored["call_index"] = None  # a positive integer
             if valid_span_source(p.get("span_source")):
@@ -3904,6 +3924,8 @@ class Interaction:
                 call.cost_usd = call.error_type = None
             if p.get("fees_unknown") is True:
                 call.server_tool_cost_usd = None
+            if p.get("uncredited") is True:  # Go's flag for partial credits before SDK-6111
+                call.credits = None
             # Neither marker: a folded group's unsent call event, not the last call's outcome.
             if (
                 p.get("history_only") is True

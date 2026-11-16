@@ -471,3 +471,60 @@ def test_f6_folded_call_event_restored_from_json_equals_the_one_sent_in_process(
     restored, last = run(True)
     assert restored == in_process
     assert (last["llm_call_count"], last["total_input_tokens"]) == (4, 100)
+
+
+CROSS_SDK = json.loads(
+    (Path(__file__).parents[1] / "spec/fixtures/pause-pending-usage-v0.1.json").read_text()
+)["cross_sdk"]
+
+
+@pytest.mark.parametrize("entry", CROSS_SDK["snapshots"], ids=lambda entry: entry["written_by"])
+def test_f11_restores_the_pending_calls_each_sdk_wrote_and_merges_their_twins(analytics, entry):
+    configure(emit_llm_calls=True)
+    interaction = start_interaction(resume=json.loads(json.dumps(entry["snapshot"])))
+    for item in CROSS_SDK["reports"]:
+        interaction._record(
+            provider=item["provider"],
+            model=item["model"],
+            input_tokens=item["input_tokens"],
+            output_tokens=item["output_tokens"],
+            started_ns=item["started_ms"] * 1_000_000,
+            ended_ns=item["ended_ms"] * 1_000_000,
+            from_span=item["source"] == "span",
+        )
+    interaction.end()
+    expected = CROSS_SDK["expected"]
+    last = segments(analytics)[-1]
+    assert {key: last.get(key) for key in expected["response"]} == expected["response"]
+    calls = [e["properties"] for e in analytics.named("ai_llm_response_received")]
+    assert len(calls) == len(expected["call_events"])
+    for call, want in zip(calls, expected["call_events"], strict=True):
+        assert {key: call.get(key) for key in want} == want
+
+
+def test_f11_writes_the_shared_pending_call_keys(analytics, monkeypatch):
+    configure(emit_llm_calls=True)
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    send = interaction._send
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if event == "ai_response_received":
+            # Accepted during paused delivery: a timed span, and a timed wrapper call with unknown usage.
+            report(interaction, span=True, model="example-model", input_tokens=3)
+            report(
+                interaction,
+                model="example-model",
+                usage_known=False,
+                started_ns=200_000_000,
+                ended_ns=210_000_000,
+            )
+
+    monkeypatch.setattr(interaction, "_send", deliver)
+    written = json.loads(json.dumps(interaction.pause()))["pending_calls"]
+    fixture = {entry["written_by"]: entry["snapshot"]["pending_calls"] for entry in CROSS_SDK["snapshots"]}
+    assert written == fixture["python"]
+    # Every key Node.js writes has the same value here; raw_model is this SDK's own.
+    for record, node in zip(written, fixture["node"], strict=True):
+        assert {key: record.get(key) for key in node} == node
+        assert set(record) - set(node) == {"raw_model"}
