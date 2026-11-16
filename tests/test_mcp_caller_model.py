@@ -132,11 +132,12 @@ class _ThrowingLength(str):
 @pytest.mark.parametrize("model_type", [_ThrowingStrip, _ThrowingLower, _ThrowingLength])
 @pytest.mark.parametrize("key", [rmcp.META_AI_INVOCATION, rmcp.META_CODEX_TURN])
 @pytest.mark.parametrize("value", [" \t", "claude-opus-4-5"])
-def test_throwing_model_normalization_uses_plain_string(model_type, key, value):
+def test_app_built_model_string_is_not_read(model_type, key, value):
     meta = {key: {"model": model_type(value)}}
     if key == rmcp.META_AI_INVOCATION:
         meta[rmcp.META_CODEX_TURN] = {"model": "gpt-5.2-codex"}
-    expected = value.strip() or ("gpt-5.2-codex" if key == rmcp.META_AI_INVOCATION else None)
+    # A str subclass is app-built and never read: the next key's plain model is used, if any.
+    expected = "gpt-5.2-codex" if key == rmcp.META_AI_INVOCATION else None
     assert rmcp._caller_model(meta) == (
         {"caller_model": expected, "caller_model_source": "client_metadata"} if expected else {}
     )
@@ -192,3 +193,33 @@ async def test_cancelled_getter_is_no_model(local_analytics):
     ctx = context("tools/call", {"name": "add", "arguments": {}, "_meta": meta})
     req = await installed(build(local_analytics))._request(ctx)
     assert req.caller_model["caller_model"] == "gpt-5.2-codex"
+
+
+class _RaisingHolder(dict):
+    """A dict subclass from app code whose get raises a BaseException."""
+
+    def __init__(self, exc, **values):
+        super().__init__(values)
+        self.exc = exc
+
+    def get(self, key, default=None):
+        raise self.exc
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        BaseExceptionGroup("g", [asyncio.CancelledError()]),
+        KeyboardInterrupt(),
+        SystemExit(1),
+        GeneratorExit(),
+    ],
+    ids=["cancelled_group", "keyboard_interrupt", "system_exit", "generator_exit"],
+)
+def test_app_built_values_are_not_read(exc):
+    """Only plain JSON dict and str values are read: app-built ones never run, whatever they raise."""
+    meta = {
+        rmcp.META_AI_INVOCATION: _RaisingHolder(exc, model="x"),
+        rmcp.META_CODEX_TURN: {"model": "gpt-5.2-codex"},
+    }
+    assert rmcp._caller_model(meta)["caller_model"] == "gpt-5.2-codex"

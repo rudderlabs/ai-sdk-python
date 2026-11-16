@@ -494,24 +494,29 @@ _CALLER_MODEL_UNKNOWN_EXTENSIONS = (
 
 
 def _caller_model(meta: Mapping[str, Any]) -> dict[str, str]:
-    """``caller_model`` from the known ``_meta`` keys' ``model`` only (shared fixture); client-asserted."""
+    """``caller_model`` from the known ``_meta`` keys' ``model`` only (shared fixture); client-asserted.
+
+    Only plain JSON values are read: a holder that is not exactly a ``dict`` or a model that is not
+    exactly a ``str`` came from app code, and reading it could run that code (getters, overridden
+    string methods), so it counts as no model.
+    """
     for key in (META_AI_INVOCATION, META_CODEX_TURN):
         try:
             holder = meta.get(key)
-            model = holder.get("model") if isinstance(holder, Mapping) else None
-            if not isinstance(model, str) or not (value := str.__str__(model).strip(_WHITE_SPACE)):
-                continue
-            lower = value.lower()
-            valid = (
-                len(value) <= LABEL_MAX_CHARS
-                and _CALLER_MODEL.fullmatch(value) is not None
-                and not lower.startswith(_CALLER_MODEL_UNKNOWN_PREFIXES)
-                and not lower.endswith(_CALLER_MODEL_UNKNOWN_EXTENSIONS)
-            )
         # A synchronous getter can raise CancelledError only from another, cancelled future, never
         # this task's own cancellation (that arrives at an await), so it is no model too.
-        except (Exception, asyncio.CancelledError):  # noqa: S112 - a throwing getter or normalization is no model
+        except (Exception, asyncio.CancelledError):  # noqa: S112 - a throwing _meta getter is no model
             continue
+        model = holder.get("model") if type(holder) is dict else None
+        if type(model) is not str or not (value := model.strip(_WHITE_SPACE)):
+            continue
+        lower = value.lower()
+        valid = (
+            len(value) <= LABEL_MAX_CHARS
+            and _CALLER_MODEL.fullmatch(value) is not None
+            and not lower.startswith(_CALLER_MODEL_UNKNOWN_PREFIXES)
+            and not lower.endswith(_CALLER_MODEL_UNKNOWN_EXTENSIONS)
+        )
         return {"caller_model": value if valid else "unknown", "caller_model_source": "client_metadata"}
     return {}
 
