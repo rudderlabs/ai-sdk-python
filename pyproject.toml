@@ -42,6 +42,8 @@ openai-agents = ["openai-agents>=0.8.4,<0.25"]
 litellm = ["litellm>=1.88.6,<2"]
 # Native-provider event bus fields verified on 1.15.39.
 crewai = ["crewai>=1.15.39,<2"]
+# Tool callback signatures and async context behavior verified on 3.4.1.
+dspy = ["dspy>=3.4.1,<4"]
 # rudderstack.ai.mcp: the official MCP Python SDK. 2.x serves the handshake versions (2025-11-25 and
 # earlier) and the stateless 2026-07-28; 1.x (FastMCP) the handshake versions only. 1.30.0: the tested floor.
 mcp = ["mcp>=1.30.0,<3"]
@@ -54,7 +56,7 @@ tracing = [
 # python -m rudderstack.ai.check only (the migration check); the rest of the package never imports it.
 # 4.18.0: the first release on the referencing library, which resolves the schemas' cross-$id refs.
 check = ["jsonschema>=4.18.0,<5"]
-all = ["rudderstack-ai[openai,anthropic,bedrock,google-genai,langchain,claude-agent-sdk,openai-agents,litellm,mcp]"]
+all = ["rudderstack-ai[openai,anthropic,bedrock,google-genai,langchain,claude-agent-sdk,openai-agents,litellm,dspy,mcp]"]
 
 [project.urls]
 Homepage = "https://github.com/rudderlabs/ai-sdk-python"
@@ -107,6 +109,19 @@ litellm = [
     "litellm==1.103.1",
     "openai==2.54.0",
 ]
+# Real DSPy callbacks with the OpenAI 3-compatible LiteLLM line.
+dspy = [
+    { include-group = "test" },
+    "dspy==3.4.1",
+    "langchain-core==1.6.9",
+    "litellm==1.109.1",
+]
+# Tool-only compatibility on DSPy's newer engine split, without LiteLLM.
+dspy-tools = [
+    { include-group = "test" },
+    "dspy==3.5.0",
+    "langchain-core==1.6.9",
+]
 # The mcp 1.x line (FastMCP) on its own: the workspace locks mcp 2.x. CI runs the 1.x tests and example here.
 mcp1 = [
     { include-group = "test" },
@@ -154,6 +169,11 @@ conflicts = [
     [{ group = "crewai" }, { extra = "mcp" }],
     [{ group = "crewai" }, { extra = "all" }],
     [{ group = "crewai" }, { group = "litellm" }],
+    # The existing LiteLLM group tests its older openai<3 line.
+    [{ group = "dspy" }, { group = "litellm" }],
+    [{ group = "dspy" }, { group = "crewai" }],
+    [{ group = "dspy" }, { extra = "crewai" }],
+    [{ group = "dspy" }, { group = "dspy-tools" }],
     [{ extra = "litellm" }, { package = "example-tracing-openai" }],
     [{ extra = "litellm" }, { package = "example-tracing-fastapi-chat" }],
     [{ extra = "all" }, { package = "example-tracing-openai" }],

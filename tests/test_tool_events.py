@@ -557,3 +557,31 @@ def test_review_custom_server_fields_are_fallbacks(analytics, padding):
         assert "mcp_server" not in props and "result_size_bytes" not in props
     else:
         assert props["mcp_server"] == "custom" and props["result_size_bytes"] == 123
+
+
+@pytest.mark.parametrize("withheld", ["capture_off", "masking_failed"])
+def test_internal_replace_args_keeps_execution_arguments_withheld(analytics, withheld):
+    def withhold(text):
+        raise ValueError("cannot mask")
+
+    rudderstack.ai.configure(capture_content=withheld != "capture_off", redact=withhold)
+    from rudderstack.ai._core import redact_text
+    from rudderstack.ai._redact import mask_value
+
+    with ai_interaction() as interaction:
+        args = {"query": "secret"}
+        replacement = mask_value(args, redact_text) if interaction.capture_content else None
+        assert replacement is None
+        interaction.record_tool_call(tool_call_ids=["request"], tool_names=["lookup"], tool_args=[args])
+        interaction.record_tool_call(
+            tool_call_ids=["request"], tool_names=["lookup"], tool_args=[replacement], _replace_args=True
+        )
+        assert interaction._tool_calls_by_id["request"].args is None
+
+
+def test_default_record_tool_call_preserves_other_integrations_arguments(analytics):
+    with ai_interaction() as interaction:
+        original = {"query": "requested"}
+        interaction.record_tool_call(tool_call_ids=["request"], tool_names=["lookup"], tool_args=[original])
+        interaction.record_tool_call(tool_call_ids=["request"], tool_args=[{"query": "execution"}])
+        assert interaction._tool_calls_by_id["request"].args == original

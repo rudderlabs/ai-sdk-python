@@ -401,6 +401,43 @@ jobs:
           CREWAI_STORAGE_DIR: /tmp/rudderstack-crewai-tests
         run: uv run --no-sync pytest tests/test_crewai.py --cov=rudderstack.ai.crewai -v -rs
 
+  dspy:
+    name: DSPy (${{ matrix.group }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Model cases run on 3.4.1 + LiteLLM; 3.5.0 verifies tool callbacks
+        # and clean model-case skips without LiteLLM.
+        group: [dspy, dspy-tools]
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.2.0 (newest release on the org allow-list)
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: '3.12'
+          enable-cache: true
+
+      - name: Install the package and the pinned DSPy group only
+        env:
+          DSPY_GROUP: ${{ matrix.group }}
+        run: uv sync --locked --no-default-groups --group "$DSPY_GROUP"
+
+      - name: Tool callbacks and native tool joins
+        env:
+          DSPY_CACHEDIR: /tmp/rudderstack-dspy-tests
+        run: uv run --no-sync pytest tests/test_dspy.py --cov=rudderstack.ai.dspy -v -rs
+
   mcp-v1:
     # The workspace locks mcp 2.x; the 1.x line (FastMCP) runs on its own dependency group.
     name: MCP 1.x (unit tests and FastMCP example, mcp 1.30.0)

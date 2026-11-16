@@ -20,6 +20,7 @@ INTEGRATIONS = {
     "rudderstack.ai.langchain": "langchain_core",
     "rudderstack.ai.claude_agent_sdk": "claude_agent_sdk",
     "rudderstack.ai.mcp": "mcp",
+    "rudderstack.ai.dspy": None,
 }
 EXTRA_HINT = "pip install 'rudderstack-ai[tracing]'"
 
@@ -88,3 +89,8 @@ except ImportError as exc:
 def test_tracing_without_the_extra_installed():
     with pytest.raises(ImportError, match=r"rudderstack-ai\[tracing\]"):
         import rudderstack.ai.tracing  # noqa: F401
+
+
+def test_dspy_integration_import_does_not_load_dspy():
+    result = run("import sys; import rudderstack.ai.dspy; assert 'dspy' not in sys.modules")
+    assert result.returncode == 0, result.stderr

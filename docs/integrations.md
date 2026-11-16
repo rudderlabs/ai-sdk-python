@@ -72,27 +72,39 @@ Use [`instrument_crewai()`](#crewai) instead: it tracks CrewAI's native provider
 Verified with `dspy` 3.4.1 and `litellm` 1.109.1 on Anthropic: native tool calls, `dspy.streamify`, prompt caching, provider errors, and retries and structured-output repairs (forced in the test). Each `completion` is one call, and each retry or repair another; capture off kept prompts, answers and tool arguments out of the events.
 
 ```sh
-pip install "dspy==3.4.1" "litellm==1.109.1" "rudderstack-ai[litellm]==0.13.0"
+pip install "dspy==3.4.1" "litellm==1.109.1" "rudderstack-ai[dspy,litellm]==0.13.0"
 ```
 
 ```python
 import dspy
 from rudderstack.ai import ai_interaction
+from rudderstack.ai.dspy import instrument_dspy
 from rudderstack.ai.litellm import instrument_litellm
 
 instrument_litellm()
+instrument_dspy()  # once at startup, on the dspy.configure owner thread/task
 dspy.configure(
     lm=dspy.LM("anthropic/claude-haiku-4-5", engine="litellm"),
-    adapter=dspy.ChatAdapter(use_native_function_calling=True),
 )
 with ai_interaction(user_id=user_id, conversation_id=chat_id):
     prediction = program(question=question)
 ```
 
 - Set `engine="litellm"`: DSPy's default engine can pick its native client and bypass LiteLLM.
+- On DSPy 3.5, also pass `model_type="chat"`: the default `"auto"` can send calls through `litellm.responses`, which `instrument_litellm()` does not track. Model calls are verified on DSPy 3.4.1.
 - A hit in DSPy's response cache (on by default) sends no request and records no call. That cache keeps full responses on disk whatever `capture_content` says; pass `cache=False` to `dspy.LM` (or set it with `dspy.configure_cache`) to keep them off disk.
 - Prompt caching was verified with `cache_control` blocks passed through `dspy.LM(messages=...)`, which DSPy plans to remove in 3.5; `prompt_cache=` applies to DSPy's native engine, not LiteLLM.
-- Tools: use native function calling (`ToolCalls`, results passed back through DSPy history) for `tool_breakdown`. `dspy.ReAct` picks tools in text, so its tool runs are not recorded; its model calls are.
+Tool callbacks were also verified on Anthropic `claude-haiku-4-5`: ReAct recorded one success and one timeout with four model calls, native function calling joined one request/execution, and concurrent interactions, `acall`, `asyncify`, and content-off runs passed.
+
+- `instrument_dspy()` records `dspy.Tool` executions, including text-selected `dspy.ReAct` tools and failures. Native function calling is optional. ReAct's internal `finish` sentinel is excluded; application tools named `finish` still count. Model calls stay with `instrument_litellm()`.
+- Native function requests already counted by LiteLLM join to a uniquely identified pending request of the same tool in that interaction (argument matching and ambiguous cases are described below). Callback IDs are execution IDs, independent of `ToolCalls.ToolCall.id`. Execute native calls with a mapping of names to `dspy.Tool` objects (`call.execute({tool.name: tool})`); DSPy's list form unwraps the function and bypasses tool callbacks, as do bare Python functions.
+- Tool arguments and results reach declared tool event rules only with `capture_content=True`, through the shared masking pipeline. Set `tool_breakdown=True` for counts, outcomes and measured duration without content.
+- Run programs inside `ai_interaction`; tool callbacks outside an interaction record nothing and never open one. Sync calls, `acall` and `dspy.asyncify` use the execution context (`asyncify` copies context variables through AnyIO). DSPy's `ParallelExecutor` copies DSPy settings and callback ancestry, but does not copy the SDK interaction context: open/activate an interaction in each worker, or explicitly propagate a separate `contextvars.copy_context()` per submission. Callback ancestry is never used to borrow another thread's interaction.
+- Repeated instrumentation is a no-op; `uninstrument_dspy()` removes only this integration's callback and disables copies in worker settings. Call both from the DSPy settings owner thread/task. Global registration reads DSPy's main config. DSPy 3.4.1 and 3.5.0 replace callbacks inside `dspy.context(callbacks=...)`; instrumentation appends its callback at the `Settings.get` dispatch boundary, preserving the application's override. Uninstrumentation restores that method and removes only our global callback.
+
+`dspy.Tool.from_langchain()` executions are owned by the LangChain integration when `RudderStackCallbackHandler` is installed on the underlying tool (a list or callback manager) or inherited through Runnable config. DSPy records them when that handler is absent. This preserves LangChain's original exception category and counts each execution once.
+
+Native executions with repeated names join a pending provider request only when its arguments equal the execution inputs and identify exactly one request. Comparison uses the request arguments already retained for tool rules, before masking execution content. Identical or missing arguments remain ambiguous: we record a separate execution with no provider ID and leave the requested records unresolved. Totals can therefore include both unresolved requests and unattributed executions; no outcome or arguments are assigned to a guessed provider ID. Tool callbacks are tested on 3.5.0 without LiteLLM; model-backed tests use pinned DSPy 3.4.1 and LiteLLM 1.109.1.
 
 ## Anthropic
 
