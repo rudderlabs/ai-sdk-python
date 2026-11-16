@@ -283,8 +283,9 @@ def test_read_survives_another_thread_resizing_meta():
     worker = threading.Thread(target=churn)
     worker.start()
     try:
-        for _ in range(20):
-            assert rmcp._caller_model(meta)["caller_model"] == "gpt-5.2-codex"
+        expected = {"caller_model": "gpt-5.2-codex", "caller_model_source": "client_metadata"}
+        for _ in range(20):  # a resize mid-scan means no model, never an exception
+            assert rmcp._caller_model(meta) in (expected, {})
     finally:
         stop.set()
         worker.join()

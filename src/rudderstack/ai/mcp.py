@@ -500,10 +500,14 @@ def _plain_value(mapping: Any, key: str) -> Any:
     """
     if type(mapping) is not dict:
         return None
-    # A plain dict's copy runs no Python code, so another thread can't resize it mid-scan.
-    for name, value in mapping.copy().items():
-        if type(name) is str and name == key:
-            return value
+    # The live dict, not a copy: a copy would hold every app value and could run an app finalizer
+    # here when another thread drops it. Another thread resizing it mid-scan means no value.
+    try:
+        for name, value in mapping.items():
+            if type(name) is str and name == key:
+                return value
+    except RuntimeError:
+        return None
     return None
 
 
