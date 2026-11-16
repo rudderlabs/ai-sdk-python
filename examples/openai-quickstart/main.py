@@ -19,7 +19,8 @@ load_dotenv(Path(__file__).with_name(".env"))
 rudder_analytics.write_key = os.environ["RUDDERSTACK_WRITE_KEY"]
 rudder_analytics.dataPlaneUrl = os.environ["RUDDERSTACK_DATA_PLANE_URL"]
 # Content capture is opt-in (off by default): review prompts and answers for PII before production use.
-configure(analytics=rudder_analytics, capture_content=True)
+# EMIT_SPANS=1 adds one ai_otel_span per model call: product events and traces, no OpenTelemetry SDK.
+configure(analytics=rudder_analytics, capture_content=True, emit_spans=os.getenv("EMIT_SPANS") == "1")
 
 # stream_usage: streamed answers report their tokens on any OpenAI-compatible endpoint too.
 client = wrap_openai(OpenAI(), stream_usage=True)  # reads OPENAI_API_KEY, and OPENAI_BASE_URL when set

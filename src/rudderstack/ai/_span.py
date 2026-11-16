@@ -6,9 +6,11 @@ import contextlib
 import contextvars
 import functools
 import importlib
+import itertools
 import secrets
 import threading
 import time
+import weakref
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -36,6 +38,11 @@ _active: contextvars.ContextVar[SpanHandle | None] = contextvars.ContextVar(
 _completing: contextvars.ContextVar[SpanHandle | None] = contextvars.ContextVar(
     "rudderstack_ai_completing_span", default=None
 )
+# Start order of SDK spans and of the OTel model-call spans a span processor saw, to tell nesting.
+_seq = itertools.count(1)
+# OTel model-call spans a span processor saw start outside any SDK call: interaction ID, start order.
+_otel_calls: weakref.WeakKeyDictionary[Any, tuple[str, int]] = weakref.WeakKeyDictionary()
+_otel_calls_lock = threading.Lock()
 
 
 class _Kind(Enum):
@@ -123,6 +130,12 @@ class SpanHandle:
     integration_span: SpanHandle | None = None
     finished_ns: int | None = None
     masked_content_keys: set[str] = field(default_factory=set)
+    seq: int = 0
+    """Start order, compared with OTel model-call spans to tell which one is nested."""
+    call: bool = False
+    """A provider wrapper's model call."""
+    otel_owned: bool = False
+    """The call joined an enclosing OTel model-call span: its IDs, and nothing is sent."""
 
     def set_attributes(self, attributes: dict[str, Any]) -> None:
         """Add attributes while retaining the operation and source chosen at entry."""
@@ -166,7 +179,9 @@ class SpanHandle:
                 return
             self.sending = True
             try:
-                if self.integration_span is not None:
+                if self.otel_owned:
+                    pass
+                elif self.integration_span is not None:
                     self.integration_span.set_attributes(self.attributes or {})
                     if content_masked:
                         self.integration_span.masked_content_keys.update(
@@ -191,7 +206,12 @@ class SpanHandle:
 
 
 def _begin(
-    interaction: Any, started_ns: int, *, wrapper: bool, allow_ended_interaction: bool = False
+    interaction: Any,
+    started_ns: int,
+    *,
+    wrapper: bool,
+    allow_ended_interaction: bool = False,
+    owner: Any = None,
 ) -> SpanHandle:
     from ._core import (
         AIContext,
@@ -215,23 +235,29 @@ def _begin(
     active = active_parent(interaction)
     if active is not None and active.interaction is not interaction:
         active = None
-    parent = active or _otel_parent()
-    if interaction is not None:
-        with interaction._lock:
-            if interaction._sdk_trace_id is None:
-                interaction._sdk_trace_id = parent.trace_id if parent else new_trace_id()
-            trace_id = interaction._sdk_trace_id
+    if owner is not None:
+        # Joined to an OTel model-call span: its IDs, without fixing the interaction's SDK trace.
+        trace_id, parent = owner.trace_id, None
     else:
-        trace_id = parent.trace_id if parent else new_trace_id()
-    if parent and parent.trace_id != trace_id:
-        parent = None
-        active = None
+        parent = active or _otel_parent()
+        if interaction is not None:
+            with interaction._lock:
+                if interaction._sdk_trace_id is None:
+                    interaction._sdk_trace_id = parent.trace_id if parent else new_trace_id()
+                trace_id = interaction._sdk_trace_id
+        else:
+            trace_id = parent.trace_id if parent else new_trace_id()
+        if parent and parent.trace_id != trace_id:
+            parent = None
+            active = None
     scope = current_context() or AIContext()
     cookie = _cookie_identity(scope.cookies, scope.identity_from_cookies)
     kinds = interaction.capture.spans if interaction else resolve_capture([_config.capture_content]).spans
     return SpanHandle(
         trace_id=trace_id,
-        span_id=new_span_id(),
+        span_id=owner.span_id if owner is not None else new_span_id(),
+        seq=next(_seq),
+        otel_owned=owner is not None,
         started_ns=started_ns,
         parent_span_id=parent.span_id if parent else None,
         parent=active,
@@ -263,8 +289,11 @@ def begin_wrapper(
     active: SpanHandle | None = safe_call(integration_parent, interaction)
     if active is not None and active.attributes.get("gen_ai.operation.name") == "chat":
         return replace(active, integration_span=active, completion_lock=threading.RLock())
-    handle = safe_call(_begin, interaction, started_ns, wrapper=True) or SpanHandle()
+    # An enclosing OTel model-call span owns the call too: join its ID, never touch the app's span.
+    owner = safe_call(otel_call_owner, interaction, safe_call(_innermost, interaction))
+    handle = safe_call(_begin, interaction, started_ns, wrapper=True, owner=owner) or SpanHandle()
     if handle.span_id:
+        handle.call = True
         handle.name = f"chat {model}" if model else "chat"
         handle.attributes = {
             "gen_ai.operation.name": "chat",
@@ -272,9 +301,61 @@ def begin_wrapper(
             **({"gen_ai.provider.name": provider} if provider else {}),
             **({"gen_ai.request.model": model} if model else {}),
         }
-        with _pending_lock:
-            _pending_wrappers[handle.span_id] = handle
+        if not handle.otel_owned:
+            with _pending_lock:
+                _pending_wrappers[handle.span_id] = handle
     return handle
+
+
+def _innermost(interaction: Any) -> SpanHandle | None:
+    """The most recently started unfinished SDK span of this interaction, ambient or framework."""
+    found = [h for h in (integration_parent(interaction), active_parent(interaction)) if h is not None]
+    return max(found, key=lambda h: h.seq) if found else None
+
+
+def _owns_call(handle: SpanHandle | None) -> bool:
+    if handle is None:
+        return False
+    integration = handle.integration_span or handle
+    return handle.call or (
+        (integration.attributes or {}).get("rudderstack.span_source") == "integration"
+        and (integration.attributes or {}).get("gen_ai.operation.name") == "chat"
+    )
+
+
+def sdk_owns_call(interaction: Any) -> bool:
+    """Whether a model-call span starting now belongs to a call an SDK span already owns."""
+    return _owns_call(_innermost(interaction))
+
+
+def active_interaction() -> Any:
+    """The interaction of the active SDK span, for spans outside the interaction context."""
+    active = _active.get()
+    return active.interaction if active is not None else None
+
+
+def register_otel_call(span: Any, interaction_id: str) -> None:
+    """Remember an OTel model-call span a processor saw start outside any SDK call."""
+    with _otel_calls_lock:
+        _otel_calls[span] = (interaction_id, next(_seq))
+
+
+def otel_call_owner(interaction: Any, active: SpanHandle | None) -> Any:
+    """The active OTel model-call span of this interaction nested inside ``active``, if any."""
+    if interaction is None:
+        return None
+    try:
+        current = importlib.import_module("opentelemetry.trace").get_current_span()
+        with _otel_calls_lock:
+            seen = _otel_calls.get(current)
+        if seen is None or seen[0] != interaction.id or not current.is_recording():
+            return None
+        if active is not None and active.seq > seen[1]:
+            return None
+        ctx = current.get_span_context()
+        return SimpleNamespace(trace_id=f"{ctx.trace_id:032x}", span_id=f"{ctx.span_id:016x}")
+    except Exception:
+        return None
 
 
 def finish_pending_wrappers() -> None:
@@ -358,6 +439,9 @@ def _finish_wrapper(
 ) -> None:
     """Complete independently of product-call admission and retention."""
     if handle is None or handle.interaction is not interaction or handle.ended or not handle.span_id:
+        return
+    if handle.otel_owned:
+        handle._end()
         return
     from ._call_content import capture_call_content
     from ._core import redact_text
@@ -633,16 +717,23 @@ def begin_integration(
         return None
 
     def begin() -> SpanHandle | None:
+        # A model run inside an OTel model-call span joins that span, like a wrapper.
+        owner = (
+            otel_call_owner(interaction, None if root else parent or _innermost(interaction))
+            if operation == "chat"
+            else None
+        )
         with activate(None if root else parent or active_parent(interaction)):
             handle = _begin(
                 interaction,
                 started_ns if started_ns is not None else time.time_ns(),
                 wrapper=False,
                 allow_ended_interaction=allow_ended_interaction,
+                owner=owner,
             )
         if not handle.span_id:
             return None
-        if parent:
+        if parent and owner is None:
             handle.trace_id, handle.parent_span_id, handle.parent = parent.trace_id, parent.span_id, parent
         handle.name = name
         handle.attributes = {"gen_ai.operation.name": operation, "rudderstack.span_source": "integration"}

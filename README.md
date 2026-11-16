@@ -608,6 +608,8 @@ Sampling runs before the event reaches your RudderStack client, so it works with
 
 ## Advanced: OpenTelemetry export
 
+Three setups: product only (the default), traces only (your OpenTelemetry instrumentation and `register_tracing()`), or both (`configure(emit_spans=True)`); see [choose a setup](docs/tracing.md#choose-a-setup). With `emit_spans` and the span processor together, each model call is still sent as one span.
+
 `rudderstack.ai.tracing` (the `tracing` extra) sends each AI span from your OpenTelemetry instrumentation to RudderStack as one `ai_otel_span` event, or, with `register_tracing(product_events=True)`, builds the product events from spans instead of wrapping clients. Add `create_span_processor()` next to your vendor's processor, or let `register_tracing()` set one up. The span events join `ai_response_received` on `interaction_id`; `trace_id` is set from the spans only when you register the processor with `link_trace_id=True` ([the join](docs/tracing.md#joined-to-the-product-events)). Options, event shape and limits: [docs/tracing.md](docs/tracing.md).
 
 ## Checking a migration

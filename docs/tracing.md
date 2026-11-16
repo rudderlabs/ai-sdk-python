@@ -8,6 +8,33 @@
 | Source | Wrappers, the LangChain handler, `tracked_query` | Any OpenTelemetry instrumentation |
 | Use it for | Product analytics, audiences, feedback joined to answers | Latency and token analysis in the warehouse, forwarding to LLM observability tools |
 
+## Choose a setup
+
+| Setup | Turn on | You get |
+| --- | --- | --- |
+| Product only (default) | Wrappers or framework integrations inside `ai_interaction` | `ai_response_received` and the other product events; no spans |
+| Traces only | Your OpenTelemetry instrumentation and `register_tracing()` | One `ai_otel_span` per AI span; no product events unless you pass `product_events=True` |
+| Both | `configure(emit_spans=True)` with your wrappers/integrations | Product events plus one `ai_otel_span` per model call, tool, retrieval and agent step; no OpenTelemetry SDK needed |
+
+```python
+# Product only
+configure(analytics=analytics)
+client = wrap_openai(OpenAI())
+with ai_interaction(user_id=user_id, conversation_id=conversation_id):
+    client.responses.create(model=model, input=prompt)
+
+# Traces only: keep your instrumentation (opentelemetry-instrumentation-openai-v2, OpenInference, OpenLLMetry, ...)
+tracing = register_tracing(analytics)
+
+# Both: one flag on the product setup
+configure(analytics=analytics, emit_spans=True)
+client = wrap_openai(OpenAI())
+with ai_interaction(user_id=user_id, conversation_id=conversation_id):
+    client.responses.create(model=model, input=prompt)
+```
+
+Already exporting OpenTelemetry spans and adding `emit_spans`? Keep the processor: each model call is still sent once ([one span per call](#one-span-per-call-with-the-span-processor)). Examples: [`openai-quickstart`](../examples/openai-quickstart) (product only; `EMIT_SPANS=1` for both) and [`tracing-openai`](../examples/tracing-openai) (traces only).
+
 ## SDK wrapper and manual spans
 
 `configure(emit_spans=True)` emits exactly one `ai_otel_span` per logical invocation through OpenAI, Anthropic, Bedrock and Google GenAI provider wrappers. The flag defaults off and is independent of `emit_llm_calls`. No new dependency or OpenTelemetry SDK installation is needed. A chat span starts at request entry and covers SDK retries and stream-usage fallback. Success, errors, early break, abort, unread streams and missing terminal events finish once. Spans use direct tracking, bypass product-event sampling, and still emit beyond the call-retention cap. Product usage and pending events are admitted before span transport; a failing transport or `on_error` cannot change their totals or order. Span setup, capture, normalization and transport failures are contained and reported through `on_error` or warnings; provider calls and manual callbacks still run. Context is copied with the safe normalizer. Only the invocation's own completion can claim its span ID; auxiliary callback reports and internal resends cannot.
@@ -37,11 +64,24 @@ Retained `ai_llm_response_received` events carry the matching `span_id`, includi
 
 New spans started after an ambient interaction ended use the current context's identity and analytics client, without capturing that ended interaction's trace, parent or interaction ID. Calls that started while the interaction was open retain their original owner when they settle later. `flush()` / `aflush()` and `shutdown()` / `ashutdown()` finish every still-pending wrapper span exactly once as unread/cancelled, including a streaming response that arrived after its interaction ended and was never read, closed or aborted. A terminal already observed completes with its known usage, including during pending cleanup. Completion runs on a background thread when draining, so a blocking analytics enqueue cannot exceed the flush or shutdown deadline. They do not read or close the stream body. Cancelling the owning async task finishes its span even while the provider decoder is blocked. Observer setup or response extraction failures finish the span with error status; an unsupported stream-helper shape finishes with unknown usage. The provider's return value is preserved.
 
-Google GenAI AFC is a provider visibility limit: one span covers the logical request and all its AFC turns. Python reports the turns together in the final product call; that report carries the span ID, and earlier reports, if any, cannot carry it. The final response exposes only final-turn usage, so combined AFC usage remains unknown unless the streamed SDK supplies it. Framework integrations do not emit wrapper spans with this flag.
+Google GenAI AFC is a provider visibility limit: one span covers the logical request and all its AFC turns. Python reports the turns together in the final product call; that report carries the span ID, and earlier reports, if any, cannot carry it. The final response exposes only final-turn usage, so combined AFC usage remains unknown unless the streamed SDK supplies it.
 
 With `emit_spans=True`, OpenAI and Anthropic `with_raw_response` paths finish only the span, without parsing the body or recording product calls, usage or content. With spans off, OpenAI non-streaming raw responses retain their existing parsing and product events, and product content keeps its existing normalization. Wrapper recognition is shared across import aliases and independently vendored copies in the same interpreter; wrapping an existing proxy uses its original client. Stream helpers and `with_streaming_response` managers start provider work on context entry; a manager never entered sends no request or span. Streamed `with_raw_response` and `with_streaming_response` managers emit when the HTTP response settles, without consuming its body: status and `http.response.status_code` are available, usage/content are not. Re-reading or parsing that response cannot emit another span.
 
-Interim behavior: enabling both `emit_spans` and the OpenTelemetry processor for the same call can produce two spans until processor deduplication lands.
+### One span per call with the span processor
+
+When `emit_spans` and a RudderStack span processor (`register_tracing` or `create_span_processor`) both see a model call, one `ai_otel_span` is sent. The outer span owns the call, as an integration model span owns the wrapped calls inside it:
+
+- An OpenTelemetry model-call span (the conventions [below](#product-events-from-spans): GenAI `chat` / `text_completion` / `generate_content`, OpenInference `LLM`, older OpenLLMetry `llm.request.type`) that starts inside a wrapper call or an integration model span is not exported by RudderStack's processor. Your other processors and exporters still receive it, and `product_events` still counts the call once.
+- A wrapper call or integration model span that starts inside such an OpenTelemetry span of the same interaction sends no span of its own. Its `ai_llm_response_received.span_id` is the OpenTelemetry span's ID. The SDK never writes attributes onto your span.
+- Any other span in between keeps both: a wrapper call inside a `span()` that is itself inside an OpenTelemetry model-call span gets its own span, a child of the manual one.
+
+Matching uses context nesting only, never times or model names. Limits:
+
+- Instrumentations that never make their span current (OpenInference's LangChain callback tracer, for example) and spans your sampler drops cannot be matched, so the call can still produce two spans.
+- The bare `RudderStackSpanExporter` has no start hook and cannot deduplicate; use the processor.
+- A span that already ended, or that started in another interaction, is never joined.
+- An exported child of a dropped OpenTelemetry span (an HTTP span with `export_all_spans`) keeps that span as its `parent_span_id`, although RudderStack never received it.
 
 Python platform limits: UTC datetimes always serialize like Node Dates (millisecond precision and `Z`), regardless of `emit_spans`, in captured product-event content and spans. Python naive datetimes, non-UTC offsets, dates and times retain `isoformat()`; JavaScript Date represents an instant and has no equivalent preserving these forms. Python can raise only `BaseException` instances; a non-exception raise becomes Python's `TypeError`, which is recorded and re-raised unchanged. Dicts collapse equal keys such as `True` and `1` before capture and require hashable keys; the SDK cannot reconstruct lost entries. A custom `Mapping` preserving those entries retains both as `"true"` and `"1"`. Cancelling the owning async task finishes an unread stream span even outside an interaction, without reading or closing its body. Async early break does not reliably close an iterator immediately on Python; use `contextlib.aclosing`, close the stream, or end the interaction to finish its span promptly. Event sizing uses the RudderStack Python client's JSON serialization (including escaping/whitespace), so truncation cut points can differ from Node while enforcing the same SDK event byte budget. Python floats use OTLP `doubleValue`, including integral floats; integers use `intValue` within the signed 64-bit range and `doubleValue` outside it, regardless of `emit_spans`.
 

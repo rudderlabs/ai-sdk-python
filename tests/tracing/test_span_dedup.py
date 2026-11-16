@@ -1,0 +1,252 @@
+"""One span per call when emit_spans and the span processor both see it (SDK-6799 part 3)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+import rudderstack.ai as ai
+from rudderstack.ai._intercept import BaseStreamObserver, build_interceptor
+from rudderstack.ai._span import activate, begin_integration, finish_integration
+from rudderstack.ai.tracing import create_span_processor
+
+FIXTURE = json.loads(
+    (Path(__file__).resolve().parents[2] / "spec" / "fixtures" / "span-dedup-v0.1.json").read_text()
+)
+MODEL = {"gen_ai.operation.name": "chat", "gen_ai.provider.name": "openai"}
+
+
+def wrapped(fn: Any) -> Any:
+    """A provider wrapper around ``fn``, as wrap_openai builds one."""
+
+    def response(i: Any, result: Any, model: Any, started: int, kwargs: Any) -> None:
+        i.record_call(provider="openai", model=model, requested_model=model, started_ns=started, **result)
+
+    return build_interceptor(
+        provider="openai",
+        integration="openai",
+        analytics=None,
+        on_response=response,
+        make_observer=lambda i, e, m, s, k: BaseStreamObserver(i, e, m, "openai"),
+    )(fn)
+
+
+class Setup:
+    """RudderStack's processor and another vendor's (the APM) on one provider."""
+
+    def __init__(self, analytics: Any) -> None:
+        self.apm = InMemorySpanExporter()
+        self.provider = TracerProvider()
+        self.provider.add_span_processor(create_span_processor(analytics.client, processor="simple"))
+        self.provider.add_span_processor(SimpleSpanProcessor(self.apm))
+        self.tracer = self.provider.get_tracer("app")
+        self.analytics = analytics
+
+    def spans(self) -> list[dict[str, Any]]:
+        assert self.provider.force_flush()
+        return [e["properties"] for e in self.analytics.named("ai_otel_span")]
+
+    def apm_names(self) -> list[str]:
+        return [s.name for s in self.apm.get_finished_spans()]
+
+
+def source(properties: dict[str, Any]) -> Any:
+    attributes = properties["otlp"]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["attributes"]
+    return next((a["value"] for a in attributes if a["key"] == "rudderstack.span_source"), None)
+
+
+@pytest.mark.parametrize("scenario", FIXTURE["scenarios"], ids=[s["name"] for s in FIXTURE["scenarios"]])
+def test_shared_fixture(scenario: dict[str, Any], analytics: Any) -> None:
+    ai.configure(emit_spans=scenario["emit_spans"], emit_llm_calls=True)
+    setup = Setup(analytics)
+
+    def run(node: dict[str, Any]) -> None:
+        children = node.get("children", [])
+        kind, label = node["kind"], node["label"]
+        if kind == "interaction":
+            with ai.ai_interaction(user_id=label):
+                for child in children:
+                    run(child)
+        elif kind == "manual":
+            with ai.span(name=label, operation=node["operation"]):
+                for child in children:
+                    run(child)
+        elif kind == "integration":
+            handle = begin_integration(ai.current_interaction(), label, node["operation"])
+            with activate(handle):
+                for child in children:
+                    run(child)
+            finish_integration(handle)
+        elif kind == "otel":
+            span = setup.tracer.start_span(
+                label, attributes={"gen_ai.operation.name": node["operation"], "gen_ai.system": "openai"}
+            )
+            if node.get("end_before_children"):
+                span.end()
+            with trace.use_span(span, end_on_exit=False):
+                for child in children:
+                    run(child)
+            span.end()
+        else:
+
+            def provider(**kwargs: Any) -> Any:
+                for child in children:
+                    run(child)
+                return {"response_id": f"r-{label}", "input_tokens": 1, "output_tokens": 1}
+
+            wrapped(provider)(model=label)
+
+    run(scenario["tree"])
+    exported = setup.spans()
+    ids = {f"{s.get_span_context().span_id:016x}": s.name for s in setup.apm.get_finished_spans()}
+
+    def label(name: str) -> str:
+        return name.removeprefix("chat ")
+
+    ids.update({p["span_id"]: label(p["span_name"]) for p in exported})
+    got = [
+        {
+            "label": label(p["span_name"]),
+            "parent": None if p["parent_span_id"] is None else ids.get(p["parent_span_id"], "?"),
+        }
+        for p in exported
+    ]
+    assert sorted(got, key=json.dumps) == sorted(scenario["expected_spans"], key=json.dumps)
+    assert sorted(setup.apm_names()) == sorted(scenario["other_processors_see"])
+    for call in analytics.named("ai_llm_response_received"):
+        span_id = call["properties"].get("span_id")
+        assert (None if span_id is None else ids.get(span_id)) == scenario["call_span"]
+    setup.provider.shutdown()
+
+
+def test_instrumentation_span_inside_wrapper_is_not_exported(analytics: Any) -> None:
+    ai.configure(emit_spans=True, emit_llm_calls=True)
+    setup = Setup(analytics)
+
+    def provider(**kwargs: Any) -> Any:
+        with setup.tracer.start_as_current_span("openai.chat", attributes=MODEL):
+            return {"response_id": "r1", "input_tokens": 10, "output_tokens": 5}
+
+    with ai.ai_interaction(user_id="u"):
+        wrapped(provider)(model="gpt-4o-mini")
+    [only] = setup.spans()
+    assert source(only) == {"stringValue": "wrapper"}
+    assert analytics.one("ai_llm_response_received")["properties"]["span_id"] == only["span_id"]
+    assert setup.apm_names() == ["openai.chat"]
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
+    setup.provider.shutdown()
+
+
+def test_wrapper_joins_enclosing_otel_model_span_without_touching_it(analytics: Any) -> None:
+    ai.configure(emit_spans=True, emit_llm_calls=True, capture_content=True)
+    setup = Setup(analytics)
+    with (
+        ai.ai_interaction(user_id="u"),
+        setup.tracer.start_as_current_span("chat gpt-4o-mini", attributes=MODEL),
+    ):
+        wrapped(lambda **k: {"response_id": "r1", "input_tokens": 10, "output_tokens": 5})(
+            model="gpt-4o-mini"
+        )
+    [only] = setup.spans()
+    assert source(only) is None
+    assert analytics.one("ai_llm_response_received")["properties"]["span_id"] == only["span_id"]
+    [app] = setup.apm.get_finished_spans()
+    assert not [k for k in (app.attributes or {}) if k.startswith(("gen_ai.input", "gen_ai.usage"))]
+    setup.provider.shutdown()
+
+
+def test_spans_off_exports_the_instrumentation_span_as_before(analytics: Any) -> None:
+    ai.configure(emit_llm_calls=True)
+    setup = Setup(analytics)
+
+    def provider(**kwargs: Any) -> Any:
+        with setup.tracer.start_as_current_span("openai.chat", attributes=MODEL):
+            return {"response_id": "r1"}
+
+    with ai.ai_interaction(user_id="u"):
+        wrapped(provider)(model="gpt-4o-mini")
+    assert [p["span_name"] for p in setup.spans()] == ["openai.chat"]
+    assert "span_id" not in analytics.one("ai_llm_response_received")["properties"]
+    setup.provider.shutdown()
+
+
+def test_wrapper_inside_framework_tool_owns_the_instrumentation_span(analytics: Any) -> None:
+    """The innermost SDK span decides, even while a framework resolver reports an outer tool span."""
+    from rudderstack.ai import _span
+
+    ai.configure(emit_spans=True)
+    setup = Setup(analytics)
+    with ai.ai_interaction(user_id="u") as interaction:
+        tool = begin_integration(interaction, "tool", "execute_tool")
+        _span._integration_resolvers.add(lambda: tool)
+        try:
+
+            def provider(**kwargs: Any) -> Any:
+                with setup.tracer.start_as_current_span("openai.chat", attributes=MODEL):
+                    return {"response_id": "r1"}
+
+            wrapped(provider)(model="m")
+        finally:
+            _span._integration_resolvers.clear()
+        finish_integration(tool)
+    names = sorted(p["span_name"] for p in setup.spans())
+    assert names == ["chat m", "tool"]
+    setup.provider.shutdown()
+
+
+def test_real_openai_instrumentation_inside_wrap_openai(analytics: Any, server: Any) -> None:
+    """opentelemetry-instrumentation-openai-v2 patches create; the wrapper's span owns the call."""
+    import openai
+    from opentelemetry.instrumentation.openai_v2 import OpenAIInstrumentor
+
+    from rudderstack.ai.openai import wrap_openai
+
+    ai.configure(emit_spans=True, emit_llm_calls=True)
+    setup = Setup(analytics)
+    instrumentor = OpenAIInstrumentor()
+    instrumentor.instrument(tracer_provider=setup.provider)
+    try:
+        client = wrap_openai(openai.OpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0))
+        with ai.ai_interaction(user_id="u"):
+            client.chat.completions.create(model="gpt-4o-mini", messages=[{"role": "user", "content": "hi"}])
+    finally:
+        instrumentor.uninstrument()
+    [only] = setup.spans()
+    assert source(only) == {"stringValue": "wrapper"}
+    assert analytics.one("ai_llm_response_received")["properties"]["span_id"] == only["span_id"]
+    assert len(setup.apm_names()) == 1
+    setup.provider.shutdown()
+
+
+def test_real_pydantic_ai_model_span_around_wrap_openai(analytics: Any, server: Any) -> None:
+    """Pydantic AI's own chat span encloses the wrapped client's call: it owns the call."""
+    pytest.importorskip("pydantic_ai")
+    import openai
+    from pydantic_ai import Agent
+    from pydantic_ai.capabilities import Instrumentation
+    from pydantic_ai.models.instrumented import InstrumentationSettings
+    from pydantic_ai.models.openai import OpenAIChatModel
+    from pydantic_ai.providers.openai import OpenAIProvider
+
+    from rudderstack.ai.openai import wrap_openai
+
+    ai.configure(emit_spans=True, emit_llm_calls=True)
+    setup = Setup(analytics)
+    client = wrap_openai(openai.AsyncOpenAI(api_key="test", base_url=f"{server.url}/v1", max_retries=0))
+    model = OpenAIChatModel("gpt-4o-mini", provider=OpenAIProvider(openai_client=client))
+    settings = InstrumentationSettings(tracer_provider=setup.provider)  # type: ignore[arg-type]
+    agent = Agent(model, capabilities=[Instrumentation(settings)])
+    with ai.ai_interaction(user_id="u"):
+        agent.run_sync("hi")
+    chat = [p for p in setup.spans() if (p.get("gen_ai") or {}).get("operation_name") == "chat"]
+    assert len(chat) == 1
+    assert source(chat[0]) is None
+    assert analytics.one("ai_llm_response_received")["properties"]["span_id"] == chat[0]["span_id"]
+    setup.provider.shutdown()

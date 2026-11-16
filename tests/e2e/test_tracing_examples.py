@@ -161,3 +161,20 @@ def test_tracing_example_live(data_plane, example):
     else:
         _, events = run_example(data_plane, example, live=True, expected=2)
     check(events)
+
+
+@pytest.mark.e2e
+def test_openai_quickstart_emit_spans(data_plane):
+    """EMIT_SPANS=1 on the product example: one schema-valid span per call, joined to its answer."""
+    write_key = f"wk_quickstart_spans_{uuid.uuid4().hex[:6]}"
+    env = example_env(data_plane, write_key, False, "OPENAI") | {"EMIT_SPANS": "1"}
+    result = run_script("openai-quickstart", env)
+    assert result.returncode == 0, f"openai-quickstart failed:\n{result.stdout}\n{result.stderr}"
+    events = events_for(data_plane, write_key, 7)
+    spans = [e for e in events if e["event"] == "ai_otel_span"]
+    answers = {e["properties"]["interaction_id"] for e in events if e["event"] == "ai_response_received"}
+    assert len(spans) == 2
+    for span in spans:
+        validate_event(span)
+        assert span["properties"]["gen_ai"]["operation_name"] == "chat"
+    assert {s["properties"]["interaction_id"] for s in spans} == answers
