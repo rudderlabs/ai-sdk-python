@@ -35,6 +35,16 @@ LLM_OPERATIONS = frozenset({"chat", "text_completion", "generate_content"})
 OPENLLMETRY_LLM_REQUEST_TYPES = frozenset({"chat", "completion"})
 """Older OpenLLMetry ``llm.request.type`` values of one model request."""
 
+# AI SDK v7 @ai-sdk/anthropic 4.0.89 / @ai-sdk/openai 4.0.103 src/*-provider.ts;
+# google.generative-ai is documented in spec/fixtures/providers-v0.1.json.
+# Only these API IDs are aliases: dotted semconv and unknown providers stay intact.
+API_PROVIDERS = {
+    "anthropic.messages": "anthropic",
+    "openai.chat": "openai",
+    "openai.responses": "openai",
+    "google.generative-ai": "gcp.gemini",
+}
+
 SpanRole = Literal["llm", "tool"]
 _CONTENT_TEXT = re.compile(r"^llm\.output_messages\.0\.message\.contents\.(\d+)\.message_content\.text$")
 
@@ -42,7 +52,7 @@ _CONTENT_TEXT = re.compile(r"^llm\.output_messages\.0\.message\.contents\.(\d+)\
 def span_role(span: ReadableSpan) -> SpanRole | None:
     """Whether a span is one model call, one tool call or neither.
 
-    The first convention the span carries decides: GenAI semconv, then OpenInference, then OpenLLMetry.
+    The first convention decides: GenAI, OpenInference, Traceloop tools, then older OpenLLMetry.
     """
     a = span.attributes or {}
     operation = as_string(a.get("gen_ai.operation.name"))
@@ -54,6 +64,8 @@ def span_role(span: ReadableSpan) -> SpanRole | None:
     if kind is not None:
         kind = kind.upper()
         return "llm" if kind == "LLM" else "tool" if kind == "TOOL" else None
+    if a.get("traceloop.span.kind") == "tool":
+        return "tool"
     request_type = as_string(a.get("llm.request.type"))
     if request_type is not None:
         return "llm" if request_type in OPENLLMETRY_LLM_REQUEST_TYPES else None
@@ -86,9 +98,11 @@ def record_span(
         tool_call_id = _first_string(a, "gen_ai.tool.call.id", "tool_call.id", "tool.id") or (
             f"span:{span.context.span_id:016x}" if span.context is not None else None
         )
-        name = _first_string(a, "gen_ai.tool.name", "tool.name")
+        name = _first_string(a, "gen_ai.tool.name", "tool.name", "traceloop.entity.name")
         # Arguments and result only reach declared tool events' callbacks, never an event.
-        args = _decoded(a, "gen_ai.tool.call.arguments", "input.value", "ai.toolCall.args")
+        args = _decoded(
+            a, "gen_ai.tool.call.arguments", "input.value", "ai.toolCall.args", "traceloop.entity.input"
+        )
         interaction.record_tool_call(
             tool_call_ids=[tool_call_id],
             tool_names=[name],
@@ -107,9 +121,23 @@ def record_span(
                 error_type=(span_error_type(span) if span.status.status_code == StatusCode.ERROR else None),
                 duration_ms=(span.end_time - span.start_time) / 1e6,
                 **(
-                    {"result": _decoded(a, "gen_ai.tool.call.result", "output.value", "ai.toolCall.result")}
+                    {
+                        "result": _decoded(
+                            a,
+                            "gen_ai.tool.call.result",
+                            "output.value",
+                            "ai.toolCall.result",
+                            "traceloop.entity.output",
+                        )
+                    }
                     if any(
-                        key in a for key in ("gen_ai.tool.call.result", "output.value", "ai.toolCall.result")
+                        key in a
+                        for key in (
+                            "gen_ai.tool.call.result",
+                            "output.value",
+                            "ai.toolCall.result",
+                            "traceloop.entity.output",
+                        )
                     )
                     else {}
                 ),
@@ -142,12 +170,18 @@ def call_fields(span: ReadableSpan) -> dict[str, Any]:
     """
     a = span.attributes or {}
     g = gen_ai_summary(span)
+    usage = _mirascope_usage(a.get("mirascope.response.usage"))
     provider = g.get("provider_name") or _first_string(a, "llm.provider", "llm.system")
+    provider = provider.lower() if provider else None
     input_tokens = g.get("input_tokens", as_count(a.get("llm.token_count.prompt")))
     output_tokens = g.get("output_tokens", as_count(a.get("llm.token_count.completion")))
+    if input_tokens is None:
+        input_tokens = as_count(usage.get("input_tokens"))
+    if output_tokens is None:
+        output_tokens = as_count(usage.get("output_tokens"))
     return {
         # Lower-cased: older OpenLLMetry says "Anthropic", wrappers "anthropic" (response-id de-duplication).
-        "provider": provider.lower() if provider else None,
+        "provider": API_PROVIDERS.get(provider, provider) if provider else None,
         "model": g.get("response_model")
         or _first_string(a, "llm.response.model_name", "llm.model_name")
         or g.get("request_model")
@@ -161,12 +195,15 @@ def call_fields(span: ReadableSpan) -> dict[str, Any]:
             "gen_ai.usage.cache_read.input_tokens",
             "gen_ai.usage.cache_read_input_tokens",
             "llm.token_count.prompt_details.cache_read",
+            fallback=usage.get("cache_read_tokens"),
         ),
         "cache_write_tokens": _first_count(
             a,
+            "gen_ai.usage.cache_write.input_tokens",
             "gen_ai.usage.cache_creation.input_tokens",
             "gen_ai.usage.cache_creation_input_tokens",
             "llm.token_count.prompt_details.cache_write",
+            fallback=usage.get("cache_write_tokens"),
         ),
         "response_id": as_string(a.get("gen_ai.response.id")),
         "finish_reason": (g.get("finish_reasons") or [None])[0]
@@ -248,12 +285,28 @@ def _decoded(a: Mapping[str, Any], *keys: str) -> Any:
         return value
 
 
-def _first_count(a: Mapping[str, Any], *keys: str) -> int:
+def _mirascope_usage(value: object) -> dict[str, Any]:
+    """Mirascope 2.8.2 serialize_mirascope_usage: bounded UTF-8 JSON, never inferred totals."""
+    try:
+        if not isinstance(value, str) or len(value) > 65536 or len(value.encode("utf-8")) > 65536:
+            return {}
+        usage = json.loads(value, parse_constant=_invalid_json_constant)
+        return usage if isinstance(usage, dict) else {}
+    except Exception:
+        return {}
+
+
+def _invalid_json_constant(value: str) -> Any:
+    """Reject Python's NaN/Infinity extensions, matching JSON.parse."""
+    raise ValueError(f"Invalid JSON constant: {value}")
+
+
+def _first_count(a: Mapping[str, Any], *keys: str, fallback: object = None) -> int:
     for key in keys:
         count = as_count(a.get(key))
         if count is not None:
             return count
-    return 0
+    return as_count(fallback) or 0
 
 
 def _seconds(value: object) -> float | None:
