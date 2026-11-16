@@ -123,11 +123,14 @@ class AgentsIntegrationSpans:
         )
         if handle is None:
             return
-        # A model span joined to an OTel span keeps its ID; one already reserved sends its own.
-        if handle.otel_owned and key not in self.ids:
-            self.ids[key] = _Reservation(handle.span_id, interaction)
+        # A model span joined to an OTel span keeps that span's ID, even when a child that started first
+        # reserved one for it: the reservation follows, so open children point at the joined span.
+        if handle.otel_owned:
+            if key in self.ids:
+                self.ids[key].id = handle.span_id
+            else:
+                self.ids[key] = _Reservation(handle.span_id, interaction)
         else:
-            handle.otel_owned = False
             handle.span_id = self.span_id(key, interaction)
         self.ids[key].span = handle
         # A model span joined to an OTel span keeps that span's parent, used if it is sent in its place.
@@ -150,6 +153,8 @@ class AgentsIntegrationSpans:
         for child_key, child in self.spans.items():
             if child_key[0] == sdk.trace_id and self.parents.get(child_key) == sdk.span_id:
                 child.parent = handle
+                if not child.ended:
+                    child.parent_span_id = handle.span_id
         self.enable()
         if sdk.trace_id in self.ended_traces and get(sdk, "ended_at"):
             self.end(sdk)

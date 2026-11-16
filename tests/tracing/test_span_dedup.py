@@ -834,6 +834,43 @@ def test_a4_a_processor_that_rejects_at_start_still_settles_the_owner(
     provider.shutdown()
 
 
+def test_a5_a_delayed_agents_model_start_keeps_its_otel_owner(analytics: Any) -> None:
+    from types import SimpleNamespace
+
+    from rudderstack.ai.openai_agents import RudderStackAgentsTraceProcessor
+
+    ai.configure(emit_spans=True)
+    setup = Setup(analytics)
+    processor = RudderStackAgentsTraceProcessor()
+
+    def sdk(span_id: str, parent: str | None, kind: str) -> Any:
+        return SimpleNamespace(
+            trace_id="sdk-trace",
+            span_id=span_id,
+            parent_id=parent,
+            started_at="2026-01-01T00:00:00+00:00",
+            ended_at="2026-01-01T00:00:01+00:00",
+            span_data=SimpleNamespace(type=kind, name=span_id, model="gpt-4o-mini"),
+            error=None,
+        )
+
+    with (
+        ai.ai_interaction(user_id="u"),
+        setup.tracer.start_as_current_span("chat outer", attributes=MODEL) as outer,
+    ):
+        generation, lookup = sdk("generation", None, "generation"), sdk("lookup", "generation", "function")
+        processor.on_span_start(lookup)  # the child's callback runs first and reserves its parent's ID
+        processor.on_span_start(generation)
+        processor.on_span_end(lookup)
+        processor.on_span_end(generation)
+        processor.on_trace_end(SimpleNamespace(trace_id="sdk-trace"))
+    got = {p["span_name"]: p for p in setup.spans()}
+    assert sorted(got) == ["chat outer", "lookup"]
+    assert got["lookup"]["parent_span_id"] == f"{outer.get_span_context().span_id:016x}"
+    processor.shutdown()
+    setup.provider.shutdown()
+
+
 def test_a6_the_held_sends_of_an_owner_are_capped(analytics: Any) -> None:
     kinds: list[str] = []
     ai.configure(
@@ -851,4 +888,28 @@ def test_a6_the_held_sends_of_an_owner_are_capped(analytics: Any) -> None:
     assert provider.force_flush()
     assert len(analytics.named("ai_otel_span")) == 1
     assert "limit_reached" in kinds
+    provider.shutdown()
+
+
+def test_a7_a_throwing_filter_at_the_owners_end_is_a_user_callback_error(analytics: Any) -> None:
+    from opentelemetry.trace import Status, StatusCode
+
+    kinds: list[str] = []
+    ai.configure(emit_spans=True, on_error=lambda error, info: kinds.append(info["kind"]))
+
+    def throwing(span: Any) -> bool:
+        if span.status.status_code == StatusCode.ERROR:
+            raise ValueError("filter")
+        return True
+
+    provider = TracerProvider()
+    provider.add_span_processor(create_span_processor(analytics.client, processor="simple", filter=throwing))
+    with ai.ai_interaction(user_id="u"):
+        with provider.get_tracer("app").start_as_current_span("chat outer", attributes=MODEL) as outer:
+            wrapped(lambda **k: {"response_id": "r1"})(model="gpt-4o-mini")
+            outer.set_status(Status(StatusCode.ERROR))
+    assert provider.force_flush()
+    assert "user_callback" in kinds and "internal" not in kinds
+    [only] = [e["properties"] for e in analytics.named("ai_otel_span")]
+    assert source(only) is not None
     provider.shutdown()
