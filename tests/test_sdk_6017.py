@@ -204,6 +204,56 @@ def test_counts_tools_without_an_id_or_with_an_outcome_at_pause_as_before(analyt
     assert tool_events(analytics, "Looked Up") == [("done", "success"), (None, "unknown")]
 
 
+def continued_fresh(first, mode):
+    """Continues from a fresh snapshot: the one taken at the pause predates what was recorded since."""
+    snapshot = first.pause()
+    if mode == "in-process":
+        first.resume()
+        return first
+    return start_interaction(resume=portable(snapshot))
+
+
+def on_first_paused_response(monkeypatch, interaction, fn):
+    """Runs ``fn`` once, inside delivery of the first paused response, as a transport callback can."""
+    send = interaction._send
+    done = []
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if event == "ai_response_received" and not done:
+            done.append(True)
+            fn()
+
+    monkeypatch.setattr(interaction, "_send", deliver)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_duration_only_result_recorded_while_paused_ends_the_wait(analytics, mode):
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
+    first = start_interaction(user_id="u")
+    call(first)
+    tool(first, "call_1", "approve_me")
+    first.pause()
+    first.record_tool_result("call_1", duration_ms=5)
+    i = continued_fresh(first, mode)
+    i.pause()
+    assert tool_counts(analytics) == [0, 1]
+    assert tool_events(analytics, "Approved") == [("call_1", "unknown")]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_duration_only_result_recorded_during_paused_delivery_ends_the_wait(analytics, monkeypatch, mode):
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
+    first = start_interaction(user_id="u")
+    call(first)
+    tool(first, "call_1", "approve_me")
+    on_first_paused_response(monkeypatch, first, lambda: first.record_tool_result("call_1", duration_ms=5))
+    i = continued_fresh(first, mode)
+    i.pause()
+    assert tool_counts(analytics) == [0, 1]
+    assert tool_events(analytics, "Approved") == [("call_1", "unknown")]
+
+
 def test_never_counts_a_pending_tool_of_a_run_that_is_not_resumed(analytics):
     configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
     i = start_interaction(user_id="u")

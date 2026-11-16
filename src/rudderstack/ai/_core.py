@@ -4589,8 +4589,8 @@ class Interaction:
             overflow_ids = {id(tool) for tool in self._tool_overflow.values()}
             for tool in tools:
                 p = _pending_record(tool, _PENDING_TOOL_FIELDS)
+                # result_seen stays: seen without an outcome (a duration-only result) still ends a wait.
                 if not tool.structured_candidate:
-                    p.pop("result_seen", None)
                     p.pop("tool_event_emitted", None)
                 # An empty key differs from an agent named later: restore must not fall back to that name.
                 if tool.agent_key == "" and tool.agent_name:
