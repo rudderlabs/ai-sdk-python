@@ -247,3 +247,17 @@ def test_snapshot_written_before_agent_key_keys_a_pending_tool_by_its_own_agent_
     call(i, "planner")
     i.pause()
     assert tool_counts(analytics) == [0, 1]
+
+
+def test_recording_the_awaited_tool_resumes_the_paused_run(analytics):
+    """As in Node.js, a record merged into a carried tool resumes the run, like any record."""
+    configure()
+    interaction = start_interaction(user_id="u")
+    call(interaction)
+    tool(interaction, "call_1", "approve_me")
+    interaction.pause()
+    tool(interaction, "call_1", "approve_me")
+    assert not interaction.paused
+    interaction.record_tool_result("call_1", error=False)
+    interaction.pause()
+    assert tool_counts(analytics) == [0, 1]

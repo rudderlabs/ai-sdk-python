@@ -1383,7 +1383,8 @@ def test_span_output_is_published_before_on_error_can_pause(analytics):
     assert paused["response_text"] == "two"
 
 
-def test_repeated_pending_tool_id_does_not_resume_a_paused_run(analytics, monkeypatch):
+def test_repeated_pending_tool_id_resumes_a_paused_run(analytics, monkeypatch):
+    """Any tool record resumes a paused run, a known ID too, as in Node.js and Go (SDK-6017)."""
     interaction = start_interaction(user_id="u", emit_prompt=False)
     send = interaction._send
 
@@ -1397,8 +1398,6 @@ def test_repeated_pending_tool_id_does_not_resume_a_paused_run(analytics, monkey
     monkeypatch.setattr(interaction, "_send", send)
     assert interaction.paused
     interaction.record_tool_call(tool_call_ids=["a"], tool_names=["a"])
-    assert interaction.paused
-    interaction.record_tool_call(tool_call_ids=["b"], tool_names=["b"])
     assert not interaction.paused
 
 

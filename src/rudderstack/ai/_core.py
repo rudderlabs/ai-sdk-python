@@ -3629,6 +3629,8 @@ class Interaction:
                     seen.span_matched = True
                     seen.result_seen = True
                 if seen is not None:  # already counted: a later source may know the name or args
+                    # Like any record, the execution of a carried tool resumes a paused run (as Node.js).
+                    self._resume_span(started_ns) if span else self.resume()
                     seen.name = seen.name or name
                     seen.raw_name = seen.raw_name or raw_name
                     seen.args = arg if _replace_args or seen.args is None else seen.args
@@ -3638,7 +3640,6 @@ class Interaction:
                     if seen.resolved:  # its event may have waited for the name
                         resolved.append(seen)
                     continue
-                # only a newly counted tool resumes
                 self._resume_span(started_ns) if span else self.resume()
                 provider_id = (
                     tool_call_id if tool_call_id and not tool_call_id.startswith(_KEY_PREFIXES) else None
