@@ -1876,6 +1876,8 @@ class Interaction:
         trigger_event_id: str | None = None,
         resume: Mapping[str, Any] | None = None,
     ) -> None:
+        # Outside the startup guard: an invalid capture_content mapping raises to the caller.
+        capture_content = capture_content_of(capture_content)
         # Safe values first: when reading the arguments fails, the interaction runs untracked.
         self._untracked = False
         self.user_id: str | None = None
@@ -4412,6 +4414,7 @@ def start_interaction(
     Returns:
         The new :class:`Interaction`.
     """
+    capture_content_of(capture_content)  # an invalid mapping raises here, before any tracking
     interaction = Interaction(
         user_id=user_id,
         anonymous_id=anonymous_id,
@@ -4597,6 +4600,7 @@ def ai_interaction(
     Yields:
         The active :class:`Interaction`.
     """
+    capture_content_of(capture_content)  # an invalid mapping raises here, before any tracking
     interaction = start_interaction(
         user_id=user_id,
         anonymous_id=anonymous_id,
@@ -5030,8 +5034,10 @@ def ai_task(
         An :class:`AITask`; entering it yields the active :class:`Interaction`.
 
     Raises:
-        TypeError: ``flush`` is a mapping with keys other than ``timeout``.
+        TypeError: ``flush`` is a mapping with keys other than ``timeout``, or a ``capture_content``
+            mapping has an unknown key or a non-boolean value.
     """
+    capture_content_of(capture_content)  # an invalid mapping raises here, before any tracking
     options: dict[str, Any] = {
         "account_id": account_id,
         "on_behalf_of": on_behalf_of,

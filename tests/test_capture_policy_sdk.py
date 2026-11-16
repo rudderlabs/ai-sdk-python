@@ -260,3 +260,42 @@ def test_none_value_in_a_mapping_is_rejected_before_anything_applies(analytics, 
     assert rudderstack.ai._core._config.emit_spans is False
     with pytest.raises(TypeError):
         rmcp.wrap_mcp_server(_server(), capture_content=value)
+
+
+INVALID_INTERACTION_POLICIES = [
+    {"answer_text": "false"},
+    {"spans": {"http": "x"}},
+    {"default": True, "spans": None},
+]
+
+
+@pytest.mark.parametrize("value", INVALID_INTERACTION_POLICIES)
+@pytest.mark.parametrize("entry", ["Interaction", "start_interaction", "ai_interaction", "ai_task"])
+def test_invalid_policy_raises_at_every_interaction_entry_point(analytics, entry, value):
+    def call() -> None:
+        if entry == "Interaction":
+            rudderstack.ai.Interaction(user_id="u", capture_content=value)
+        elif entry == "start_interaction":
+            start_interaction(user_id="u", capture_content=value)
+        elif entry == "ai_interaction":
+            with ai_interaction(user_id="u", capture_content=value):
+                pytest.fail("the body must not run")
+        else:
+            with rudderstack.ai.ai_task("t", capture_content=value):
+                pytest.fail("the body must not run")
+
+    with pytest.raises(TypeError):
+        call()
+    assert not analytics.events, "no tracking starts"
+
+
+@pytest.mark.parametrize("entry", ["start_interaction", "ai_interaction", "ai_task"])
+def test_non_mapping_interaction_policy_keeps_bool_coercion(analytics, entry):
+    if entry == "start_interaction":
+        assert start_interaction(user_id="u", capture_content="yes").capture_content is True
+    elif entry == "ai_interaction":
+        with ai_interaction(user_id="u", capture_content="yes") as i:
+            assert i.capture_content is True
+    else:
+        with rudderstack.ai.ai_task("t", capture_content=0) as i:
+            assert i.capture_content is False
