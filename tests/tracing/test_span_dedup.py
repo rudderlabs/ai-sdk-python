@@ -724,6 +724,41 @@ def test_a3_a_joined_call_fixes_the_interactions_sdk_trace(analytics: Any, joine
     setup.provider.shutdown()
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("joined", ["wrapper", "integration"])
+def test_a4_a_processor_that_rejects_at_start_still_settles_the_owner(
+    analytics: Any, reverse: bool, joined: str
+) -> None:
+    from opentelemetry.trace import Status, StatusCode
+
+    from rudderstack.ai._span import begin_integration, finish_integration
+
+    ai.configure(emit_spans=True)
+    filters = [
+        lambda span: span.status.status_code != StatusCode.ERROR,
+        lambda span: span.status.status_code == StatusCode.ERROR,
+    ]
+    if reverse:
+        filters.reverse()
+    provider = TracerProvider()
+    for chosen in filters:
+        provider.add_span_processor(
+            create_span_processor(analytics.client, processor="simple", filter=chosen)
+        )
+    with ai.ai_interaction(user_id="u") as interaction:
+        with provider.get_tracer("app").start_as_current_span("chat outer", attributes=MODEL) as outer:
+            if joined == "wrapper":
+                wrapped(lambda **k: {"response_id": "r1"})(model="gpt-4o-mini")
+            else:
+                finish_integration(begin_integration(interaction, "model", "chat"))
+            outer.set_status(Status(StatusCode.ERROR))
+    assert provider.force_flush()
+    sent = [e["properties"] for e in analytics.named("ai_otel_span")]
+    # The second processor exports the owner at its end: no fallback with the same IDs.
+    assert [p["span_name"] for p in sent] == ["chat outer"]
+    provider.shutdown()
+
+
 def test_a6_the_held_sends_of_an_owner_are_capped(analytics: Any) -> None:
     kinds: list[str] = []
     ai.configure(

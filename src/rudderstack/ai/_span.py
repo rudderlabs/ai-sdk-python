@@ -50,6 +50,8 @@ class OtelCallOwner:
     seq: int
     registered: int = 0
     """Span processors that registered the span."""
+    eligible: bool = False
+    """At least one of them accepted it at its start: only then can it own calls."""
     settled: int = 0
     """How many of them have decided, at the span's end."""
     exported: bool = False
@@ -380,13 +382,17 @@ def active_interaction() -> Any:
     return active.interaction if active is not None else None
 
 
-def register_otel_call(span: Any, interaction_id: str) -> OtelCallOwner:
-    """Register a processor with an OTel model-call span it saw start outside any SDK call."""
+def register_otel_call(span: Any, interaction_id: str, accepted: bool) -> OtelCallOwner:
+    """Register a processor with an OTel model-call span it saw start outside any SDK call.
+
+    Every processor that sees it settles it at its end; ``accepted``: its filter took it at start.
+    """
     with _otel_calls_lock:
         owner = _otel_calls.get(span)
         if owner is None:
             owner = _otel_calls[span] = OtelCallOwner(interaction_id, next(_seq))
         owner.registered += 1
+        owner.eligible = owner.eligible or accepted
     return owner
 
 
@@ -438,7 +444,12 @@ def otel_call_owner(interaction: Any, extra: SpanHandle | None = None) -> Any:
         current = importlib.import_module("opentelemetry.trace").get_current_span()
         with _otel_calls_lock:
             seen = _otel_calls.get(current)
-        if seen is None or seen.interaction_id != interaction.id or not current.is_recording():
+        if (
+            seen is None
+            or not seen.eligible
+            or seen.interaction_id != interaction.id
+            or not current.is_recording()
+        ):
             return None
         newest = _innermost(interaction, extra)
         if newest is not None and newest.seq > seen.seq:

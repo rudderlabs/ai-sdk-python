@@ -137,8 +137,8 @@ class RudderStackSpanProcessor(SpanProcessor):
             with self._lock:
                 evicted = self._covered.add_silent(_key(span))
             self._covered.report_eviction(evicted)
-        # Only a span this processor will export can own a call; otherwise the SDK sends its own.
-        elif span.get_span_context().trace_flags.sampled and self._exports(span):
+        # Every processor that sees it settles it; it owns calls only if one accepted it at start.
+        elif span.get_span_context().trace_flags.sampled:
             cap = limits().max_map_entries
             with self._lock:
                 full = len(self._call_owners) >= cap
@@ -151,7 +151,7 @@ class RudderStackSpanProcessor(SpanProcessor):
                     "new OpenTelemetry model spans don't own calls",
                 )
                 return
-            owner = register_otel_call(span, interaction.id)
+            owner = register_otel_call(span, interaction.id, self._exports(span))
             with self._lock:
                 self._call_owners[_key(span)] = owner
 
