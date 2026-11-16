@@ -506,9 +506,10 @@ class _Counts(BoundedDict[str, int]):
         for model, n in initial.items():
             self.add(model, n)
 
-    def add(self, model: str, count: int = 1) -> None:
+    def add(self, model: str, count: int = 1, *, streamed: bool = False) -> None:
         """Count each deployed ID separately for pricing and credit hooks."""
-        self.models[model] = model
+        if streamed:  # only an assistant message names an API model ID
+            self.models[model] = model
         self[model] += count
 
     def clear(self) -> None:
@@ -828,7 +829,7 @@ class _Recorder:
         # One API response can arrive as several AssistantMessages (one per content block).
         if message_id and message_id not in self.seen:
             self.seen.add(message_id)
-            self.calls.add(message.model)
+            self.calls.add(message.model, streamed=True)
             usage = {field: _int(get(message.usage, key)) for key, field in _USAGE_KEYS.items()}
             if message.usage is None:
                 usage["usage_known"] = False
@@ -1243,7 +1244,8 @@ class _Recorder:
                 cache_write_tokens=cache_write,
                 # SDK-reported cost wins over registered prices
                 cost_usd=None if delta["cost"] is None else round_cost(delta["cost"]),
-                call_count=self.calls.get(model, 1),
+                # counts are per usage key; a standalone main row's is under the ID it is reported as
+                call_count=self.calls.get(alias) or self.calls.get(model, 1),
                 agent_name=self.agent_name,
                 finish_reason=stop_reason if alias == primary_alias else None,
                 **(extras[id(family[alias])] if alias in family else {}),
@@ -1475,7 +1477,8 @@ def record_claude_result(
     Args:
         result: The final ``ResultMessage`` of a run.
         interaction: Interaction to report into.
-        calls_by_model: Number of API calls per model, when known (``tracked_query`` counts them).
+        calls_by_model: Number of API calls per ``model_usage`` key, when known. Defaults to
+            ``num_turns`` for the main model's row and 1 for the others.
         primary_model: Model of the main agent. Defaults to the model that cost the most.
         usage_baseline: :func:`usage_snapshot` of the session's previous turn (or that
             ``ResultMessage``). Its usage and cost are subtracted, so the event covers this turn only.

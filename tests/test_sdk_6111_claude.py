@@ -1,5 +1,6 @@
 """SDK-6111 (Claude Agent SDK adapter): turn extras across deployed-ID rows, provider hints, dated rows."""
 
+import copy
 import json
 from pathlib import Path
 from uuid import uuid4
@@ -313,3 +314,55 @@ async def test_subagent_result_on_another_dated_id_keeps_its_own_calls_tokens_an
         for r in props["usage_breakdown"]
     ] == [("researcher", 1, 50, 5), (None, 2, 220, 30)]
     assert props["finish_reason"] == "end_turn"
+
+
+async def test_alias_subagent_result_takes_the_streamed_id_not_an_earlier_subagent_results(analytics):
+    """Only assistant messages name API model IDs: a subagent result's model never renames an alias."""
+    frames = copy.deepcopy(_shared_case("claude subagent result on a newer dated id"))
+    launch, answer = frames[0]["message"]["content"][0], copy.deepcopy(frames[1])
+    writer = {**launch["input"], "subagent_type": "writer"}
+    frames[0]["message"]["content"].append({**launch, "id": "toolu_writer", "input": writer})
+    answer["message"]["content"][0]["tool_use_id"] = "toolu_writer"
+    answer["tool_use_result"].update(agentType="writer", resolvedModel=CANONICAL)
+    answer["tool_use_result"]["usage"].update(input_tokens=40, output_tokens=4)
+    frames.insert(2, answer)
+    frames[-1]["modelUsage"] = {CANONICAL: _row(310, 39, 0, "firstParty", 0.005)}
+    credited = []
+
+    def credits(call):
+        credited.append((call.model, call.call_count, call.agent_name))
+
+    rudderstack.ai.configure(emit_llm_calls=True, credits=credits)
+    await _run(frames, resumed=False)
+    assert len(credited) == 3
+    assert set(credited) == {(NEWER, 1, "researcher"), (OLDER, 1, "writer"), (OLDER, 2, None)}
+    props = analytics.one("ai_response_received")["properties"]
+    assert (props["llm_call_count"], props["total_input_tokens"], props["total_output_tokens"]) == (
+        4,
+        310,
+        39,
+    )
+
+
+@pytest.mark.parametrize(
+    ("rows", "options", "expected"),
+    [
+        # Counts are per model_usage key: another ID's count neither renames a row nor counts for it.
+        (
+            {CANONICAL: 0.0002, "claude-haiku-4-5": 0.0001},
+            {"calls_by_model": {NEWER: 3}},
+            [("claude-haiku-4-5", 1), (CANONICAL, 1)],
+        ),
+        ({OLDER: 0.0001, NEWER: 0.0002}, {"calls_by_model": {CANONICAL: 3}}, [(OLDER, 1), (NEWER, 1)]),
+        ({CANONICAL: 0.0002}, {"calls_by_model": {CANONICAL: 3}}, [(CANONICAL, 3)]),
+        # The row's count follows it to the primary model's dated ID.
+        ({CANONICAL: 0.0002}, {"calls_by_model": {CANONICAL: 3}, "primary_model": NEWER}, [(NEWER, 3)]),
+    ],
+)
+def test_standalone_result_call_counts_are_per_usage_key_and_never_rename_a_row(
+    analytics, rows, options, expected
+):
+    model_usage = {alias: _row(10, 2, 0, "firstParty", cost) for alias, cost in rows.items()}
+    props, credited = _standalone(model_usage, **options)
+    assert credited == sorted(expected)
+    assert props["llm_call_count"] == sum(count for _, count in expected)

@@ -320,13 +320,14 @@ def test_agent_call_counts_keep_each_raw_pricing_id():
     from rudderstack.ai.claude_agent_sdk import _Counts
 
     counts = _Counts({"us.anthropic.claude-opus-5-v1:0": 1, "Claude-Opus-5": 2})
-    counts.add("claude-opus-5@20260101")
+    counts.add("claude-opus-5@20260101", streamed=True)
     assert dict(counts) == {
         "us.anthropic.claude-opus-5-v1:0": 1,
         "Claude-Opus-5": 2,
         "claude-opus-5@20260101": 1,
     }
-    assert dict(counts.models) == {model: model for model in counts}
+    # Only a streamed assistant message names an API model ID; caller-supplied counts do not.
+    assert dict(counts.models) == {"claude-opus-5@20260101": "claude-opus-5@20260101"}
     counts.add("claude-opus-5-20250101")
     assert counts["claude-opus-5-20250101"] == 1
     assert counts["claude-opus-5@20260101"] == 1
