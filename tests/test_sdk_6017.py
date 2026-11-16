@@ -261,3 +261,17 @@ def test_recording_the_awaited_tool_resumes_the_paused_run(analytics):
     interaction.record_tool_result("call_1", error=False)
     interaction.pause()
     assert tool_counts(analytics) == [0, 1]
+
+
+def test_holds_the_declared_event_of_a_tool_settled_while_paused(analytics):
+    """As in Node.js, the event waits for the run to go on; a run never resumed sends nothing."""
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
+    interaction = start_interaction(user_id="u")
+    call(interaction)
+    tool(interaction, "call_1", "approve_me")
+    interaction.pause()
+    interaction.record_tool_result("call_1", error=False)
+    assert analytics.named("Approved") == []
+    interaction.end()
+    assert tool_events(analytics, "Approved") == [("call_1", "success")]
+    assert tool_counts(analytics) == [0, 1]

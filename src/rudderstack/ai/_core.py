@@ -3791,7 +3791,8 @@ class Interaction:
         if rule is None:
             return
         with self._lock:
-            if call.fired or self._tool_events_closed or (self._pausing and self._paused_at is not None):
+            # While paused, a settled tool's event waits for the run to go on, as in Node.js.
+            if call.fired or self._tool_events_closed or self._paused_at is not None:
                 return
             call.fired = True
         try:
