@@ -1,6 +1,7 @@
 """SDK-6017 (D2): a tool call the pause waits on is counted once, in the segment that runs it."""
 
 import json
+import threading
 
 import pytest
 
@@ -412,6 +413,42 @@ def test_a_twin_recorded_while_a_pause_settles_its_tool_events_ends_the_wait_bef
     i.pause()
     assert later_counts(analytics, where) == [2]
     assert tool_events(analytics, "Searched") == [("s1", "unknown")]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_call_from_another_thread_after_a_tool_pass_still_fires_the_tool_the_pause_counts(analytics, mode):
+    """Each call ends a wait after the pass that skipped its tool; the totals and the events agree."""
+    raced = set()
+
+    def concurrently(agent):
+        if agent not in raced:
+            raced.add(agent)
+            thread = threading.Thread(target=lambda: call(i, agent, 20))
+            thread.start()
+            thread.join()
+        return True
+
+    configure(
+        event_rules={
+            "tools": {
+                "lookup": {"event": "Looked Up", "when": lambda args, result: concurrently("researcher")},
+                "search": {"event": "Searched", "when": lambda args, result: concurrently("planner")},
+                "plan": {"event": "Planned"},
+            }
+        }
+    )
+    i = start_interaction(user_id="u")
+    call(i, "researcher")
+    tool(i, "s1", "search", agent_name="researcher")
+    tool(i, "p1", "plan", agent_name="planner")
+    i.record_tool_call(tool_names=["lookup"])
+    i = continued(i, mode)
+    assert tool_counts(analytics) == [3]
+    assert tool_events(analytics, "Searched") == [("s1", "unknown")]
+    assert tool_events(analytics, "Planned") == [("p1", "unknown")]
+    i.end()
+    assert tool_counts(analytics) == [3, 0]
+    assert len(analytics.named("Planned")) == 1
 
 
 def test_never_counts_a_pending_tool_of_a_run_that_is_not_resumed(analytics):
