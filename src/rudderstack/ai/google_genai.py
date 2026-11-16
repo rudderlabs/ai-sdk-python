@@ -31,6 +31,7 @@ from ._core import AnalyticsClient, Interaction, _call_details, safe_call
 from ._intercept import BaseStreamObserver, build_interceptor, get
 from ._providers import gemini_finish_reason
 from ._proxy import ClientProxy, Interceptor, Path
+from ._tool_results import tool_result_outcome
 
 __all__ = ["wrap_google_genai"]
 
@@ -150,8 +151,10 @@ def _record_function_responses(interaction: Interaction, parts: Iterable[Any]) -
         output = get(body, "output")
         interaction.record_tool_result(
             get(response, "id"),
-            error=error is not None,
-            result=error if error is not None else (output if "output" in body else body),
+            **tool_result_outcome(
+                error=error is not None,
+                result=error if error is not None else (output if "output" in body else body),
+            ),
         )
 
 

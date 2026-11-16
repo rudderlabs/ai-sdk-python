@@ -48,6 +48,7 @@ from ._intercept import (
     tool_result_value,
 )
 from ._proxy import ClientProxy, Interceptor, Path
+from ._tool_results import tool_result_outcome
 
 __all__ = ["wrap_anthropic"]
 
@@ -247,8 +248,11 @@ def _record_tool_results(interaction: Interaction, kwargs: dict[str, Any]) -> No
                     result["result"] = tool_result_value(content)
                 interaction.record_tool_result(
                     get(block, "tool_use_id"),
-                    error=get(block, "is_error") is True,
-                    **result,
+                    **tool_result_outcome(
+                        result_parsed=True,
+                        error=get(block, "is_error") is True,
+                        **result,
+                    ),
                 )
 
 
