@@ -91,6 +91,7 @@ with ai_interaction(user_id=user_id, conversation_id=chat_id):
 ```
 
 - Set `engine="litellm"`: DSPy's default engine can pick its native client and bypass LiteLLM.
+- On DSPy 3.5, also pass `model_type="chat"`: the default `"auto"` can send calls through `litellm.responses`, which `instrument_litellm()` does not track. Model calls are verified on DSPy 3.4.1.
 - A hit in DSPy's response cache (on by default) sends no request and records no call. That cache keeps full responses on disk whatever `capture_content` says; pass `cache=False` to `dspy.LM` (or set it with `dspy.configure_cache`) to keep them off disk.
 - Prompt caching was verified with `cache_control` blocks passed through `dspy.LM(messages=...)`, which DSPy plans to remove in 3.5; `prompt_cache=` applies to DSPy's native engine, not LiteLLM.
 Tool callbacks were also verified on Anthropic `claude-haiku-4-5`: ReAct recorded one success and one timeout with four model calls, native function calling joined one request/execution, and concurrent interactions, `acall`, `asyncify`, and content-off runs passed.

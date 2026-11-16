@@ -22,9 +22,11 @@ from dspy.utils.parallelizer import ParallelExecutor  # noqa: E402
 
 # tests/litellm is also importable as a namespace; require the real package.
 litellm_spec = importlib.util.find_spec("litellm")
+# Model calls through LiteLLM are verified on DSPy 3.4.x (the pinned dspy group). DSPy 3.5's
+# model_type="auto" can route calls through litellm.responses, which instrument_litellm skips.
 requires_litellm = pytest.mark.skipif(
-    litellm_spec is None or litellm_spec.origin is None,
-    reason="model-backed DSPy tests need the pinned dspy group with LiteLLM",
+    litellm_spec is None or litellm_spec.origin is None or not dspy.__version__.startswith("3.4."),
+    reason="model-backed DSPy tests need the pinned dspy group (DSPy 3.4.x with LiteLLM)",
 )
 
 pytestmark = [
