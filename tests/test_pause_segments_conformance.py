@@ -20,6 +20,7 @@ def test_pause_segments(analytics, monkeypatch, case):
     rules = config.get("event_rules")
     configure(
         emit_llm_calls=config.get("emit_llm_calls", False),
+        capture_content=config.get("capture_content", False),
         **(
             {"event_rules": {"tools": {name: {"event": event} for name, event in rules["tools"].items()}}}
             if rules
@@ -47,14 +48,17 @@ def test_pause_segments(analytics, monkeypatch, case):
         for step in steps:
             op = step["op"]
             if op == "record_call":
-                current._record(
-                    provider=step["provider"],
-                    model=step["model"],
-                    from_span=step.get("source") == "span",
-                    input_tokens=step.get("input_tokens", 0),
-                    started_ns=step["started_ms"] * 1_000_000 if "started_ms" in step else None,
-                    ended_ns=step["ended_ms"] * 1_000_000 if "ended_ms" in step else None,
-                )
+                fields = {
+                    "provider": step["provider"],
+                    "model": step["model"],
+                    "input_tokens": step.get("input_tokens", 0),
+                    "started_ns": step["started_ms"] * 1_000_000 if "started_ms" in step else None,
+                    "ended_ns": step["ended_ms"] * 1_000_000 if "ended_ms" in step else None,
+                }
+                if step.get("source") == "span":
+                    current.record_span_call(**fields, output_text=step.get("output_text"))
+                else:
+                    current._record(**fields, output_text=step.get("output_text"))
             elif op == "record_tool_call":
                 for call in step["calls"]:
                     current.record_tool_call(
