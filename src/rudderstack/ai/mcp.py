@@ -20,7 +20,6 @@ The ``mcp`` package is imported lazily: this module imports without it.
 
 from __future__ import annotations
 
-import asyncio
 import contextvars
 import functools
 import hashlib
@@ -493,21 +492,28 @@ _CALLER_MODEL_UNKNOWN_EXTENSIONS = (
 )
 
 
+def _plain_value(mapping: Any, key: str) -> Any:
+    """``mapping[key]`` for a plain ``dict`` only, matching exact-``str`` keys, so no app code runs.
+
+    A lookup or ``.get()`` could call an app-built key's ``__eq__`` (on a hash collision) or an
+    app-built mapping's getter; iterating a plain dict and comparing exact strings cannot.
+    """
+    if type(mapping) is not dict:
+        return None
+    for name, value in mapping.items():
+        if type(name) is str and name == key:
+            return value
+    return None
+
+
 def _caller_model(meta: Mapping[str, Any]) -> dict[str, str]:
     """``caller_model`` from the known ``_meta`` keys' ``model`` only (shared fixture); client-asserted.
 
-    Only plain JSON values are read: a holder that is not exactly a ``dict`` or a model that is not
-    exactly a ``str`` came from app code, and reading it could run that code (getters, overridden
-    string methods), so it counts as no model.
+    Only plain JSON values are read (see ``_plain_value``); a holder that is not exactly a ``dict`` or
+    a model that is not exactly a ``str`` came from app code and counts as no model.
     """
     for key in (META_AI_INVOCATION, META_CODEX_TURN):
-        try:
-            holder = meta.get(key)
-        # A synchronous getter can raise CancelledError only from another, cancelled future, never
-        # this task's own cancellation (that arrives at an await), so it is no model too.
-        except (Exception, asyncio.CancelledError):  # noqa: S112 - a throwing _meta getter is no model
-            continue
-        model = holder.get("model") if type(holder) is dict else None
+        model = _plain_value(_plain_value(meta, key), "model")
         if type(model) is not str or not (value := model.strip(_WHITE_SPACE)):
             continue
         lower = value.lower()

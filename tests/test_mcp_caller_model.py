@@ -223,3 +223,40 @@ def test_app_built_values_are_not_read(exc):
         rmcp.META_CODEX_TURN: {"model": "gpt-5.2-codex"},
     }
     assert rmcp._caller_model(meta)["caller_model"] == "gpt-5.2-codex"
+
+
+class _CollidingKey:
+    """An app-built dict key that collides with "model" and raises when compared."""
+
+    def __init__(self, exc):
+        self.exc = exc
+        self.armed = False  # building the dict compares keys too
+
+    def __hash__(self):
+        return hash("model")
+
+    def __eq__(self, other):
+        if self.armed:
+            raise self.exc
+        return False
+
+
+class _RaisingMeta(dict):
+    """An app-built _meta mapping whose get raises for the caller-model keys only."""
+
+    def get(self, key, default=None):
+        raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize(
+    "exc", [KeyboardInterrupt(), BaseExceptionGroup("g", [asyncio.CancelledError()]), RuntimeError("x")]
+)
+def test_colliding_key_runs_no_app_code(exc):
+    key = _CollidingKey(exc)
+    meta = {rmcp.META_AI_INVOCATION: {key: 1, "model": "claude-opus-4-5"}}
+    key.armed = True
+    assert rmcp._caller_model(meta)["caller_model"] == "claude-opus-4-5"
+
+
+def test_app_built_meta_is_not_read():
+    assert rmcp._caller_model(_RaisingMeta({rmcp.META_CODEX_TURN: {"model": "gpt-5.2-codex"}})) == {}
