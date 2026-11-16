@@ -245,8 +245,20 @@ class _SessionTracker:
         self._turn: _Turn | None = None
         self._running_at: int | None = None  # the latest session.status_running outside a turn
         self._last_error: str | None = None
+        self._observing = False  # an event is being read: a close asked for meanwhile waits for it
+        self._close_after: tuple[BaseException | None] | None = None
 
     def observe(self, event: dict[str, Any]) -> None:
+        self._observing = True
+        try:
+            self._observe(event)
+        finally:
+            self._observing = False
+            after, self._close_after = self._close_after, None
+            if after is not None:
+                self.close(after[0])
+
+    def _observe(self, event: dict[str, Any]) -> None:
         kind = _str(event.get("type"))
         if kind is None:
             return
@@ -344,11 +356,16 @@ class _SessionTracker:
 
     def close(self, error: BaseException | None = None) -> None:
         """The stream ended or failed: a turn still open is paused, failed or cancelled."""
+        if self._observing:
+            if self._close_after is None:
+                self._close_after = (error,)
+            return
         turn = self._turn
         if turn is None:
             return
         if error is not None:
-            error_type = _core.error_type_for_exception(error)
+            # The app's own exception is app_error, as when it ends an answer.
+            error_type = _core.answer_error_type_for_exception(error)
             self._finish("cancelled" if error_type == "cancelled" else "error", error_type, None, None)
         elif turn.waiting is not None:
             self._finish("paused", None, turn.waiting, None)
@@ -539,9 +556,25 @@ class _SessionTracker:
             )
 
     def _spill_if_full(self, turn: _Turn) -> None:
-        """Past the call cap, records what the turn holds so far, so it never grows past the cap."""
-        if len(turn.calls) + len(turn.tools) >= limits().max_calls_per_interaction:
-            safe_call(self._flush, turn, turn.last_at, False)
+        """Past the call cap, records what the turn holds so far, so it never grows past the cap.
+
+        Tools waiting on the app stay with the turn: a pause carries them to the next segment.
+        """
+        waiting = frozenset(
+            key for key, tool in turn.tools.items() if not tool.settled and key in turn.blocking
+        )
+        if len(turn.calls) + len(turn.tools) - len(waiting) >= limits().max_calls_per_interaction:
+            safe_call(self._flush, turn, self._clock(turn.last_at), False, waiting)
+
+    @staticmethod
+    def _clock(end_at: int | None) -> Callable[[int | None], int | None]:
+        """Maps server times onto the local clock so that ``end_at`` is now."""
+        now_ns = time.time_ns()
+
+        def local(t: int | None) -> int | None:
+            return None if t is None or end_at is None else now_ns - max(0, end_at - t) * 1_000_000
+
+        return local
 
     def _interaction_for(self, turn: _Turn, local: Callable[[int | None], int | None]) -> Interaction:
         """The answer the turn reports into: the caller's, the resumed one, else a new one."""
@@ -569,27 +602,19 @@ class _SessionTracker:
             )
             if started_ns is not None:
                 # The turn started before its events were read: backdate the answer's clock.
-                elapsed = max(0, time.time_ns() - started_ns)
-                interaction._started = time.monotonic() - elapsed / 1e9
-                interaction._started_ns = started_ns
+                interaction._backdate(started_ns)
         interaction.adopt_analytics(self._analytics)
         interaction.note_integration(INTEGRATION)
         turn.interaction = interaction
         return interaction
 
     def _flush(
-        self, turn: _Turn, end_at: int | None, final: bool, keep: frozenset[str] = frozenset()
+        self, turn: _Turn, local: Callable[[int | None], int | None], final: bool, keep: frozenset[str]
     ) -> Interaction:
         """Records the turn's buffered calls and tools into its answer.
 
-        Server times map onto the local clock so that ``end_at`` is now. Tools in ``keep`` (waiting on
-        the app when the answer pauses) stay, for the pause to carry them to the next segment.
+        Tools in ``keep`` (waiting on the app) stay, for a pause to carry them to the next segment.
         """
-        now_ns = time.time_ns()
-
-        def local(t: int | None) -> int | None:
-            return None if t is None or end_at is None else now_ns - max(0, end_at - t) * 1_000_000
-
         interaction = self._interaction_for(turn, local)
         calls, turn.calls = turn.calls, []
         for call in calls:
@@ -646,7 +671,12 @@ class _SessionTracker:
                 reason = turn.blocking.get(key)
                 if not tool.settled and reason:
                     carry.append((key, tool, reason))
-        interaction = self._flush(turn, end_at, True, frozenset(key for key, _, _ in carry))
+        local = self._clock(end_at)
+        interaction = self._flush(turn, local, True, frozenset(key for key, _, _ in carry))
+        # Read after the fact (history), the answer started at the turn's first event, also after a spill.
+        started_ns = local(turn.start_at)
+        if started_ns is not None and interaction is not turn.borrowed:
+            interaction._backdate(started_ns)
         # The grader's model is unknown: it never becomes primary_model.
         if turn.has_grader and turn.last_model:
             interaction.set_primary_model(turn.last_model, "anthropic")
@@ -691,7 +721,9 @@ def _tracker(
     if _core.tracking_suppressed():
         return None  # the SDK's own work (a classifier or evaluator call) is never tracked
     conversation_id = interaction_kwargs.pop("conversation_id", None)
-    return _SessionTracker(
+    # Options that fail to read (a throwing getter) leave the events untracked.
+    tracker: _SessionTracker | None = safe_call(
+        _SessionTracker,
         session=session,
         model=model,
         agent_name=agent_name,
@@ -700,6 +732,7 @@ def _tracker(
         conversation_id=conversation_id or None,
         options=interaction_kwargs,
     )
+    return tracker
 
 
 def _observe(tracker: _SessionTracker | None, event: Any) -> None:

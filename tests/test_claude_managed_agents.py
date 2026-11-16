@@ -475,3 +475,138 @@ def test_keeps_a_resumed_segment_read_from_history_to_its_own_latency(analytics,
     # spent reading adds to either, so only the lower bounds are exact.
     assert 605 <= final["latency_ms"] <= 610 + 1000
     assert 60_000 - 610 - 5 <= final["total_paused_ms"] <= 60_000 - 610 + 1000
+
+
+def _model_calls(prefix: str, count: int) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": f"sevt_{prefix}_{n}",
+            "type": "span.model_request_end",
+            "is_error": False,
+            "model_usage": {"input_tokens": 1, "output_tokens": 1},
+            "processed_at": f"2026-11-16T10:00:0{n}.000Z",
+        }
+        for n in range(1, count + 1)
+    ]
+
+
+def test_waits_for_the_event_being_read_when_a_hook_closes_the_stream(analytics, monkeypatch):
+    rudderstack.ai.configure(limits={"max_calls_per_interaction": 2})
+    user = {
+        "id": "sevt_hook_u",
+        "type": "user.message",
+        "content": [],
+        "processed_at": "2026-11-16T10:00:00.000Z",
+    }
+    tracked = track_session_events([user, *_model_calls("hook", 3)], session={"id": "sesn_hook_close"})
+    track = analytics.client.track
+
+    def hooked(*args: Any, **kwargs: Any) -> Any:
+        result = track(*args, **kwargs)
+        if "ai_user_prompt_created" in (*args, *kwargs.values()):
+            tracked.close()  # the spill at the second call opens the answer: its prompt hook stops reading
+        return result
+
+    monkeypatch.setattr(analytics.client, "track", hooked)
+    for _ in tracked:
+        pass
+    rudderstack.ai.flush()
+    responses = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert len(responses) == 1
+    assert (responses[0]["response_status"], responses[0]["llm_call_count"]) == ("cancelled", 2)
+
+
+class _ThrowingSession:
+    @property
+    def id(self) -> str:
+        raise RuntimeError("getter failed")
+
+    def model_dump(self) -> dict[str, Any]:
+        raise RuntimeError("model_dump failed")
+
+
+def test_leaves_the_events_untracked_when_an_option_getter_throws(analytics):
+    events = SCENARIOS["text_turn_capture"]["streams"][0]["events"]
+    assert list(track_session_events(events, session=_ThrowingSession())) == events
+
+    async def read() -> list[dict[str, Any]]:
+        async def feed() -> AsyncIterator[dict[str, Any]]:
+            for event in events:
+                yield event
+
+        return [e async for e in atrack_session_events(feed(), session=_ThrowingSession())]
+
+    assert asyncio.run(read()) == events
+    rudderstack.ai.flush()
+    assert analytics.events == []
+
+
+def test_keeps_a_waiting_tool_out_of_a_spill_so_the_resumed_segment_counts_it(analytics):
+    rudderstack.ai.configure(tool_breakdown=True, limits={"max_calls_per_interaction": 1})
+    first, second = SCENARIOS["custom_tool_error_after_resume"]["streams"]
+    session = {"id": "sesn_spill_pause", "agent": {"model": "claude-haiku-5-5"}}
+    for stream in (first, second):
+        for _ in track_session_events(stream["events"], session=session):
+            pass
+    rudderstack.ai.flush()
+    responses = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert [r["tool_call_count"] for r in responses] == [0, 1]
+    (breakdown,) = responses[1]["tool_breakdown"]
+    assert (breakdown["call_count"], breakdown["error_count"], breakdown["duration_ms"]) == (1, 1, 1600)
+
+
+def test_keeps_a_history_turns_latency_after_a_spill(analytics):
+    rudderstack.ai.configure(limits={"max_calls_per_interaction": 2})
+    at = "2026-11-16T10:00:0{}.000Z".format
+    events = [
+        {"id": "sevt_hist_u", "type": "user.message", "content": [], "processed_at": at(0)},
+        *_model_calls("hist", 5),
+        {
+            "id": "sevt_hist_i",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "end_turn"},
+            "processed_at": at(6),
+        },
+    ]
+    for _ in track_session_events(events, session={"id": "sesn_hist_spill"}):
+        pass
+    rudderstack.ai.flush()
+    assert 5990 <= analytics.one("ai_response_received")["properties"]["latency_ms"] < 6500
+
+
+def test_keeps_a_resumed_history_segments_latency_after_a_spill(analytics, monkeypatch):
+    import time
+
+    rudderstack.ai.configure(limits={"max_calls_per_interaction": 1})
+    first, second = SCENARIOS["custom_tool_pause_resume"]["streams"]
+    session = {"id": "sesn_hist_resume_spill", "agent": {"model": "claude-haiku-5-5"}}
+    for _ in track_session_events(first["events"], session=session):
+        pass
+    real = (time.time, time.time_ns, time.monotonic)
+    later = 60.0
+    monkeypatch.setattr(time, "time", lambda: real[0]() + later)
+    monkeypatch.setattr(time, "time_ns", lambda: real[1]() + int(later * 1e9))
+    monkeypatch.setattr(time, "monotonic", lambda: real[2]() + later)
+    for _ in track_session_events(second["events"], session=session):
+        pass
+    monkeypatch.undo()
+    rudderstack.ai.flush()
+    final = [e["properties"] for e in analytics.events if e["event"] == "ai_response_received"][-1]
+    # Real reading time adds to either figure, so only the lower bounds are exact.
+    assert 605 <= final["latency_ms"] <= 610 + 1000
+    assert 60_000 - 610 - 5 <= final["total_paused_ms"] <= 60_000 - 610 + 1000
+
+
+def test_ends_a_turn_the_apps_own_exception_stopped_as_app_error(analytics):
+    events = SCENARIOS["text_turn_capture"]["streams"][0]["events"]
+
+    def failing():
+        yield from events[:3]
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        for _ in track_session_events(failing(), session={"id": "sesn_app_error"}):
+            pass
+    rudderstack.ai.flush()
+    response = analytics.one("ai_response_received")["properties"]
+    assert (response["response_status"], response["error_type"]) == ("error", "app_error")
