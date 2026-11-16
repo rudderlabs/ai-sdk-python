@@ -285,7 +285,7 @@ reply = litellm.completion(
 )
 ```
 
-Tracks `litellm.completion` / `acompletion` (sync, async, streamed), and so the frameworks built on LiteLLM: smolagents and [DSPy](docs/integrations.md#dspy) (set to use LiteLLM); CrewAI has [its own integration](#crewai). A call with `fallbacks=` is one call, from the model that answered. Cost is LiteLLM's `response_cost`, then a registered price. LiteLLM 1.83.1 to 1.106.x require `openai<3`; 1.108.0 and later allow `openai` 3. See [docs/integrations.md](docs/integrations.md#litellm) and the [fallback example](examples/litellm-quickstart).
+Tracks `litellm.completion` / `acompletion` and `responses` / `aresponses` (sync, async, streamed), and so the frameworks built on LiteLLM: smolagents and [DSPy](docs/integrations.md#dspy) (set to use LiteLLM); CrewAI has [its own integration](#crewai). A call with `fallbacks=` is one call, from the model that answered. Cost is LiteLLM's `response_cost`, then a registered price. LiteLLM 1.83.1 to 1.106.x require `openai<3`; 1.108.0 and later allow `openai` 3. See [docs/integrations.md](docs/integrations.md#litellm) and the [fallback example](examples/litellm-quickstart).
 
 ### Cloud model IDs and pricing
 

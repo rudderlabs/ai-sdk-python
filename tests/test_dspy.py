@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 import rudderstack.ai
+from mock_server import responses_from_chat
 from rudderstack.ai import ai_interaction
 from rudderstack.ai._core import suppress_tracking
 from rudderstack.ai.dspy import instrument_dspy, uninstrument_dspy
@@ -22,11 +23,9 @@ from dspy.utils.parallelizer import ParallelExecutor  # noqa: E402
 
 # tests/litellm is also importable as a namespace; require the real package.
 litellm_spec = importlib.util.find_spec("litellm")
-# Model calls through LiteLLM are verified on DSPy 3.4.x (the pinned dspy group). DSPy 3.5's
-# model_type="auto" can route calls through litellm.responses, which instrument_litellm skips.
 requires_litellm = pytest.mark.skipif(
-    litellm_spec is None or litellm_spec.origin is None or not dspy.__version__.startswith("3.4."),
-    reason="model-backed DSPy tests need the pinned dspy group (DSPy 3.4.x with LiteLLM)",
+    litellm_spec is None or litellm_spec.origin is None,
+    reason="model-backed DSPy tests need LiteLLM",
 )
 
 pytestmark = [
@@ -56,29 +55,26 @@ def instrumented(analytics):
 
 
 def reply(server, text=None, calls=None, index=0):
-    server.script(
-        "chat",
-        {
-            "json": {
-                "id": f"chatcmpl-dspy-{index}",
-                "object": "chat.completion",
-                "created": 1,
-                "model": "gpt-4o-mini",
-                "choices": [
-                    {
-                        "index": 0,
-                        "finish_reason": "tool_calls" if calls else "stop",
-                        "message": {
-                            "role": "assistant",
-                            "content": text,
-                            **({"tool_calls": calls} if calls else {}),
-                        },
-                    }
-                ],
-                "usage": {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14},
+    chat = {
+        "id": f"chatcmpl-dspy-{index}",
+        "object": "chat.completion",
+        "created": 1,
+        "model": "gpt-4o-mini",
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": "tool_calls" if calls else "stop",
+                "message": {
+                    "role": "assistant",
+                    "content": text,
+                    **({"tool_calls": calls} if calls else {}),
+                },
             }
-        },
-    )
+        ],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14},
+    }
+    server.script("chat", {"json": chat})
+    server.script("responses", {"json": responses_from_chat(chat)})
 
 
 def lm(server):
@@ -111,14 +107,27 @@ async def test_react_tools_outcomes_and_model_calls(analytics, server, instrumen
     rudderstack.ai.configure(capture_content=capture, emit_llm_calls=True)
     instrument_litellm()
     try:
-        for index, name in enumerate(("lookup", "broken", "finish")):
-            reply(server, selection(name), index=index)
-        reply(
-            server,
-            "[[ ## reasoning ## ]]\nDone\n[[ ## answer ## ]]\nsecret answer\n[[ ## completed ## ]]",
-            index=3,
-        )
         program = dspy.ReAct("question -> answer", tools=[lookup, broken], max_iters=3)
+        # DSPy 3.5 selects ToolCalls and submits the final answer as a tool;
+        # 3.4 selects one named tool and extracts the answer in a fourth model call.
+        submits = "tool_calls" in program.react.signature.output_fields
+        if submits:
+            for index, name in enumerate(("lookup", "broken", "submit")):
+                args = {"answer": "secret answer"} if name == "submit" else {"query": "secret query"}
+                text = (
+                    f"[[ ## next_thought ## ]]\nUse {name}\n[[ ## tool_calls ## ]]\n"
+                    + json.dumps({"tool_calls": [{"name": name, "args": args}]})
+                    + "\n[[ ## completed ## ]]"
+                )
+                reply(server, text, index=index)
+        else:
+            for index, name in enumerate(("lookup", "broken", "finish")):
+                reply(server, selection(name), index=index)
+            reply(
+                server,
+                "[[ ## reasoning ## ]]\nDone\n[[ ## answer ## ]]\nsecret answer\n[[ ## completed ## ]]",
+                index=3,
+            )
         with ai_interaction(user_id="u"), dspy.context(lm=lm(server), adapter=dspy.ChatAdapter()):
             result = (
                 program(question="secret prompt")
@@ -129,10 +138,10 @@ async def test_react_tools_outcomes_and_model_calls(analytics, server, instrumen
     finally:
         uninstrument_litellm()
     p = analytics.one("ai_response_received")["properties"]
-    assert (p["tool_call_count"], p["llm_call_count"]) == (2, 4)
-    assert len(analytics.named("ai_llm_response_received")) == 4
+    assert (p["tool_call_count"], p["llm_call_count"]) == ((3, 3) if submits else (2, 4))
+    assert len(analytics.named("ai_llm_response_received")) == (3 if submits else 4)
     tools = {t["tool_name"]: t for t in p["tool_breakdown"]}
-    assert set(tools) == {"lookup", "broken"}
+    assert set(tools) == ({"lookup", "broken", "submit"} if submits else {"lookup", "broken"})
     assert tools["lookup"]["error_count"] == 0 and tools["broken"]["error_count"] == 1
     assert tools["broken"]["error_types"] == {"timeout": 1}
     assert all(t["measured_count"] == 1 and t["duration_ms"] >= 0 for t in tools.values())
