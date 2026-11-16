@@ -69,6 +69,8 @@ CONTENT_ATTRIBUTE_KEYS: tuple[str, ...] = (
     "mirascope.trace.arg_values",
     "mirascope.trace.output",
     "mirascope.annotation.reasoning",
+    # Vercel AI SDK snake_case tool calls (Eve)
+    "ai.response.tool_calls",
 )
 """Known content keys removed from span, event, resource, scope and link attributes unless capture is on.
 
@@ -116,6 +118,8 @@ SCOPED_CONTENT_ATTRIBUTE_KEYS: dict[str, tuple[str, ...]] = {
     # Mirascope's native error text (its default tracer names); handled like exception.message
     "mirascope.llm": ("error.message",),
     "mirascope.ops": ("error.message",),
+    # Eve agent spans: the session title and a channel's delivered input come from the user's message
+    "eve.agent": ("agent.session.title", "agent.channel.delivery.input"),
 }
 """Generic attribute keys that are content only on spans from the named instrumentation scope."""
 
