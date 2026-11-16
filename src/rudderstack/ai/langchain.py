@@ -547,18 +547,19 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         with self._lock:
             parent = self._runs.get(parent_run_id) if parent_run_id else None
             # A run started inside join_interaction counts there, though its span keeps its real parent.
-            if parent_run_id in self._closed_runs or (parent is not None and parent.interaction.ended):
-                self._remember_closed_locked(run_id)
-                return None
             scope = _join_var.get()
             joined = scope[0] if scope is not None else None
-            if (
-                joined is not None
-                and not joined.ended
-                and parent is not None
-                and parent.interaction is not joined
+            joins = joined is not None and not joined.ended and parent_run_id is not None
+            if not joins and (
+                parent_run_id in self._closed_runs or (parent is not None and parent.interaction.ended)
             ):
+                self._remember_closed_locked(run_id)
+                return None
+            if joined is not None and joins and (parent is None or parent.interaction is not joined):
                 info = _RunInfo(joined, owned=False)
+                # As for a root run: the handler's client and integration tag.
+                info.interaction.note_integration(INTEGRATION)
+                info.interaction.adopt_analytics(self.analytics)
             elif parent is not None:
                 info = _RunInfo(parent.interaction, owned=False)
             else:

@@ -11,12 +11,70 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from langchain_core.runnables import RunnableLambda
 
 import rudderstack.ai as ai
+from rudderstack.ai.langchain import RudderStackCallbackHandler
 
 
 def total_calls(recorder: Any) -> int:
     return sum(e["properties"]["llm_call_count"] for e in recorder.named("ai_response_received"))
+
+
+@pytest.mark.parametrize("emit_spans", [False, True])
+def test_r1_a_joined_langchain_stream_broken_early_counts_once(analytics: Any, emit_spans: bool) -> None:
+    ai.configure(emit_spans=emit_spans, emit_llm_calls=True)
+    target = ai.start_interaction(user_id="joined")
+    handler = RudderStackCallbackHandler()
+    model = FakeListChatModel(responses=["hello world"])
+
+    def body(_input: Any, config: Any) -> str:
+        with ai.join_interaction(target.id):
+            for _chunk in model.stream("hi", config):
+                break
+        target.end()
+        return "done"
+
+    with ai.ai_interaction(user_id="original"):
+        RunnableLambda(body).invoke("hi", {"callbacks": [handler]})
+    assert total_calls(analytics) == 1
+
+
+def test_r2_a_joined_foreign_child_adopts_the_handlers_client(local_analytics: Any) -> None:
+    ai.configure(emit_spans=True)
+    target = ai.start_interaction(user_id="joined")
+    handler = RudderStackCallbackHandler(analytics=local_analytics.client)
+    model = FakeListChatModel(responses=["hello"])
+
+    def body(_input: Any, config: Any) -> str:
+        with ai.join_interaction(target.id):
+            model.invoke("hi", config)
+        target.end()
+        return "done"
+
+    with ai.ai_interaction(user_id="original", analytics=local_analytics.client):
+        RunnableLambda(body).invoke("hi", {"callbacks": [handler]})
+    assert total_calls(local_analytics) == 1
+
+
+def test_r3_a_joined_langchain_child_with_a_finished_parent_still_reports(analytics: Any) -> None:
+    ai.configure(emit_spans=True)
+    target = ai.start_interaction(user_id="joined")
+    handler = RudderStackCallbackHandler()
+    model = FakeListChatModel(responses=["hello"])
+    kept: dict[str, Any] = {}
+
+    def body(_input: Any, config: Any) -> str:
+        kept["config"] = config
+        return "queued"
+
+    with ai.ai_interaction(user_id="original"):
+        RunnableLambda(body).invoke("hi", {"callbacks": [handler]})
+    with ai.join_interaction(target.id):
+        model.invoke("hi", kept["config"])
+    target.end()
+    assert total_calls(analytics) == 1
 
 
 @pytest.mark.parametrize("order", ["parent_first", "child_first"])
