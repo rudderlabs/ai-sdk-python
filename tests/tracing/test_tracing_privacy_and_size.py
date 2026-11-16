@@ -597,6 +597,24 @@ def test_nested_withholding_drops_whole_attribute_without_mutation(containers: s
     assert value == original
 
 
+@pytest.mark.parametrize(("scope", "remasked"), [("mirascope.llm", True), ("other", False)])
+def test_error_message_is_error_text_only_on_mirascope_scopes(scope: str, remasked: bool) -> None:
+    from opentelemetry.sdk.trace import Event
+    from opentelemetry.sdk.util.instrumentation import InstrumentationScope
+
+    span = ReadableSpan(
+        name="test",
+        context=SpanContext(1, 2, False),
+        events=[Event("gen_ai.user.message", {"error.message": "already"})],
+        instrumentation_scope=InstrumentationScope(scope),
+    )
+    encoded = encode_span(span, capture_content=True, mask=lambda text: f"hook({text})", content_masked=True)
+    [event] = encoded["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["events"]
+    assert event["attributes"] == [
+        {"key": "error.message", "value": {"stringValue": "hook(already)" if remasked else "already"}}
+    ]
+
+
 @pytest.mark.parametrize("withheld", [False, True])
 @pytest.mark.parametrize("location", ["span", "event", "resource", "scope", "link"])
 def test_structured_redaction_and_caller_values_are_preserved(

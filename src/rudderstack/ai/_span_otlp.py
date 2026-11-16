@@ -68,7 +68,9 @@ def encode_span(
                 continue
             clean = strip_binary(value)
             # Error text (exception.*, Mirascope's scoped error.message) is masked even in masked content.
-            error_text = key.startswith("exception.") or key == "error.message"
+            error_text = key.startswith("exception.") or (
+                key == "error.message" and is_content_attribute(key, scope_name)
+            )
             if (
                 content
                 and mask is not None
