@@ -58,7 +58,11 @@ def _span(source: dict[str, Any]) -> ReadableSpan:
     )
 
 
-@pytest.mark.parametrize("case", SPANS["cases"], ids=lambda c: c["name"])
+@pytest.mark.parametrize(
+    "case",
+    [c for c in SPANS["cases"] if "python" not in (c.get("not_applicable") or {})],
+    ids=lambda c: c["name"],
+)
 def test_span_kinds(case: dict[str, Any]) -> None:
     kinds = SpanKinds(
         messages=case["spans"]["messages"], tool_calls=case["spans"]["tool_calls"], http=case["spans"]["http"]
