@@ -82,7 +82,7 @@ Matching uses context nesting only, never times or model names, and the most rec
 - The bare `RudderStackSpanExporter` has no start hook and cannot deduplicate; use the processor.
 - A span is classified when it starts: one that gets its model-call attributes later is not matched.
 - An owning span the exporter drops because it cannot fit `max_event_bytes` leaves the call without a span.
-- A processor never drops an owner in use: past `limits.max_map_entries` open owners, a new OpenTelemetry model span does not own calls (the SDK sends its own span) and `limit_reached` is reported.
+- A processor never drops an owner in use: past `limits.max_map_entries` open owners, a new OpenTelemetry model span does not own calls (the SDK sends its own span) and `limit_reached` is reported. An owner holds at most that many joined SDK spans; past it a call has no span if the owner is not exported, also reported as `limit_reached`.
 - A span that already ended, or that started in another interaction, is never joined.
 - An exported child of a dropped OpenTelemetry span (an HTTP span with `export_all_spans`) keeps that span as its `parent_span_id`, although RudderStack never received it.
 
