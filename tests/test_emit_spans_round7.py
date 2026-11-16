@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import importlib.util
 import json
 import sys
@@ -111,6 +112,7 @@ def test_owner_ending_during_invocation_keeps_real_outcome(analytics: Any, end_a
 
 @pytest.mark.parametrize("drain", ["flush", "aflush", "shutdown", "ashutdown"])
 async def test_pending_span_enqueue_respects_drain_deadline(analytics: Any, drain: str) -> None:
+    gc.collect()  # 3.13's full GC can otherwise land inside the 20 ms drain window
     release = threading.Event()
     entered = threading.Event()
 
