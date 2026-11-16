@@ -539,6 +539,12 @@ def _client_label(value: Any) -> str | None:
     return " ".join(cleaned.split())[:LABEL_MAX_CHARS] or None
 
 
+def _client_result(found: Any) -> dict[str, Any]:
+    """A client callback's name and version, read at once: a raising getter drops the whole result."""
+    value = _mapping(found)
+    return {"name": value.get("name"), "version": value.get("version")}
+
+
 def _has_client_label(info: Mapping[str, Any]) -> bool:
     return any(_client_label(info.get(key)) for key in ("name", "version"))
 
@@ -1279,7 +1285,7 @@ class _Middleware:
                 title = _client_label(info.get("title"))
         if not _has_client_label(info) and self.resolve_client is not None:
             try:
-                info = _mapping(self.resolve_client(ctx))
+                info = _client_result(self.resolve_client(ctx))
             except Exception as exc:
                 report("user_callback", "mcp.resolve_client", exc)
         raw_interaction = meta.get(META_INTERACTION_ID)
@@ -1299,7 +1305,7 @@ class _Middleware:
                         remembered = True
         if not _has_client_label(info) and self.client_info_fallback is not None:
             try:
-                info = _mapping(self.client_info_fallback(ctx))
+                info = _client_result(self.client_info_fallback(ctx))
             except Exception as exc:
                 report("user_callback", "mcp.client_info_fallback", exc)
         if not _has_client_label(info):
