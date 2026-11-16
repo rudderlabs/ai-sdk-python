@@ -488,3 +488,41 @@ def test_repeated_execution_does_not_claim_remaining_request_with_different_args
         dspy.ToolCalls.ToolCall(id="A", name="lookup", args={"query": "A"}).execute({"lookup": tool})
         assert interaction._tool_calls_by_id["A"].resolved
     assert analytics.one("ai_response_received")["properties"]["tool_call_count"] == 3
+
+
+def test_mcp_named_native_calls_match_by_tool_and_server(analytics, instrumented):
+    def query_tool(query: str) -> str:
+        if query == "B":
+            raise TimeoutError("B timed out")
+        return query
+
+    tool = dspy.Tool(query_tool, name="mcp__crm__lookup")
+    calls = [dspy.ToolCalls.ToolCall(id=label, name=tool.name, args={"query": label}) for label in ("A", "B")]
+    with ai_interaction(user_id="u") as interaction:
+        interaction.record_tool_call(
+            tool_call_ids=[c.id for c in calls],
+            tool_names=[c.name for c in calls],
+            tool_args=[c.args for c in calls],
+        )
+        with pytest.raises(RuntimeError, match="Error executing tool"):
+            calls[1].execute({tool.name: tool})
+        assert calls[0].execute({tool.name: tool}) == "A"
+        a, b = (interaction._tool_calls_by_id[label] for label in ("A", "B"))
+        assert (a.name, a.mcp_server) == ("lookup", "crm")
+        assert a.error is False and b.error is True and b.error_type == "timeout"
+    assert analytics.one("ai_response_received")["properties"]["tool_call_count"] == 2
+
+
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.parametrize("output", [{"successful": False}, '{"successful": false}'])
+def test_successful_false_output_is_a_failed_tool(analytics, instrumented, capture, output):
+    rudderstack.ai.configure(capture_content=capture, tool_breakdown=True)
+
+    def failing(query: str) -> object:
+        return output
+
+    tool = dspy.Tool(failing)
+    with ai_interaction(user_id="u"):
+        tool(query="x")
+    (entry,) = analytics.one("ai_response_received")["properties"]["tool_breakdown"]
+    assert entry["error_count"] == 1

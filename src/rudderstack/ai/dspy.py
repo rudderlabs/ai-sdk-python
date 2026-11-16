@@ -17,6 +17,7 @@ from . import _core
 from ._bounded import BoundedDict
 from ._core import Interaction, current_interaction, safe_call
 from ._redact import mask_value
+from ._tool_results import tool_result_outcome
 
 __all__ = ["instrument_dspy", "uninstrument_dspy"]
 
@@ -91,7 +92,13 @@ class _Tools:
         # Requests retain arguments for tool rules even with capture disabled.
         # Compare those to execution inputs before masking; retain no extra content.
         with interaction._lock:
-            requests = [c for c in interaction._tool_calls if c.name == name and c.call_id is not None]
+            # The core stores mcp__server__tool requests as (tool, server); compare the same way.
+            tool, server = _core._normalise_tool(name, None)
+            requests = [
+                c
+                for c in interaction._tool_calls
+                if c.name == tool and c.mcp_server == server and c.call_id is not None
+            ]
             pending = [c for c in requests if not c.resolved and not c.span_matched]
             matches = [c for c in pending if c.args == raw_args] if len(requests) > 1 else pending
             matched = matches[0] if len(matches) == 1 else None
@@ -124,16 +131,18 @@ class _Tools:
             or _core._suppressed.get()
         ):
             return
-        content: dict[str, Any] = (
-            {"result": mask_value(outputs, _core.redact_text)} if interaction.capture_content else {}
-        )
-        interaction.record_tool_result(
-            start[3],
+        # Classify on the original output (a successful: false result fails), then apply content policy.
+        outcome: dict[str, Any] = tool_result_outcome(
             error=exception is not None,
             error_type=_core.error_type_for_exception(exception) if exception is not None else None,
             duration_ms=max(0, (time.perf_counter_ns() - start[2]) / 1_000_000),
-            **content,
+            result=outputs,
         )
+        if interaction.capture_content:
+            outcome["result"] = mask_value(outputs, _core.redact_text)
+        else:
+            outcome.pop("result", None)
+        interaction.record_tool_result(start[3], **outcome)
 
 
 def instrument_dspy() -> None:
