@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from ._capture import SpanKinds
 from ._span_event import default_resolve_identity, summary_properties, truncate_to_fit
 from ._span_otlp import encode_span
 from ._version import __version__
@@ -13,7 +14,7 @@ from ._version import __version__
 def span_message(
     span: Any,
     *,
-    capture_content: bool,
+    capture_content: bool | SpanKinds,
     content_masked: bool = False,
     masked_content_keys: frozenset[str] = frozenset(),
     event_name: str = "ai_otel_span",

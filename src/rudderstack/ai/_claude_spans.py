@@ -90,7 +90,7 @@ class ClaudeIntegrationSpans:
                         "gen_ai.usage.output_tokens": get(usage, "output_tokens"),
                         **(
                             {"gen_ai.output.messages": get(data, "content")}
-                            if interaction.capture_content
+                            if interaction.captures_span_content
                             else {}
                         ),
                     }
@@ -119,7 +119,11 @@ class ClaudeIntegrationSpans:
                     {
                         "gen_ai.tool.name": tool_name,
                         **({"gen_ai.agent.name": get(tool_input, "subagent_type")} if agent else {}),
-                        **({"gen_ai.tool.call.arguments": tool_input} if interaction.capture_content else {}),
+                        **(
+                            {"gen_ai.tool.call.arguments": tool_input}
+                            if interaction.captures_span_content
+                            else {}
+                        ),
                     },
                 )
                 if tool:
@@ -146,7 +150,7 @@ class ClaudeIntegrationSpans:
                             if model.parent is tool:
                                 model.detach_from_interaction()
                     continue
-                if tool and interaction.capture_content:
+                if tool and interaction.captures_span_content:
                     tool.set_attributes({"gen_ai.tool.call.result": get(block, "content")})
                 resolved = get(detail, "resolvedModel") or get(detail, "resolved_model")
                 usage = get(detail, "usage")
@@ -169,7 +173,7 @@ class ClaudeIntegrationSpans:
                                 "gen_ai.usage.output_tokens": get(usage, "output_tokens"),
                                 **(
                                     {"gen_ai.output.messages": get(block, "content")}
-                                    if interaction.capture_content
+                                    if interaction.captures_span_content
                                     else {}
                                 ),
                             },

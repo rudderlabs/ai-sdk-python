@@ -214,7 +214,7 @@ For streaming, pass `run_config=RunConfig(streaming_mode=StreamingMode.SSE)` and
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `analytics` | `configure()`'s client | Your RudderStack client. `ValueError` at registration when there is none, `TypeError` when it has no `track`. |
-| `capture_content` | `configure()`'s value | Keep prompt and completion content (masked). |
+| `capture_content` | `configure()`'s value | Keep prompt and completion content (masked); per kind with `{"spans": {"messages", "tool_calls", "http"}}`, see [content capture](../README.md#privacy). |
 | `export_all_spans` | `False` | Export every span, not only AI spans. |
 | `filter` | `None` | `(span) -> bool`; wins over `export_all_spans` and `is_ai_span`. |
 | `resolve_identity` | `None` | `(span) -> {"user_id": ..., "anonymous_id": ...}`; falls back to the default when it returns neither or raises. |

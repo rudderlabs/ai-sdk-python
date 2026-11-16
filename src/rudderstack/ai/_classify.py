@@ -595,11 +595,18 @@ def label_properties(intent: Any, outcome: Any, classifier: Classifier) -> dict[
 
 
 def event_properties(
-    labels: Labels, classifier: Classifier, mask: Callable[[str], str | None]
+    labels: Labels,
+    classifier: Classifier,
+    mask: Callable[[str], str | None],
+    intent_summary: bool | None = None,
 ) -> dict[str, Any]:
-    """The labels as event properties: off-list values become ``other`` / ``unclear``."""
+    """The labels as event properties: off-list values become ``other`` / ``unclear``.
+
+    ``intent_summary`` is the resolved ``capture_content["intent_summary"]``: only an explicit
+    ``False`` withholds it (unset: sent as before the policy).
+    """
     props = label_properties(labels.intent, labels.outcome, classifier)
-    if labels.classifier == "custom" or classifier.intent_summary:
+    if (labels.classifier == "custom" or classifier.intent_summary) and intent_summary is not False:
         summary = summary_of(labels.intent_summary, mask)
         if summary is not None:
             props["intent_summary"] = summary

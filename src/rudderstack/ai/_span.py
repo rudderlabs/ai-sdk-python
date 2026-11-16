@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from typing import Any, Literal, cast
 
 from ._call_content import strip_binary
+from ._capture import SpanKinds, resolve_capture
 from ._span_normalized import span_message
 from ._version import __version__
 
@@ -104,6 +105,9 @@ class SpanHandle:
     analytics: Any = None
     track_context: Any = None
     capture_content: bool = False
+    """Whether message or tool-call content is put on this span."""
+    capture_kinds: SpanKinds = field(default_factory=SpanKinds)
+    """Span content kinds kept (masked) when this span is sent."""
     interaction_id: str | None = None
     conversation_id: str | None = None
     name: str = ""
@@ -224,6 +228,7 @@ def _begin(
         active = None
     scope = current_context() or AIContext()
     cookie = _cookie_identity(scope.cookies, scope.identity_from_cookies)
+    kinds = interaction.capture.spans if interaction else resolve_capture([_config.capture_content]).spans
     return SpanHandle(
         trace_id=trace_id,
         span_id=new_span_id(),
@@ -241,7 +246,8 @@ def _begin(
         },
         analytics=interaction.analytics if interaction else scope.analytics or _config.analytics,
         track_context=strip_binary(interaction._track_context if interaction else scope.context),
-        capture_content=interaction.capture_content if interaction else _config.capture_content,
+        capture_content=kinds.messages or kinds.tool_calls,
+        capture_kinds=kinds,
         interaction_id=interaction.id if interaction else None,
         conversation_id=interaction.conversation_id if interaction else None,
         attributes={},
@@ -460,7 +466,7 @@ def _send(handle: SpanHandle, error: Any, failed: bool, content_masked: bool) ->
     )
     message = span_message(
         normalized,
-        capture_content=handle.capture_content,
+        capture_content=handle.capture_kinds,
         content_masked=content_masked,
         masked_content_keys=frozenset(handle.masked_content_keys),
         identity=handle.identity,

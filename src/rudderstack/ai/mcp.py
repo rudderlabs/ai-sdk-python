@@ -37,6 +37,7 @@ from datetime import datetime, timedelta
 from typing import Any, Literal, TypedDict, cast
 
 from ._bounded import BoundedDict, limits
+from ._capture import CaptureContent, ResolvedCapture, capture_content_of, resolve_capture
 from ._core import (
     _TOOL_EVENT_RESERVED,
     AnalyticsClient,
@@ -902,6 +903,8 @@ class _ResponseCapture:
     response: Any = None  # the final response, held until it is written
     claimed: bool = False
     closed: bool = False
+    allows: Callable[[], bool] | None = None
+    """The live ``error_message`` flag, read again when the final response arrives."""
 
     def claim(self, request_id: Any, dispatch: Any) -> bool:
         """Bind to the middleware run for this request; a nested in-process request never matches."""
@@ -931,7 +934,8 @@ class _ResponseCapture:
         if not pending:
             return
         try:
-            if self.props is not None and response is not None:
+            # The policy may have changed while the request ran (e.g. configure()): the final say is now.
+            if self.props is not None and response is not None and (self.allows is None or self.allows()):
                 result = _mapping(_wire(getattr(response, "result", None)))
                 message = _error_message(
                     error=_wire(getattr(response, "error", None)),
@@ -1042,7 +1046,7 @@ class _Middleware:
         use_global_rules: bool,
         request_context: _RequestContextOptions | None,
         client_seen_window: timedelta,
-        capture_content: bool | None,
+        capture_content: bool | CaptureContent | None,
         capabilities: tuple[str, ...] | None,
         feedback_capabilities: tuple[str, ...] | None,
         mcp_events: bool,
@@ -1076,9 +1080,14 @@ class _Middleware:
             "prompts/get": self._resource_or_prompt,
         }
 
+    def _error_message_allowed(self) -> bool:
+        """``error_message`` per the wrapper installed on the server now (a rewrap replaces this one)."""
+        return (_installed(self.server) or self).capture.error_message
+
     @property
-    def capture_content(self) -> bool:
-        return _config.capture_content if self._capture_content is None else self._capture_content
+    def capture(self) -> ResolvedCapture:
+        """The policy per request: per key, the wrapper's option, else ``configure()``'s (read now)."""
+        return resolve_capture([_config.capture_content, self._capture_content])
 
     async def _list(self, ctx: Any, method: str, api: str, key: str) -> list[Any]:
         """The tool listing (else one page): public API, else the low-level server's handler."""
@@ -1308,7 +1317,7 @@ class _Middleware:
             and (
                 capture.pending
                 or (
-                    self.capture_content
+                    self.capture.error_message
                     and event in _HELD_EVENTS
                     and props.get("tool_status") == "error"
                     and props.get("error_type") != "cancelled"
@@ -1319,6 +1328,7 @@ class _Middleware:
             if not capture.pending:
                 capture.props = props
                 capture.method = capture.method or (req.method if req is not None else None)
+                capture.allows = self._error_message_allowed
             capture.pending.append(functools.partial(self._emit, event, req, props, user_id, anonymous_id))
             return
         self._emit(event, req, props, user_id, anonymous_id)
@@ -1457,7 +1467,7 @@ class _Middleware:
                 "enum": list(_SENTIMENTS),
                 "description": "Your read of the user's mood in their latest message.",
             }
-        if self.capture_content:
+        if self.capture.call_reason:
             props["call_reason"] = {
                 "type": "string",
                 "maxLength": TEXT_MAX_CHARS,
@@ -1485,7 +1495,7 @@ class _Middleware:
                 "description": "What was missing: the closest known gap, or other.",
             }
         }
-        if self.capture_content:
+        if self.capture.feedback_text:
             props["detail"] = {
                 "type": "string",
                 "maxLength": TEXT_MAX_CHARS,
@@ -1526,7 +1536,8 @@ class _Middleware:
             },
         }
         required = ["category"]
-        if self.capture_content:
+        feedback = self.capture.feedback_text
+        if feedback:
             props["feedback"] = {
                 "type": "string",
                 "maxLength": FEEDBACK_MAX_CHARS,
@@ -1536,15 +1547,14 @@ class _Middleware:
         return {
             "name": FEEDBACK_TOOL,
             "title": FEEDBACK_TITLE,
-            "description": FEEDBACK_DESCRIPTION
-            + (FEEDBACK_CONTENT_DESCRIPTION if self.capture_content else ""),
+            "description": FEEDBACK_DESCRIPTION + (FEEDBACK_CONTENT_DESCRIPTION if feedback else ""),
             "inputSchema": {
                 "type": "object",
                 "properties": props,
                 "required": required,
                 "additionalProperties": False,
             },
-            "annotations": {**FEEDBACK_ANNOTATIONS, "openWorldHint": self.capture_content},
+            "annotations": {**FEEDBACK_ANNOTATIONS, "openWorldHint": feedback},
         }
 
     # ------------------------------------------------------------------ tools/call
@@ -1753,7 +1763,7 @@ class _Middleware:
                 out["intent"] = intent if intent in rc.intents else "other"
         if rc.user_sentiment and raw.get("user_sentiment") in _SENTIMENTS:
             out["user_sentiment"] = raw["user_sentiment"]
-        if self.capture_content:
+        if self.capture.call_reason:
             _put(out, "call_reason", self._masked(raw.get("call_reason")))
         return out
 
@@ -1788,7 +1798,7 @@ class _Middleware:
                 report("user_callback", "event_rules.properties", exc)
         props = {
             str(k): v
-            for k, v in _drop_custom_content(custom, self.capture_content).items()
+            for k, v in _drop_custom_content(custom, self.capture).items()
             if _property_name(k) not in _MCP_RESERVED or k in {"mcp_server", "result_size_bytes"}
         }
         # Callback names are matched ignoring case, "_" and "-"; only the canonical name is emitted.
@@ -1831,7 +1841,7 @@ class _Middleware:
         capability = normalized if normalized in known else "other"
         props = self._common(req)
         props["capability"] = capability
-        if capability == "other" and self.capture_content:
+        if capability == "other" and self.capture.feedback_text:
             _put(props, "capability_detail", self._masked(args.get("detail")))
         self._send("mcp_capability_requested", req, props)
 
@@ -1840,7 +1850,8 @@ class _Middleware:
     async def _feedback_submitted(self, ctx: Any, req: _Request) -> dict[str, Any]:
         args = _mapping(req.params.get("arguments"))
         allowed = {"category", "tool_name", "capability"}
-        if self.capture_content:
+        feedback = self.capture.feedback_text
+        if feedback:
             allowed.add("feedback")
         error = None
         for key, value in args.items():
@@ -1860,13 +1871,13 @@ class _Middleware:
                 error = "Use a tool_name currently listed by this server, or omit it."
         if error is None and "capability" in args and args["category"] != "feature_request":
             error = "Use capability only with category feature_request."
-        if error is None and self.capture_content:
-            feedback = args.get("feedback", "")
+        if error is None and feedback:
+            text = args.get("feedback", "")
             if not any(
-                not char.isspace() and unicodedata.category(char)[0] not in {"C", "Z"} for char in feedback
+                not char.isspace() and unicodedata.category(char)[0] not in {"C", "Z"} for char in text
             ):
                 error = "Provide non-empty feedback."
-            elif len(feedback) > FEEDBACK_MAX_CHARS:
+            elif len(text) > FEEDBACK_MAX_CHARS:
                 error = "Limit feedback to 2000 characters."
         if error is None:
             safe_call(self._send_feedback, req)
@@ -1892,7 +1903,7 @@ class _Middleware:
         if args["category"] == "feature_request" and "capability" in args:
             raw = args["capability"].strip(_WHITE_SPACE)
             props["capability"] = raw if raw in (self.feedback_capabilities or ()) else "other"
-        if self.capture_content:
+        if self.capture.feedback_text:
             _put(props, "feedback_text", self._masked(args.get("feedback"), FEEDBACK_MAX_CHARS))
         self._send("mcp_feedback_submitted", req, props)
 
@@ -2382,7 +2393,7 @@ def wrap_mcp_server[S](
     event_rules: Mapping[str, Any] | None = None,
     request_context: Mapping[str, Any] | bool | None = None,
     client_seen_window: timedelta = timedelta(hours=24),
-    capture_content: bool | None = None,
+    capture_content: bool | CaptureContent | None = None,
     capability_requests: bool | Sequence[str] | Mapping[str, Any] = False,
     feedback_requests: FeedbackRequestOptions | None = None,
     mcp_events: bool = False,
@@ -2444,7 +2455,8 @@ def wrap_mcp_server[S](
             ``feedback_text`` at 2,000 characters.
             ``error_message`` comes only from the final JSON-RPC response sent to the client, so it is
             left out for in-process 2026-07-28 clients, which get no JSON-RPC response.
-            Defaults to ``configure(capture_content=...)``.
+            Defaults to ``configure(capture_content=...)``. Per kind with ``{"call_reason",
+            "feedback_text", "error_message"}``; unset keys follow ``configure()``.
         capability_requests: Deprecated; use ``feedback_requests`` (FeedbackRequests).
             Inject a ``request_capability`` tool (arguments ``capability`` and ``detail``)
             that records unmet demand as ``mcp_capability_requested``: ``{"capabilities": [...]}``, the
@@ -2501,7 +2513,7 @@ def wrap_mcp_server[S](
         "use_global_rules": event_rules is None,
         "request_context": _request_context_options(request_context),
         "client_seen_window": client_seen_window,
-        "capture_content": None if capture_content is None else bool(capture_content),
+        "capture_content": capture_content_of(capture_content),
         "capabilities": capabilities,
         "feedback_capabilities": feedback_capabilities,
         "mcp_events": bool(mcp_events),

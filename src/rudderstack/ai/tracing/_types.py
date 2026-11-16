@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, Any, TypedDict
 if TYPE_CHECKING:
     from opentelemetry.sdk.trace import ReadableSpan
 
+    from .._capture import CaptureContent
+
 
 class Identity(TypedDict, total=False):
     """Who a span's event is attributed to. Leave both out to fall back to the trace id."""
@@ -32,7 +34,7 @@ class ExporterOptions(TypedDict, total=False):
     See :class:`~rudderstack.ai.tracing.RudderStackSpanExporter` for each option.
     """
 
-    capture_content: bool | None
+    capture_content: bool | CaptureContent | None
     export_all_spans: bool
     filter: SpanFilter | None
     resolve_identity: IdentityResolver | None

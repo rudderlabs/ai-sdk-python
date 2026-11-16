@@ -16,6 +16,9 @@ CONTENT_NAMES = [
     "call_reason",
     "capability_detail",
     "error_message",
+    "input_messages",
+    "output_text",
+    "output_tool_calls",
 ]
 
 

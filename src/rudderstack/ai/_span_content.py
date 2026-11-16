@@ -151,6 +151,23 @@ NEVER_EXPORTED_ATTRIBUTE_KEYS: frozenset[str] = frozenset(
 ``export_all_spans``, HTTP server spans carry them). ``http.route`` stays."""
 
 
+TOOL_CALL_CONTENT_ATTRIBUTE_KEYS: tuple[str, ...] = (
+    "gen_ai.tool.call.arguments",
+    "gen_ai.tool.call.result",
+    "ai.toolCall.args",
+    "ai.toolCall.result",
+    "tool_arguments",
+    "tool_response",
+)
+"""Content keys of the ``tool_calls`` span kind (``capture_content["spans"]["tool_calls"]``): tool
+arguments and results. Every other content key and content event is the ``messages`` kind. Identical
+in every SDK (``span-content-keys-v0.1.json`` ``toolCallAttributeKeys``)."""
+
+HTTP_URL_ATTRIBUTE_KEYS: tuple[str, ...] = ("url.path", "url.full", "http.url", "http.target")
+"""Always-stripped keys kept with ``capture_content["spans"]["http"]``: ``url.path`` as is, the full
+URLs with the query string (and fragment) cut. Identical in every SDK (``httpAttributeKeys``)."""
+
+
 def is_never_exported(key: str) -> bool:
     """Whether the attribute ``key`` is removed from every span, whatever content capture says."""
     return key in NEVER_EXPORTED_ATTRIBUTE_KEYS or key.startswith(NEVER_EXPORTED_ATTRIBUTE_PREFIXES)

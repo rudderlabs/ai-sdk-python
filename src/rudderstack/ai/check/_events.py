@@ -9,6 +9,7 @@ import collections
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TextIO
 
+from .._capture import captures_field, resolve_capture
 from .._core import SPEC_VERSION
 from ._capture import obj, tracks
 
@@ -76,7 +77,7 @@ ANSWER_BOUND = (
 )
 TRACING = ("tracing", "tracing/vercel-ai-sdk")  # integrations of span events, which carry no specVersion
 TURN_EVENTS = {"ai_user_prompt_created", "ai_response_received"}  # the surface of a turn comes from these
-# intent_summary is not here: the classifier's own intent_summary option sends it, whatever the capture switch
+# intent_summary is not here: the classifier's own option sends it unless the policy turns it off
 CONTENT = {
     "prompt_text",
     "response_text",
@@ -85,6 +86,10 @@ CONTENT = {
     "capability_detail",
     "error_message",
     "feedback_text",
+    # Per-call content (llm_calls); input_truncated is a boolean marker and is not checked.
+    "input_messages",
+    "output_text",
+    "output_tool_calls",
 }
 RAW_MCP = {
     "arguments",
@@ -125,6 +130,8 @@ class Options:
     """The ``check`` flags."""
 
     capture_content: bool = False
+    capture_policy: Any = None
+    """The plan's capture_content object, resolved below ``capture_content``."""
     expect_legacy: list[str] = field(default_factory=list)
     no_ai_events: bool = False
     absent: list[str] = field(default_factory=list)
@@ -293,10 +300,14 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
             and props.get("surface") not in opts.surface
         ):
             problems.append(f"{where}: surface {props.get('surface')!r} not in {opts.surface}")
-        if not opts.capture_content:
-            leaked = CONTENT & props.keys() | ({"feedback_text"} & obj(props.get("action_details")).keys())
-            if leaked:
-                problems.append(f"{where}: content sent with capture off: {sorted(leaked)}")
+        capture = resolve_capture([opts.capture_content, opts.capture_policy])
+        leaked = {k for k in CONTENT & props.keys() if not captures_field(capture, k)}
+        if not capture.feedback_text and "feedback_text" in obj(props.get("action_details")):
+            leaked.add("feedback_text")
+        if capture.intent_summary is False and "intent_summary" in props:
+            leaked.add("intent_summary")
+        if leaked:
+            problems.append(f"{where}: content sent with capture off: {sorted(leaked)}")
         if system and user:
             problems.append(f"{where}: system-triggered event carries userId {user!r}")
         if not system and not is_client and name in {"ai_user_prompt_created", "ai_response_received"}:

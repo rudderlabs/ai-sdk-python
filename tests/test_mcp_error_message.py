@@ -1048,3 +1048,80 @@ async def test_v2_modern_http_failed_send_omits_error_message(local_analytics, j
     props = properties(local_analytics)
     assert props["tool_status"] == "error"
     assert "error_message" not in props
+
+
+async def test_error_message_follows_the_live_policy_at_flush(analytics):
+    rudderstack.ai.configure(capture_content={"error_message": True})
+    server = build("lowlevel", "error")
+    rmcp.wrap_mcp_server(server, capture_content=None)  # follows configure()
+    if V1:
+        get_handler = server.request_handlers.get
+
+        def outer_get(key, default=None):
+            handler = get_handler(key, default)
+            if key is not types.CallToolRequest or handler is None:
+                return handler
+
+            async def outer(request):
+                result = await handler(request)
+                rudderstack.ai.configure(
+                    capture_content={"error_message": False}
+                )  # after the SDK held the event
+                return result
+
+            return outer
+
+        server.request_handlers.get = outer_get
+    else:
+
+        async def outer(ctx, call_next):
+            result = await call_next(ctx)
+            if ctx.method == "tools/call":
+                rudderstack.ai.configure(
+                    capture_content={"error_message": False}
+                )  # after the SDK held the event
+            return result
+
+        outer_middleware(server, outer)
+    async with connect(server, "legacy") as client:
+        result = await client.call_tool("lookup", {})
+    assert result.isError if V1 else result.is_error
+    props = analytics.one("mcp_tool_called")["properties"]
+    assert props["tool_status"] == "error"
+    assert "error_message" not in props
+
+
+async def test_error_message_follows_a_rewrap_before_the_response(analytics):
+    server = build("lowlevel", "error")
+    rmcp.wrap_mcp_server(server, capture_content={"error_message": True})
+    rewrap = {"capture_content": {"error_message": False}}
+    if V1:
+        get_handler = server.request_handlers.get
+
+        def outer_get(key, default=None):
+            handler = get_handler(key, default)
+            if key is not types.CallToolRequest or handler is None:
+                return handler
+
+            async def outer(request):
+                result = await handler(request)
+                rmcp.wrap_mcp_server(server, **rewrap)  # after the SDK held the event
+                return result
+
+            return outer
+
+        server.request_handlers.get = outer_get
+    else:
+
+        async def outer(ctx, call_next):
+            result = await call_next(ctx)
+            if ctx.method == "tools/call":
+                rmcp.wrap_mcp_server(server, **rewrap)  # after the SDK held the event
+            return result
+
+        outer_middleware(server, outer)
+    async with connect(server, "legacy") as client:
+        await client.call_tool("lookup", {})
+    props = analytics.one("mcp_tool_called")["properties"]
+    assert props["tool_status"] == "error"
+    assert "error_message" not in props

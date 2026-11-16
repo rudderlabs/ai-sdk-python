@@ -34,6 +34,14 @@ from . import _classify, _debug  # noqa: F401  (_debug: RUDDERSTACK_AI_DEBUG log
 from ._bounded import BoundedDict, Limits, limits_of, set_limits
 from ._bounded import limits as _limits
 from ._call_content import CallContent, capture_call_content, trim_input_messages
+from ._capture import (
+    NO_CAPTURE,
+    CaptureContent,
+    ResolvedCapture,
+    capture_content_of,
+    captures_field,
+    resolve_capture,
+)
 from ._classify import Classifier
 from ._cookies import CookieIdentity, CookieSource, cookie_header, read_identity, rudderstack_cookies
 from ._errors import OnError, guarded, report, report_sdk, set_handler
@@ -201,7 +209,8 @@ def wrapper_context(integration: str | None, context: Mapping[str, Any] | None =
 @dataclass
 class _Config:
     analytics: AnalyticsClient | None = None
-    capture_content: bool = False
+    capture_content: bool | CaptureContent = False
+    """As configured; resolve with ``resolve_capture``."""
     emit_spans: bool = False
     emit_llm_calls: bool = False
     emit_task_started: bool = False
@@ -282,7 +291,7 @@ def configure(
     prices: Mapping[str, Mapping[str, Any] | Price] | None = None,
     credits: CreditsFn | None = _UNSET,
     azure_deployment_models: Mapping[str, str] | None = _UNSET,
-    capture_content: bool = _UNSET,
+    capture_content: bool | CaptureContent = _UNSET,
     emit_spans: bool = _UNSET,
     emit_llm_calls: bool = _UNSET,
     emit_task_started: bool = _UNSET,
@@ -311,7 +320,9 @@ def configure(
             are arbitrary: a call with provider ``azure.ai.openai`` and that deployment as its model is
             priced as ``model``. Events keep the deployment name. Replaces the previous mapping;
             ``None`` or ``{}`` clears it. :func:`clear_prices` leaves it in place.
-        capture_content: Send prompt, response and feedback text. Off by default.
+        capture_content: Send agent and user text: ``True`` for every kind, or per kind
+            (``{"default": False, "call_reason": True}``; see :class:`CaptureContent`). Off by default:
+            treat it as personal data. Masking and length caps always apply.
         emit_spans: Send wrapper and manual ``ai_otel_span`` events. Off by default.
         emit_llm_calls: Also send one ``ai_llm_response_received`` per model call. Off by default.
             Retained, timed span or unknown-usage reports wait for a twin or End/Pause, so the
@@ -369,7 +380,8 @@ def configure(
 
     Raises:
         TypeError: ``redact``, ``azure_deployment_models``, ``evaluator``, ``on_error``, ``limits``,
-            ``sample_rates`` or a tool rule has the wrong type, or a limit is not a positive integer.
+            ``sample_rates`` or a tool rule has the wrong type, a limit is not a positive integer, or a
+            ``capture_content`` mapping has an unknown key or a non-boolean value.
         ValueError: A tool rule is invalid, e.g. its event name starts with ``ai_`` or ``mcp_``, or a sample
             rate is outside 0 to 1 or has an empty event name.
     """
@@ -383,6 +395,7 @@ def configure(
     rules = _tool_rules(event_rules) if event_rules is not _UNSET else None
     new_limits = limits_of(limits) if limits is not _UNSET else None
     new_sample_rates = sample_rates_of(sample_rates) if sample_rates is not _UNSET else None
+    policy = capture_content_of(capture_content) if capture_content is not _UNSET else None
     if evaluator is not _UNSET and evaluator is not None and not callable(evaluator):
         raise TypeError("evaluator must be a function (turn) -> score(s)")
     if redact is not _UNSET and not (redact is None or isinstance(redact, bool) or callable(redact)):
@@ -404,7 +417,7 @@ def configure(
     if deployments is not None:
         set_azure_deployment_models(deployments)
     if capture_content is not _UNSET:
-        _config.capture_content = bool(capture_content)
+        _config.capture_content = False if policy is None else policy
     if emit_spans is not _UNSET:
         _config.emit_spans = bool(emit_spans)
     if emit_llm_calls is not _UNSET:
@@ -1571,6 +1584,10 @@ _CONTENT_FIELDS = frozenset(
         "call_reason",
         "capability_detail",
         "error_message",
+        # Per-call content (llm_calls); input_truncated is a boolean marker, not content.
+        "input_messages",
+        "output_text",
+        "output_tool_calls",
     }
 )
 
@@ -1582,17 +1599,29 @@ def _property_name(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
 
 
-def _drop_custom_content(properties: Mapping[str, Any], capture_content: bool) -> dict[str, Any]:
-    if capture_content:
-        return dict(properties)
-    for name in properties:
-        if _property_name(name) in _CONTENT_FIELDS:
-            _classify.warn_once(
-                f"content_property:{name}",
-                "custom property %s was dropped because content capture is off",
-                name,
-            )
-    return {k: v for k, v in properties.items() if _property_name(k) not in _CONTENT_FIELDS}
+def _current_capture() -> ResolvedCapture:
+    """The policy for code running now: the current interaction's, else the global setting."""
+    active = _interaction_var.get()
+    return active.capture if active is not None else resolve_capture([_config.capture_content])
+
+
+def _drop_custom_content(properties: Mapping[str, Any], capture: bool | ResolvedCapture) -> dict[str, Any]:
+    """Drops custom content properties whose kind of capture is off, warning once per name."""
+
+    def dropped(name: str) -> bool:
+        field = _property_name(name)
+        if field not in _CONTENT_FIELDS:
+            return False
+        if capture if isinstance(capture, bool) else captures_field(capture, field):
+            return False
+        _classify.warn_once(
+            f"content_property:{name}",
+            "custom property %s was dropped because content capture is off",
+            name,
+        )
+        return True
+
+    return {k: v for k, v in properties.items() if not dropped(k)}
 
 
 # Snapshot keys that are interaction fields of the same name, restored by ``resume``.
@@ -1809,7 +1838,8 @@ class Interaction:
         parent_interaction_id: The interaction that started this one.
         trigger_event_id: The ID of the update that started the run (e.g. an MCP Events ``event_id``).
         surface: Where the user met the AI (``web``, ``slack``...).
-        capture_content: Whether prompt and response text are sent.
+        capture_content: Whether any kind of content is sent (the boolean ``capture_content`` meaning).
+        capture: The content capture policy in force, resolved when the interaction started (internal).
         tool_breakdown: Whether ``tool_breakdown`` is sent.
         integration: The first adapter that reported into this interaction.
     """
@@ -1827,7 +1857,7 @@ class Interaction:
         trace_id: str | None = None,
         trigger: Trigger = "user",
         analytics: AnalyticsClient | None = None,
-        capture_content: bool | None = None,
+        capture_content: bool | CaptureContent | None = None,
         integration: str | None = None,
         context: Mapping[str, Any] | None = None,
         account_id: str | None = None,
@@ -1846,6 +1876,8 @@ class Interaction:
         trigger_event_id: str | None = None,
         resume: Mapping[str, Any] | None = None,
     ) -> None:
+        # Outside the startup guard: an invalid capture_content mapping raises to the caller.
+        capture_content = capture_content_of(capture_content)
         # Safe values first: when reading the arguments fails, the interaction runs untracked.
         self._untracked = False
         self.user_id: str | None = None
@@ -1870,6 +1902,7 @@ class Interaction:
         self.parent_interaction_id: str | None = None
         self.trigger_event_id: str | None = None
         self.surface: str | None = None
+        self.capture = NO_CAPTURE
         self.capture_content = False
         self.tool_breakdown = False
         self.classify = False
@@ -1934,7 +1967,8 @@ class Interaction:
             self.trigger_event_id = trigger_event_id
             # An explicit value wins, even an invalid one (then none is sent), as the interaction's context.
             self.surface = valid_surface(surface if surface is not None else ctx.surface)
-            self.capture_content = _config.capture_content if capture_content is None else capture_content
+            self.capture = resolve_capture([_config.capture_content, capture_content_of(capture_content)])
+            self.capture_content = self.capture.any
             self.tool_breakdown = _config.tool_breakdown if tool_breakdown is None else tool_breakdown
             # Classified by default when a person asked (trigger "user"), never for background runs.
             self.classify = trigger == "user" if classify is None else classify
@@ -2185,7 +2219,7 @@ class Interaction:
         if input_method:
             props["input_method"] = input_method
         props.update(_attachments(attachment_count, attachment_types))
-        if prompt_text is not None and self.capture_content:
+        if prompt_text is not None and self.capture.answer_text:
             masked = redact_text(prompt_text)
             if masked is not None:
                 props["prompt_text"] = masked
@@ -3117,7 +3151,7 @@ class Interaction:
             "suppressed": False,
             "properties": {
                 str(k): v
-                for k, v in _drop_custom_content(custom, self.capture_content).items()
+                for k, v in _drop_custom_content(custom, self.capture).items()
                 if _property_name(k) not in _TOOL_EVENT_RESERVED or k in {"mcp_server", "result_size_bytes"}
             },
         }
@@ -3144,7 +3178,7 @@ class Interaction:
             return None
         props = {
             str(k): v
-            for k, v in _drop_custom_content(outcome["properties"], self.capture_content).items()
+            for k, v in _drop_custom_content(outcome["properties"], self.capture).items()
             if _property_name(k) not in _TOOL_EVENT_RESERVED or k in {"mcp_server", "result_size_bytes"}
         }
         base = self._base_properties()
@@ -3203,12 +3237,15 @@ class Interaction:
     @property
     def captures_wrapper_content(self) -> bool:
         """Acquire provider content independently of product-call publication."""
-        return (
-            not self._untracked
-            and (not self._ended or _config.emit_spans)
-            and (_config.emit_llm_calls or _config.emit_spans)
-            and self.capture_content
+        return not self._untracked and (
+            (not self._ended and _config.emit_llm_calls and self.capture.llm_calls)
+            or (_config.emit_spans and self.captures_span_content)
         )
+
+    @property
+    def captures_span_content(self) -> bool:
+        """Whether SDK spans of this interaction carry message or tool-call content (internal)."""
+        return self.capture.spans.messages or self.capture.spans.tool_calls
 
     @property
     def captures_call_content(self) -> bool:
@@ -3216,7 +3253,7 @@ class Interaction:
 
         True when ``emit_llm_calls`` and content capture are both on.
         """
-        return not (self._ended or self._untracked) and _config.emit_llm_calls and self.capture_content
+        return not (self._ended or self._untracked) and _config.emit_llm_calls and self.capture.llm_calls
 
     def _note_prompt(self, text: str | None) -> None:
         """Keep the prompt for intent classification, also when no prompt event is sent (never sent)."""
@@ -3481,10 +3518,12 @@ class Interaction:
             reason = None
         if response_text is None:
             response_text = self._span_response_text
-        masked = redact_text(response_text) if response_text is not None and self.capture_content else None
+        masked = (
+            redact_text(response_text) if response_text is not None and self.capture.answer_text else None
+        )
         extras = {
             k: v
-            for k, v in _drop_custom_content(extra_properties or {}, self.capture_content).items()
+            for k, v in _drop_custom_content(extra_properties or {}, self.capture).items()
             if _property_name(k) not in _RESERVED_PROPERTIES
         }
         # Redactors may add tools. Drain their events outside the lock, including any added by rules.
@@ -3892,7 +3931,7 @@ class Interaction:
                 )
                 extras = {
                     k: v
-                    for k, v in _drop_custom_content(extra_properties or {}, self.capture_content).items()
+                    for k, v in _drop_custom_content(extra_properties or {}, self.capture).items()
                     if _property_name(k) not in _RESERVED_PROPERTIES and _property_name(k) not in computed
                 }
                 props = {**extras, **computed}
@@ -3930,7 +3969,7 @@ class Interaction:
 
             def send(scores: list[Any]) -> None:
                 for item in scores:
-                    props = _score_properties(item, self.capture_content)
+                    props = _score_properties(item, self.capture.score_explanation)
                     if isinstance(props, str):
                         logger.warning("rudderstack.ai: ai_interaction_scored dropped: %s", props)
                     else:
@@ -3958,7 +3997,9 @@ class Interaction:
             def send(labels: _classify.Labels) -> None:
                 props = self._base_properties()
                 props["trigger"] = self.trigger
-                props.update(_classify.event_properties(labels, classifier, redact_text))
+                props.update(
+                    _classify.event_properties(labels, classifier, redact_text, self.capture.intent_summary)
+                )
                 self._send(_classify.EVENT, props)
 
             self._classification = _classify.schedule(self, classifier, turn, send)
@@ -4081,7 +4122,7 @@ class Interaction:
             props["usage_breakdown"] = breakdown
         if self.tool_breakdown and tool_calls:
             props["tool_breakdown"] = _tool_breakdown(tool_calls)
-        if response_text is not None and self.capture_content:
+        if response_text is not None and self.capture.answer_text:
             masked = redact_text(response_text)
             if masked is not None:
                 props["response_text"] = masked
@@ -4298,7 +4339,7 @@ def start_interaction(
     intent: str | None = None,
     trace_id: str | None = None,
     analytics: AnalyticsClient | None = None,
-    capture_content: bool | None = None,
+    capture_content: bool | CaptureContent | None = None,
     integration: str | None = None,
     context: Mapping[str, Any] | None = None,
     account_id: str | None = None,
@@ -4340,7 +4381,7 @@ def start_interaction(
         intent: App-set intent, sent on the prompt and response events.
         trace_id: Tracing tool ID, sent on the response event.
         analytics: RudderStack client for this interaction.
-        capture_content: Override the global content capture setting.
+        capture_content: Override the global content capture setting; per key, unset keys follow it.
         integration: Adapter tag (``openai``...). Set by adapters. Deprecated: internal, removed in 1.0
             (custom adapters pass it to :meth:`Interaction.record_call`).
         context: ``context`` for this interaction's track calls, replacing the :func:`ai_context`
@@ -4373,6 +4414,7 @@ def start_interaction(
     Returns:
         The new :class:`Interaction`.
     """
+    capture_content_of(capture_content)  # an invalid mapping raises here, before any tracking
     interaction = Interaction(
         user_id=user_id,
         anonymous_id=anonymous_id,
@@ -4481,7 +4523,7 @@ def ai_interaction(
     emit_prompt: bool = True,
     interaction_id: str | None = None,
     analytics: AnalyticsClient | None = None,
-    capture_content: bool | None = None,
+    capture_content: bool | CaptureContent | None = None,
     context: Mapping[str, Any] | None = None,
     trigger: Trigger = "user",
     account_id: str | None = None,
@@ -4525,7 +4567,7 @@ def ai_interaction(
             answer (e.g. resuming a LangGraph run paused at ``interrupt()``).
         interaction_id: Use your own interaction ID.
         analytics: RudderStack client for this interaction.
-        capture_content: Override the global content capture setting.
+        capture_content: Override the global content capture setting; per key, unset keys follow it.
         context: ``context`` for this interaction's track calls, replacing the :func:`ai_context`
             one. A ``wrapperLibrary`` here is nested inside ours.
         trigger: ``user`` for a user prompt, ``system`` for background work (no prompt event).
@@ -4558,6 +4600,7 @@ def ai_interaction(
     Yields:
         The active :class:`Interaction`.
     """
+    capture_content_of(capture_content)  # an invalid mapping raises here, before any tracking
     interaction = start_interaction(
         user_id=user_id,
         anonymous_id=anonymous_id,
@@ -4927,7 +4970,7 @@ def ai_task(
     intent: str | None = None,
     trace_id: str | None = None,
     analytics: AnalyticsClient | None = None,
-    capture_content: bool | None = None,
+    capture_content: bool | CaptureContent | None = None,
     context: Mapping[str, Any] | None = None,
     tool_breakdown: bool | None = None,
     classify: bool = False,
@@ -4974,7 +5017,7 @@ def ai_task(
         intent: App-set intent.
         trace_id: Tracing tool ID.
         analytics: RudderStack client for this run.
-        capture_content: Override the global content capture setting.
+        capture_content: Override the global content capture setting; per key, unset keys follow it.
         context: ``context`` for this run's track calls, replacing the :func:`ai_context` one.
         tool_breakdown: Override the global ``tool_breakdown`` setting.
         classify: Classify this run when a classifier is configured. Off by default: no person typed a
@@ -4991,8 +5034,10 @@ def ai_task(
         An :class:`AITask`; entering it yields the active :class:`Interaction`.
 
     Raises:
-        TypeError: ``flush`` is a mapping with keys other than ``timeout``.
+        TypeError: ``flush`` is a mapping with keys other than ``timeout``, or a ``capture_content``
+            mapping has an unknown key or a non-boolean value.
     """
+    capture_content_of(capture_content)  # an invalid mapping raises here, before any tracking
     options: dict[str, Any] = {
         "account_id": account_id,
         "on_behalf_of": on_behalf_of,
@@ -5094,12 +5139,9 @@ def track_action(
         props.update({k: v for k, v in run.items() if v})
         if action_details:
             details = dict(action_details)
-            # Free text is content: opt-in only. The active interaction's setting wins over the global one.
-            active = _interaction_var.get()
-            capture = active.capture_content if active is not None else _config.capture_content
-            if not capture:
-                details = _drop_custom_content(details, capture)
-            elif isinstance(details.get("feedback_text"), str):
+            # Free text is content: sent only with feedback_text capture (the interaction's setting wins).
+            details = _drop_custom_content(details, _current_capture())
+            if isinstance(details.get("feedback_text"), str):
                 masked = redact_text(details["feedback_text"])
                 if masked is None:
                     details.pop("feedback_text")
@@ -5184,8 +5226,7 @@ def track_score(
                 "rudderstack.ai: ai_interaction_scored dropped: interaction_id and conversation_id required"
             )
             return
-        active = _interaction_var.get()
-        capture = active.capture_content if active is not None else _config.capture_content
+        capture = _current_capture().score_explanation
         score = {
             "evaluation_name": evaluation_name,
             "score_value": score_value,
@@ -5315,7 +5356,8 @@ def track_classification(
             "trigger": trigger if trigger in ("user", "system") else None,
         }
         base.update({k: v for k, v in scope.items() if v})
-        if intent_summary is not None:
+        # Only an explicit capture_content intent_summary gates it (unset: sent as before the policy).
+        if intent_summary is not None and _current_capture().intent_summary is not False:
             summary = _classify.summary_of(intent_summary, redact_text)
             if summary is not None:
                 props["intent_summary"] = summary

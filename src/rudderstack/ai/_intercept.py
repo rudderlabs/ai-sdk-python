@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._call_content import tool_calls
+from ._capture import SpanKinds
 from ._core import (
     AnalyticsClient,
     Interaction,
@@ -297,6 +298,7 @@ class _Call:
         }
         if raw_response:
             self.details["wrapper_span"].capture_content = False
+            self.details["wrapper_span"].capture_kinds = SpanKinds()
             if ephemeral and interaction is not None:
                 interaction._untracked = True
 
