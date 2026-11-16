@@ -15,7 +15,7 @@ from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
 
 from .. import _classify
-from .._bounded import BoundedDict, BoundedSet
+from .._bounded import BoundedDict, BoundedSet, limits
 from .._cookies import CookieIdentity
 from .._core import (
     AIContext,
@@ -28,7 +28,7 @@ from .._core import (
     open_interaction,
     tracking_suppressed,
 )
-from .._errors import guard, report
+from .._errors import guard, report, report_sdk
 from .._mcp_meta import TRACE_LINKED
 from .._span import OtelCallOwner, active_interaction, register_otel_call, sdk_owns_call, settle_otel_owner
 from ._event import (
@@ -139,10 +139,21 @@ class RudderStackSpanProcessor(SpanProcessor):
             self._covered.report_eviction(evicted)
         # Only a span this processor will export can own a call; otherwise the SDK sends its own.
         elif span.get_span_context().trace_flags.sampled and self._exports(span):
+            cap = limits().max_map_entries
+            with self._lock:
+                full = len(self._call_owners) >= cap
+            if full:
+                # Never drop an owner in use: past the cap, new spans don't own calls (the SDK sends its own).
+                report_sdk(
+                    "limit_reached",
+                    "tracing.callOwners",
+                    f"tracing.callOwners reached limits.max_map_entries ({cap}); "
+                    "new OpenTelemetry model spans don't own calls",
+                )
+                return
             owner = register_otel_call(span, interaction.id)
             with self._lock:
-                evicted = self._call_owners.set_silent(_key(span), owner)
-            self._call_owners.report_eviction(evicted)
+                self._call_owners[_key(span)] = owner
 
     def _exports(self, span: ReadableSpan) -> bool:
         """This processor's export filter on ``span``; a throwing filter means no."""

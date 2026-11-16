@@ -664,3 +664,34 @@ def test_processor_shutdown_sends_the_joined_span_of_an_owner_that_never_ended(
     [only] = [e["properties"] for e in analytics.named("ai_otel_span")]
     assert only["span_id"] == f"{outer.get_span_context().span_id:016x}"
     assert source(only) is not None
+
+
+def test_a_full_owner_registry_never_drops_an_owner_in_use(analytics: Any) -> None:
+    kinds: list[str] = []
+    ai.configure(
+        emit_spans=True,
+        limits={"max_map_entries": 1},
+        on_error=lambda error, info: kinds.append(info["kind"]),
+    )
+    provider = rejecting_owner_setup(analytics)
+    tracer = provider.get_tracer("app")
+    with ai.ai_interaction(user_id="u"):
+        first = tracer.start_span("chat first", attributes=MODEL)
+        with trace.use_span(first, end_on_exit=False):
+            wrapped(lambda **k: {"response_id": "r1"})(model="gpt-4o-mini")
+            # A second owner while the first is in use: refused, reported, the call keeps its own span.
+            with tracer.start_as_current_span("chat second", attributes=MODEL) as second:
+                wrapped(lambda **k: {"response_id": "r2"})(model="gpt-4o-mini")
+        end_rejected(first)
+    assert provider.force_flush()
+    sent = {
+        (p["span_id"], source(p) is not None)
+        for p in (e["properties"] for e in analytics.named("ai_otel_span"))
+    }
+    first_id = f"{first.get_span_context().span_id:016x}"
+    second_id = f"{second.get_span_context().span_id:016x}"
+    assert (first_id, True) in sent  # the first owner's fallback still goes out
+    assert (second_id, False) in sent  # the second span is exported as is
+    assert len(sent) == 3  # plus the second call's own wrapper span
+    assert "limit_reached" in kinds
+    provider.shutdown()
