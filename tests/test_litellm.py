@@ -1,10 +1,14 @@
 """The real LiteLLM SDK against the local mock API (its OpenAI provider, through ``api_base``)."""
 
+import asyncio
+import contextlib
 import importlib
 import json
+import threading
 import types
 from pathlib import Path
 
+import httpx
 import pytest
 
 import rudderstack.ai
@@ -600,3 +604,177 @@ def test_responses_stream_interruption_keeps_started_tools(analytics, responses_
         assert "total_cost_usd" not in p
     finally:
         uninstrument_litellm(module)
+
+
+@pytest.mark.parametrize("inside", [False, True])
+@pytest.mark.parametrize("closer", ["close", "aclose"])
+async def test_responses_async_close_finishes_observer_and_http(
+    analytics, lite, responses_fixture, inside, closer
+):
+    from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
+
+    class Body(httpx.AsyncByteStream):
+        closed = False
+
+        async def __aiter__(self):
+            yield responses_sse(responses_fixture["answer"]).encode()
+
+        async def aclose(self):
+            self.closed = True
+
+    body = Body()
+    client = AsyncHTTPHandler()
+    await client.close()
+    client.client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=body)
+        )
+    )
+    try:
+        with ai_interaction(user_id="u") if inside else contextlib.nullcontext():
+            result = await litellm.aresponses(
+                model="openai/gpt-4o-mini", input="hi", stream=True, client=client, **lite
+            )
+            await anext(result)
+            await getattr(result, closer)()
+            assert body.closed
+            # Closing must settle the observer before the interaction itself ends.
+            if inside:
+                assert result._done
+            else:
+                assert analytics.one("ai_response_received")["properties"]["response_status"] == "cancelled"
+            await getattr(result, closer)()
+        p = analytics.one("ai_response_received")["properties"]
+        assert (p["llm_call_count"], p["response_status"]) == (1, "cancelled")
+    finally:
+        await client.client.aclose()
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_responses_failed_stream_keeps_retained_usage(
+    analytics, server, lite, responses_fixture, is_async
+):
+    reply = {
+        **responses_fixture["answer"],
+        "status": "failed",
+        "error": {"code": "server_error", "message": "failed"},
+    }
+    server.script("responses", {"sse": responses_sse(reply)})
+    with ai_interaction(user_id="u"):
+        if is_async:
+            result = await litellm.aresponses(model="openai/gpt-4o-mini", input="hi", stream=True, **lite)
+            with pytest.raises(litellm.exceptions.MidStreamFallbackError):
+                _ = [chunk async for chunk in result]
+        else:
+            result = litellm.responses(model="openai/gpt-4o-mini", input="hi", stream=True, **lite)
+            with pytest.raises(litellm.exceptions.MidStreamFallbackError):
+                list(result)
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["response_status"]) == (1, "error")
+    assert (
+        p["total_input_tokens"],
+        p["total_output_tokens"],
+        p["total_cached_input_tokens"],
+        p["total_reasoning_tokens"],
+    ) == (1200, 40, 1024, 8)
+    assert "total_cost_usd" not in p
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_responses_success_callback_completion_is_recorded(
+    analytics, server, lite, responses_fixture, monkeypatch, is_async
+):
+    from litellm.integrations.custom_logger import CustomLogger
+
+    finished = threading.Event()
+    errors = []
+    callback_lock = threading.Lock()
+    started = False
+    marker = f"callback-{'async' if is_async else 'sync'}"
+
+    class Callback(CustomLogger):
+        def log_success_event(self, kwargs, response_obj, start_time, end_time):
+            nonlocal started
+            if kwargs.get("call_type") not in ("responses", "aresponses"):
+                return
+            # Pending LiteLLM logs from earlier calls can see newly registered global callbacks.
+            if not any(
+                getattr(part, "text", None) == marker
+                for item in getattr(response_obj, "output", [])
+                for part in getattr(item, "content", [])
+            ):
+                return
+            # Some LiteLLM versions dispatch both sync and async success hooks for aresponses.
+            with callback_lock:
+                if started:
+                    return
+                started = True
+            try:
+                litellm.completion(model="openai/gpt-4o-mini", messages=[], **lite)
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                finished.set()
+
+        async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
+            self.log_success_event(kwargs, response_obj, start_time, end_time)
+
+    monkeypatch.setattr(litellm, "callbacks", [Callback()])
+    for name in (
+        "success_callback",
+        "_async_success_callback",
+        "failure_callback",
+        "_async_failure_callback",
+        "input_callback",
+    ):
+        monkeypatch.setattr(litellm, name, [])
+    reply = json.loads(json.dumps(responses_fixture["answer"]))
+    reply["id"] = f"resp_{marker}"
+    reply["output"][0]["content"][0]["text"] = marker
+    server.script("responses", {"json": reply})
+    server.script("chat", {"json": {**CHAT, "id": "chatcmpl-callback"}})
+    with ai_interaction(user_id="u"):
+        if is_async:
+            await litellm.aresponses(model="openai/gpt-4o-mini", input="hi", **lite)
+        else:
+            litellm.responses(model="openai/gpt-4o-mini", input="hi", **lite)
+        assert await asyncio.to_thread(finished.wait, 10)
+        assert not errors
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["total_input_tokens"]) == (2, 2400)
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("inside", [False, True])
+async def test_responses_background_queue_is_untracked(
+    analytics, server, lite, responses_fixture, is_async, inside
+):
+    reply = {**responses_fixture["answer"], "status": "queued", "usage": None, "output": []}
+    server.script("responses", {"json": reply})
+    with ai_interaction(user_id="u") if inside else contextlib.nullcontext():
+        if is_async:
+            result = await litellm.aresponses(
+                model="openai/gpt-4o-mini", input="hi", background=True, stream=False, **lite
+            )
+        else:
+            result = litellm.responses(
+                model="openai/gpt-4o-mini", input="hi", background=True, stream=False, **lite
+            )
+        assert result.status == "queued"
+    assert not analytics.named("ai_llm_response_received")
+    assert all(e["properties"]["llm_call_count"] == 0 for e in analytics.named("ai_response_received"))
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_responses_positional_stream_is_observed(analytics, server, lite, responses_fixture, is_async):
+    server.script("responses", {"sse": responses_sse(responses_fixture["answer"])})
+    args = ("hi", "openai/gpt-4o-mini", *([None] * 10), True)
+    with ai_interaction(user_id="u"):
+        if is_async:
+            result = await litellm.aresponses(*args, **lite)
+            chunks = [chunk async for chunk in result]
+        else:
+            chunks = list(litellm.responses(*args, **lite))
+        assert chunks[-1].type == "response.completed"
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["total_input_tokens"], p["total_output_tokens"]) == (1, 1200, 40)

@@ -19,6 +19,7 @@ tools, content and streamed events; inner completion bridges are excluded.
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import functools
 import importlib
@@ -51,6 +52,7 @@ from .openai import (
     _chat_tool_calls,
     _chat_tool_name,
     _content,
+    _is_background,
     _record_chat_tool_results,
     _record_response,
     _record_response_tool_results,
@@ -84,8 +86,10 @@ class _State:
 
 _states: weakref.WeakKeyDictionary[ModuleType, _State] = weakref.WeakKeyDictionary()
 _lock = threading.Lock()
-# Set while a tracked call runs: fallback attempts and Responses completion bridges are inner calls.
-_inside_call: contextvars.ContextVar[bool] = contextvars.ContextVar("rudderstack_litellm_call", default=False)
+# The owner matters: LiteLLM copies contextvars into independent background callbacks.
+_inside_call: contextvars.ContextVar[tuple[int, Any] | None] = contextvars.ContextVar(
+    "rudderstack_litellm_call", default=None
+)
 # A sync completion(fallbacks=...) inside a running event loop runs its attempts on another thread, which
 # does not see the contextvar: those attempts are recognised by their caller instead.
 _FALLBACKS = "litellm.litellm_core_utils.fallback_utils"
@@ -94,6 +98,25 @@ _FALLBACKS = "litellm.litellm_core_utils.fallback_utils"
 def _fallback_attempt() -> bool:
     caller = sys._getframe(2)  # the wrapper's caller
     return caller.f_globals.get("__name__") == _FALLBACKS
+
+
+def _call_owner() -> tuple[int, Any]:
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:
+        task = None
+    return threading.get_ident(), task
+
+
+def _inner_call() -> bool:
+    owner = _inside_call.get()
+    if owner is None:
+        return False
+    if owner == _call_owner():
+        return True
+    # aresponses moves the synchronous bridge to an executor with a copied context.
+    caller = sys._getframe(2)
+    return str(caller.f_globals.get("__name__", "")).startswith("litellm.responses.")
 
 
 def _module(module: ModuleType | None) -> ModuleType:
@@ -173,16 +196,16 @@ def _record(
 def _request(
     original: Any, args: tuple[Any, ...], kwargs: dict[str, Any], responses: bool = False
 ) -> dict[str, Any]:
-    """The call's arguments by name: ``completion(model, messages, ...)`` takes those two positionally too."""
+    """Bind positional parameters too, including Responses stream and background options."""
     request = dict(kwargs)
     names = ("input", "model") if responses else ("model", "messages")
     try:
         bound = inspect.signature(original).bind_partial(*args, **kwargs).arguments
     except (TypeError, ValueError):
         bound = dict(zip(names, args, strict=False))
-    for name in names:
-        if name in bound:
-            request.setdefault(name, bound[name])
+    for name, value in bound.items():
+        if name not in ("args", "kwargs") and (responses or name in names):
+            request.setdefault(name, value)
     return request
 
 
@@ -280,12 +303,14 @@ class _LiteResponsesObserver(_ResponsesStreamObserver):
         model: str | None,
         started: int,
         request: Any,
+        stream: Any,
     ) -> None:
         super().__init__(
             interaction, ephemeral, model, router_vendor(INTEGRATION, model) or INTEGRATION, request
         )
         self.started_ns = started
         self.record = _record_responses
+        self.stream = stream
 
     def on_chunk(self, chunk: Any) -> bool:
         visible = super().on_chunk(chunk)
@@ -303,24 +328,48 @@ class _LiteResponsesObserver(_ResponsesStreamObserver):
                 self.cost_usd = cost if cost is not None else reported_cost(get(usage, "cost"))
         return visible
 
+    def finish(self, status: str | None, exc: BaseException | None) -> None:
+        if status == "error":
+            # LiteLLM retains the terminal event before raising instead of yielding response.failed.
+            terminal = get(self.stream, "completed_response")
+            if terminal is not None:
+                if get(terminal, "response") is None:
+                    terminal = {"type": f"response.{get(terminal, 'status')}", "response": terminal}
+                self.on_chunk(terminal)
+        super().finish(status, exc)
+
+
+class _LiteAsyncResponsesProxy(AsyncStreamProxy):
+    async def aclose(self) -> None:
+        """Close LiteLLM's HTTP stream and finish its observer."""
+        await self.close()
+
 
 class _InsideStream:
     """Guard lazy provider bridges only while advancing, never across a yield to the caller."""
 
-    def __init__(self, stream: Any) -> None:
+    def __init__(self, stream: Any, is_async: bool) -> None:
         self.stream = stream
+        self.is_async = is_async
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.stream, name)
 
+    def close(self) -> Any:
+        closer = getattr(self.stream, "aclose" if self.is_async else "close", None)
+        if closer is None:
+            # Older LiteLLM iterators expose the HTTP response without a close method of their own.
+            closer = getattr(get(self.stream, "response"), "aclose" if self.is_async else "close", None)
+        return closer() if closer is not None else None
+
     def __iter__(self) -> Iterator[Any]:
-        token = _inside_call.set(True)
+        token = _inside_call.set(_call_owner())
         try:
             iterator = iter(self.stream)
         finally:
             _inside_call.reset(token)
         while True:
-            token = _inside_call.set(True)
+            token = _inside_call.set(_call_owner())
             try:
                 chunk = next(iterator)
             except StopIteration:
@@ -330,13 +379,13 @@ class _InsideStream:
             yield chunk
 
     async def __aiter__(self) -> AsyncIterator[Any]:
-        token = _inside_call.set(True)
+        token = _inside_call.set(_call_owner())
         try:
             iterator = aiter(self.stream)
         finally:
             _inside_call.reset(token)
         while True:
-            token = _inside_call.set(True)
+            token = _inside_call.set(_call_owner())
             try:
                 chunk = await anext(iterator)
             except StopAsyncIteration:
@@ -364,14 +413,18 @@ def _handle(
 
         def observed() -> Any:
             observer = (
-                _LiteResponsesObserver(interaction, ephemeral, requested_model, started, request)
+                _LiteResponsesObserver(interaction, ephemeral, requested_model, started, request, result)
                 if responses
                 else _StreamObserver(interaction, ephemeral, requested_model, started, injected, request)
             )
             # LiteLLM's stream wrapper iterates both ways: proxy the way the call was made.
             proxy = AsyncStreamProxy if is_async else SyncStreamProxy
+            if responses and is_async:
+                proxy = _LiteAsyncResponsesProxy
             return proxy(
-                _InsideStream(result) if responses else result, observer, None if ephemeral else interaction
+                _InsideStream(result, is_async) if responses else result,
+                observer,
+                None if ephemeral else interaction,
             )
 
         return guarded_stream(observed, result, interaction, ephemeral)
@@ -424,7 +477,8 @@ def _wrap(original: Any, analytics: AnalyticsClient | None, responses: bool = Fa
         prepared: _Prepared | None = None
         try:
             # Not for a fallback attempt of the call being tracked.
-            if not (_inside_call.get() or _fallback_attempt()):
+            untracked = responses and _is_background(_request(original, args, kwargs, responses))
+            if not (untracked or _inner_call() or _fallback_attempt()):
                 prepared = _prepare(original, args, kwargs, analytics, responses)
         except Exception as exc:  # the call still runs, untracked
             report("internal", "litellm.responses" if responses else "litellm.completion", exc)
@@ -434,7 +488,7 @@ def _wrap(original: Any, analytics: AnalyticsClient | None, responses: bool = Fa
         requested_model, stream, injected = prepared.requested_model, prepared.stream, prepared.injected
         request = prepared.request
         started = time.time_ns()
-        token = _inside_call.set(True)
+        token = _inside_call.set(_call_owner())
         try:
             result = original(*args, **kwargs)
         except BaseException as exc:
@@ -455,7 +509,7 @@ def _wrap(original: Any, analytics: AnalyticsClient | None, responses: bool = Fa
         if inspect.isawaitable(result):
 
             async def await_result() -> Any:
-                token = _inside_call.set(True)
+                token = _inside_call.set(_call_owner())
                 try:
                     response = await result
                 except BaseException as exc:
