@@ -1325,6 +1325,7 @@ class _Call:
     pricing_revision: int = 0
     pricing_active: bool = False
     report_sequence: int = -1
+    order: int = 0  # its stamp in the segment's order of model and tool calls (SDK-6017)
     credits: float | None = None
     credits_explicit: bool = False  # credits came from the report, not the hook: a twin never replaces them
     call_purpose: str | None = None
@@ -1499,6 +1500,8 @@ class _ToolCall:
     # Its own agent, else the latest model call's: that agent's next call settles the wait.
     agent_key: str | None = None
     order: int = 0  # in its segment; a carried tool starts the next segment at 0, before every new call
+    # Stamp of the model call whose agent it took, so a merge that names that agent re-keys it.
+    key_call: int | None = None
 
 
 _PENDING_CALL_FIELDS = (
@@ -2741,7 +2744,10 @@ class Interaction:
         metadata = (agent, purpose, fallback, own_byok)
         seen.pricing_revision += 1
         # Nested repeats must see this enrichment and price the combined metadata.
+        named = not seen.agent_name and bool(agent)
         seen.agent_name, seen.call_purpose, seen.fallback_used, seen.byok = metadata
+        if named:
+            self._restamp_call(seen)
         if (
             priced is None
             and not seen.credits_explicit
@@ -2910,6 +2916,7 @@ class Interaction:
                                 if seen.agent_name is None and agent_name is not None:
                                     seen.agent_name = agent_name
                                     seen.pricing_revision += 1
+                                    self._restamp_call(seen)
                                 duplicate = seen
                             else:
                                 self._enrich_repeat(
@@ -3146,6 +3153,7 @@ class Interaction:
                             for seen in self._calls:
                                 if (seen.provider or "", seen.response_id) == key and seen.agent_name is None:
                                     seen.agent_name = agent_name
+                                    self._restamp_call(seen)
                         return False
             call.credits = credits
             if credit_source is not call and not explicit_source:
@@ -3158,7 +3166,10 @@ class Interaction:
             if duplicate is not None:
                 # A twin standing for more calls moves the sequence on by the extra.
                 self._call_seq += max(0, reported_call_count - duplicate.call_count)
+                named = not duplicate.agent_name
                 duplicate.merge_twin(call)
+                if named and duplicate.agent_name:
+                    self._restamp_call(duplicate)
                 # Merging does not advance the sequence that invalidates a generic app hint.
                 hint = self._outcome_hint
                 if (
@@ -3177,7 +3188,7 @@ class Interaction:
                 if key is not None and len(self._seen_response_ids) < cap:
                     self._seen_response_ids.add(key)
                 self._call_count += 1
-                self._stamp_call(call.agent_name)
+                self._stamp_call(call)
                 call.report_sequence = self._call_count - 1
                 call.call_index = self._call_seq + 1
                 self._call_seq += call.call_count
@@ -3218,11 +3229,34 @@ class Interaction:
         self._report_cap()
         return True
 
-    def _stamp_call(self, agent_name: str | None) -> None:
+    def _stamp_call(self, call: _Call) -> None:
         """A model call by an agent settles the wait on that agent's earlier tool calls (SDK-6017)."""
-        self._last_agent = agent_name or ""
+        self._last_agent = call.agent_name or ""
         self._order += 1
+        call.order = self._order
         self._agent_calls[self._last_agent] = self._order
+
+    def _restamp_call(self, call: _Call) -> None:
+        """Move a call's stamp to the agent a merge named for it (SDK-6017; lock held).
+
+        The call was stamped without an agent: it is that agent's from its own place in the order,
+        with the tools that took its empty key, as if it had been recorded with the agent.
+        """
+        agent = call.agent_name
+        # A folded call keeps only totals, under the agent it was folded with.
+        if not agent or not call.order or not any(c is call for c in self._calls):
+            return
+        if self._agent_calls.get(self._last_agent) == call.order:
+            self._last_agent = agent
+        latest = max((c.order for c in self._all_calls() if not c.agent_name), default=0)
+        if latest:
+            self._agent_calls[""] = latest
+        else:
+            self._agent_calls.pop("", None)
+        self._agent_calls[agent] = max(self._agent_calls.get(agent, 0), call.order)
+        for tool in self._tool_calls:
+            if tool.key_call == call.order:
+                tool.agent_key = agent
 
     def _note_call_outcome(self, call: _Call, *, merged: bool = False) -> None:
         """Reconcile outcomes in first-report order, without promoting an older twin (lock held)."""
@@ -3410,6 +3444,7 @@ class Interaction:
         folded = self._overflow.get(key)
         if folded is not None:
             _fold_call(folded, call)
+            folded.order = call.order
         else:
             unpriced_tools = bool(call.server_tool_call_count and call.server_tool_cost_usd is None)
             fold = _Fold(
@@ -3662,6 +3697,8 @@ class Interaction:
                     continue
                 # Wrappers record a call's tools right after it, so those take that call's agent.
                 call.agent_key = call.agent_name or self._last_agent
+                if not call.agent_name:
+                    call.key_call = self._agent_calls.get(self._last_agent)
                 self._order += 1
                 call.order = self._order
                 self._tool_calls.append(call)
@@ -4521,8 +4558,9 @@ class Interaction:
         self._last_agent = ""
         for tool in self._tool_calls:
             tool.order = 0
+            tool.key_call = None
         for call in self._all_calls():
-            self._stamp_call(call.agent_name)
+            self._stamp_call(call)
 
     def _snapshot(self) -> dict[str, Any]:
         self._complete_span_ancestry()

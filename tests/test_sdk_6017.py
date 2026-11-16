@@ -323,6 +323,97 @@ def test_rules_are_frozen_with_the_result_of_a_tool_settled_while_paused_for_a_l
     assert when_calls == ["raw-result"]
 
 
+WHERE = ["first segment", "after a JSON restore"]
+
+
+def started(where):
+    first = start_interaction(user_id="u")
+    if where == "first segment":
+        return first
+    return start_interaction(resume=portable(first.pause()))
+
+
+def later_counts(analytics, where):
+    return tool_counts(analytics)[0 if where == "first segment" else 1 :]
+
+
+def timed(interaction, start_ms, *, span=False, agent_name=None):
+    fields = {
+        "provider": "openai",
+        "model": "gpt-4o",
+        "input_tokens": 10,
+        "started_ns": start_ms * 1_000_000,
+        "ended_ns": (start_ms + 100) * 1_000_000,
+        "agent_name": agent_name,
+    }
+    if span:
+        interaction.record_span_call(**fields)
+    else:
+        interaction.record_call(**fields)
+
+
+@pytest.mark.parametrize("where", WHERE)
+@pytest.mark.parametrize("order", ["tool after", "tool before"])
+def test_a_repeat_of_a_response_id_that_names_the_agent_moves_the_call_and_its_tools_to_it(
+    analytics, where, order
+):
+    configure(event_rules={"tools": {"search": {"event": "Searched"}}})
+    i = started(where)
+    i.record_call(provider="openai", model="gpt-4o", input_tokens=10, response_id="resp_1")
+    if order == "tool before":
+        tool(i, "s1", "search")
+    # A framework reports the same response again and knows the agent.
+    i.record_call(
+        provider="openai", model="gpt-4o", input_tokens=10, response_id="resp_1", agent_name="researcher"
+    )
+    if order == "tool after":
+        tool(i, "s1", "search")
+    call(i, "researcher")
+    i.pause()
+    # The researcher moved on: the pause does not wait on its tool.
+    assert later_counts(analytics, where) == [1]
+    assert tool_events(analytics, "Searched") == [("s1", "unknown")]
+
+
+@pytest.mark.parametrize("where", WHERE)
+def test_a_twin_that_names_the_agent_leaves_a_tool_of_an_earlier_agentless_call_waiting(analytics, where):
+    configure()
+    i = started(where)
+    timed(i, 1000)
+    tool(i, "s1", "search")
+    timed(i, 3000)
+    # The second call turns out to be the planner's: no agentless call follows the tool.
+    timed(i, 3000, span=True, agent_name="planner")
+    i.pause()
+    assert later_counts(analytics, where) == [0]
+    i.record_tool_result("s1", error=False)
+    i.end()
+    assert later_counts(analytics, where) == [0, 1]
+
+
+@pytest.mark.parametrize("where", WHERE)
+def test_a_twin_recorded_while_a_pause_settles_its_tool_events_ends_the_wait_before_the_totals(
+    analytics, monkeypatch, where
+):
+    configure(event_rules={"tools": {"search": {"event": "Searched"}, "lookup": {"event": "Looked Up"}}})
+    i = started(where)
+    tool(i, "s1", "search", agent_name="researcher")
+    timed(i, 1000)
+    i.record_tool_call(tool_names=["lookup"])
+    send = i._send
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        # The span twin names the researcher for the call after its tool, in the last callback.
+        if event == "Looked Up":
+            timed(i, 1000, span=True, agent_name="researcher")
+
+    monkeypatch.setattr(i, "_send", deliver)
+    i.pause()
+    assert later_counts(analytics, where) == [2]
+    assert tool_events(analytics, "Searched") == [("s1", "unknown")]
+
+
 def test_never_counts_a_pending_tool_of_a_run_that_is_not_resumed(analytics):
     configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
     i = start_interaction(user_id="u")
