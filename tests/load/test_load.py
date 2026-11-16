@@ -123,15 +123,15 @@ async def test_memory_stays_bounded_and_every_event_arrives() -> None:
             async def worker(session: Client) -> None:
                 nonlocal seq, next_slot, warmed
                 while True:
-                    # Each worker takes the next slot of a shared schedule of RATE starts per second. A
-                    # late worker starts from now instead of catching up, so a busy machine lowers the
-                    # rate rather than sending a burst bigger than the client's queue.
+                    # Recheck pacing and the deadline after sleeping; claim a slot only when starting,
+                    # keeping actual starts at least 1 / RATE apart even after a scheduler stall.
                     now = time.monotonic()
-                    slot = max(next_slot, now)
-                    next_slot = slot + 1 / RATE
-                    if slot >= until:
+                    if now >= until:
                         return
-                    await asyncio.sleep(slot - now)
+                    if now < next_slot:
+                        await asyncio.sleep(next_slot - now)
+                        continue
+                    next_slot = now + 1 / RATE
                     n = seq
                     seq += 1
                     interaction_id = await turn(n)
