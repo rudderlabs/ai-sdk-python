@@ -210,6 +210,19 @@ class _SessionState:
 # Turns paused at requires_action, by session ID: a later stream of the session resumes them.
 _paused_turns: BoundedDict[str, _PausedTurn] = BoundedDict("claude-managed-agents.paused")
 
+
+@dataclass
+class _OpenBorrowedTurn:
+    """A turn in the caller's interaction whose stream ended before its tools settled."""
+
+    interaction: Interaction
+    recorded: list[tuple[str, int | None]]
+    blocking: list[tuple[str, str]]
+
+
+# By session ID: a later stream in the same caller's interaction settles those tools.
+_borrowed_turns: BoundedDict[str, _OpenBorrowedTurn] = BoundedDict("claude-managed-agents.borrowed")
+
 # Per session ID: a reconnect that reads history again counts each event once.
 _session_states: BoundedDict[str, _SessionState] = BoundedDict("claude-managed-agents.sessions")
 
@@ -366,9 +379,9 @@ class _SessionTracker:
         if turn is None:
             return
         if error is not None:
-            # The app's own exception is app_error, as when it ends an answer.
-            error_type = _core.answer_error_type_for_exception(error)
-            self._finish("cancelled" if error_type == "cancelled" else "error", error_type, None, None)
+            # Ends as an exception ends an answer: the app's own is app_error, a timeout is timeout.
+            status = _core.status_for_exception(error)
+            self._finish(status, _core.answer_error_type_for_exception(error), None, None)
         elif turn.waiting is not None:
             self._finish("paused", None, turn.waiting, None)
         else:
@@ -410,13 +423,28 @@ class _SessionTracker:
                 context=contextvars.copy_context(),
             )
             self._running_at = None
-            if continuation and borrowed is None:
+            if borrowed is not None:
+                self._adopt_borrowed(turn)
+            elif continuation:
                 self._resume(turn)
         # Any event after a requires_action idle means the app answered.
         turn.waiting = None
         if at is not None:
             turn.last_at = at
         return turn
+
+    def _adopt_borrowed(self, turn: _Turn) -> None:
+        """Takes over the tools an earlier stream of this session left open in the same interaction."""
+        if self._session_id is None:
+            return
+        open_turn = _borrowed_turns.get(self._session_id)
+        if open_turn is None or open_turn.interaction is not turn.borrowed:
+            return
+        del _borrowed_turns[self._session_id]
+        for tool_id, at in open_turn.recorded:
+            turn.recorded[tool_id] = at
+        for tool_id, reason in open_turn.blocking:
+            turn.blocking[tool_id] = reason
 
     def _resume(self, turn: _Turn) -> None:
         """Resumes this session's paused answer now, with the tools it was waiting on."""
@@ -517,17 +545,16 @@ class _SessionTracker:
             tool.result = event.get("content")
             tool.error = event.get("is_error") is True
             return
-        # A tool already recorded into the answer (past the call cap).
-        if tool_id not in turn.recorded or turn.interaction is None:
+        # A tool already recorded into the answer (past the call cap, or in the caller's interaction).
+        interaction = turn.interaction if turn.interaction is not None else turn.borrowed
+        if tool_id not in turn.recorded or interaction is None:
             return
         started = turn.recorded.pop(tool_id, None)
         duration = max(0, at - started) if started is not None and at is not None else None
         if error_type:
-            turn.interaction.record_tool_result(
-                tool_id, error=True, error_type=error_type, duration_ms=duration
-            )
+            interaction.record_tool_result(tool_id, error=True, error_type=error_type, duration_ms=duration)
         else:
-            turn.interaction.record_tool_result(
+            interaction.record_tool_result(
                 tool_id,
                 error=event.get("is_error") is True,
                 duration_ms=duration,
@@ -707,6 +734,13 @@ class _SessionTracker:
         if turn.borrowed is not None and interaction is turn.borrowed:
             interaction._note_answer(turn.answer)
             interaction.note_outcome(status, error_type, pause_reason)  # type: ignore[arg-type]
+            # A reconnect in the same interaction settles the tools still open.
+            if self._session_id is not None and turn.recorded:
+                _borrowed_turns[self._session_id] = _OpenBorrowedTurn(
+                    interaction=interaction,
+                    recorded=list(turn.recorded.items()),
+                    blocking=list(turn.blocking.items()),
+                )
             return
         if status == "paused":
             interaction.pause(reason=pause_reason, response_text=turn.answer)  # type: ignore[arg-type]
@@ -797,7 +831,9 @@ class _TrackedEvents[T]:
         except BaseException as exc:
             self._finish(exc)
             raise
-        _observe(self._tracker, event)
+        # Closed while the read waited: pass the event on, but its turn has ended.
+        if not self._done:
+            _observe(self._tracker, event)
         return event
 
     def __enter__(self) -> _TrackedEvents[T]:
@@ -855,7 +891,9 @@ class _AsyncTrackedEvents[T]:
         except BaseException as exc:
             self._finish(exc)
             raise
-        _observe(self._tracker, event)
+        # Closed while the read waited: pass the event on, but its turn has ended.
+        if not self._done:
+            _observe(self._tracker, event)
         return event
 
     async def __aenter__(self) -> _AsyncTrackedEvents[T]:

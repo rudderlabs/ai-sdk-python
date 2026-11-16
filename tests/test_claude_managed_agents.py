@@ -7,7 +7,9 @@ replaced); the other streams feed the fixture's events as dicts.
 import asyncio
 import contextlib
 import json
-from collections.abc import AsyncIterator
+import threading
+from collections.abc import AsyncIterator, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -742,3 +744,232 @@ def test_gives_a_tool_the_permission_policy_refused_up_front_no_duration(analyti
     assert analytics.one("ai_response_received")["properties"]["tool_breakdown"] == [
         {"tool_name": "bash", "call_count": 1, "error_count": 1, "error_types": {"denied": 1}}
     ]
+
+
+async def _afeed(events: list[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
+    for event in events:
+        yield event
+
+
+def _sse(event: dict[str, Any]) -> bytes:
+    return f"event: message\ndata: {json.dumps(event)}\n\n".encode()
+
+
+_WAITING_USER = {
+    "id": "sevt_wait_u",
+    "type": "user.message",
+    "content": [],
+    "processed_at": "2026-11-16T10:00:00.000Z",
+}
+
+
+class _WaitingBody(httpx2.SyncByteStream):
+    """An SSE body that sends one event, then waits like a socket read until the response closes."""
+
+    def __init__(self) -> None:
+        self.reading = threading.Event()
+        self.closed = threading.Event()
+
+    def __iter__(self) -> Iterator[bytes]:
+        yield _sse(_WAITING_USER)
+        self.reading.set()
+        self.closed.wait(10)
+
+    def close(self) -> None:
+        self.closed.set()
+
+
+class _AsyncWaitingBody(httpx2.AsyncByteStream):
+    """Async :class:`_WaitingBody`."""
+
+    def __init__(self) -> None:
+        self.reading = asyncio.Event()
+        self.closed = asyncio.Event()
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield _sse(_WAITING_USER)
+        self.reading.set()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self.closed.wait(), 10)
+
+    async def aclose(self) -> None:
+        self.closed.set()
+
+
+def _waiting_response(body: httpx2.SyncByteStream | httpx2.AsyncByteStream) -> httpx2.MockTransport:
+    return httpx2.MockTransport(
+        lambda _: httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=body)
+    )
+
+
+def test_closing_from_another_thread_while_a_read_waits_on_an_sdk_stream_releases_it(analytics):
+    body = _WaitingBody()
+    client = anthropic.Anthropic(api_key="test", http_client=httpx2.Client(transport=_waiting_response(body)))
+    stream = client.beta.sessions.events.stream("sesn_wait")
+    tracked = track_session_events(stream, session={"id": "sesn_wait"})
+    next(tracked)
+    with ThreadPoolExecutor(2) as pool:
+        rest = pool.submit(list, tracked)
+        assert body.reading.wait(5)
+        pool.submit(tracked.close).result(timeout=5)  # type: ignore[attr-defined]  # does not wait for the read
+        assert rest.result(timeout=5) == []  # closing the SDK stream's response ends the read
+    rudderstack.ai.flush()
+    assert analytics.names() == ["ai_user_prompt_created", "ai_response_received"]
+    assert analytics.one("ai_response_received")["properties"]["response_status"] == "cancelled"
+
+
+def test_aclosing_while_a_read_waits_on_an_sdk_stream_releases_it(analytics):
+    async def main() -> list[Any]:
+        body = _AsyncWaitingBody()
+        client = anthropic.AsyncAnthropic(
+            api_key="test", http_client=httpx2.AsyncClient(transport=_waiting_response(body))
+        )
+        stream = await client.beta.sessions.events.stream("sesn_await")
+        tracked = atrack_session_events(stream, session={"id": "sesn_await"})
+        await anext(tracked)
+
+        async def drain() -> list[Any]:
+            return [event async for event in tracked]
+
+        rest = asyncio.create_task(drain())
+        await body.reading.wait()
+        await asyncio.wait_for(tracked.aclose(), 5)  # type: ignore[attr-defined]  # does not wait for the read
+        return await asyncio.wait_for(rest, 5)  # closing the SDK stream's response ends the read
+
+    assert asyncio.run(main()) == []
+    rudderstack.ai.flush()
+    assert analytics.names() == ["ai_user_prompt_created", "ai_response_received"]
+    assert analytics.one("ai_response_received")["properties"]["response_status"] == "cancelled"
+
+
+def test_settles_tools_across_a_reconnect_in_the_same_caller_interaction(analytics):
+    rudderstack.ai.configure(tool_breakdown=True)
+    streams = [s["events"] for s in SCENARIOS["custom_tool_error_after_resume"]["streams"]]
+    model = {"model": "claude-haiku-5-5"}
+    with ai_interaction(user_id="u") as caller:
+        for events in streams:
+            for _ in track_session_events(events, session={"id": "sesn_borrowed_reconnect", "agent": model}):
+                pass
+        caller.end(status="success")
+
+    async def main() -> None:
+        with ai_interaction(user_id="u") as caller:
+            for events in streams:
+                session = {"id": "sesn_borrowed_reconnect_async", "agent": model}
+                async for _ in atrack_session_events(_afeed(events), session=session):
+                    pass
+            caller.end(status="success")
+
+    asyncio.run(main())
+    rudderstack.ai.flush()
+    responses = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert len(responses) == 2
+    for response in responses:
+        (breakdown,) = response["tool_breakdown"]
+        assert (breakdown["call_count"], breakdown["error_count"], breakdown["duration_ms"]) == (1, 1, 1600)
+
+
+_LATE_USER = {"id": "sevt_late_u", "type": "user.message", "content": []}
+_LATE_CALL = {
+    "id": "sevt_late_c",
+    "type": "span.model_request_end",
+    "is_error": False,
+    "model_usage": {"input_tokens": 1, "output_tokens": 1},
+}
+
+
+def test_opens_no_answer_for_a_read_that_resolves_after_close(analytics):
+    rudderstack.ai.configure(limits={"max_calls_per_interaction": 1})
+    reading, gate = threading.Event(), threading.Event()
+
+    def source() -> Iterator[dict[str, Any]]:
+        yield {**_LATE_USER}
+        reading.set()
+        gate.wait(10)
+        yield {**_LATE_CALL}
+
+    tracked = track_session_events(source(), session={"id": "sesn_late_read"})
+    next(tracked)
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(next, tracked)
+        assert reading.wait(5)
+        tracked.close()  # type: ignore[attr-defined]
+        gate.set()
+        assert pending.result(timeout=5)["id"] == "sevt_late_c"  # passed on, unobserved
+    rudderstack.ai.flush()
+    assert analytics.names() == ["ai_user_prompt_created", "ai_response_received"]
+
+
+def test_async_opens_no_answer_for_a_read_that_resolves_after_close(analytics):
+    rudderstack.ai.configure(limits={"max_calls_per_interaction": 1})
+
+    async def main() -> dict[str, Any]:
+        reading, gate = asyncio.Event(), asyncio.Event()
+
+        async def source() -> AsyncIterator[dict[str, Any]]:
+            yield {**_LATE_USER, "id": "sevt_alate_u"}
+            reading.set()
+            await gate.wait()
+            yield {**_LATE_CALL, "id": "sevt_alate_c"}
+
+        tracked = atrack_session_events(source(), session={"id": "sesn_alate_read"})
+        await anext(tracked)
+        pending = asyncio.ensure_future(anext(tracked))
+        await reading.wait()
+        await tracked.aclose()  # type: ignore[attr-defined]
+        gate.set()
+        return await asyncio.wait_for(pending, 5)
+
+    assert asyncio.run(main())["id"] == "sevt_alate_c"  # passed on, unobserved
+    rudderstack.ai.flush()
+    assert analytics.names() == ["ai_user_prompt_created", "ai_response_received"]
+
+
+def test_ends_a_turn_a_stream_timeout_stopped_with_the_timeout_status(analytics):
+    events = SCENARIOS["text_turn_capture"]["streams"][0]["events"]
+
+    def timeout() -> anthropic.APITimeoutError:
+        return anthropic.APITimeoutError(request=httpx2.Request("GET", "https://api.anthropic.com"))
+
+    def failing() -> Iterator[dict[str, Any]]:
+        yield from events[:3]
+        raise timeout()
+
+    async def afailing() -> AsyncIterator[dict[str, Any]]:
+        async for event in _afeed(events[:3]):
+            yield event
+        raise timeout()
+
+    async def aread() -> None:
+        async for _ in atrack_session_events(afailing(), session={"id": "sesn_atimeout"}):
+            pass
+
+    with pytest.raises(anthropic.APITimeoutError):
+        for _ in track_session_events(failing(), session={"id": "sesn_timeout"}):
+            pass
+    with pytest.raises(anthropic.APITimeoutError):
+        asyncio.run(aread())
+    rudderstack.ai.flush()
+    responses = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert [(r["response_status"], r["error_type"]) for r in responses] == [("timeout", "timeout")] * 2
+
+
+def test_backdates_a_segment_restored_from_a_snapshot_like_one_resumed_in_process(analytics, monkeypatch):
+    import time
+
+    first = start_interaction(user_id="u")
+    snapshot = json.loads(json.dumps(first.pause()))
+    real = (time.time, time.time_ns, time.monotonic)
+    later = 60.0
+    monkeypatch.setattr(time, "time", lambda: real[0]() + later)
+    monkeypatch.setattr(time, "time_ns", lambda: real[1]() + int(later * 1e9))
+    monkeypatch.setattr(time, "monotonic", lambda: real[2]() + later)
+    restored = start_interaction(user_id="u", resume=snapshot)
+    restored._backdate(time.time_ns() - 10 * 10**9)
+    restored.end(status="success")
+    monkeypatch.undo()
+    rudderstack.ai.flush()
+    final = analytics.named("ai_response_received")[-1]["properties"]
+    # Real time between the calls adds to either figure, so only the lower bounds are exact.
+    assert 10_000 <= final["latency_ms"] <= 10_000 + 1000
+    assert 50_000 - 5 <= final["total_paused_ms"] <= 50_000 + 1000

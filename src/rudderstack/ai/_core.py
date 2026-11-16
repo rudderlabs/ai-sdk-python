@@ -2264,7 +2264,9 @@ class Interaction:
                     ):
                         self._seen_response_ids.add((pair[0], pair[1]))
                 waited = max(0.0, time.time() - _non_negative(snapshot.get("paused_at")) / 1000)
-                self._paused_ms = _non_negative(snapshot.get("total_paused_ms")) + waited * 1000
+                # The wait since the snapshot is this restore's pause: _backdate may move time out of it.
+                self._last_pause_ms = waited * 1000
+                self._paused_ms = _non_negative(snapshot.get("total_paused_ms")) + self._last_pause_ms
             ctx = _ctx_var.get() or AIContext()
             # Explicit values > the context's > JavaScript SDK cookies (the interaction's, else context's).
             if identity_from_cookies is None:
