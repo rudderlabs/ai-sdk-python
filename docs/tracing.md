@@ -177,14 +177,16 @@ pip install "rudderstack-ai[tracing]==0.13.0" "google-adk==2.14.1" "litellm==1.1
 ```
 
 ```python
+import os
 from google.adk.agents import Agent
 from google.adk.models.lite_llm import LiteLlm
 
+os.environ["ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS"] = "false"
 tracing = register_tracing(analytics, product_events=True)
 agent = Agent(name="weather", model=LiteLlm(model="anthropic/claude-haiku-4-5"), tools=[lookup_weather])
 ```
 
-Use the ADK session's ID as `conversation_id`, because native spans already carry it. After creating the session and runner:
+Set `ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=false` before ADK starts tracing: with the legacy telemetry schema (`ADK_TELEMETRY_SCHEMA_VERSION_OPT_IN=1`), ADK otherwise puts prompts and responses on its spans, which the SDK's content controls don't mask. Use the ADK session's ID as `conversation_id`, because native spans already carry it. After creating the session and runner:
 
 ```python
 with ai_interaction(user_id=user_id, conversation_id=session.id):
