@@ -25,6 +25,8 @@ def test_keys_and_bound_match_shared_fixture():
     assert FIXTURE["max_length"] == rmcp.LABEL_MAX_CHARS
     assert rmcp._CALLER_MODEL.pattern == FIXTURE["model_pattern"]
     assert rmcp._CALLER_MODEL.flags == re.UNICODE  # no flags beyond the str default
+    assert list(rmcp._CALLER_MODEL_UNKNOWN_PREFIXES) == FIXTURE["unknown_prefixes"]
+    assert list(rmcp._CALLER_MODEL_UNKNOWN_EXTENSIONS) == FIXTURE["unknown_extensions"]
 
 
 async def test_codex_model_and_nothing_else_from_its_metadata(local_analytics):

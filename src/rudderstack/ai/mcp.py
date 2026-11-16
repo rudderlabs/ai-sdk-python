@@ -473,7 +473,23 @@ def _protocol_version(value: Any) -> str | None:
     return value if isinstance(value, str) and _PROTOCOL_VERSION.fullmatch(value) else "unknown"
 
 
-_CALLER_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+-]*(@[0-9]+)?$")  # used with fullmatch
+_CALLER_MODEL = re.compile(
+    r"^([A-Za-z0-9][A-Za-z0-9_-]*/)?[A-Za-z0-9][A-Za-z0-9._:+-]*(@[0-9]+)?$"
+)  # used with fullmatch
+_CALLER_MODEL_UNKNOWN_PREFIXES = ("arn:",)
+_CALLER_MODEL_UNKNOWN_EXTENSIONS = (
+    ".gguf",
+    ".ggml",
+    ".bin",
+    ".safetensors",
+    ".onnx",
+    ".pt",
+    ".pth",
+    ".ckpt",
+    ".tflite",
+    ".mlmodel",
+    ".mlpackage",
+)
 
 
 def _caller_model(meta: Mapping[str, Any]) -> dict[str, str]:
@@ -486,7 +502,13 @@ def _caller_model(meta: Mapping[str, Any]) -> dict[str, str]:
             continue
         if not isinstance(model, str) or not (value := model.strip(_WHITE_SPACE)):
             continue
-        valid = len(value) <= LABEL_MAX_CHARS and _CALLER_MODEL.fullmatch(value) is not None
+        lower = value.lower()
+        valid = (
+            len(value) <= LABEL_MAX_CHARS
+            and _CALLER_MODEL.fullmatch(value) is not None
+            and not lower.startswith(_CALLER_MODEL_UNKNOWN_PREFIXES)
+            and not lower.endswith(_CALLER_MODEL_UNKNOWN_EXTENSIONS)
+        )
         return {"caller_model": value if valid else "unknown", "caller_model_source": "client_metadata"}
     return {}
 
