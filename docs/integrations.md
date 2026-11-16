@@ -17,7 +17,7 @@ What each integration tracks, and its edge cases. Setup snippets are in the [REA
 
 ## LiteLLM
 
-`instrument_litellm(module=None, *, analytics=None)` replaces `completion` and `acompletion` on the `litellm` module (a monkeypatch, unlike the other integrations' proxies); sync and async, streamed or not. Frameworks that call `litellm.completion` / `acompletion` (CrewAI, DSPy, smolagents) are covered too; a `from litellm import completion` bound before `instrument_litellm()` is not. Other functions (`responses`, `text_completion`, `embedding`) pass through untracked. The Node.js SDK has no LiteLLM SDK: it tracks a LiteLLM proxy through `wrapOpenAI`.
+`instrument_litellm(module=None, *, analytics=None)` replaces `completion` and `acompletion` on the `litellm` module (a monkeypatch, unlike the other integrations' proxies); sync and async, streamed or not. Frameworks that call `litellm.completion` / `acompletion` are covered too: smolagents, and [CrewAI](#crewai) and [DSPy](#dspy) once set to use LiteLLM; a `from litellm import completion` bound before `instrument_litellm()` is not. Other functions (`responses`, `text_completion`, `embedding`) pass through untracked. The Node.js SDK has no LiteLLM SDK: it tracks a LiteLLM proxy through `wrapOpenAI`.
 
 - One call per `completion`: with `fallbacks=`, LiteLLM calls `litellm.acompletion` again for each attempt, and those attempts are not reported on their own. The call is reported from the model that answered, with `requested_model` naming the one asked for.
 - Provider: LiteLLM's `custom_llm_provider` through the shared alias table (`gemini` -> `gcp.gemini`, `vertex_ai` -> `gcp.vertex_ai`, `bedrock` -> `aws.bedrock`), else the vendor prefix of the routed model (`anthropic/...` -> `anthropic`).
@@ -27,6 +27,53 @@ What each integration tracks, and its edge cases. Setup snippets are in the [REA
 - Tool calls as in the OpenAI integration: the response's (or streamed) `tool_calls` with names and arguments (for `tool_breakdown` and declared tool events), and their results from the `tool` messages of the next request (no error flag, so the outcome stays unknown). Not recorded: `service_tier` and server tool calls.
 - `instrument_litellm()` is idempotent; `uninstrument_litellm()` restores the original functions unless your code replaced them since. The `litellm` extra allows `>=1.88.6,<2` (1.88.6 is the first release without the open LiteLLM security advisories); tested with 1.103.1 and 1.88.6.
 - LiteLLM 1.83.1 and later require `openai<3`, so the `litellm` extra cannot be installed alongside `openai` 3 or later. That constraint is LiteLLM's: install it with `openai` 2, or track a LiteLLM proxy through `wrap_openai` instead.
+
+### CrewAI
+
+Verified with `crewai` 1.15.39 and `litellm` 1.105.3 on Anthropic: tool calls, streaming, prompt caching, provider errors and structured-output re-asks, with one call per provider request and no content in events with capture off.
+
+```sh
+pip install "crewai[litellm]==1.15.39" "litellm==1.105.3" "rudderstack-ai[litellm]==0.13.0"
+```
+
+```python
+from rudderstack.ai.litellm import instrument_litellm
+
+instrument_litellm()  # before importing CrewAI
+from crewai import LLM
+
+llm = LLM(model="anthropic/claude-haiku-4-5", is_litellm=True)  # give it to your agents
+with ai_interaction(user_id=user_id, conversation_id=chat_id):
+    result = crew.kickoff()
+```
+
+- Set `is_litellm=True`. Without it, CrewAI sends Anthropic (and other providers it supports natively) through the provider's own SDK, which this integration does not see; the `anthropic/` prefix alone does not route through LiteLLM.
+- Instructor re-asks for structured output are separate calls. Instructor encodes the output schema as a tool, so it appears in `tool_breakdown`. Tool calls carry no success, error or duration, as for every LiteLLM call.
+
+### DSPy
+
+Verified with `dspy` 3.4.1 and `litellm` 1.109.1 on Anthropic: native tool calls, `dspy.streamify`, prompt caching, provider errors, retries and structured-output repairs, with one call per provider request and no content in events with capture off.
+
+```sh
+pip install "dspy==3.4.1" "litellm==1.109.1" "rudderstack-ai[litellm]==0.13.0"
+```
+
+```python
+import dspy
+from rudderstack.ai.litellm import instrument_litellm
+
+instrument_litellm()
+dspy.configure(
+    lm=dspy.LM("anthropic/claude-haiku-4-5", engine="litellm"),
+    adapter=dspy.ChatAdapter(use_native_function_calling=True),
+)
+with ai_interaction(user_id=user_id, conversation_id=chat_id):
+    prediction = program(question=question)
+```
+
+- Set `engine="litellm"`: DSPy's default engine can pick its native client and bypass LiteLLM.
+- A hit in DSPy's response cache (on by default) sends no request and records no call.
+- Tools: use native function calling (`ToolCalls`, results passed back through DSPy history) for `tool_breakdown`. `dspy.ReAct` picks tools in text, so its tool runs are not recorded; its model calls are.
 
 ## Anthropic
 
