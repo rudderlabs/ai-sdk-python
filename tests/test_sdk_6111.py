@@ -524,10 +524,10 @@ def test_f11_writes_the_shared_pending_call_keys(analytics, monkeypatch):
     written = json.loads(json.dumps(interaction.pause()))["pending_calls"]
     fixture = {entry["written_by"]: entry["snapshot"]["pending_calls"] for entry in CROSS_SDK["snapshots"]}
     assert written == fixture["python"]
-    # Every key Node.js writes has the same value here; raw_model is this SDK's own.
+    # Every shared pending-call key, including raw_model, matches Node.js.
     for record, node in zip(written, fixture["node"], strict=True):
         assert {key: record.get(key) for key in node} == node
-        assert set(record) - set(node) == {"raw_model"}
+        assert set(record) == set(node)
 
 
 @pytest.mark.parametrize("mode", ["in-process", "json"])
@@ -580,6 +580,52 @@ def test_ga_enriching_same_source_repeats_reprice_retained_usage(
     assert priced == (
         [] if explicit else [(10, "answer")] if enriched_first else [(10, None), (10, "answer")]
     )
+
+
+@pytest.mark.parametrize("mode", ["in-process", "json"])
+@pytest.mark.parametrize("raw_first", [False, True])
+def test_gb_pending_raw_model_survives_restore(analytics, monkeypatch, mode, raw_first):
+    models = []
+
+    def credits(call):
+        models.append(call.model)
+        return 7 if call.model == "claude-sonnet-4-5-20250929" else 1
+
+    configure(credits=credits)
+    interaction = start_interaction(user_id="u")
+    first = "claude-sonnet-4-5-20250929" if raw_first else "claude-sonnet-4-5"
+    send = interaction._send
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if event == "ai_response_received" and props.get("response_status") == "paused":
+            interaction._record(
+                **{**CALL, "provider": "anthropic", "model": first}, **WINDOW, response_id="resp_1"
+            )
+
+    monkeypatch.setattr(interaction, "_send", deliver)
+    snapshot = json.loads(json.dumps(interaction.pause()))
+    monkeypatch.setattr(interaction, "_send", send)
+    assert snapshot["pending_calls"][0]["model"] == "claude-sonnet-4-5"
+    assert snapshot["pending_calls"][0]["raw_model"] == first
+    if mode == "json":
+        interaction = start_interaction(resume=snapshot)
+    else:
+        interaction.resume()
+    interaction._record(
+        **{
+            **CALL,
+            "provider": "anthropic",
+            "model": "claude-sonnet-4-5" if raw_first else "claude-sonnet-4-5-20250929",
+        },
+        **WINDOW,
+        response_id="resp_1",
+        call_purpose="answer",
+    )
+    interaction.end()
+    assert models == [first, first]
+    assert segments(analytics)[-1]["total_credits"] == (7 if raw_first else 1)
+    assert segments(analytics)[-1]["primary_model"] == "claude-sonnet-4-5"
 
 
 def test_ga_enriching_repeat_prices_larger_reported_count_without_replacing_usage(analytics):
