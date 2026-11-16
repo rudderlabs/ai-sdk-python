@@ -9,6 +9,7 @@ pytest.importorskip("mcp", reason="needs the mcp extra")
 
 from rudderstack.ai import mcp as rmcp
 from test_mcp_client_user_agent import call
+from test_mcp_request_identity import build, context, installed
 
 FIXTURE = json.loads((Path(__file__).parents[1] / "spec/fixtures/mcp-caller-model-v0.1.json").read_text())
 
@@ -54,3 +55,15 @@ async def test_stays_off_the_declared_tool_event(local_analytics):
 async def test_absent_without_a_model(local_analytics):
     props = await call(local_analytics, "claude-code/2.1.322")
     assert "caller_model" not in props and "caller_model_source" not in props
+
+
+async def test_read_before_the_handler_can_change_meta(local_analytics):
+    meta = {rmcp.META_CODEX_TURN: {"model": "gpt-5.2-codex"}}
+    ctx = context("tools/call", {"name": "add", "arguments": {}, "_meta": meta})
+    req = await installed(build(local_analytics))._request(ctx)
+    meta[rmcp.META_CODEX_TURN]["model"] = "server-mutated"
+    del ctx.params["_meta"]
+    assert dict(req.caller_model) == {
+        "caller_model": "gpt-5.2-codex",
+        "caller_model_source": "client_metadata",
+    }

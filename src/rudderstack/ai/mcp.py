@@ -410,6 +410,8 @@ class _Request:
     interaction_key: str | None = None
     client_remembered: bool = False
     initialize_receipt: _InitializeReceipt | None = None
+    caller_model: Mapping[str, str] = field(default_factory=dict)
+    """Read before the handler runs: middleware or the tool may change ``_meta``."""
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
@@ -1269,6 +1271,7 @@ class _Middleware:
             trace_id=_trace_id(meta),
             identity=identity,
             progress_requested=meta.get("progressToken") is not None,
+            caller_model=_caller_model(meta),
             started=started,
             session_key=_raw_header(request, "mcp-session-id")
             or _raw_id(getattr(connection, "session_id", None)),
@@ -1793,7 +1796,7 @@ class _Middleware:
             props["call_index"] = call.position.call_index
             _put(props, "ms_since_previous_call", call.position.ms_since_previous_call)
         props["progress_requested"] = req.progress_requested
-        props.update(_caller_model(_mapping(req.params.get("_meta"))))
+        props.update(req.caller_model)
         props.update(self._context_fields(call.context))
         return props
 
