@@ -83,6 +83,7 @@ CONTENT = {
     "explanation",
     "call_reason",
     "capability_detail",
+    "error_message",
     "feedback_text",
 }
 RAW_MCP = {

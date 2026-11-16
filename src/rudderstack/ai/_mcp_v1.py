@@ -16,15 +16,29 @@ import functools
 import importlib
 import logging
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Any
 
 from ._errors import report
-from .mcp import _cap, _header, _InitializeReceipt, _listing_pages, _mapping, _Middleware, _wire
+from .mcp import (
+    _cap,
+    _error_message,
+    _header,
+    _InitializeReceipt,
+    _listing_pages,
+    _mapping,
+    _Middleware,
+    _Request,
+    _wire,
+)
 
 logger = logging.getLogger("rudderstack.ai")
 
 _Handler = Callable[[Any], Awaitable[Any]]
+_writer: ContextVar[_InitializeWriter | None] = ContextVar("mcp_v1_writer", default=None)
+_response: ContextVar[_ResponseCapture | None] = ContextVar("mcp_v1_response", default=None)
+_TRACKED = {"tools/call", "resources/read", "prompts/get"}
 
 
 def _v1(module: str) -> Any:
@@ -65,9 +79,35 @@ def install(server: Any, lowlevel: Any, options: Mapping[str, Any]) -> None:
         stateless = kwargs.get("stateless", args[2] if len(args) > 2 else False)
         reader = _InitializeReader(read_stream, lowlevel)
         writer = _InitializeWriter(write_stream, reader, lowlevel, stateless=stateless)
-        return await run(reader, writer, *args, **kwargs)
+        token = _writer.set(writer)
+        try:
+            return await run(reader, writer, *args, **kwargs)
+        finally:
+            _writer.reset(token)
 
     lowlevel.run = observed_run
+    handle_message = lowlevel._handle_message
+
+    @functools.wraps(handle_message)
+    async def observed_message(message: Any, *args: Any, **kwargs: Any) -> Any:
+        writer = _writer.get()
+        request = getattr(getattr(message, "request", None), "root", None)
+        method = getattr(request, "method", None)
+        if writer is None or method not in _TRACKED:
+            return await handle_message(message, *args, **kwargs)
+        capture = _ResponseCapture(message.request_id, method)
+        writer.responses[capture.request_id] = capture
+        token = _response.set(capture)
+        try:
+            return await handle_message(message, *args, **kwargs)
+        finally:
+            # Request completion bounds the delay even when no response is written
+            # (raise_exceptions, cancellation, transport closure or an outer layer).
+            writer.responses.pop(capture.request_id, None)
+            capture.flush()
+            _response.reset(token)
+
+    lowlevel._handle_message = observed_message
     experimental = getattr(lowlevel, "_experimental_handlers", None)
     if experimental is not None and getattr(experimental, "_request_handlers", None) is handlers:
         experimental._request_handlers = wrapped  # it registers its task handlers into the same dict
@@ -101,6 +141,37 @@ class _Context:
     session: Any
     request: Any
     protocol_version: str | None
+
+
+@dataclass
+class _ResponseCapture:
+    """A request's failure event and those after it, held until its response write or request end."""
+
+    request_id: Any
+    method: str
+    pending: list[Callable[[], None]] = field(default_factory=list)
+    props: dict[str, Any] | None = None
+
+    def flush(self, response: Any = None) -> None:
+        pending, self.pending = self.pending, []
+        if not pending:
+            return
+        try:
+            if self.props is not None and response is not None:
+                result = _mapping(_wire(getattr(response, "result", None)))
+                message = _error_message(
+                    error=_wire(getattr(response, "error", None)),
+                    result=result if self.method == "tools/call" and result.get("isError") is True else None,
+                )
+                if message is not None:
+                    self.props["error_message"] = message
+        except Exception as exc:
+            report("internal", "mcp.v1.response", exc)
+        for emit in pending:
+            try:
+                emit()
+            except Exception as exc:
+                report("internal", "mcp.v1.response", exc)
 
 
 class _Stream:
@@ -170,13 +241,27 @@ class _InitializeWriter(_Stream):
         self.reader = reader
         self.lowlevel = lowlevel
         self.stateless = stateless
+        self.responses: dict[Any, _ResponseCapture] = {}
 
     async def send(self, message: Any) -> None:
         # Remove before the send's first await: errors and cancellation cannot leave
         # a pending initialize behind or remember it on a later response.
         response = getattr(getattr(message, "message", None), "root", None)
         pending = self.reader.pending.pop(getattr(response, "id", None), None)
-        await self.stream.send(message)
+        types = _v1("mcp.types")
+        capture = (
+            self.responses.pop(response.id, None)
+            if isinstance(response, (types.JSONRPCResponse, types.JSONRPCError))
+            else None
+        )
+        try:
+            await self.stream.send(message)
+        except BaseException:
+            if capture is not None:
+                capture.flush()
+            raise
+        if capture is not None:
+            capture.flush(response)
         try:
             if pending is None:
                 return
@@ -291,6 +376,31 @@ _LISTINGS = {
 
 class _V1Middleware(_Middleware):
     handshake_seen = False
+
+    def _send(
+        self,
+        event: str,
+        req: _Request | None,
+        props: dict[str, Any],
+        user_id: str | None = None,
+        anonymous_id: str | None = None,
+    ) -> None:
+        capture = _response.get()
+        if capture is not None and (
+            capture.pending
+            or (
+                self.capture_content
+                and event in {"mcp_tool_called", "mcp_resource_read", "mcp_prompt_used"}
+                and props.get("tool_status") == "error"
+                and props.get("error_type") != "cancelled"
+            )
+        ):
+            # Later events of the request (declared tool events) keep their place behind the held one.
+            if not capture.pending:
+                capture.props = props
+            capture.pending.append(functools.partial(super()._send, event, req, props, user_id, anonymous_id))
+            return
+        super()._send(event, req, props, user_id, anonymous_id)
 
     def __init__(self, server: Any, lowlevel: Any, **options: Any) -> None:
         super().__init__(server, **options)

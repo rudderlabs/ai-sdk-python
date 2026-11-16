@@ -156,7 +156,7 @@ LABEL_MAX_CHARS = 64
 LIST_MAX_ITEMS = 100
 """Cap for the number of names in a list."""
 TEXT_MAX_CHARS = 200
-"""Cap for the opt-in agent-written text: call_reason and capability_detail."""
+"""Cap for opt-in text: call_reason, capability_detail and error_message."""
 
 _SENTIMENTS = ("negative", "neutral", "positive")
 _ELICITATION_ACTIONS = frozenset({"accept", "decline", "cancel"})
@@ -853,6 +853,37 @@ def _paginated(result: Mapping[str, Any]) -> bool:
         return True
     structured = _mapping(result.get("structuredContent"))
     return any(structured.get(key) for key in ("nextCursor", "next_cursor"))
+
+
+def _error_message(
+    *, result: Mapping[str, Any] | None = None, error: Mapping[str, Any] | None = None
+) -> str | None:
+    """Failed-request text per mcp-error-message-v0.1.json: mask fully, withhold, then cap."""
+    if error is not None:
+        text = error.get("message")
+    else:
+        content = result.get("content") if result is not None else None
+        text = (
+            "\n".join(
+                item["text"]
+                for item in content
+                if isinstance(item, Mapping)
+                and item.get("type") == "text"
+                and isinstance(item.get("text"), str)
+            )
+            if isinstance(content, list)
+            else None
+        )
+    if not isinstance(text, str):
+        return None
+    # This source uses JavaScript trim(), rather than the Unicode White_Space context labels use.
+    trimmed = text.strip(_WHITE_SPACE.replace("\u0085", "") + "\ufeff")
+    if not trimmed:
+        return None
+    masked = redact_text(trimmed)
+    if not masked or has_sensitive(masked):
+        return None
+    return masked[:TEXT_MAX_CHARS] or None
 
 
 def _error_type(exc: BaseException) -> str:
@@ -1786,7 +1817,14 @@ class _Middleware:
                 self._read_or_used(req, resource, name, result, None)
         return result
 
-    def _read_or_used(self, req: _Request, resource: bool, name: str, result: Any, error: str | None) -> None:
+    def _read_or_used(
+        self,
+        req: _Request,
+        resource: bool,
+        name: str,
+        result: Any,
+        error: str | None,
+    ) -> None:
         props = self._common(req)
         _put(props, "request_id", req.request_id)
         props["resource_name" if resource else "prompt_name"] = name
@@ -2285,8 +2323,11 @@ def wrap_mcp_server[S](
             user ID (else anonymous ID); zero disables remembering. Expiry is fixed at initialize
             time with the window then in force; reads and rewraps do not change it. The latest
             successful initialize wins by initialize order, before async identify resolves.
-        capture_content: Send agent-written ``call_reason``, ``capability_detail`` and ``feedback_text``,
-            masked and capped. Defaults to ``configure(capture_content=...)``.
+        capture_content: Send agent-written text and failure text, masked and capped: ``call_reason``,
+            ``capability_detail`` and ``error_message`` at 200 characters,
+            ``feedback_text`` at 2,000 characters.
+            ``error_message`` requires an observed final response (MCP 1.x only).
+            Defaults to ``configure(capture_content=...)``.
         capability_requests: Deprecated; use ``feedback_requests`` (FeedbackRequests).
             Inject a ``request_capability`` tool (arguments ``capability`` and ``detail``)
             that records unmet demand as ``mcp_capability_requested``: ``{"capabilities": [...]}``, the

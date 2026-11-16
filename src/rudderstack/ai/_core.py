@@ -1568,6 +1568,7 @@ _CONTENT_FIELDS = frozenset(
         "explanation",
         "call_reason",
         "capability_detail",
+        "error_message",
     }
 )
 
