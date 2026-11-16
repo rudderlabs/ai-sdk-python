@@ -475,7 +475,32 @@ def _client_label(value: Any) -> str | None:
 
 
 def _has_client_label(info: Mapping[str, Any]) -> bool:
-    return any(_client_label(info.get(key)) for key in ("name", "title", "version"))
+    return any(_client_label(info.get(key)) for key in ("name", "version"))
+
+
+# User-Agent product -> the client's own initialize name (shared User-Agent fixture).
+_USER_AGENT_CLIENTS = {
+    "claude-code": "claude-code",
+    "claude": "Anthropic/ClaudeAI",
+    "cursor": "Cursor",
+    "openai-mcp": "openai-mcp",
+    "codex_cli_rs": "codex-mcp-client",
+    "opencode": "opencode",
+}
+_USER_AGENT_VERSION = re.compile(r"^[0-9][0-9A-Za-z.+-]{0,31}$")
+
+
+def _client_from_user_agent(user_agent: str | None) -> ClientInfo | None:
+    """Last HTTP client fallback: a known first product token, otherwise ``other``."""
+    product = re.split(r"[ \t]", user_agent.strip(" \t"), maxsplit=1)[0] if user_agent else ""
+    if not product:
+        return None
+    key, _, version = product.partition("/")
+    key = re.sub(r"[A-Z]", lambda match: match[0].lower(), key)
+    name = _USER_AGENT_CLIENTS.get(key)
+    if name is None:
+        return {"name": "other"}
+    return {"name": name, "version": version} if _USER_AGENT_VERSION.fullmatch(version) else {"name": name}
 
 
 def _raw_id(value: Any) -> str | None:
@@ -509,10 +534,11 @@ def _transport(request: Any) -> str:
     return "streamable_http"
 
 
-def _header(request: Any, name: str) -> str | None:
+def _header(request: Any, name: str, *, raw: bool = False) -> str | None:
     headers = getattr(request, "headers", None)
     try:
-        return _cap(headers.get(name)) if headers is not None else None
+        value = headers.get(name) if headers is not None else None
+        return (value if isinstance(value, str) else None) if raw else _cap(value)
     except Exception:
         return None
 
@@ -1038,11 +1064,20 @@ class _Middleware:
             self._session_client(session, client, identity, ctx.method),
         )
         info: Mapping[str, Any] = {}
-        for raw in candidates:
+        title = None
+        for raw in candidates[:2]:
             value = _mapping(raw)
             if _has_client_label(value):
                 info = value
+                title = _client_label(value.get("title"))
                 break
+            # Only the request's own title survives fallback name/version sources.
+            if title is None:
+                title = _client_label(value.get("title"))
+        if not _has_client_label(info):
+            info = _mapping(candidates[2])
+            if _has_client_label(info) and title is None:
+                title = _client_label(info.get("title"))
         if not _has_client_label(info) and self.resolve_client is not None:
             try:
                 info = _mapping(self.resolve_client(ctx))
@@ -1052,13 +1087,7 @@ class _Middleware:
         interaction_id = _cap(raw_interaction)
         connection = getattr(session, "_connection", None)  # the session ID before the response carries it
         remembered = False
-        if ctx.method != "initialize" and (
-            not _has_client_label(info)
-            or (
-                self.client_info_fallback is not None
-                and not any(_client_label(info.get(key)) for key in ("name", "version"))
-            )
-        ):
+        if ctx.method != "initialize" and not _has_client_label(info):
             who = (identity.oauth_client_id, identity.state_user or identity.anonymous_id)
             key = self._key(identity, *who)
             if self.window > 0 and any(who):
@@ -1069,21 +1098,25 @@ class _Middleware:
                     if found is not None and _now() < found.expires_at:
                         info = {"name": found.name, "version": found.version}
                         remembered = True
-        if (
-            not any(_client_label(info.get(key)) for key in ("name", "version"))
-            and self.client_info_fallback is not None
-        ):
+        if not _has_client_label(info) and self.client_info_fallback is not None:
             try:
                 info = _mapping(self.client_info_fallback(ctx))
             except Exception as exc:
                 report("user_callback", "mcp.client_info_fallback", exc)
+        if not _has_client_label(info):
+            ua_client = _client_from_user_agent(_header(request, "user-agent", raw=True))
+            if ua_client is not None:
+                info = ua_client
+        if not _has_client_label(info) and title is None:
+            # Keep a title-only session only after every name/version source is exhausted.
+            title = _client_label(_mapping(candidates[2]).get("title"))
         return _Request(
             method=ctx.method,
             request_id=_request_id(ctx.request_id),
             params=params,
             protocol_version=_protocol_version(version),
             client_name=info.get("name") if remembered else _client_label(info.get("name")),
-            client_title=_client_label(info.get("title")),
+            client_title=title,
             client_version=info.get("version") if remembered else _client_label(info.get("version")),
             client_capabilities=_capability_names(capabilities),
             transport=_transport(request),
@@ -2227,6 +2260,8 @@ def wrap_mcp_server[S](
             every earlier source, including ``resolve_client`` and the remembered client, supplies
             no client name or version (a title alone is unknown). Exceptions are swallowed. Its result
             supplies client details to ``mcp_client_seen`` on eligible requests, just like ``resolve_client``.
+            Without a result, HTTP requests fall back to the User-Agent: known clients by their own
+            initialize name, anything else as ``other``; the raw header is never sent.
         classify_tool_error: ``(tool_name, result) -> error_type | None`` for ``isError: true`` results.
             Only spec MCP error categories are accepted. Otherwise numeric HTTP status in result metadata
             or structured content is used, then schema-invalid arguments, then ``api_error``.

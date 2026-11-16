@@ -25,6 +25,7 @@ Two integrations need versions the workspace cannot lock next to the rest, so ea
   ```bash
   UV_PROJECT_ENVIRONMENT=.venv-mcp1 uv sync --no-default-groups --group mcp1
   UV_PROJECT_ENVIRONMENT=.venv-mcp1 uv run --no-sync pytest tests/test_mcp_v1.py \
+    tests/test_mcp_client_user_agent.py \
     tests/e2e/test_examples_mcp.py::test_mcp_server_fastmcp_v1_example -m 'not live' --cov=rudderstack.ai._mcp_v1
   ```
 
