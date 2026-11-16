@@ -947,6 +947,73 @@ def test_r5_aggregate_twin_pricing_retains_metadata_with_usage(
 
 
 @pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("capture", [False, {"answer_text": True}, {"llm_calls": True}])
+@pytest.mark.parametrize("kind", ["frozen", "slots", "object", "set", "dump-error", "opaque"])
+def test_r6_typed_nested_bytes_stay_out_of_telemetry(analytics, monkeypatch, mode, emit_spans, capture, kind):
+    from dataclasses import dataclass
+
+    @dataclass(frozen=True, slots=True)
+    class Payload:
+        body: bytes
+        nested: object
+
+    class Slotted:
+        __slots__ = ("body", "nested")
+
+        def __init__(self):
+            self.body = bytearray(b"customer-binary-S3cr3t")
+            self.nested = {"keep": "ok", "body": memoryview(b"secret")}
+
+    class Plain:
+        def __init__(self):
+            self.body = b"customer-binary-S3cr3t"
+            self.nested = {"keep": "ok"}
+
+    class DumpError(Plain):
+        def model_dump(self):
+            raise ValueError("dump failed")
+
+    class Opaque:
+        __slots__ = ()
+
+        def __str__(self):
+            return "customer-binary-S3cr3t"
+
+    values = {
+        "frozen": Payload(b"customer-binary-S3cr3t", {"body": b"secret", "keep": "ok"}),
+        "slots": Slotted(),
+        "object": Plain(),
+        "set": frozenset({b"customer-binary-S3cr3t", "ok"}),
+        "dump-error": DumpError(),
+        "opaque": Opaque(),
+    }
+    value = values[kind]
+    configure(emit_llm_calls=True, emit_spans=emit_spans, capture_content=capture)
+    interaction = review_pending(
+        monkeypatch,
+        mode,
+        lambda i: i._record(
+            **CALL,
+            **WINDOW,
+            output_tool_calls=[{"name": "lookup", "arguments": value}],
+            input_messages=[
+                {
+                    "role": "user",
+                    "parts": [{"type": "tool_call", "id": "t", "name": "lookup", "arguments": value}],
+                }
+            ],
+        ),
+    )
+    interaction.end()
+    telemetry = json.dumps(analytics.events, default=str)
+    assert "customer-binary-S3cr3t" not in telemetry
+    assert '"body"' not in telemetry
+    if isinstance(capture, dict) and capture.get("llm_calls") and kind in ("frozen", "object", "set"):
+        assert "ok" in telemetry
+
+
+@pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
 @pytest.mark.parametrize("span", [False, True])
 @pytest.mark.parametrize("error", [None, "timeout", "cancelled"])
 def test_r1_credits_follow_retained_status(analytics, monkeypatch, mode, span, error):

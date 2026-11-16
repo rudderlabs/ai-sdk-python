@@ -135,7 +135,7 @@ def _plain_or_none(value: Any) -> Any:
 
 
 def _product_plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
-    """JSON-compatible copy: provider SDK objects become dicts, anything else its string.
+    """JSON-compatible copy: typed containers become dicts; unsupported objects are omitted.
 
     Left out (:data:`_DROP`; a mapping or list simply loses the entry): native bytes at any depth, a
     value that contains itself, anything nested deeper than :data:`MAX_DEPTH`, and a mapping with a key
@@ -157,17 +157,32 @@ def _product_plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 
             if plain is not _DROP:
                 out[str(k)] = plain
         return out
-    if isinstance(value, Sequence):
+    if isinstance(value, Sequence | set | frozenset):
         return [v for v in (_product_plain(item, inner, depth + 1) for item in value) if v is not _DROP]
+    if is_dataclass(value) and not isinstance(value, type):
+        return _product_plain({f.name: getattr(value, f.name) for f in fields(value)}, inner, depth)
     dump = getattr(value, "model_dump", None)
     if callable(dump):
         try:
             return _product_plain(
                 dump(), inner, depth + 1
             )  # python mode keeps bytes as bytes: dropped, not decoded
-        except Exception:  # noqa: S110 - not dumpable: fall back to its string
-            pass
-    return str(value)
+        except Exception:
+            return _DROP
+    if not callable(value) and hasattr(value, "__dict__"):
+        return _product_plain(vars(value), inner, depth)
+    slots: set[str] = set()
+    for cls in type(value).__mro__:
+        declared = getattr(cls, "__slots__", ())
+        slots.update((declared,) if isinstance(declared, str) else declared)
+    slots.difference_update(("__dict__", "__weakref__"))
+    if slots:
+        return _product_plain(
+            {slot: getattr(value, slot) for slot in slots if hasattr(value, slot)}, inner, depth
+        )
+    if isinstance(value, datetime | date | time | Decimal):
+        return str(value)
+    return _DROP
 
 
 def _product_plain_or_none(value: Any) -> Any:
