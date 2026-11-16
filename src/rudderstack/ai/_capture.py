@@ -135,7 +135,11 @@ def capture_content_of(value: Any) -> bool | CaptureContent | None:
         if not isinstance(spans, Mapping):
             raise TypeError("capture_content.spans must be a boolean or a mapping")
         _check_keys(spans, _SPAN_KEYS, "capture_content.spans")
-    return dict(value)  # type: ignore[return-value]
+    # A copy, spans included: later changes to the caller's mappings must not alter installed settings.
+    copy = dict(value)
+    if isinstance(spans, Mapping):
+        copy["spans"] = dict(spans)
+    return copy  # type: ignore[return-value]
 
 
 def _walk(levels: Sequence[Any], pick: Any) -> bool | None:
