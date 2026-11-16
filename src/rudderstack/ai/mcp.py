@@ -903,6 +903,8 @@ class _ResponseCapture:
     response: Any = None  # the final response, held until it is written
     claimed: bool = False
     closed: bool = False
+    allows: Callable[[], bool] | None = None
+    """The live ``error_message`` flag, read again when the final response arrives."""
 
     def claim(self, request_id: Any, dispatch: Any) -> bool:
         """Bind to the middleware run for this request; a nested in-process request never matches."""
@@ -932,7 +934,8 @@ class _ResponseCapture:
         if not pending:
             return
         try:
-            if self.props is not None and response is not None:
+            # The policy may have changed while the request ran (e.g. configure()): the final say is now.
+            if self.props is not None and response is not None and (self.allows is None or self.allows()):
                 result = _mapping(_wire(getattr(response, "result", None)))
                 message = _error_message(
                     error=_wire(getattr(response, "error", None)),
@@ -1321,6 +1324,7 @@ class _Middleware:
             if not capture.pending:
                 capture.props = props
                 capture.method = capture.method or (req.method if req is not None else None)
+                capture.allows = lambda: self.capture.error_message
             capture.pending.append(functools.partial(self._emit, event, req, props, user_id, anonymous_id))
             return
         self._emit(event, req, props, user_id, anonymous_id)
