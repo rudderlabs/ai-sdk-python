@@ -471,6 +471,7 @@ def test_keeps_a_resumed_segment_read_from_history_to_its_own_latency(analytics,
     monkeypatch.undo()
     rudderstack.ai.flush()
     final = [e["properties"] for e in analytics.events if e["event"] == "ai_response_received"][-1]
-    # The segment ran 610 ms on the server (01.810 -> 02.420); the rest of the minute was paused.
-    assert abs(final["latency_ms"] - 610) <= 5
-    assert abs(final["total_paused_ms"] - (60_000 - 610)) <= 5
+    # The segment ran 610 ms on the server (01.810 -> 02.420); the rest of the minute was paused. Real time
+    # spent reading adds to either, so only the lower bounds are exact.
+    assert 605 <= final["latency_ms"] <= 610 + 1000
+    assert 60_000 - 610 - 5 <= final["total_paused_ms"] <= 60_000 - 610 + 1000
