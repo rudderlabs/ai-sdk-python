@@ -178,7 +178,8 @@ _ERROR_TYPES = frozenset(
     }
 )
 _CONTENT_TYPES = ("text", "image", "audio", "resource_link", "resource")
-_TRACEPARENT = re.compile(r"[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}")
+# W3C Trace Context (shared traceparent fixture): only a version after 00 may add fields.
+_TRACEPARENT = re.compile(r"([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}(-.*)?", re.DOTALL)
 _SUBSCRIPTION_ACTIONS = frozenset(
     {"created", "refreshed", "unsubscribed", "revoked", "expired", "callback_failed"}
 )
@@ -596,9 +597,15 @@ def _capability_names(capabilities: Any) -> list[str] | None:
 def _trace_id(meta: Mapping[str, Any]) -> str | None:
     traceparent = meta.get(META_TRACEPARENT)
     if isinstance(traceparent, str):
-        match = _TRACEPARENT.fullmatch(traceparent.strip().lower())
-        if match and match[1] != "0" * 32:
-            return match[1]
+        match = _TRACEPARENT.fullmatch(traceparent.strip(_WHITE_SPACE))
+        if (
+            match
+            and match[1] != "ff"
+            and not (match[1] == "00" and match[4] is not None)
+            and match[2].strip("0")
+            and match[3].strip("0")
+        ):
+            return match[2]
     return _cap(meta.get(META_TRACE_ID))
 
 
