@@ -57,8 +57,14 @@ async def test_identity_fixture(local_analytics, case, mode):
     await mw(unauthenticated("initialize", INITIALIZE), initialized)
     await mw(unauthenticated("tools/call", {"name": "add", "arguments": {"a": 1, "b": 2}}), called)
     expected = case["expected"]
-    check(local_analytics.one("mcp_client_seen"), expected, ["account_id", "oauth_client_id", "token_scopes"])
-    check(local_analytics.one("mcp_tool_called"), expected, ["account_id", "oauth_client_id"])
+    labels = [key for key in ("auth_method", "country") if key in expected]  # auth_method has a default
+    check(
+        local_analytics.one("mcp_client_seen"),
+        expected,
+        ["account_id", "oauth_client_id", "token_scopes", *labels],
+    )
+    tool_labels = [key for key in labels if key == "auth_method"]
+    check(local_analytics.one("mcp_tool_called"), expected, ["account_id", "oauth_client_id", *tool_labels])
 
 
 @pytest.mark.parametrize(

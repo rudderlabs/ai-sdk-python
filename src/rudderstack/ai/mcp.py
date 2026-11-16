@@ -367,7 +367,8 @@ class _Identity:
 
     def set_id(self, key: str, raw: Any) -> None:
         """Set an id (capped) and, for user/account/anonymous, the uncapped value state is keyed by."""
-        setattr(self, key, None if raw is None else _cap(str(raw)))
+        cap = LABEL_MAX_CHARS if key in ("auth_method", "country") else ID_MAX_CHARS  # labels, as in Go
+        setattr(self, key, None if raw is None else _cap(str(raw), cap))
         if key in ("user_id", "account_id", "anonymous_id"):
             setattr(self, "state_" + key[:-3], "" if raw is None else str(raw))
 
