@@ -7,6 +7,8 @@ inside your ``ai_interaction`` after the run, including on its exception path.
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import functools
 import importlib
 import inspect
@@ -35,7 +37,7 @@ _flush_lock = threading.RLock()
 
 
 @dataclass
-class _Pending:
+class _Event:
     interaction: Interaction
     timestamp: int
     kind: str
@@ -48,16 +50,202 @@ class _RunState:
         default_factory=lambda: BoundedDict("crewai.calls")
     )
     tool_starts: BoundedDict[str, int] = field(default_factory=lambda: BoundedDict("crewai.tool_starts"))
-    tools: BoundedDict[tuple[int, str | None, str], str] = field(
+    tools: BoundedDict[tuple[str | int, str], str] = field(
         default_factory=lambda: BoundedDict("crewai.tools")
     )
 
 
 _run_states: WeakKeyDictionary[Interaction, _RunState] = WeakKeyDictionary()
-_pending: BoundedDict[str, _Pending] = BoundedDict("crewai.events")
 _listeners: list[tuple[Any, Any]] = []
 _patches: list[tuple[Any, str, Any, Any]] = []
 _bus: Any = None
+
+
+@dataclass
+class _Request:
+    source: Any
+    asynchronous: bool
+    arguments: dict[str, Any]
+
+
+_request: contextvars.ContextVar[_Request | None] = contextvars.ContextVar("crewai.request", default=None)
+_direct_completion: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "crewai.direct_completion", default=False
+)
+
+
+def _patch(target: Any, name: str, wrapped: Any) -> None:
+    original = inspect.getattr_static(target, name)
+    setattr(target, name, wrapped)
+    _patches.append((target, name, original, wrapped))
+
+
+def _wrap_llm(original: Any, asynchronous: bool) -> Any:
+    signature = inspect.signature(original)
+
+    def prepare(args: Any, kwargs: Any) -> Any:
+        arguments = signature.bind(*args, **kwargs).arguments
+        interaction = current_interaction()
+        metadata = {
+            "available_functions": bool(arguments.get("available_functions")),
+            "from_agent": arguments.get("from_agent"),
+            "from_task": arguments.get("from_task"),
+            "messages": arguments.get("messages") if interaction and interaction.capture_content else None,
+        }
+        return _request.set(_Request(args[0], asynchronous, metadata))
+
+    if asynchronous:
+
+        @functools.wraps(original)
+        async def awrapper(*args: Any, **kwargs: Any) -> Any:
+            token = prepare(args, kwargs)
+            try:
+                return await original(*args, **kwargs)
+            finally:
+                _request.reset(token)
+
+        return awrapper
+
+    @functools.wraps(original)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        token = prepare(args, kwargs)
+        try:
+            return original(*args, **kwargs)
+        finally:
+            _request.reset(token)
+
+    return wrapper
+
+
+def _patch_llm(cls: Any, name: str) -> None:
+    if any(target is cls and attr == name for target, attr, _, _ in _patches):
+        return
+    original = cls.__dict__.get(name)
+    if original is None:
+        return
+    _patch(cls, name, _wrap_llm(original, name == "acall"))
+    provider = cls.__module__.split(".providers.")[-1].split(".")[0]
+    observers: dict[str, list[tuple[str, str | None, str]]] = {
+        "anthropic": [("_extract_finish_reason_and_id", "_extract_anthropic_token_usage", "anthropic")],
+        "openai": [
+            ("_extract_chat_finish_reason_and_id", "_extract_openai_token_usage", "chat"),
+            ("_extract_responses_finish_reason_and_id", "_extract_responses_token_usage", "responses"),
+        ],
+        "azure": [("_extract_finish_reason_and_id", "_extract_azure_token_usage", "chat")],
+        "gemini": [("_extract_finish_reason_and_id", "_extract_token_usage", "gemini")],
+        "bedrock": [("_extract_finish_reason_and_id", None, "bedrock")],
+    }
+    for extractor, usage, shape in observers.get(provider, []):
+        if not any(target is cls and attr == extractor for target, attr, _, _ in _patches):
+            _observe_response(cls, extractor, usage, shape)
+
+
+def _response_tools(response: Any, shape: str) -> list[Any]:
+    if shape == "anthropic":
+        return [c for c in get(response, "content", []) if get(c, "type") == "tool_use"]
+    if shape == "responses":
+        return [c for c in get(response, "output", []) if get(c, "type") == "function_call"]
+    if shape == "bedrock":
+        message = get(get(response, "output"), "message")
+        return [get(c, "toolUse") for c in get(message, "content", []) if get(c, "toolUse")]
+    if shape == "gemini":
+        candidates = get(response, "candidates") or []
+        content = get(candidates[0], "content") if candidates else None
+        return [c for c in get(content, "parts", []) if get(c, "function_call")]
+    choices = get(response, "choices") or []
+    if not choices:
+        return []
+    return get(get(choices[0], "message"), "tool_calls", []) or []
+
+
+def _tool(call: Any, capture: bool) -> dict[str, Any]:
+    function = get(call, "function") or get(call, "function_call") or call
+    arguments = get(call, "input")
+    if arguments is None:
+        arguments = get(function, "args", get(function, "arguments"))
+    return {
+        "id": get(call, "call_id") or get(call, "id") or get(call, "toolUseId"),
+        "name": get(function, "name"),
+        "args": parse_arguments(arguments) if capture else None,
+    }
+
+
+def _observe_response(cls: Any, extractor: str, usage: str | None, shape: str) -> None:
+    # Native available_functions paths can return before emitting a provider
+    # completion. Observe per-response metadata before local execution instead.
+    extract = getattr(cls, extractor)
+
+    def record_response(response: Any, result: Any) -> None:
+        request = _request.get()
+        calls = _response_tools(response, shape)
+        if request and request.arguments.get("available_functions") and calls:
+            events = importlib.import_module("crewai.events")
+            event = events.LLMCallCompletedEvent(
+                response=calls,
+                call_type="tool_call",
+                model=request.source.model,
+                call_id=importlib.import_module("crewai.llms.base_llm").get_current_call_id(),
+                usage=getattr(request.source, usage)(response) if usage else get(response, "usage"),
+                finish_reason=result[0],
+                response_id=result[1],
+                messages=request.arguments.get("messages"),
+                from_agent=request.arguments.get("from_agent"),
+                from_task=request.arguments.get("from_task"),
+            )
+            _listen(request.source, event)
+
+    @functools.wraps(extract)
+    def response_metadata(response: Any) -> Any:
+        result = extract(response)
+        safe_call(record_response, response, result)
+        return result
+
+    _patch(cls, extractor, staticmethod(response_metadata))
+
+
+def _instrument_llms() -> None:
+    base = importlib.import_module("crewai.llms.base_llm").BaseLLM
+    original = base._wrap_call_method.__func__
+    emit_completed = base._emit_call_completed_event
+    signature = inspect.signature(emit_completed)
+
+    @functools.wraps(emit_completed)
+    def completion(source: Any, *args: Any, **kwargs: Any) -> Any:
+        # CrewAI dispatches listeners across ten workers. Account for requested tools
+        # at the emit site so execution cannot overtake its provider request event.
+        def record() -> None:
+            arguments = dict(signature.bind(source, *args, **kwargs).arguments)
+            arguments.pop("self", None)
+            event = importlib.import_module("crewai.events").LLMCallCompletedEvent(
+                **arguments,
+                model=source.model,
+                call_id=importlib.import_module("crewai.llms.base_llm").get_current_call_id(),
+            )
+            _listen(source, event)
+
+        safe_call(record)
+        token = _direct_completion.set(True)
+        try:
+            return emit_completed(source, *args, **kwargs)
+        finally:
+            _direct_completion.reset(token)
+
+    _patch(base, "_emit_call_completed_event", completion)
+
+    def wrap_method(cls: Any, name: str) -> None:
+        original(cls, name)
+        with _lock:
+            _patch_llm(cls, name)
+
+    _patch(base, "_wrap_call_method", classmethod(wrap_method))
+
+    def visit(cls: Any) -> None:
+        for child in cls.__subclasses__():
+            for name in ("call", "acall"):
+                _patch_llm(child, name)
+            visit(child)
+
+    visit(base)
 
 
 def _provider(source: Any, model: str | None) -> str:
@@ -83,7 +271,9 @@ def _error(error: Any) -> str:
 
 
 def _wrapped_failure(source: Any) -> bool:
-    if any(isinstance(get(source, name), ClientProxy) for name in ("_client", "_async_client")):
+    request = _request.get()
+    slot = "_async_client" if request and request.asynchronous else "_client"
+    if request is not None and request.source is source and isinstance(get(source, slot), ClientProxy):
         return True
     lite = sys.modules.get("rudderstack.ai.litellm")
     module = sys.modules.get("litellm")
@@ -95,16 +285,30 @@ def _listen(source: Any, event: Any) -> None:
     if interaction is None or interaction.ended or _core._suppressed.get():
         return
     kind = event.type
+    if kind == "llm_call_completed" and _direct_completion.get():
+        return
     data: dict[str, Any] = {
         "call_id": get(event, "call_id"),
         "agent_name": get(event, "agent_role"),
         "started_event_id": get(event, "started_event_id"),
         "source_key": id(source),
+        "agent_key": get(event, "agent_id") or get(event, "agent_key") or get(event, "agent_role"),
     }
     if kind.startswith("llm_call"):
         model = get(event, "model") or get(source, "model")
         data.update(model=model, provider=_provider(source, model))
         if kind == "llm_call_completed":
+            # BaseLLM emits a second completion for the local function's return value.
+            # Native tool requests have usage/response metadata, unlike this result.
+            if (
+                get(get(event, "call_type"), "value", get(event, "call_type")) == "tool_call"
+                and get(event, "usage") is None
+                and not get(event, "response_id")
+            ):
+                return
+            response = event.response
+            calls = response if isinstance(response, list) else []
+            data["requested_tools"] = [_tool(c, interaction.capture_content) for c in calls]
             data.update(
                 usage_fields=_usage(get(event, "usage"), data["provider"]),
                 response_id=get(event, "response_id"),
@@ -119,15 +323,7 @@ def _listen(source: Any, event: Any) -> None:
                     "input_messages": _input(data["provider"], get(event, "messages")),
                     "output_text": response if isinstance(response, str) else None,
                     "output_tool_calls": tool_calls(
-                        [
-                            {
-                                "name": get(c, "name") or get(get(c, "function"), "name"),
-                                "args": get(c, "input")
-                                if get(c, "input") is not None
-                                else parse_arguments(get(get(c, "function"), "arguments")),
-                            }
-                            for c in calls
-                        ]
+                        [{"name": c["name"], "args": c["args"]} for c in data["requested_tools"]]
                     ),
                 }
         elif kind == "llm_call_failed":
@@ -155,8 +351,9 @@ def _listen(source: Any, event: Any) -> None:
     elif kind == "crew_kickoff_completed" and interaction.capture_content:
         data["answer"] = get(event.output, "raw")
     with _lock:
-        _pending[event.event_id] = _Pending(
-            interaction, int(event.timestamp.timestamp() * 1_000_000_000), kind, data
+        _record(
+            event.event_id,
+            _Event(interaction, int(event.timestamp.timestamp() * 1_000_000_000), kind, data),
         )
 
 
@@ -192,79 +389,84 @@ def _usage(usage: dict[str, Any] | None, provider: str) -> dict[str, Any]:
     }
 
 
-def _drain() -> None:
-    with _lock:
-        events = sorted(_pending.items(), key=lambda item: item[1].timestamp)
-        _pending.clear()
-    for event_id, pending in events:
-        i, kind, d = pending.interaction, pending.kind, pending.data
-        if i.ended:
-            continue
-        state = _run_states.setdefault(i, _RunState())
-        key = d.get("call_id") or ""
-        if kind == "llm_call_started":
-            state.starts[key] = (pending.timestamp, d.get("content", {}))
-            if d.get("prompt"):
-                safe_call(i._note_request, d["prompt"])
-        elif kind in ("llm_call_completed", "llm_call_failed"):
-            started, input_content = state.starts.get(key, (None, {}))
-            reason = d.get("finish_reason")
-            reason = reason if isinstance(reason, str) else ""
-            reason = {
-                "end_turn": "stop",
-                "stop_sequence": "stop",
-                "max_tokens": "length",
-                "tool_use": "tool_calls",
-                "content_filtered": "content_filter",
-            }.get(reason, reason)
-            reason = gemini_finish_reason(reason)
-            safe_call(
-                i.record_call,
-                provider=d["provider"],
-                model=d["model"],
-                response_id=d.get("response_id"),
-                finish_reason=reason,
-                agent_name=d.get("agent_name"),
-                error_type=d.get("error_type"),
-                started_ns=started,
-                ended_ns=pending.timestamp,
-                integration=INTEGRATION,
-                **d.get("usage_fields", {"usage_known": False}),
-                **d.get("content", input_content),
-            )
-            if d.get("answer"):
-                safe_call(i._note_answer, d["answer"])
-        elif kind.startswith(("tool_usage", "tool_failure")):
-            tool_key = (d["source_key"], d.get("agent_name"), d["tool_name"])
-            tool_id = d.get("started_event_id") or state.tools.get(tool_key) or event_id
-            tool_id = "span:crewai:" + tool_id.removeprefix("span:crewai:")
-            if kind == "tool_usage_started":
-                state.tools[tool_key] = tool_id
-                state.tool_starts[tool_id] = pending.timestamp
+def _record(event_id: str, pending: _Event) -> None:
+    """Record accounting immediately; only start/pairing metadata may be evicted."""
+    i, kind, d = pending.interaction, pending.kind, pending.data
+    if i.ended:
+        return
+    state = _run_states.setdefault(i, _RunState())
+    key = d.get("call_id") or ""
+    if kind == "llm_call_started":
+        state.starts[key] = (pending.timestamp, d.get("content", {}))
+        if d.get("prompt"):
+            safe_call(i._note_request, d["prompt"])
+    elif kind in ("llm_call_completed", "llm_call_failed"):
+        started, input_content = state.starts.pop(key, (None, {}))
+        reason = d.get("finish_reason")
+        reason = reason if isinstance(reason, str) else ""
+        reason = {
+            "end_turn": "stop",
+            "stop_sequence": "stop",
+            "max_tokens": "length",
+            "tool_use": "tool_calls",
+            "content_filtered": "content_filter",
+        }.get(reason, reason)
+        reason = gemini_finish_reason(reason)
+        safe_call(
+            i.record_call,
+            provider=d["provider"],
+            model=d["model"],
+            response_id=d.get("response_id"),
+            finish_reason=reason,
+            agent_name=d.get("agent_name"),
+            error_type=d.get("error_type"),
+            started_ns=started,
+            ended_ns=pending.timestamp,
+            integration=INTEGRATION,
+            **d.get("usage_fields", {"usage_known": False}),
+            **d.get("content", input_content),
+        )
+        for call in d.get("requested_tools", []):
             safe_call(
                 i.record_tool_call,
-                tool_call_ids=[tool_id],
-                tool_names=[d["tool_name"]],
-                tool_args=[d.get("tool_args")],
+                tool_call_ids=[call["id"] or f"crewai:request:{event_id}:{call['name']}"],
+                tool_names=[call["name"]],
+                tool_args=[call["args"]],
                 agent_name=d.get("agent_name"),
-                span=True,
-                started_ns=pending.timestamp,
             )
-            if kind != "tool_usage_started":
-                duration = d.get("duration_ms")
-                if kind == "tool_usage_error" and duration is None and tool_id in state.tool_starts:
-                    duration = max(0, (pending.timestamp - state.tool_starts[tool_id]) / 1_000_000)
-                # Cache hits are successful logical uses, with zero execution time.
-                safe_call(
-                    i.record_tool_result,
-                    tool_id,
-                    error=d.get("error"),
-                    error_type=d.get("error_type"),
-                    duration_ms=0 if d.get("from_cache") else duration,
-                    **({"result": d["result"]} if "result" in d else {}),
-                )
-        elif d.get("answer"):
+        if d.get("answer"):
             safe_call(i._note_answer, d["answer"])
+    elif kind.startswith(("tool_usage", "tool_failure")):
+        tool_key = (d.get("agent_key") or d["source_key"], d["tool_name"])
+        tool_id = d.get("started_event_id") or state.tools.get(tool_key) or event_id
+        tool_id = "span:crewai:" + tool_id.removeprefix("span:crewai:")
+        if kind == "tool_usage_started":
+            state.tools[tool_key] = tool_id
+            state.tool_starts[tool_id] = pending.timestamp
+        safe_call(
+            i.record_tool_call,
+            tool_call_ids=[tool_id],
+            tool_names=[d["tool_name"]],
+            tool_args=[d.get("tool_args")],
+            agent_name=d.get("agent_name"),
+            span=True,
+            started_ns=pending.timestamp,
+        )
+        if kind != "tool_usage_started":
+            duration = d.get("duration_ms")
+            if kind == "tool_usage_error" and duration is None and tool_id in state.tool_starts:
+                duration = max(0, (pending.timestamp - state.tool_starts[tool_id]) / 1_000_000)
+            # Cache hits are successful logical uses, with zero execution time.
+            safe_call(
+                i.record_tool_result,
+                tool_id,
+                error=d.get("error"),
+                error_type=d.get("error_type"),
+                duration_ms=0 if d.get("from_cache") else duration,
+                **({"result": d["result"]} if "result" in d else {}),
+            )
+    elif d.get("answer"):
+        safe_call(i._note_answer, d["answer"])
 
 
 def flush() -> bool:
@@ -278,7 +480,6 @@ def flush() -> bool:
         return True
     with _flush_lock:
         done = safe_call(_bus.flush)
-        safe_call(_drain)
         return done is True
 
 
@@ -292,8 +493,7 @@ def _begin(analytics: AnalyticsClient | None) -> tuple[Interaction | None, Any]:
     return interaction, _core._interaction_var.set(interaction)
 
 
-def _finish(owned: Interaction | None, token: Any, error: BaseException | None) -> None:
-    safe_call(flush)
+def _finish(owned: Interaction | None, token: Any, error: BaseException | None, drained: bool) -> None:
     if owned is not None:
         if error is not None:
             safe_call(
@@ -301,6 +501,8 @@ def _finish(owned: Interaction | None, token: Any, error: BaseException | None) 
                 _core.status_for_exception(error),
                 _core.answer_error_type_for_exception(error),
             )
+        if not drained and error is None:
+            safe_call(owned.note_outcome, "cancelled", "cancelled")
         safe_call(owned.end)
         _core._interaction_var.reset(token)
 
@@ -321,7 +523,8 @@ def _wrap(original: Any, analytics: AnalyticsClient | None) -> Any:
                 error = exc
                 raise
             finally:
-                _finish(owned, token, error)
+                drained = await asyncio.to_thread(flush)
+                _finish(owned, token, error, drained)
 
         return async_wrapper
 
@@ -340,7 +543,7 @@ def _wrap(original: Any, analytics: AnalyticsClient | None) -> Any:
             error = exc
             raise
         finally:
-            _finish(owned, token, error)
+            _finish(owned, token, error, safe_call(flush) is True)
 
     return wrapper
 
@@ -359,6 +562,7 @@ def instrument_crewai(*, analytics: AnalyticsClient | None = None) -> None:
         if _listeners:
             return
         _bus = events.crewai_event_bus
+        _instrument_llms()
         for name in (
             "LLMCallStartedEvent",
             "LLMCallCompletedEvent",
@@ -393,7 +597,7 @@ def uninstrument_crewai() -> None:
             _bus.off(event_type, handler)
         _listeners.clear()
         for target, name, original, wrapped in _patches:
-            if getattr(target, name) is wrapped:
+            if inspect.getattr_static(target, name) is wrapped:
                 setattr(target, name, original)
         _patches.clear()
         _run_states.clear()

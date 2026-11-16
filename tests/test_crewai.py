@@ -454,18 +454,28 @@ def test_provider_fallbacks(analytics, instrumented, source, model, expected):
     assert analytics.one("ai_response_received")["properties"]["primary_provider"] == expected
 
 
-def test_tool_failure_detected_and_finished_count_once(analytics, instrumented):
+def test_tool_failure_detected_and_finished_count_once(analytics, server, instrumented):
     from crewai.tools.tool_failure import ToolFailure, ToolFailurePolicy
 
     rudderstack.ai.configure(tool_breakdown=True)
     failure = ToolFailure(message="service failed")
-    fields = {"tool_name": "lookup", "tool_args": {}}
+    agent = crew(server).agents[0]
+    from crewai.tools import tool
+
+    @tool
+    def lookup() -> str:
+        """Look up a value."""
+        return "failed"
+
+    fields = {"tool_name": "lookup", "tool_args": {}, "agent_id": str(agent.id), "agent_role": agent.role}
     now = datetime.now(UTC)
     with ai_interaction(user_id="u"):
-        emit(None, events.ToolUsageStartedEvent(**fields))
-        emit(None, events.ToolFailureDetectedEvent(**fields, failure=failure, policy=ToolFailurePolicy.RAISE))
+        emit(lookup, events.ToolUsageStartedEvent(**fields))
         emit(
-            None,
+            agent, events.ToolFailureDetectedEvent(**fields, failure=failure, policy=ToolFailurePolicy.RAISE)
+        )
+        emit(
+            lookup,
             events.ToolUsageFinishedEvent(
                 **fields, started_at=now, finished_at=now, output="failed", failure=failure
             ),
@@ -502,3 +512,252 @@ def test_crew_exception_propagates_and_owned_interaction_ends(analytics, server,
         target.kickoff()
     assert rudderstack.ai.current_interaction() is None
     assert analytics.one("ai_response_received")["properties"]["response_status"] == "error"
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("mode", ["call", "acall"])
+async def test_available_function_result_is_not_a_model_call(analytics, server, instrumented, wrapped, mode):
+    reply = {
+        **REPLY,
+        "content": [{"type": "tool_use", "id": "tool-native", "name": "lookup", "input": {"city": "Paris"}}],
+        "stop_reason": "tool_use",
+    }
+    server.script("messages", {"json": reply})
+    native = llm(server)
+    if wrapped:
+        slot = "_async_client" if mode == "acall" else "_client"
+        client = native._get_async_client() if mode == "acall" else native._get_sync_client()
+        setattr(native, slot, wrap_anthropic(client))
+    with ai_interaction(user_id="u"):
+        result = getattr(native, mode)(
+            "Weather?",
+            tools=[
+                {
+                    "name": "lookup",
+                    "description": "Weather",
+                    "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}},
+                }
+            ],
+            available_functions={"lookup": lambda city: "sunny"},
+        )
+        if mode == "acall":
+            result = await result
+        assert result == "sunny"
+        flush()
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["total_input_tokens"], p["total_output_tokens"], p["tool_call_count"]) == (
+        1,
+        60,
+        4,
+        1,
+    )
+    assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize(("mode", "wrapped_slot"), [("acall", "_client"), ("call", "_async_client")])
+async def test_failure_uses_only_serving_client(analytics, server, instrumented, mode, wrapped_slot):
+    server.script(
+        "messages",
+        {
+            "status": 401,
+            "json": {"type": "error", "error": {"type": "authentication_error", "message": "invalid key"}},
+        },
+    )
+    native = llm(server)
+    getter = native._get_sync_client if wrapped_slot == "_client" else native._get_async_client
+    setattr(native, wrapped_slot, wrap_anthropic(getter()))
+    with ai_interaction(user_id="u"):
+        if mode == "acall":
+            with pytest.raises(Exception, match="invalid key"):
+                await native.acall("hi")
+        else:
+            with pytest.raises(Exception, match="invalid key"):
+                native.call("hi")
+        flush()
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["error_type"]) == (1, "auth_error")
+
+
+def test_completed_events_survive_map_limit_before_flush(analytics, server, instrumented):
+    rudderstack.ai.configure(limits={"max_map_entries": 2})
+    native = llm(server)
+    with ai_interaction(user_id="u"):
+        for index in range(8):
+            emit(
+                native,
+                completed(
+                    call_id=str(index), response_id=str(index), usage={"input_tokens": 10, "output_tokens": 4}
+                ),
+            )
+        flush()
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["total_input_tokens"], p["total_output_tokens"]) == (8, 80, 32)
+
+
+@pytest.mark.parametrize("execute", [False, True])
+@pytest.mark.parametrize("capture", [False, True])
+def test_native_requested_tools_count_and_join_execution(analytics, server, instrumented, execute, capture):
+    rudderstack.ai.configure(capture_content=capture, tool_breakdown=True)
+    server.script(
+        "messages",
+        {
+            "json": {
+                **REPLY,
+                "content": [
+                    {"type": "tool_use", "id": "tool-request", "name": "lookup", "input": {"city": "Paris"}}
+                ],
+                "stop_reason": "tool_use",
+            }
+        },
+    )
+    native = llm(server)
+    agent = crew(server).agents[0]
+    with ai_interaction(user_id="u"):
+        response = native.call(
+            "Weather?",
+            tools=[{"name": "lookup", "description": "Weather", "input_schema": {"type": "object"}}],
+            from_agent=agent,
+        )
+        assert response[0].name == "lookup"
+        if execute:
+            native._handle_tool_execution(
+                "lookup", {"city": "Paris"}, {"lookup": lambda city: "sunny"}, from_agent=agent
+            )
+        flush()
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["tool_call_count"]) == (1, 1)
+    assert p["tool_breakdown"][0]["tool_name"] == "lookup"
+
+
+def test_bus_timeout_marks_owned_answer_cancelled(analytics, server, instrumented, monkeypatch):
+    import threading
+
+    entered, release = threading.Event(), threading.Event()
+
+    def blocked(source, event):
+        entered.set()
+        release.wait(10)
+
+    bus.on(events.LLMCallCompletedEvent)(blocked)
+    real_flush = bus.flush
+    monkeypatch.setattr(bus, "flush", lambda: real_flush(timeout=0.01))
+    try:
+        crew(server).kickoff()
+        assert entered.wait(2)
+        p = analytics.one("ai_response_received")["properties"]
+        assert (p["response_status"], p["error_type"]) == ("cancelled", "cancelled")
+    finally:
+        release.set()
+        real_flush()
+        bus.off(events.LLMCallCompletedEvent, blocked)
+
+
+async def test_async_kickoff_flush_does_not_block_loop(analytics, server, instrumented, monkeypatch):
+    import threading
+
+    import rudderstack.ai.crewai as integration
+
+    entered, release = threading.Event(), threading.Event()
+    real_flush = integration.flush
+    timed_out = []
+
+    def waiting_flush():
+        entered.set()
+        timed_out.append(not release.wait(0.5))
+        return real_flush()
+
+    monkeypatch.setattr(integration, "flush", waiting_flush)
+
+    async def heartbeat():
+        assert await asyncio.to_thread(entered.wait, 2)
+        release.set()
+
+    await asyncio.gather(crew(server).akickoff(), heartbeat())
+    assert timed_out == [False]
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
+
+
+@pytest.mark.parametrize("api", ["completions", "responses"])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_openai_available_function_records_real_request(analytics, server, instrumented, api, wrapped):
+    from rudderstack.ai.openai import wrap_openai
+
+    if api == "completions":
+        reply = {
+            "id": "chatcmpl-local",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "gpt-4o-mini",
+            "choices": [
+                {
+                    "index": 0,
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "call-local",
+                                "type": "function",
+                                "function": {"name": "lookup", "arguments": "{}"},
+                            }
+                        ],
+                    },
+                }
+            ],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14},
+        }
+        route = "chat"
+    else:
+        reply = {
+            "id": "resp-local",
+            "object": "response",
+            "created_at": 1,
+            "model": "gpt-4o-mini",
+            "status": "completed",
+            "output": [
+                {
+                    "id": "fc-local",
+                    "type": "function_call",
+                    "call_id": "call-local",
+                    "name": "lookup",
+                    "arguments": "{}",
+                    "status": "completed",
+                }
+            ],
+            "usage": {"input_tokens": 10, "output_tokens": 4, "total_tokens": 14},
+            "parallel_tool_calls": True,
+            "tool_choice": "auto",
+            "tools": [],
+        }
+        route = "responses"
+    server.script(route, {"json": reply})
+    native = crewai.LLM(model="openai/gpt-4o-mini", api=api, api_key="test", base_url=server.url)
+    if wrapped:
+        native._client = wrap_openai(native._get_sync_client())
+    with ai_interaction(user_id="u"):
+        assert (
+            native.call(
+                "Look it up",
+                tools=[
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "lookup",
+                            "description": "Look up a value",
+                            "parameters": {"type": "object"},
+                        },
+                    }
+                ],
+                available_functions={"lookup": lambda: "found"},
+            )
+            == "found"
+        )
+        flush()
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["llm_call_count"], p["total_input_tokens"], p["total_output_tokens"], p["tool_call_count"]) == (
+        1,
+        10,
+        4,
+        1,
+    )
