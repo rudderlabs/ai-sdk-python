@@ -23,6 +23,13 @@ Mask = Callable[[str], str | None]
 _TOOL_CALL_KEYS = frozenset(TOOL_CALL_CONTENT_ATTRIBUTE_KEYS)
 _HTTP_KEYS = frozenset(HTTP_URL_ATTRIBUTE_KEYS)
 _URL_CUT = re.compile(r"[?#]")
+_TOOL_SPAN_MARKERS = (
+    ("gen_ai.operation.name", "execute_tool"),
+    ("openinference.span.kind", "TOOL"),
+    ("traceloop.span.kind", "tool"),
+    ("ai.operationId", "ai.toolCall"),
+    ("langsmith.span.kind", "tool"),
+)
 _ERROR_KEYS = frozenset({"exception.message", "exception.stacktrace", "error.message"})
 """Error text keeps the messages kind even on a tool span."""
 
@@ -95,10 +102,10 @@ def encode_span(
     scope_name = getattr(span.instrumentation_scope, "name", None) or None
     kinds = span_kinds(capture_content)
     # A tool-execution span: its message content is the tool's arguments and result (tool_calls kind).
+    # Markers: GenAI semconv (also Pydantic AI v3+ and Eve), OpenInference, Traceloop, the Vercel AI SDK
+    # (ai.toolCall spans) and LangSmith's OTel exporter.
     own = getattr(span, "attributes", None) or {}
-    tool_span = (
-        own.get("gen_ai.operation.name") == "execute_tool" or own.get("openinference.span.kind") == "TOOL"
-    )
+    tool_span = any(own.get(key) == value for key, value in _TOOL_SPAN_MARKERS)
 
     def attributes(raw: Any, all_content: bool = False, tool_scope: bool = False) -> list[JsonDict]:
         out = []
