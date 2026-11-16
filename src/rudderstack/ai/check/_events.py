@@ -86,6 +86,10 @@ CONTENT = {
     "capability_detail",
     "error_message",
     "feedback_text",
+    # Per-call content (llm_calls); input_truncated is a boolean marker and is not checked.
+    "input_messages",
+    "output_text",
+    "output_tool_calls",
 }
 RAW_MCP = {
     "arguments",
