@@ -1,0 +1,612 @@
+"""Claude Managed Agents integration: ``rudderstack.ai.claude_managed_agents``.
+
+Anthropic runs the agent loop on its servers; the session's event stream reports each model
+request's usage (``span.model_request_end``) and each tool call. This adapter reads those events
+and passes them through unchanged. Only the session's primary thread is on that stream.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+import uuid
+from collections.abc import AsyncIterable, AsyncIterator, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+from . import _core
+from ._bounded import BoundedDict, BoundedSet
+from ._capture import capture_content_of
+from ._classify import warn_once
+from ._core import (
+    AnalyticsClient,
+    Interaction,
+    current_context,
+    current_interaction,
+    safe_call,
+    start_interaction,
+)
+
+__all__ = ["atrack_session_events", "track_session_events"]
+
+INTEGRATION = "claude-managed-agents"
+GRADER = "outcome_grader"  # agent_name of outcome grader cycles
+
+# ``session.error`` types -> spec ``error_type``; any other is ``api_error``.
+_SESSION_ERRORS = {
+    "model_rate_limited_error": "rate_limit",
+    "billing_error": "rate_limit",
+    "model_overloaded_error": "api_error",
+    "model_request_failed_error": "api_error",
+    "mcp_authentication_failed_error": "auth_error",
+    "repository_authentication_error": "auth_error",
+    "repository_forbidden_error": "auth_error",
+    "mcp_connection_failed_error": "connection_error",
+    "credential_host_unreachable_error": "connection_error",
+    "repository_not_found_error": "invalid_request",
+    "repository_checkout_error": "invalid_request",
+    "repository_clone_error": "invalid_request",
+}
+
+# Events that settle work already in progress: a turn they open continues an earlier one.
+_SETTLE_EVENTS = frozenset(
+    {"user.custom_tool_result", "user.tool_confirmation", "user.tool_result", "user.interrupt"}
+)
+
+# Turns paused at requires_action, by session ID: a later stream of the session resumes them.
+_paused_turns: BoundedDict[str, Interaction] = BoundedDict("claude-managed-agents.paused")
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_FRACTION = re.compile(r"(\.\d{6})\d+")
+
+
+def _obj(value: Any) -> dict[str, Any] | None:
+    return value if isinstance(value, dict) else None
+
+
+def _str(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _num(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _event_dict(event: Any) -> dict[str, Any] | None:
+    """An SDK event model or a plain dict, as JSON-shaped data."""
+    if isinstance(event, dict):
+        return event
+    dump = getattr(event, "model_dump", None)
+    if callable(dump):
+        data = dump(mode="json")
+        return data if isinstance(data, dict) else None
+    return None
+
+
+def _time_of(event: Mapping[str, Any]) -> int | None:
+    """Server time of an event in whole epoch milliseconds (as JavaScript's ``Date.parse``)."""
+    value = event.get("processed_at")
+    if not isinstance(value, str):
+        return None
+    try:
+        at = datetime.fromisoformat(_FRACTION.sub(r"\1", value.replace("Z", "+00:00")))
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=UTC)
+    return (at - _EPOCH) // _MS
+
+
+_MS = datetime(1970, 1, 1, 0, 0, 0, 1000, tzinfo=UTC) - _EPOCH
+
+
+def _text_of(content: Any) -> str | None:
+    """The text blocks of event content, joined; ``None`` when there are none."""
+    if not isinstance(content, list):
+        return None
+    text = "".join(
+        b["text"]
+        for b in content
+        if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
+    )
+    return text or None
+
+
+@dataclass
+class _Call:
+    usage: dict[str, Any]
+    model: str | None
+    agent_name: str | None
+    service_tier: str | None = None
+    error_type: str | None = None
+    output_text: str | None = None
+    start_at: int | None = None
+    end_at: int | None = None
+
+
+@dataclass
+class _Tool:
+    id: str
+    name: str | None
+    mcp_server: str | None
+    args: Any
+    at: int | None
+    error: bool | None = None
+    error_type: str | None = None
+    duration_ms: float | None = None
+    result: Any = None
+    settled: bool = False
+
+
+@dataclass
+class _Turn:
+    start_at: int | None
+    continuation: bool
+    last_at: int | None = None
+    prompted: bool = False
+    prompt_text: str | None = None
+    starts: dict[str, int | None] = field(default_factory=dict)
+    model_error: str | None = None  # a model failure session.error reported since the latest request started
+    request_text: str | None = None  # agent text since the latest request started
+    calls: list[_Call] = field(default_factory=list)
+    tools: dict[str, _Tool] = field(default_factory=dict)
+    blocking: dict[str, str] = field(default_factory=dict)  # blocking event IDs -> pause reason
+    answer: str | None = None
+    interrupted: bool = False
+    error_type: str | None = None
+    waiting: str | None = None  # the session is idle waiting on the app (requires_action)
+    compactions: int = 0
+    resumed: Interaction | None = None  # the paused answer this turn continues
+
+
+class _SessionTracker:
+    def __init__(
+        self,
+        *,
+        session: Any,
+        model: str | None,
+        agent_name: str | None,
+        analytics: AnalyticsClient | None,
+        interaction: Interaction | None,
+        conversation_id: str | None,
+        options: dict[str, Any],
+    ) -> None:
+        session_data = _event_dict(session) or {}
+        self._session_id = _str(session_data.get("id"))
+        agent = _obj(session_data.get("agent")) or {}
+        agent_model = agent.get("model")
+        self._model = _str(model) or (
+            _str(agent_model) if isinstance(agent_model, str) else _str((_obj(agent_model) or {}).get("id"))
+        )
+        self._agent_name = agent_name
+        self._analytics = analytics
+        self._interaction = interaction
+        self._conversation_id = conversation_id
+        self._options = options
+        self._seen: BoundedSet[str] = BoundedSet("claude-managed-agents.events")
+        self._turn: _Turn | None = None
+        self._running_at: int | None = None  # the latest session.status_running outside a turn
+        self._last_error: str | None = None
+
+    def observe(self, event: dict[str, Any]) -> None:
+        kind = _str(event.get("type"))
+        if kind is None:
+            return
+        event_id = _str(event.get("id"))
+        if event_id is not None:
+            # The consolidation pattern (stream + history) repeats events.
+            if event_id in self._seen:
+                return
+            self._seen.add(event_id)
+        at = _time_of(event)
+        if _str(event.get("session_thread_id")) and kind.startswith("agent."):
+            # Cross-posted from a subagent thread: not this thread's work.
+            if self._turn is not None and event_id is not None:
+                if kind == "agent.custom_tool_use":
+                    self._turn.blocking[event_id] = "deferred_tool"
+                elif event.get("evaluated_permission") == "ask":
+                    self._turn.blocking[event_id] = "approval"
+            return
+        if kind == "session.status_running":
+            if self._turn is None:
+                self._running_at = at
+        elif kind in ("user.message", "user.define_outcome"):
+            turn = self._open(kind, at)
+            if not turn.prompted:
+                turn.prompted = True
+                turn.prompt_text = (
+                    _text_of(event.get("content"))
+                    if kind == "user.message"
+                    else _str(event.get("description"))
+                )
+        elif kind == "user.custom_tool_result":
+            self._settle(self._open(kind, at), _str(event.get("custom_tool_use_id")), event, at)
+        elif kind == "user.tool_result":
+            self._settle(self._open(kind, at), _str(event.get("tool_use_id")), event, at)
+        elif kind == "user.tool_confirmation":
+            turn = self._open(kind, at)
+            tool = turn.tools.get(_str(event.get("tool_use_id")) or "")
+            if tool is not None and event.get("result") == "deny":
+                tool.error, tool.error_type = True, "denied"
+        elif kind == "user.interrupt":
+            self._open(kind, at).interrupted = True
+        elif kind == "span.model_request_start":
+            turn = self._open(kind, at)
+            if event_id is not None:
+                turn.starts[event_id] = at
+            turn.model_error = turn.request_text = None
+        elif kind == "span.model_request_end":
+            self._call(self._open(kind, at), event, at)
+        elif kind == "span.outcome_evaluation_end":
+            turn = self._open(kind, at)
+            turn.calls.append(
+                _Call(usage=_obj(event.get("usage")) or {}, model=None, agent_name=GRADER, end_at=at)
+            )
+        elif kind == "agent.message":
+            turn = self._open(kind, at)
+            text = _text_of(event.get("content"))
+            if text:
+                turn.answer = text
+                turn.request_text = (turn.request_text or "") + text
+        elif kind in ("agent.tool_use", "agent.mcp_tool_use", "agent.custom_tool_use"):
+            self._tool(self._open(kind, at), kind, event, event_id, at)
+        elif kind == "agent.tool_result":
+            self._settle(self._open(kind, at), _str(event.get("tool_use_id")), event, at)
+        elif kind == "agent.mcp_tool_result":
+            self._settle(self._open(kind, at), _str(event.get("mcp_tool_use_id")), event, at)
+        elif kind == "agent.thread_context_compacted":
+            self._open(kind, at).compactions += 1
+        elif kind == "session.error":
+            self._error(event)
+        elif kind == "session.status_idle":
+            self._idle(event, at)
+        elif kind == "session.status_terminated":
+            if self._turn is not None:
+                error_type = self._turn.error_type
+                self._finish("error" if error_type else "success", error_type, None, at)
+        elif kind == "session.deleted" and self._turn is not None:
+            self._finish("cancelled", "cancelled", None, at)
+
+    def close(self, error: BaseException | None = None) -> None:
+        """The stream ended or failed: a turn still open is paused, failed or cancelled."""
+        turn = self._turn
+        if turn is None:
+            return
+        if error is not None:
+            error_type = _core.error_type_for_exception(error)
+            self._finish("cancelled" if error_type == "cancelled" else "error", error_type, None, None)
+        elif turn.waiting is not None:
+            self._finish("paused", None, turn.waiting, None)
+        else:
+            self._finish("cancelled", "cancelled", None, None)
+
+    def _open(self, kind: str, at: int | None) -> _Turn:
+        turn = self._turn
+        if turn is None:
+            running = self._running_at
+            start = min(running, at) if running is not None and at is not None else at
+            turn = self._turn = _Turn(start_at=start, continuation=kind in _SETTLE_EVENTS)
+            self._running_at = None
+            if turn.continuation:
+                turn.resumed = self._resume()
+        # Any event after a requires_action idle means the app answered.
+        turn.waiting = None
+        if at is not None:
+            turn.last_at = at
+        return turn
+
+    def _resume(self) -> Interaction | None:
+        """Resumes this session's paused answer now, so its paused time and latency are right."""
+        ambient = self._interaction or current_interaction()
+        if (ambient is not None and not ambient.ended) or self._session_id is None:
+            return None
+        paused = _paused_turns.pop(self._session_id, None)
+        if paused is None or paused.ended:
+            return None
+        paused.resume()
+        return paused
+
+    def _call(self, turn: _Turn, event: dict[str, Any], at: int | None) -> None:
+        usage = _obj(event.get("model_usage")) or {}
+        failed = event.get("is_error") is True
+        start_id = _str(event.get("model_request_start_id"))
+        speed = usage.get("speed")
+        if not self._model:
+            warn_once(
+                "claude-managed-agents-model",
+                "claude-managed-agents: pass `session` or `model` to track_session_events; "
+                "calls are unpriced without a model",
+            )
+        turn.calls.append(
+            _Call(
+                usage=usage,
+                model=self._model,
+                agent_name=self._agent_name,
+                service_tier=speed if speed in ("fast", "standard") else None,
+                error_type=(turn.model_error or "api_error") if failed else None,
+                output_text=turn.request_text,
+                start_at=turn.starts.pop(start_id, None) if start_id else None,
+                end_at=at,
+            )
+        )
+        turn.model_error = turn.request_text = None
+
+    def _tool(
+        self, turn: _Turn, kind: str, event: dict[str, Any], event_id: str | None, at: int | None
+    ) -> None:
+        key = event_id or f"local:{len(turn.tools)}"
+        tool = _Tool(
+            id=key,
+            name=_str(event.get("name")),
+            mcp_server=_str(event.get("mcp_server_name")) if kind == "agent.mcp_tool_use" else None,
+            args=event.get("input"),
+            at=at,
+        )
+        if event.get("evaluated_permission") == "deny":
+            tool.error, tool.error_type = True, "denied"
+        turn.tools[key] = tool
+        if kind == "agent.custom_tool_use":
+            turn.blocking[key] = "deferred_tool"
+        elif event.get("evaluated_permission") == "ask":
+            turn.blocking[key] = "approval"
+
+    def _settle(self, turn: _Turn, tool_id: str | None, event: dict[str, Any], at: int | None) -> None:
+        tool = turn.tools.get(tool_id) if tool_id else None
+        if tool is None or tool.settled:
+            return
+        tool.settled = True
+        tool.result = event.get("content")
+        if tool.error_type != "denied":
+            tool.error = event.get("is_error") is True
+        if tool.at is not None and at is not None:
+            tool.duration_ms = max(0, at - tool.at)
+
+    def _error(self, event: dict[str, Any]) -> None:
+        error = _obj(event.get("error")) or {}
+        kind = _str(error.get("type")) or ""
+        error_type = _SESSION_ERRORS.get(kind, "api_error")
+        turn = self._turn
+        if turn is not None and kind.startswith("model_") and turn.starts:
+            turn.model_error = error_type
+        # A retried error is not the turn's outcome unless it recurs as exhausted or terminal.
+        if _str((_obj(error.get("retry_status")) or {}).get("type")) == "retrying":
+            return
+        self._last_error = error_type
+        if turn is not None:
+            turn.error_type = error_type
+
+    def _idle(self, event: dict[str, Any], at: int | None) -> None:
+        turn = self._turn
+        if turn is None:
+            return
+        stop = _obj(event.get("stop_reason")) or {}
+        reason = _str(stop.get("type"))
+        if reason == "requires_action":
+            ids = stop.get("event_ids")
+            reasons = [turn.blocking.get(str(i)) for i in ids] if isinstance(ids, list) else []
+            turn.waiting = "approval" if "approval" in reasons else next((r for r in reasons if r), "other")
+            if at is not None:
+                turn.last_at = at
+        elif reason == "refusal":
+            self._finish("error", "content_filter", None, at)
+        elif reason == "retries_exhausted":
+            self._finish("error", turn.error_type or self._last_error or "api_error", None, at)
+        elif reason == "budget_reached":
+            self._finish("incomplete", "max_budget_usd", None, at)
+        elif turn.interrupted:
+            self._finish("cancelled", "cancelled", None, at)
+        else:
+            self._finish("success", None, None, at)
+
+    def _finish(self, status: str, error_type: str | None, pause_reason: str | None, at: int | None) -> None:
+        turn = self._turn
+        self._turn = None
+        self._running_at = None
+        if turn is not None:
+            safe_call(
+                self._record, turn, status, error_type, pause_reason, at if at is not None else turn.last_at
+            )
+
+    def _record(
+        self, turn: _Turn, status: str, error_type: str | None, pause_reason: str | None, end_at: int | None
+    ) -> None:
+        # Server times map onto the local clock so that the turn ends now.
+        now_ns = time.time_ns()
+
+        def local(t: int | None) -> int | None:
+            return None if t is None or end_at is None else now_ns - max(0, end_at - t) * 1_000_000
+
+        ambient = self._interaction or current_interaction()
+        borrowed = ambient if ambient is not None and not ambient.ended else None
+        interaction = borrowed or (
+            turn.resumed if turn.resumed is not None and not turn.resumed.ended else None
+        )
+        if interaction is None:
+            options = dict(self._options)
+            if options.get("prompt_text") is None:
+                options["prompt_text"] = turn.prompt_text
+            if turn.continuation:
+                options["emit_prompt"] = False
+            interaction = start_interaction(
+                analytics=self._analytics,
+                integration=INTEGRATION,
+                conversation_id=self._conversation(),
+                **options,
+            )
+            started_ns = local(turn.start_at)
+            if started_ns is not None:
+                # The turn started before its events were read: backdate the answer's clock.
+                elapsed = max(0, time.time_ns() - started_ns)
+                interaction._started = time.monotonic() - elapsed / 1e9
+                interaction._started_ns = started_ns
+        interaction.adopt_analytics(self._analytics)
+        interaction.note_integration(INTEGRATION)
+        for call in turn.calls:
+            usage = call.usage
+            read = _num(usage.get("cache_read_input_tokens"))
+            write = _num(usage.get("cache_creation_input_tokens"))
+            interaction.record_call(
+                provider="anthropic",
+                model=call.model,
+                agent_name=call.agent_name,
+                input_tokens=_num(usage.get("input_tokens")) + read + write,
+                output_tokens=_num(usage.get("output_tokens")),
+                cached_input_tokens=read,
+                cache_write_tokens=write,
+                service_tier=call.service_tier,
+                error_type=call.error_type,
+                usage_known=call.error_type is None,
+                output_text=call.output_text,
+                started_ns=local(call.start_at),
+                ended_ns=local(call.end_at),
+                integration=INTEGRATION,
+            )
+        # The grader's model is unknown: it never becomes primary_model.
+        if turn.calls and turn.calls[-1].agent_name == GRADER and self._model:
+            interaction.set_primary_model(self._model, "anthropic")
+        tools = list(turn.tools.values())
+        if tools:
+            interaction.record_tool_call(
+                len(tools),
+                tool_call_ids=[t.id for t in tools],
+                tool_names=[t.name for t in tools],
+                tool_args=[t.args for t in tools],
+                mcp_servers=[t.mcp_server for t in tools],
+                agent_name=self._agent_name,
+            )
+            for t in tools:
+                if t.settled or t.error is not None:
+                    interaction.record_tool_result(
+                        t.id,
+                        error=t.error,
+                        error_type=t.error_type,
+                        duration_ms=t.duration_ms,
+                        result=t.result if t.settled else _core._UNSET,
+                    )
+        if turn.compactions:
+            interaction.record_compaction(turn.compactions)
+        if borrowed is not None:
+            interaction._note_answer(turn.answer)
+            interaction.note_outcome(status, error_type, pause_reason)  # type: ignore[arg-type]
+            return
+        if status == "paused":
+            interaction.pause(reason=pause_reason, response_text=turn.answer)  # type: ignore[arg-type]
+            if self._session_id is not None:
+                _paused_turns[self._session_id] = interaction
+            return
+        interaction.end(status=status, error_type=error_type, response_text=turn.answer)  # type: ignore[arg-type]
+
+    def _conversation(self) -> str:
+        """One conversation for every turn of this stream."""
+        if self._conversation_id is None:
+            ctx = current_context()
+            self._conversation_id = (
+                (ctx.conversation_id if ctx is not None and ctx.conversation_id else None)
+                or self._session_id
+                or str(uuid.uuid4())
+            )
+        return self._conversation_id
+
+
+def _tracker(
+    session: Any,
+    model: str | None,
+    agent_name: str | None,
+    analytics: AnalyticsClient | None,
+    interaction: Interaction | None,
+    interaction_kwargs: dict[str, Any],
+) -> _SessionTracker:
+    capture_content_of(interaction_kwargs.get("capture_content"))  # invalid values raise at the call site
+    conversation_id = interaction_kwargs.pop("conversation_id", None)
+    return _SessionTracker(
+        session=session,
+        model=model,
+        agent_name=agent_name,
+        analytics=analytics,
+        interaction=interaction,
+        conversation_id=conversation_id or None,
+        options=interaction_kwargs,
+    )
+
+
+def track_session_events[T](
+    events: Iterable[T],
+    *,
+    session: Any = None,
+    model: str | None = None,
+    agent_name: str | None = None,
+    analytics: AnalyticsClient | None = None,
+    interaction: Interaction | None = None,
+    **interaction_kwargs: Any,
+) -> Iterator[T]:
+    """Pass a Claude Managed Agents session's events through unchanged, emitting the spec events.
+
+    One ``ai_user_prompt_created`` and one ``ai_response_received`` per turn (a ``user.message`` until
+    the session goes idle for any reason but ``requires_action``). Each ``span.model_request_end`` is
+    one model call; built-in, MCP and custom tool calls are counted with their outcomes.
+
+    Works on ``client.beta.sessions.events.stream()`` and on ``events.list()`` (or both, de-duplicated
+    by event ID). Pass the ``session`` that ``sessions.create()`` returned: its agent's model prices
+    the calls and its ID is the ``conversation_id``. Inside :func:`~rudderstack.ai.ai_interaction`
+    it reports into that interaction. A stream that ends while the session waits on the app
+    (``requires_action``) pauses the turn; a later stream of the same session in this process
+    resumes it. Only the primary thread is recorded: subagent and workflow threads report their calls
+    on their own streams.
+
+    Args:
+        events: The session's event stream or event list.
+        session: The session (``sessions.create()`` / ``retrieve()``), an SDK model or a dict.
+        model: Model of the session's agent. Defaults to ``session.agent.model``.
+        agent_name: ``agent_name`` of the calls and tools.
+        analytics: RudderStack client used when no interaction or context names one.
+        interaction: Report into this interaction instead of the active one.
+        **interaction_kwargs: :func:`~rudderstack.ai.start_interaction` options (``user_id=``...).
+    """
+    return _tracked(events, _tracker(session, model, agent_name, analytics, interaction, interaction_kwargs))
+
+
+def _tracked[T](events: Iterable[T], tracker: _SessionTracker) -> Iterator[T]:
+    failure: BaseException | None = None
+    try:
+        for event in events:
+            data = safe_call(_event_dict, event)
+            if data is not None:
+                safe_call(tracker.observe, data)
+            yield event
+    except BaseException as exc:
+        if not isinstance(exc, GeneratorExit):
+            failure = exc
+        raise
+    finally:
+        safe_call(tracker.close, failure)
+
+
+def atrack_session_events[T](
+    events: AsyncIterable[T],
+    *,
+    session: Any = None,
+    model: str | None = None,
+    agent_name: str | None = None,
+    analytics: AnalyticsClient | None = None,
+    interaction: Interaction | None = None,
+    **interaction_kwargs: Any,
+) -> AsyncIterator[T]:
+    """Async :func:`track_session_events`, for ``AsyncAnthropic`` streams and event lists."""
+    return _atracked(events, _tracker(session, model, agent_name, analytics, interaction, interaction_kwargs))
+
+
+async def _atracked[T](events: AsyncIterable[T], tracker: _SessionTracker) -> AsyncIterator[T]:
+    failure: BaseException | None = None
+    try:
+        async for event in events:
+            data = safe_call(_event_dict, event)
+            if data is not None:
+                safe_call(tracker.observe, data)
+            yield event
+    except BaseException as exc:
+        if not isinstance(exc, GeneratorExit):
+            failure = exc
+        raise
+    finally:
+        safe_call(tracker.close, failure)

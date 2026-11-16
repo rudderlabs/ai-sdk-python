@@ -184,6 +184,39 @@ Python starts the run only on the first read, so a stream closed before its firs
 - The main loop's `result.usage` adds `service_tier` (`speed: fast` is `fast`), one-hour cache writes and `server_tool_use` counts to the main model's calls, shared across every deployed ID they ran under; subagent calls do not get them.
 - Outbound MCP calls get no `_meta`: the CLI process makes them and the SDK has no hook to add it.
 
+## Claude Managed Agents
+
+Anthropic runs a Managed Agents session's agent loop on its servers, so there is no client call to wrap. `track_session_events` reads the session's event stream and passes every event through unchanged.
+
+```python
+from anthropic import Anthropic
+from rudderstack.ai.claude_managed_agents import track_session_events
+
+client = Anthropic()
+session = client.beta.sessions.create(agent=agent_id, environment_id=environment_id)
+stream = client.beta.sessions.events.stream(session.id)  # open before sending
+client.beta.sessions.events.send(session.id, events=[user_message])
+for event in track_session_events(stream, session=session, user_id=user_id):
+    # the same events: answer custom tools and approvals as usual
+    if event.type == "session.status_idle" and event.stop_reason.type != "requires_action":
+        break
+```
+
+Exports: `track_session_events(events, *, session=None, model=None, agent_name=None, analytics=None, interaction=None, **interaction)` and `atrack_session_events(...)` for `AsyncAnthropic` streams, with the same arguments. `session` is the object `sessions.create()` or `sessions.retrieve()` returns (or a dict). The adapter imports nothing from `anthropic`: any version with `client.beta.sessions` works. [Example](../examples/claude-managed-agents-quickstart).
+
+- **Turns**: one answer per turn, from the turn's first event (usually the echoed `user.message` or `user.define_outcome`) until the session goes idle for any reason but `requires_action`, or terminates. A `user.message` sent with `initial_events` before the stream opened is not on the stream: the turn still sends `ai_user_prompt_created`, without `prompt_text`. All turns of one stream share a `conversation_id`: `conversation_id`, else the `ai_context` conversation, else the session ID, else one minted for the stream.
+- **Model calls**: each `span.model_request_end` is one call. Input tokens include cache reads and writes, `speed` is `service_tier`, and a failed request (`is_error`) stays unpriced. The model is `model`, else `session.agent.model`; without either, calls have no model and stay unpriced (one warning). Cost comes from your registered prices. Each outcome grader cycle (`span.outcome_evaluation_end`) is one more call with `agent_name: outcome_grader` and no model: its tokens count, its cost does not, and it is never `primary_model`.
+- **Tools**: built-in (`agent.tool_use`), MCP (`agent.mcp_tool_use`, with `mcp_server` from `mcp_server_name`) and custom (`agent.custom_tool_use`) calls. A result with `is_error` is an error. A call the permission policy refused, or the app denied in `user.tool_confirmation`, is `denied`. `duration_ms` runs from the tool use to its result, by the events' `processed_at` in whole milliseconds.
+- **Status**: `end_turn` is `success`, or `cancelled` after a `user.interrupt`. `refusal` is `error` with `content_filter`. `retries_exhausted` is `error` typed by the last `session.error`: `model_rate_limited_error` and `billing_error` are `rate_limit`; MCP and repository authentication errors `auth_error`; MCP connection and credential host errors `connection_error`; repository not found, checkout and clone errors `invalid_request`; others `api_error`. `budget_reached` is `incomplete` with `max_budget_usd`. A session terminated after a terminal `session.error` is `error`. A stream that raises ends the turn with the error's type; a stream closed mid-turn ends it `cancelled` (wrap it in `contextlib.closing` / `aclosing` to close it on `break`).
+- **Pauses**: a stream that ends while the session waits on the app (`requires_action`) pauses the answer, with `pause_reason: approval` for a tool waiting for confirmation and `deferred_tool` for a custom tool. The next stream of the same session in this process resumes it under the same `interaction_id`. In another process the rest of the turn is a new answer without a prompt event.
+- **History**: it also reads `client.beta.sessions.events.list()`, or history followed by the stream when reconnecting; a repeated event ID counts once. Durations come from `processed_at`, so a turn read from history keeps its latency.
+- **Inside `ai_interaction`** (or with `interaction`) it reports into that interaction and leaves ending it to you.
+
+Limits:
+
+- Only the session's primary thread is recorded. Subagent and dynamic workflow threads report their model requests and tools on their own thread streams, so their tokens, cost and tools are missing ([SDK-6918](https://linear.app/rudderstack/issue/SDK-6918)).
+- The stream does not report thinking tokens (no `reasoning_tokens`), time to first token, finish reasons, or the session's runtime and web search fees, which appear only in the session's cent-rounded `usage.list_cost`.
+
 ## OpenAI Agents SDK
 
 `tracked_run(agent, input, *, tracking=None, **run_kwargs)` runs `Runner.run` (`tracked_run_sync`: `Runner.run_sync`; `tracked_run_streamed`: `Runner.run_streamed`) and reports the whole run, across handoffs, as one interaction; inside `ai_interaction` (or with `tracking["interaction"]`) it reports into that one instead. `run_kwargs` go to the Runner unchanged and your `hooks` still run. `tracking` takes the interaction fields plus `analytics` and `provider` (label for every call, default `openai`); `prompt_text` defaults to a string `input`, `classify` to `False`. If tracking cannot start, the run goes untracked with a warning. Also exported: `register_openai_agents_tracing()` (idempotent; returns the process-wide `RudderStackAgentsTraceProcessor`), `RudderStackRunHooks`, `rudderstack_mcp_tool_meta`. Extra: `openai-agents>=0.8.4,<0.25`.

@@ -123,6 +123,7 @@ Integration = Literal[
     "google-genai",
     "langchain",
     "claude-agent-sdk",
+    "claude-managed-agents",
     "openai-agents",
     "litellm",
     "crewai",

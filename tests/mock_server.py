@@ -26,6 +26,7 @@ import gzip
 import itertools
 import json
 import pathlib
+import re
 import struct
 import threading
 import zlib
@@ -45,6 +46,8 @@ STREAM_ERROR = "mock-stream-error"
 
 Script = dict[str, Any]
 EVENT_STREAM = "application/vnd.amazon.eventstream"
+# Claude Managed Agents API paths: environments, agents, sessions and their events.
+MANAGED_AGENTS_PATH = re.compile(r"^/v1/(environments|agents|sessions)(/|$)")
 # Gemini replies replay this cassette, shared byte for byte with @rudderstack/ai.
 GOOGLE_CASSETTE = json.loads(
     (
@@ -271,7 +274,9 @@ class MockServer:
     def script(self, route: str, *items: Script) -> None:
         """Queue exact replies for ``route``.
 
-        Routes: ``chat``, ``responses``, ``messages``, ``google.generate``, ``google.stream``.
+        Routes: ``chat``, ``responses``, ``messages``, ``google.generate``, ``google.stream``, and
+        ``managed_agents`` (Claude Managed Agents environments, agents, sessions and their events, any
+        method).
 
         Each item is ``{"json": body, "status": 200}``, ``{"sse": text}``, ``{"eventstream": [{"event",
         "payload"}]}`` (AWS event-stream messages) or ``{"hang": True}`` (never answer, until :meth:`reset`
@@ -414,6 +419,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(200, {"requests": self.state.requests})
         elif path == "/_mock/health":
             self._send(200, {"ok": True})
+        elif MANAGED_AGENTS_PATH.match(path) and self._scripted("managed_agents"):
+            return
         else:
             self._send(404, {"error": {"type": "not_found", "message": path}})
 
@@ -442,7 +449,11 @@ class _Handler(BaseHTTPRequestHandler):
             self.state.requests.append(
                 {**body, "_path": path, "_headers": {k.lower(): v for k, v in self.headers.items()}}
             )
-        if path.startswith("/model/") and path.endswith(("/converse", "/converse-stream")):
+        if MANAGED_AGENTS_PATH.match(path):
+            # Claude Managed Agents: scripted replies only, served in order.
+            if not self._scripted("managed_agents"):
+                self._send(404, {"error": {"type": "not_found_error", "message": path}})
+        elif path.startswith("/model/") and path.endswith(("/converse", "/converse-stream")):
             self._bedrock(path)
         elif path.endswith("/chat/completions"):
             self._chat(body)

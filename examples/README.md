@@ -23,6 +23,7 @@ Each folder is a small, runnable app that uses `rudderstack-ai` from this checko
 | [`openai-agents`](openai-agents) | `tracked_run` | a triage agent hands off to one of two specialists with tools; session as conversation; Responses or Chat Completions |
 | [`claude-agent-sdk-quickstart`](claude-agent-sdk-quickstart) | `tracked_query` | SDK-reported cost; a tool on a real local MCP server over stdio or Streamable HTTP, reported with `mcp_server` |
 | [`claude-agent-sdk-subagents`](claude-agent-sdk-subagents) | `tracked_query` | the main agent delegates to a declared subagent: its calls, MCP tool and `parent_tool: Agent` |
+| [`claude-managed-agents-quickstart`](claude-managed-agents-quickstart) | `track_session_events` | a Claude Managed Agents session: bash, a custom tool the app answers, and the answer, as one priced answer |
 | [`cookieless-bot`](cookieless-bot) | `wrap_anthropic` + `ai_interaction` / `ai_task` | Slack-style and cron handlers with explicit identity and conversation IDs |
 | [`record-call`](record-call) | `ai_interaction` + `record_call` | manual instrumentation of a provider no wrapper covers (Cohere over plain HTTP): tokens, finish reason, a registered price; an unpriced failed call |
 | [`streaming-failures`](streaming-failures) | `wrap_anthropic` | a streamed answer the user aborts and one the provider fails: tokens and parallel tool calls seen so far are kept, unpriced |
@@ -135,6 +136,7 @@ uv run pytest -m live tests/e2e/<live test>   # all of them: uv run pytest -m li
 | `openai-agents` | `test_examples.py::test_openai_agents_cassette` | `test_examples.py::test_openai_agents_live` |
 | `claude-agent-sdk-quickstart` | `test_examples_agents.py::test_claude_mcp_matches_its_recording` | `test_examples_agents.py::test_claude_mcp_live` |
 | `claude-agent-sdk-subagents` | `test_examples_agents.py::test_claude_subagents_match_their_recording` | `test_examples_agents.py::test_claude_subagents_live` |
+| `claude-managed-agents-quickstart` | `test_examples_managed_agents.py::test_replays_the_recorded_session_as_one_priced_answer` | none; `uv run main.py` with `ANTHROPIC_API_KEY` (the shared cassette was recorded with the Node.js example) |
 | `cookieless-bot` | `test_examples_runtime.py::test_cookieless_bot` | `test_examples_runtime.py::test_cookieless_bot_live` |
 | `record-call` | `test_examples_record_call.py::test_record_call` | none; `uv run main.py` with `COHERE_API_KEY` |
 | `streaming-failures` | `test_examples_runtime.py::test_streaming_failures` | `test_examples_runtime.py::test_streaming_failures_live` |

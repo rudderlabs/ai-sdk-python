@@ -1,0 +1,178 @@
+"""Claude Managed Agents: the shared fixture through ``track_session_events``.
+
+Cassette streams replay the recorded session through the real Anthropic client (only the network is
+replaced); the other streams feed the fixture's events as dicts.
+"""
+
+import asyncio
+import contextlib
+import json
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import anthropic
+import httpx2
+import pytest
+
+import rudderstack.ai
+from rudderstack.ai import ai_interaction, register_price
+from rudderstack.ai.claude_managed_agents import atrack_session_events, track_session_events
+
+SPEC = Path(__file__).resolve().parents[1] / "spec" / "fixtures"
+FIXTURE = json.loads((SPEC / "claude-managed-agents-v0.1.json").read_text())
+VOLATILE = {"interaction_id", "latency_ms", "total_paused_ms"}  # differ between runs
+SCENARIOS = {s["name"]: s for s in FIXTURE["scenarios"]}
+
+
+def cassette_client(name: str) -> anthropic.Anthropic:
+    """A real Anthropic client whose transport serves the cassette by method and path, in order."""
+    queue = list(json.loads((SPEC / "cassettes" / name).read_text())["interactions"])
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        for i, item in enumerate(queue):
+            if item["request"]["method"] == request.method and item["request"]["path"] == request.url.path:
+                response = queue.pop(i)["response"]
+                break
+        else:
+            return httpx2.Response(404, text="not recorded")
+        if "events" in response:
+            body = "".join(
+                (f"event: {e['event']}\n" if e.get("event") else "") + f"data: {json.dumps(e['payload'])}\n\n"
+                for e in response["events"]
+            )
+        else:
+            body = json.dumps(response["body"])
+        return httpx2.Response(response["status"], headers=response["headers"], content=body.encode())
+
+    return anthropic.Anthropic(
+        api_key="test", http_client=httpx2.Client(transport=httpx2.MockTransport(handle))
+    )
+
+
+def consume(stream: dict[str, Any], options: dict[str, Any]) -> None:
+    """Feeds one stream to the adapter, the way an app reads it."""
+    tracking = dict(options)
+    if "cassette" in stream:
+        client = cassette_client(stream["cassette"])
+        session = client.beta.sessions.create(agent="agent_x", environment_id="env_x")
+        tracking["session"] = session
+        source: Any = client.beta.sessions.events.stream(session.id)
+    else:
+        source = stream["events"]
+    with contextlib.closing(track_session_events(source, **tracking)) as events:
+        for read, _ in enumerate(events, 1):
+            if stream.get("stop_after") is not None and read >= stream["stop_after"]:
+                break
+
+
+def run(scenario: dict[str, Any]) -> None:
+    opts = scenario.get("options") or {}
+    rudderstack.ai.configure(
+        tool_breakdown=opts.get("tool_breakdown") is True, capture_content=opts.get("capture_content") is True
+    )
+    price = FIXTURE["price"]
+    register_price(
+        price["model"],
+        provider=price["provider"],
+        input_per_mtok=price["input_per_mtok"],
+        output_per_mtok=price["output_per_mtok"],
+        cached_input_per_mtok=price["cached_input_per_mtok"],
+        cache_write_per_mtok=price["cache_write_per_mtok"],
+    )
+    options: dict[str, Any] = {"user_id": "user_1"}
+    if "session" not in opts or opts["session"] is not None:
+        options["session"] = FIXTURE["session"]
+    for stream in scenario["streams"]:
+        consume(stream, options)
+    rudderstack.ai.flush()
+
+
+def stable(scenario: dict[str, Any], properties: dict[str, Any]) -> dict[str, Any]:
+    no_conversation = (scenario.get("options") or {}).get("session", "") is None
+    return {
+        k: v
+        for k, v in properties.items()
+        if k not in VOLATILE and not (k == "conversation_id" and no_conversation)
+    }
+
+
+@pytest.mark.parametrize("name", list(SCENARIOS))
+def test_fixture(analytics, name):
+    scenario = SCENARIOS[name]
+    run(scenario)
+    events = analytics.events
+    assert analytics.integrations() == ["claude-managed-agents"] * len(events)
+    assert [e["event"] for e in events] == [e["event"] for e in scenario["expected"]]
+    ids: dict[str, str] = {}
+    for got, want in zip(events, scenario["expected"], strict=True):
+        assert stable(scenario, got["properties"]) == want["properties"], want["event"]
+        label, interaction_id = want.get("interaction"), got["properties"]["interaction_id"]
+        if label in ids:
+            assert interaction_id == ids[label]
+        elif label:
+            assert interaction_id not in ids.values()
+            ids[label] = interaction_id
+
+
+def test_async_stream_matches_the_sync_one(analytics):
+    scenario = SCENARIOS["custom_tool_pause_resume"]
+    rudderstack.ai.configure(tool_breakdown=True)
+
+    async def feed(events: list[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
+        for event in events:
+            yield event
+
+    async def main() -> None:
+        for stream in scenario["streams"]:
+            async for _ in atrack_session_events(
+                feed(stream["events"]), session=FIXTURE["session"], user_id="user_1"
+            ):
+                pass
+
+    asyncio.run(main())
+    rudderstack.ai.flush()
+    assert analytics.names() == ["ai_user_prompt_created", "ai_response_received", "ai_response_received"]
+    first, final = analytics.named("ai_response_received")
+    assert first["properties"]["response_status"] == "paused"
+    assert final["properties"]["response_status"] == "success"
+    assert final["properties"]["interaction_id"] == first["properties"]["interaction_id"]
+
+
+def test_reports_into_the_active_interaction_without_ending_it(analytics):
+    events = SCENARIOS["two_turns"]["streams"][0]["events"]
+    with ai_interaction(user_id="u"):
+        for _ in track_session_events(events, session=FIXTURE["session"]):
+            pass
+        rudderstack.ai.flush()
+        assert analytics.names() == ["ai_user_prompt_created"]
+    rudderstack.ai.flush()
+    response = analytics.one("ai_response_received")["properties"]
+    assert response["llm_call_count"] == 2
+    assert response["response_status"] == "success"
+
+
+def test_failing_stream_passes_events_and_ends_the_turn_as_an_error(analytics):
+    events = SCENARIOS["text_turn_capture"]["streams"][0]["events"]
+
+    def failing():
+        yield from events[:3]
+        raise anthropic.APIConnectionError(request=httpx2.Request("GET", "https://api.anthropic.com"))
+
+    seen: list[dict[str, Any]] = []
+
+    def read() -> None:
+        seen.extend(track_session_events(failing(), session=FIXTURE["session"]))
+
+    with pytest.raises(anthropic.APIConnectionError):
+        read()
+    rudderstack.ai.flush()
+    assert seen == events[:3]
+    response = analytics.one("ai_response_received")["properties"]
+    assert response["response_status"] == "error"
+    assert response["error_type"] == "connection_error"
+
+
+def test_invalid_capture_content_raises_at_the_call_site(analytics):
+    with pytest.raises(TypeError, match="capture_content"):
+        track_session_events([], capture_content={"answer": True})

@@ -2467,6 +2467,7 @@ members = [
     "example-chat-app",
     "example-claude-agent-sdk-quickstart",
     "example-claude-agent-sdk-subagents",
+    "example-claude-managed-agents-quickstart",
     "example-cookieless-bot",
     "example-cost-estimation",
     "example-deep-agents",
@@ -7645,6 +7646,23 @@ requires-dist = [
     { name = "python-dotenv", specifier = "==1.2.4" },
     { name = "rudder-sdk-python", specifier = "==2.2.1" },
     { name = "rudderstack-ai", extras = ["claude-agent-sdk"], editable = "." },
+]
+
+[[package]]
+name = "example-claude-managed-agents-quickstart"
+version = "0.0.0"
+source = { virtual = "examples/claude-managed-agents-quickstart" }
+dependencies = [
+    { name = "python-dotenv" },
+    { name = "rudder-sdk-python" },
+    { name = "rudderstack-ai", extra = ["anthropic"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "python-dotenv", specifier = "==1.2.4" },
+    { name = "rudder-sdk-python", specifier = "==2.2.1" },
+    { name = "rudderstack-ai", extras = ["anthropic"], editable = "." },
 ]
 
 [[package]]

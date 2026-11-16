@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/rudderlabs/ai-sdk-python/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rudderlabs/ai-sdk-python/actions/workflows/ci.yml)
 
-Product analytics for the AI features of a Python backend. `rudderstack-ai` observes your OpenAI, OpenAI Agents SDK, Anthropic, Amazon Bedrock, Google Gen AI, LiteLLM, LangChain / LangGraph or Claude Agent SDK calls, and your MCP servers, and sends the standard [AI events (spec v0.4)](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/ai-events-v0.4.schema.json) through the RudderStack client your app already uses. Events are pinned by the shared fixtures in [`spec/fixtures`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/fixtures).
+Product analytics for the AI features of a Python backend. `rudderstack-ai` observes your OpenAI, OpenAI Agents SDK, Anthropic, Amazon Bedrock, Google Gen AI, LiteLLM, LangChain / LangGraph, Claude Agent SDK or Claude Managed Agents calls, and your MCP servers, and sends the standard [AI events (spec v0.4)](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/ai-events-v0.4.schema.json) through the RudderStack client your app already uses. Events are pinned by the shared fixtures in [`spec/fixtures`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/fixtures).
 
 ## How it fits
 
@@ -234,6 +234,21 @@ End an interaction **after the tracked stream is fully consumed**, or pass an ex
 **Resumed and continued sessions.** On `resume` / `continue_conversation`, on later turns of a `ClaudeSDKClient` and on later results of a streaming-input `query()`, the SDK reports usage and cost for the whole session so far. The SDK subtracts the previous result it saw in this process; across processes, store `usage_snapshot()` and pass it as the next turn's `usage_baseline`. For `tracked_messages` of a known resumed session, pass `resumed=True`. Unknown restored history is detected when the main model’s excess input plus cache tokens, after subtracting all same-model calls this turn, exceeds the first main call’s input plus cache tokens; this allows one small title call ([shared threshold cases](spec/fixtures/claude-restored-usage-v0.1.json)). Without a baseline, a resumed turn counts its own tokens and prices them with your registered prices (no cost when none is registered). Turns it opens are classified only with `classify=True`.
 
 **Statuses.** A turn stopped at `max_turns` or `max_budget_usd`, or cut off at `max_tokens`, is `response_status: incomplete`; a tool deferred by a `PreToolUse` hook ends it `paused` (`pause_reason: deferred_tool`). `modelUsage.thinkingTokens` is `reasoning_tokens` when the CLI records it.
+
+### Claude Managed Agents
+
+`track_session_events` reads a Claude Managed Agents session's event stream (`client.beta.sessions.events.stream()` or `.list()`) and passes the events through. Each turn is one answer: its model requests (`span.model_request_end`) priced with the session agent's model, its built-in, MCP and custom tools, and its status. `atrack_session_events` takes `AsyncAnthropic` streams.
+
+```python
+from rudderstack.ai.claude_managed_agents import track_session_events
+
+stream = client.beta.sessions.events.stream(session.id)
+client.beta.sessions.events.send(session.id, events=[user_message])
+for event in track_session_events(stream, session=session, user_id=user_id):
+    ...  # answer custom tools and approvals as usual
+```
+
+Only the session's primary thread is recorded; subagent and workflow threads report on their own streams. Pauses, statuses and limits: [docs/integrations.md](docs/integrations.md#claude-managed-agents).
 
 ### Other frameworks
 
@@ -751,6 +766,7 @@ New since 0.2.0: identity from cookies and `rudderstack.ai.middleware`, intent c
 - A structured `responses.parse()` call cut off at the token limit raises while parsing, before the SDK returns the response: it is recorded as a failed call without its tokens.
 - A streamed LangChain `ChatOpenAI` call has no `response_id` (langchain-openai replaces it with a run ID).
 - openai-agents before 0.22.0 returns a failed or incomplete Responses response in a non-streamed run without raising and without its status: the call is reported as a success, unpriced, though it keeps its usage.
+- Claude Managed Agents: only a session's primary thread is recorded; subagent and workflow threads are not ([details](docs/integrations.md#claude-managed-agents)).
 - claude-agent-sdk before 0.2.126 drops `ResultMessage.terminal_reason`: an aborted run is reported as a success, and a deferred tool is detected from `deferred_tool_use` only.
 - The `.stream()` helpers are observed through a private attribute of the SDK; if a future SDK renames it, calls still work but go untracked (CI's latest-versions job catches it).
 - MCP: only servers are tracked (not MCP clients), on `mcp` 2.x and 1.x (2026-07-28 on 2.x only); windows and counters are in memory per server name, per process ([details](docs/mcp.md#limits)).

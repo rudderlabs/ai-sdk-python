@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from mock_server import EVENT_STREAM, MockServer
+from mock_server import EVENT_STREAM, MANAGED_AGENTS_PATH, MockServer
 
 CASSETTES = pathlib.Path(__file__).resolve().parents[1] / "spec" / "fixtures" / "cassettes"
 REDACTED = "<redacted>"
@@ -438,6 +438,24 @@ def replay_cassette(server: MockServer, cassette: dict[str, Any]) -> None:
         else:
             item["json"] = response["body"]
         server.script(MOCK_ROUTES[api], item)
+
+
+def replay_managed_agents(server: MockServer, cassette: dict[str, Any]) -> None:
+    """Queue every Claude Managed Agents interaction, in recorded order: the app makes the same requests."""
+    for interaction in cassette["interactions"]:
+        if not MANAGED_AGENTS_PATH.match(interaction["request"]["path"]):
+            continue
+        response = interaction["response"]
+        item: dict[str, Any] = {
+            "status": response["status"],
+            "content_type": response["headers"]["content-type"],
+            "headers": {k: v for k, v in response["headers"].items() if k != "content-type"},
+        }
+        if "events" in response:
+            item["sse"] = _sse(response["events"])
+        else:
+            item["json"] = response["body"]
+        server.script("managed_agents", item)
 
 
 # --------------------------------------------------------------------------- recording
