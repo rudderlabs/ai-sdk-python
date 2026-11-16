@@ -24,32 +24,31 @@ instrument_crewai()  # once, before kickoff; uses the configured analytics clien
 crew.kickoff()
 ```
 
-`instrument_crewai(*, analytics=None)` listens to CrewAI's process-global event bus, including its default native providers. The `is_litellm=True` workaround is no longer needed. Importing `rudderstack.ai` or `rudderstack.ai.crewai` does not import CrewAI; installing the `crewai` extra enables instrumentation.
+`instrument_crewai(*, analytics=None)` observes CrewAI's process-global event bus at emission, including its default native providers. The `is_litellm=True` workaround is no longer needed. Importing `rudderstack.ai` or `rudderstack.ai.crewai` does not import CrewAI; installing the `crewai` extra enables instrumentation.
 
-- **Scope:** every event belongs only to the interaction copied from its emit site. `Crew.kickoff` and native `Crew.akickoff` establish an interaction when none is active, and flush before ending it; `kickoff_async` delegates to the patched kickoff. Within an explicit interaction the caller owns the answer boundary. No global "current crew" fallback is used. Crew streaming workers own their kickoff boundary; finish consuming the stream inside your explicit interaction.
+- **Scope:** every event belongs only to the interaction copied from its emit site. `Crew.kickoff` and native `Crew.akickoff` establish an interaction when none is active, and wait only for SDK recording before ending it; `kickoff_async` delegates to the patched kickoff. Within an explicit interaction the caller owns the answer boundary. No global "current crew" fallback is used. Crew streaming workers own their kickoff boundary; finish consuming the stream inside your explicit interaction.
 - **Model calls:** one record per provider request; local function-result completions are excluded. Native requests using `available_functions` are recorded from response metadata before execution when CrewAI omits their provider completion event. Provider comes from the emitting LLM's provider/class, or the LiteLLM model prefix, through the shared provider aliases. Model comes from the event. Usage is per request, not the crew's cumulative usage; Anthropic input already includes cache reads and writes. OpenAI cached/reasoning tokens, Gemini prompt/thinking tokens and Bedrock Converse cache usage are mapped too. Response IDs deduplicate native-client wrappers and `instrument_litellm()`, in either recording order. Failures are left to the wrapper only when the client serving that sync or async request is wrapped (or LiteLLM is instrumented), so a wrapped sync client does not hide an unwrapped async failure. Calls carry `agent_role` as `agent_name`, normalised finish reasons and start/end timing paired by `call_id`.
 - **Cost:** register prices for your models. CrewAI events have token usage, but no billed cost. Cache reads and writes receive their registered rates. Anthropic's event does not retain cache-write TTL, so this integration uses the default cache-write rate; one-hour cache writes cannot be priced separately from these events.
 - **Errors:** LLM failures carry only a string, with no exception/status attribute on the source. Explicit HTTP codes and exception names in it feed the shared classifier: a 401 is `auth_error`, a 429 `rate_limit`; a missing model's 404 and unstructured text become `api_error`. Tool error events retain exceptions and use the full classifier. Error strings are never stored as content.
 - **Tools:** requested tools in native responses count even with content capture off or when execution never follows. Provider request IDs and tool names join them with usage events so each execution counts once. Usage events record the name, agent, outcome and measured duration. `ToolUsageErrorEvent`, `ToolUsageFinishedEvent.failure` and `ToolFailureDetectedEvent` mark failures; cache hits count as successful logical uses with zero execution duration. Started/error/finished events of the same execution are counted once, including provider-wrapper tool calls matched through the core. Failure-detected events join the execution by agent identity and tool name even though CrewAI emits them from the agent rather than the tool. Args/results reach declared tool-event rules only with `capture_content=True`; emitted content uses the shared masking pipeline. With content capture off, no prompt, answer, tool args or result text is retained by this integration.
-- **Lifecycle:** instrumentation is idempotent. `uninstrument_crewai()` flushes, removes only its listeners and restores kickoff methods it still owns. The tested floor is CrewAI 1.15.39 (`>=1.15.39,<2`). Its dependency constraints require OpenAI 2, MCP 1 and Pydantic below 2.13; the repository tests it in a separate pinned `crewai` group.
+- **Lifecycle:** instrumentation is idempotent. `uninstrument_crewai()` flushes, restores emit and kickoff methods it still owns. The tested floor is CrewAI 1.15.39 (`>=1.15.39,<2`). Its dependency constraints require OpenAI 2, MCP 1 and Pydantic below 2.13; the repository tests it in a separate pinned `crewai` group.
 
-For `Agent.kickoff`, `LiteAgent` or `Flow.kickoff` without a crew, flush explicitly **before leaving the interaction**, even on failures. RudderStack's general `flush()` does not drain CrewAI's bus:
+For `Agent.kickoff`, `LiteAgent` or `Flow.kickoff` without a crew, flush explicitly **before leaving the interaction**, even on failures. RudderStack's general `flush()` does not wait for CrewAI event recording:
 
 ```python
 from rudderstack.ai import ai_interaction
 from rudderstack.ai.crewai import flush
 
-with ai_interaction(user_id="user_42") as interaction:
+with ai_interaction(user_id="user_42"):
     try:
         result = agent.kickoff("Explain the result")  # or flow.kickoff()
     finally:
-        if not flush():  # waits for CrewAI handlers
-            interaction.note_outcome("cancelled", "cancelled")
+        flush()  # waits only for SDK recording; preserves the run's outcome
 ```
 
-`flush()` returns whether CrewAI's default 30-second wait completed; tracking errors never raise into the caller. Completed events record accounting in the listener immediately; only timing and pairing metadata is bounded by the SDK's configured map limit. Async crew kickoffs wait for the bus in a worker thread.
+`flush()` waits up to one second for SDK event recording in the current interaction (or all SDK recording when called outside an interaction). It never waits for application handlers. Events are recorded synchronously at emission, so completed direct runs normally have no pending SDK work. Concurrent emitters are tracked with a per-interaction counter. The return value reports whether SDK recording completed; a timeout never changes the run's outcome, and tracking errors never raise into the caller. Only timing and pairing metadata is bounded by the SDK's configured map limit.
 
-When an automatically opened kickoff interaction cannot flush, it ends as `cancelled` with `error_type: cancelled`, following the core's unfinished-work policy. Calls already recorded remain in the answer; a cancelled answer with no calls omits token totals rather than reporting a free successful turn. Events arriving after that boundary are discarded. For an explicit interaction, the caller owns that decision: check `flush()` and call `interaction.note_outcome("cancelled", "cancelled")` if it returns `False`, or keep the interaction open and flush again.
+CrewAI 1.15.39 already drains its bus before emitting `CrewKickoffCompletedEvent`. The kickoff wrappers add no bus-wide wait: they wait only for SDK recording, using a worker thread for async kickoffs. An application completion handler may keep running after kickoff returns. A successful kickoff records success and, with capture enabled, takes the final answer text from the kickoff return value (including after-kickoff callbacks). A raised kickoff retains the exception's outcome mapping. SDK wait timeouts never mark a successful kickoff cancelled.
 
 ## LiteLLM
 

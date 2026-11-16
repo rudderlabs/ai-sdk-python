@@ -1,8 +1,8 @@
 """CrewAI event-bus integration, including its default native model providers.
 
 Instrument once at startup. Crew kickoffs open an interaction when none is active and
-flush the bus before returning. For direct Agent, LiteAgent or Flow runs, call :func:`flush`
-inside your ``ai_interaction`` after the run, including on its exception path.
+wait only for SDK event recording before returning. For direct Agent, LiteAgent or Flow runs,
+call :func:`flush` inside your ``ai_interaction`` after the run, including on its exception path.
 """
 
 from __future__ import annotations
@@ -33,7 +33,8 @@ __all__ = ["flush", "instrument_crewai", "uninstrument_crewai"]
 
 INTEGRATION = "crewai"
 _lock = threading.RLock()
-_flush_lock = threading.RLock()
+_handler_condition = threading.Condition()
+_pending_handlers: WeakKeyDictionary[Interaction, int] = WeakKeyDictionary()
 
 
 @dataclass
@@ -56,7 +57,7 @@ class _RunState:
 
 
 _run_states: WeakKeyDictionary[Interaction, _RunState] = WeakKeyDictionary()
-_listeners: list[tuple[Any, Any]] = []
+_event_types: set[type[Any]] = set()
 _patches: list[tuple[Any, str, Any, Any]] = []
 _bus: Any = None
 
@@ -284,6 +285,24 @@ def _listen(source: Any, event: Any) -> None:
     interaction = current_interaction()
     if interaction is None or interaction.ended or _core._suppressed.get():
         return
+    with _handler_condition:
+        _pending_handlers[interaction] = _pending_handlers.get(interaction, 0) + 1
+    try:
+        _handle_event(source, event)
+    finally:
+        with _handler_condition:
+            remaining = _pending_handlers[interaction] - 1
+            if remaining:
+                _pending_handlers[interaction] = remaining
+            else:
+                del _pending_handlers[interaction]
+            _handler_condition.notify_all()
+
+
+def _handle_event(source: Any, event: Any) -> None:
+    interaction = current_interaction()
+    if interaction is None or interaction.ended or _core._suppressed.get():
+        return
     kind = event.type
     if kind == "llm_call_completed" and _direct_completion.get():
         return
@@ -348,8 +367,6 @@ def _listen(source: Any, event: Any) -> None:
                 data["result"] = event.output
         elif kind in ("tool_usage_error", "tool_failure_detected"):
             data.update(error=True, error_type=_error(get(event, "error")))
-    elif kind == "crew_kickoff_completed" and interaction.capture_content:
-        data["answer"] = get(event.output, "raw")
     with _lock:
         _record(
             event.event_id,
@@ -469,18 +486,38 @@ def _record(event_id: str, pending: _Event) -> None:
         safe_call(i._note_answer, d["answer"])
 
 
+def _observe_emit(original: Any) -> Any:
+    @functools.wraps(original)
+    def emit(bus: Any, source: Any, event: Any, *args: Any, **kwargs: Any) -> Any:
+        result = original(bus, source, event, *args, **kwargs)
+        interaction = current_interaction()
+        if type(event) in _event_types and interaction is not None:
+            # emit prepares pairing metadata and schedules application handlers.
+            # Record independently: bus sync handlers share jobs and can block each other.
+            safe_call(_listen, source, event)
+        return result
+
+    return emit
+
+
 def flush() -> bool:
-    """Wait for CrewAI listeners and record their events before ending a direct Agent/Flow interaction.
+    """Wait only for SDK event recording before ending a direct Agent/Flow interaction.
+
+    Events are recorded at emission, so a completed run normally has no pending SDK
+    handlers. Concurrent emitters in the current interaction are given up to one second;
+    outside an interaction, wait for all SDK handlers. Application handlers are never
+    awaited. A timeout never changes the run's outcome.
 
     Returns:
-        Whether the bus drained within CrewAI's default 30-second timeout. Tracking errors
-        are reported through the SDK's error handler and never raised into the caller.
+        Whether SDK handlers completed within one second. Tracking errors are reported
+        through the SDK's error handler and never raised into the caller.
     """
-    if _bus is None:
-        return True
-    with _flush_lock:
-        done = safe_call(_bus.flush)
-        return done is True
+    interaction = current_interaction()
+    with _handler_condition:
+        return _handler_condition.wait_for(
+            lambda: not _pending_handlers.get(interaction, 0) if interaction else not _pending_handlers,
+            timeout=1.0,
+        )
 
 
 def _begin(analytics: AnalyticsClient | None) -> tuple[Interaction | None, Any]:
@@ -493,7 +530,12 @@ def _begin(analytics: AnalyticsClient | None) -> tuple[Interaction | None, Any]:
     return interaction, _core._interaction_var.set(interaction)
 
 
-def _finish(owned: Interaction | None, token: Any, error: BaseException | None, drained: bool) -> None:
+def _finish(owned: Interaction | None, token: Any, error: BaseException | None, result: Any) -> None:
+    interaction = current_interaction()
+    if interaction is not None and error is None:
+        safe_call(interaction.note_outcome, "success")
+        if interaction.capture_content:
+            safe_call(interaction._note_answer, get(result, "raw", result))
     if owned is not None:
         if error is not None:
             safe_call(
@@ -501,8 +543,6 @@ def _finish(owned: Interaction | None, token: Any, error: BaseException | None, 
                 _core.status_for_exception(error),
                 _core.answer_error_type_for_exception(error),
             )
-        if not drained and error is None:
-            safe_call(owned.note_outcome, "cancelled", "cancelled")
         safe_call(owned.end)
         _core._interaction_var.reset(token)
 
@@ -517,14 +557,18 @@ def _wrap(original: Any, analytics: AnalyticsClient | None) -> Any:
             prepared = safe_call(_begin, analytics)
             owned, token = prepared or (None, None)
             error = None
+            result = None
             try:
-                return await original(*args, **kwargs)
+                result = await original(*args, **kwargs)
+                return result
             except BaseException as exc:
                 error = exc
                 raise
             finally:
-                drained = await asyncio.to_thread(flush)
-                _finish(owned, token, error, drained)
+                try:
+                    await asyncio.to_thread(safe_call, flush)
+                finally:
+                    _finish(owned, token, error, result)
 
         return async_wrapper
 
@@ -537,13 +581,16 @@ def _wrap(original: Any, analytics: AnalyticsClient | None) -> Any:
         prepared = safe_call(_begin, analytics)
         owned, token = prepared or (None, None)
         error = None
+        result = None
         try:
-            return original(*args, **kwargs)
+            result = original(*args, **kwargs)
+            return result
         except BaseException as exc:
             error = exc
             raise
         finally:
-            _finish(owned, token, error, safe_call(flush) is True)
+            safe_call(flush)
+            _finish(owned, token, error, result)
 
     return wrapper
 
@@ -559,7 +606,7 @@ def instrument_crewai(*, analytics: AnalyticsClient | None = None) -> None:
     events = importlib.import_module("crewai.events")
     crew = importlib.import_module("crewai").Crew
     with _lock:
-        if _listeners:
+        if _bus is not None:
             return
         _bus = events.crewai_event_bus
         _instrument_llms()
@@ -571,14 +618,10 @@ def instrument_crewai(*, analytics: AnalyticsClient | None = None) -> None:
             "ToolUsageFinishedEvent",
             "ToolUsageErrorEvent",
             "ToolFailureDetectedEvent",
-            "CrewKickoffStartedEvent",
-            "CrewKickoffCompletedEvent",
-            "CrewKickoffFailedEvent",
         ):
             event_type = getattr(events, name)
-            handler = functools.partial(safe_call, _listen)
-            _bus.on(event_type)(handler)
-            _listeners.append((event_type, handler))
+            _event_types.add(event_type)
+        _patch(type(_bus), "emit", _observe_emit(type(_bus).emit))
         for name in ("kickoff", "akickoff"):
             original = getattr(crew, name)
             wrapped = _wrap(original, analytics)
@@ -587,15 +630,13 @@ def instrument_crewai(*, analytics: AnalyticsClient | None = None) -> None:
 
 
 def uninstrument_crewai() -> None:
-    """Flush pending events, remove our listeners and restore kickoff methods we still own."""
+    """Wait for SDK recording and restore emit/kickoff methods we still own."""
     global _bus
     flush()
     with _lock:
         if _bus is None:
             return
-        for event_type, handler in _listeners:
-            _bus.off(event_type, handler)
-        _listeners.clear()
+        _event_types.clear()
         for target, name, original, wrapped in _patches:
             if inspect.getattr_static(target, name) is wrapped:
                 setattr(target, name, original)

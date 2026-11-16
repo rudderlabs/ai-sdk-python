@@ -4,6 +4,7 @@ import asyncio
 import importlib
 import json
 import pathlib
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -629,32 +630,126 @@ def test_native_requested_tools_count_and_join_execution(analytics, server, inst
     assert p["tool_breakdown"][0]["tool_name"] == "lookup"
 
 
-def test_bus_timeout_marks_owned_answer_cancelled(analytics, server, instrumented, monkeypatch):
-    import threading
-
-    entered, release = threading.Event(), threading.Event()
+@pytest.mark.parametrize("mode", ["kickoff", "kickoff_async", "akickoff"])
+async def test_kickoff_does_not_wait_for_application_completed_handler(
+    analytics, server, instrumented, monkeypatch, mode
+):
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
 
     def blocked(source, event):
         entered.set()
-        release.wait(10)
+        release.wait()
+        finished.set()
 
-    bus.on(events.LLMCallCompletedEvent)(blocked)
-    real_flush = bus.flush
-    monkeypatch.setattr(bus, "flush", lambda: real_flush(timeout=0.01))
+    import rudderstack.ai._core as sdk_core
+
+    answers = []
+    note_answer = sdk_core.Interaction._note_answer
+
+    def capture_answer(interaction, text):
+        answers.append(text)
+        note_answer(interaction, text)
+
+    monkeypatch.setattr(sdk_core.Interaction, "_note_answer", capture_answer)
+    rudderstack.ai.configure(capture_content=True, emit_llm_calls=True)
+    server.script("messages", {"json": REPLY})
+    bus.on(events.CrewKickoffCompletedEvent)(blocked)
     try:
-        crew(server).kickoff()
-        assert entered.wait(2)
+        target = crew(server)
+        target.after_kickoff_callbacks = [lambda output: output.model_copy(update={"raw": "final greeting"})]
+        if mode == "kickoff":
+            result = await asyncio.wait_for(asyncio.to_thread(target.kickoff), timeout=2)
+        else:
+            result = await asyncio.wait_for(getattr(target, mode)(), timeout=2)
+        assert result.raw == "final greeting"
+        assert answers[-1] == result.raw
+        assert await asyncio.to_thread(entered.wait, 2)
+        assert not finished.is_set()
         p = analytics.one("ai_response_received")["properties"]
-        assert (p["response_status"], p["error_type"]) == ("cancelled", "cancelled")
+        assert (p["response_status"], p["llm_call_count"]) == ("success", 1)
+        assert (p["total_input_tokens"], p["total_output_tokens"]) == (60, 4)
+        assert analytics.one("ai_llm_response_received")["properties"]["response_id"] == "msg-crew"
     finally:
         release.set()
-        real_flush()
-        bus.off(events.LLMCallCompletedEvent, blocked)
+        await asyncio.to_thread(bus.flush)
+        bus.off(events.CrewKickoffCompletedEvent, blocked)
+    assert finished.is_set()
+
+
+def test_direct_agent_flush_does_not_wait_for_application_handler(analytics, server, instrumented):
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def blocked(source, event):
+        entered.set()
+        release.wait()
+        finished.set()
+
+    server.script("messages", {"json": REPLY})
+    rudderstack.ai.configure(emit_llm_calls=True)
+    bus.on(events.LiteAgentExecutionCompletedEvent)(blocked)
+    try:
+        with ai_interaction(user_id="agent"):
+            crew(server).agents[0].kickoff("Say hello")
+            assert entered.wait(2)
+            assert flush()
+            assert not finished.is_set()
+        p = analytics.one("ai_response_received")["properties"]
+        assert (p["response_status"], p["llm_call_count"]) == ("success", 1)
+        assert (p["total_input_tokens"], p["total_output_tokens"]) == (60, 4)
+        assert analytics.one("ai_llm_response_received")["properties"]["response_id"] == "msg-crew"
+    finally:
+        release.set()
+        bus.flush()
+        bus.off(events.LiteAgentExecutionCompletedEvent, blocked)
+    assert finished.is_set()
+
+
+@pytest.mark.parametrize("mode", ["kickoff", "akickoff"])
+async def test_sdk_wait_timeout_preserves_success(analytics, server, instrumented, monkeypatch, mode):
+    import rudderstack.ai.crewai as integration
+
+    server.script("messages", {"json": REPLY})
+    monkeypatch.setattr(integration, "flush", lambda: False)
+    target = crew(server)
+    if mode == "kickoff":
+        result = await asyncio.to_thread(target.kickoff)
+    else:
+        result = await target.akickoff()
+    assert result.raw == "hello"
+    p = analytics.one("ai_response_received")["properties"]
+    assert (p["response_status"], p["llm_call_count"]) == ("success", 1)
+
+
+async def test_flush_waits_only_for_own_interaction_and_is_bounded(analytics, instrumented, monkeypatch):
+    import rudderstack.ai.crewai as integration
+
+    entered, release = threading.Event(), threading.Event()
+    handle = integration._handle_event
+
+    def blocked(source, event):
+        entered.set()
+        release.wait()
+        handle(source, event)
+
+    monkeypatch.setattr(integration, "_handle_event", blocked)
+    with ai_interaction(user_id="own", interaction_id="own"):
+        worker = asyncio.create_task(
+            asyncio.to_thread(emit, SimpleNamespace(provider="anthropic"), completed())
+        )
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            with ai_interaction(user_id="other", interaction_id="other"):
+                assert await asyncio.wait_for(asyncio.to_thread(flush), timeout=0.5)
+            assert not await asyncio.wait_for(asyncio.to_thread(flush), timeout=2)
+        finally:
+            release.set()
+            await worker
+        assert flush()
+    own = next(a for a in analytics.named("ai_response_received") if a["userId"] == "own")
+    assert own["properties"]["llm_call_count"] == 1
 
 
 async def test_async_kickoff_flush_does_not_block_loop(analytics, server, instrumented, monkeypatch):
-    import threading
-
     import rudderstack.ai.crewai as integration
 
     entered, release = threading.Event(), threading.Event()
