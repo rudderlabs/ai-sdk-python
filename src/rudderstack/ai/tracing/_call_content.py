@@ -239,3 +239,9 @@ def span_call_content(span: ReadableSpan) -> tuple[list[GenAiMessage], list[GenA
                     {"name": p["name"], **({"arguments": p["arguments"]} if "arguments" in p else {})}
                 )
     return lead + input_messages, tool_calls
+
+
+def span_tool_messages(span: ReadableSpan) -> tuple[list[GenAiMessage], list[GenAiMessage]]:
+    """Tool identities and outcomes for accounting, regardless of content capture."""
+    a = span.attributes or {}
+    return _input_of(a), _output_of(a)

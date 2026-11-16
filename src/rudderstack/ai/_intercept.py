@@ -130,6 +130,7 @@ def build_interceptor(
     on_response: OnResponse,
     make_observer: MakeObserver,
     prepare_stream: Prepare | None = None,
+    forced_tool: Callable[[dict[str, Any]], str | None] | None = None,
     untracked: Callable[[dict[str, Any]], bool] | None = None,
     on_request: OnRequest | None = None,
     is_stream: Callable[[dict[str, Any]], bool] | None = None,
@@ -209,6 +210,9 @@ def build_interceptor(
                 call.details.update(
                     {k: v for k, v in inherited.items() if k not in ("wrapper_span", "invocation_span")}
                 )
+            from ._structured_output import forced_tool_name
+
+            call.details["forced_tool_name"] = safe_call(forced_tool or forced_tool_name, kwargs)
             methods = []
             method: Any = original
             while method is not None and id(method) not in methods:

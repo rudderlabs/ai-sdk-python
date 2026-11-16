@@ -543,6 +543,16 @@ def _interceptor(
     afc_turns: Callable[[Any], list[tuple[Any, Any]]] = _afc_turns,
     chat: Any = None,
 ) -> Interceptor:
+    from ._structured_output import forced_tool_name
+
+    def forced(kwargs: dict[str, Any]) -> str | None:
+        tools = _field(kwargs, "toolConfig", "tool_config")
+        if tools is None:
+            tools = _field(kwargs.get("config"), "toolConfig", "tool_config")
+        if tools is None:
+            tools = _field(get(chat, "_config"), "toolConfig", "tool_config")
+        return forced_tool_name({"toolConfig": tools})
+
     def on_request(interaction: Interaction, kwargs: dict[str, Any]) -> None:
         _record_request(interaction, kwargs)
         safe_call(_note_input, interaction, kwargs, chat)
@@ -554,6 +564,7 @@ def _interceptor(
         on_response=_record_response(provider, afc_turns),
         make_observer=_make_observer(provider),
         on_request=on_request,
+        forced_tool=forced,
         is_stream=lambda _: stream,
         request=_request,
         model=lambda kwargs: kwargs.get("model") or chat_model,

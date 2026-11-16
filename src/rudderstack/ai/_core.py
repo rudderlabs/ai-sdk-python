@@ -1442,6 +1442,9 @@ class _ToolCall:
     span_matched: bool = False  # a tool span already reported this call's execution
     calls: int = 1  # more than one: calls folded past max_calls_per_interaction (count only)
     rule_outcome: dict[str, Any] | None = None  # portable, evaluated before pause returns
+    structured_candidate: bool | None = None
+    result_seen: bool | None = None
+    tool_event_emitted: bool | None = None
     output_error: bool = False  # the output convention was classified before recording
 
 
@@ -1497,6 +1500,9 @@ _PENDING_TOOL_FIELDS = (
     ("settled", "resolved", "b"),
     ("fired", "fired", "b"),
     ("span_matched", "span_matched", "b"),
+    ("structured_candidate", "structured_candidate", "pb"),
+    ("result_seen", "result_seen", "pb"),
+    ("tool_event_emitted", "tool_event_emitted", "pb"),
 )
 
 
@@ -3088,6 +3094,7 @@ class Interaction:
         span: bool = False,
         started_ns: int | None = None,
         _replace_args: bool = False,
+        _structured_tool_name: str | None = None,
     ) -> None:
         """Count tool calls made while producing the answer.
 
@@ -3149,8 +3156,17 @@ class Interaction:
                     )
                     if seen is not None and tool_call_id:  # its result is reported under the span's key
                         self._tool_calls_by_id[tool_call_id] = seen
+                candidate = bool(
+                    raw_name
+                    and raw_name
+                    == (_structured_tool_name or (_call_details.get() or {}).get("forced_tool_name"))
+                )
+                if seen is not None and candidate:
+                    seen.structured_candidate = True
                 if seen is not None and span:
                     seen.span_matched = True
+                    if seen.structured_candidate:
+                        seen.result_seen = True
                 if seen is not None:  # already counted: a later source may know the name or args
                     seen.name = seen.name or name
                     seen.raw_name = seen.raw_name or raw_name
@@ -3175,6 +3191,8 @@ class Interaction:
                     mcp_server=server,
                     parent_tool=parent,
                     span_matched=span,
+                    structured_candidate=True if candidate else None,
+                    result_seen=True if candidate and span else None,
                 )
                 cap = _limits().max_calls_per_interaction
                 if len(self._tool_calls) >= cap:  # past the cap: counted in its breakdown identity only
@@ -3186,6 +3204,15 @@ class Interaction:
         for call in resolved:
             self._fire_tool_event(call)
         self._report_cap()
+
+    @staticmethod
+    def _structured_pending(call: _ToolCall) -> bool:
+        return call.structured_candidate is True and not call.result_seen and not call.tool_event_emitted
+
+    @property
+    def has_structured_tools(self) -> bool:
+        """Whether spans may complete a pending structured-output candidate (internal)."""
+        return any(c.structured_candidate for c in self._tool_calls)
 
     def _fold_tool(self, call: _ToolCall, cap: int) -> None:
         if not self._overflow and not self._tool_overflow:
@@ -3227,6 +3254,8 @@ class Interaction:
             call = self._tool_calls_by_id.get(tool_call_id) if tool_call_id else None
             if call is None:
                 return False
+            if call.structured_candidate:
+                call.result_seen = True
             call.output_error = call.output_error or _tool_output_error
             # A failure from any source sticks; the first measured duration wins (as in Node.js).
             if error is not None:
@@ -3269,6 +3298,7 @@ class Interaction:
             report("internal", "event_rules", exc)
             return
         if props is not None:
+            call.tool_event_emitted = True
             self.flush_prompt()  # the prompt came first
             self._send(rule.event, props)
 
@@ -3654,7 +3684,7 @@ class Interaction:
                 rules = _config.tool_rules
                 name = tool.raw_name or tool.name
                 rule = rules.get(name) if rules and name else None
-                if rule is not None:
+                if rule is not None and not self._structured_pending(tool):
                     if tool.rule_outcome is None:
                         tool.rule_outcome = self._evaluate_tool_rule(rule, tool)
                     tool.args = tool.result = None
@@ -3686,7 +3716,8 @@ class Interaction:
                 break
             for call in unfired:
                 visited.add(id(call))
-                self._fire_tool_event(call)
+                if not self._structured_pending(call):
+                    self._fire_tool_event(call)
         with self._lock:
             self._filter_span_calls()
         if reason is not None and not (isinstance(reason, str) and reason in _PAUSE_REASONS):
@@ -3701,7 +3732,8 @@ class Interaction:
                     return
                 for call in pending:
                     visited.add(id(call))
-                    self._fire_tool_event(call)
+                    if not self._structured_pending(call):
+                        self._fire_tool_event(call)
 
         masked = self._capture_response(response_text, drain_tools)
         extras = {
@@ -3725,7 +3757,8 @@ class Interaction:
                     self._pending_overflow = {}
                     self._last_call = self._last_ok = self._outcome_hint = self._primary = None
                     self._tool_overflow = {}
-                    self._tool_calls, self._tool_calls_by_id = [], {}
+                    self._tool_calls = [c for c in self._tool_calls if self._structured_pending(c)]
+                    self._tool_calls_by_id = {c.call_id: c for c in self._tool_calls if c.call_id}
                     self._client_disconnected = False
                     self._compactions = 0
                     self._first_token = self._span_response_text = self._answer_text = None
@@ -3733,7 +3766,8 @@ class Interaction:
                     break
             for call in unfired:
                 visited.add(id(call))  # Calls without a declared rule do not become fired.
-                self._fire_tool_event(call)
+                if not self._structured_pending(call):
+                    self._fire_tool_event(call)
         self._send(
             "ai_response_received",
             fit_response_properties(self._paused_properties, set(extras) - set(computed)),
@@ -3924,6 +3958,8 @@ class Interaction:
             overflow_ids = {id(tool) for tool in self._tool_overflow.values()}
             for tool in tools:
                 p = _pending_record(tool, _PENDING_TOOL_FIELDS)
+                if not tool.structured_candidate:
+                    p.pop("tool_event_emitted", None)
                 if id(tool) in overflow_ids:
                     p["overflow"] = True
                 if tool.rule_outcome is not None:
@@ -4117,13 +4153,27 @@ class Interaction:
                 if not queued:
                     return
                 for call in queued:
-                    self._fire_tool_event(call)
+                    if not self._structured_pending(call):
+                        self._fire_tool_event(call)
 
         drain_tools()
         with self._lock:
             self._filter_span_calls()
         masked = self._capture_response(response_text, drain_tools)
         self._tool_events_closed = True
+        with self._lock:
+            excluded = [c for c in self._tool_calls if self._structured_pending(c)]
+            self._tool_calls = [c for c in self._tool_calls if not self._structured_pending(c)]
+            excluded_ids = {id(c) for c in excluded}
+            self._tool_calls_by_id = {
+                k: c for k, c in self._tool_calls_by_id.items() if id(c) not in excluded_ids
+            }
+        for call in excluded:
+            logger.debug(
+                "structured output: forced tool with no result %s %s",
+                call.raw_name or call.name,
+                call.call_id,
+            )
         self._emit_pending_calls()
         try:
             try:
