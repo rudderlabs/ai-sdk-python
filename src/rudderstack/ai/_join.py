@@ -3,13 +3,32 @@
 from __future__ import annotations
 
 import contextvars
+import logging
 import re
+import threading
+import time
 from typing import Any
 
-from . import _classify, _span
+from . import _span
 from ._core import Interaction, _config, _interaction_var, open_interaction, safe_call
 
+logger = logging.getLogger("rudderstack.ai")
 _SPAN_ID = re.compile(r"[0-9a-f]{16}")
+WARN_EVERY_S = 60.0
+"""Shortest gap between two warnings of the same kind, so a hot worker cannot flood the log."""
+_warned: dict[str, float] = {}
+_warned_lock = threading.Lock()
+
+
+def _warn(kind: str, message: str) -> None:
+    """A WARNING at most once per ``WARN_EVERY_S`` per kind; DEBUG in between."""
+    now = time.monotonic()
+    with _warned_lock:
+        last = _warned.get(kind)
+        due = last is None or now - last >= WARN_EVERY_S
+        if due:
+            _warned[kind] = now
+    logger.log(logging.WARNING if due else logging.DEBUG, "rudderstack.ai: " + message)
 
 
 def _joined_parent(interaction: Interaction, span_id: Any) -> _span.SpanHandle | None:
@@ -37,7 +56,7 @@ class _JoinScope:
     def _resolve(self) -> tuple[Interaction, _span.SpanHandle | None] | None:
         interaction = open_interaction(self.interaction_id) if isinstance(self.interaction_id, str) else None
         if interaction is None:
-            _classify.warn_once(
+            _warn(
                 "join:unknown",
                 "join_interaction: no open interaction has this ID in this process; "
                 "the block runs in the current context",
@@ -47,7 +66,7 @@ class _JoinScope:
         if _config.emit_spans and self.parent_span_id is not None:
             parent = _joined_parent(interaction, self.parent_span_id)
             if parent is None:
-                _classify.warn_once(
+                _warn(
                     "join:parent",
                     "join_interaction: parent_span_id must be 16 lowercase hex characters, "
                     "not all zero; ignored",
@@ -85,8 +104,8 @@ def join_interaction(interaction_id: str, *, parent_span_id: str | None = None) 
     it (or ``None``). With ``emit_spans``, ``parent_span_id`` (a span handle's ``span_id``, even of
     a span that already ended) parents the SDK spans started directly in the block, in the
     interaction's trace, ahead of the current SDK or OpenTelemetry parent; it is ignored with spans
-    off. An unknown or ended ID, or a malformed ``parent_span_id``, logs a warning (once per kind)
-    and the block runs in the current context (or without the parent). Never raises; exceptions
-    from the block propagate unchanged.
+    off. An unknown, paused or ended ID, or a malformed ``parent_span_id``, logs a warning (at most
+    once a minute per kind) and the block runs in the current context (or without the parent).
+    Never raises; exceptions from the block propagate unchanged.
     """
     return _JoinScope(interaction_id, parent_span_id)

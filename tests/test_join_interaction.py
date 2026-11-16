@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 import rudderstack.ai as ai
-from rudderstack.ai import _classify
+from rudderstack.ai import _join
 from rudderstack.ai._intercept import BaseStreamObserver, build_interceptor
 
 FIXTURE = json.loads(
@@ -45,8 +45,7 @@ def join_warnings(caplog: Any) -> int:
 @pytest.mark.parametrize("scenario", FIXTURE["scenarios"], ids=[s["name"] for s in FIXTURE["scenarios"]])
 def test_shared_fixture(scenario: dict[str, Any], analytics: Any, caplog: Any) -> None:
     ai.configure(emit_spans=scenario["emit_spans"])
-    _classify._warned.discard("join:unknown")
-    _classify._warned.discard("join:parent")
+    _join._warned.clear()
     caplog.set_level(logging.WARNING, logger="rudderstack.ai")
     interactions: dict[str, str] = {}
     spans: dict[str, str] = {}
@@ -145,13 +144,41 @@ def test_results_and_errors_pass_through_and_bad_input_only_warns(analytics: Any
         with pytest.raises(ValueError, match="app"), ai.join_interaction(interaction.id):
             raise ValueError("app")
         assert ai.current_interaction() is interaction
-        _classify._warned.discard("join:unknown")
+        _join._warned.clear()
         for bad in ("missing", None, 42):
             with ai.join_interaction(bad) as joined:  # type: ignore[arg-type]
                 assert joined is None
                 assert ai.current_interaction() is interaction
     assert not errors
-    assert join_warnings(caplog) == 1  # once per kind
+    assert join_warnings(caplog) == 1  # at most once a minute per kind
+
+
+def test_join_warnings_re_arm_after_a_minute(analytics: Any, caplog: Any, monkeypatch: Any) -> None:
+    caplog.set_level(logging.WARNING, logger="rudderstack.ai")
+    _join._warned.clear()
+    now = [1000.0]
+    monkeypatch.setattr(_join.time, "monotonic", lambda: now[0])
+    for step in (0.0, 59.0, 1.0):  # warns, stays quiet within the minute, warns again
+        now[0] += step
+        with ai.join_interaction("missing"):
+            pass
+    assert join_warnings(caplog) == 2
+
+
+def test_a_paused_interaction_is_not_joinable(analytics: Any, caplog: Any) -> None:
+    caplog.set_level(logging.WARNING, logger="rudderstack.ai")
+    _join._warned.clear()
+    interaction = ai.start_interaction(user_id="u")
+    with interaction.activate():
+        call("m")
+    interaction.pause()
+    with ai.join_interaction(interaction.id) as joined:
+        assert joined is None
+        assert ai.current_interaction() is None
+        call("n")
+    assert join_warnings(caplog) == 1
+    answers = analytics.named("ai_response_received")
+    assert [e["properties"]["interaction_id"] == interaction.id for e in answers] == [True, False]
 
 
 async def test_async_with_joins_and_restores_the_context(analytics: Any) -> None:
