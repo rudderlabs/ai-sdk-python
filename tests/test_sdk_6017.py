@@ -270,6 +270,31 @@ def test_never_counts_a_pending_tool_of_a_run_that_is_not_resumed(analytics):
     )
 
 
+@pytest.mark.parametrize("status", [None, "cancelled", "error"])
+def test_never_counts_a_tool_the_pause_still_waits_on_when_the_run_ends_while_paused(analytics, status):
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}}, tool_breakdown=True)
+    i = start_interaction(user_id="u")
+    call(i)
+    tool(i, "call_1", "approve_me")
+    i.pause()
+    i.end(status=status)
+    assert tool_counts(analytics) == [0, 0]
+    assert "tool_breakdown" not in segments(analytics)[1]
+    assert analytics.named("Approved") == []
+
+
+def test_counts_a_tool_settled_while_paused_and_not_one_still_waited_on_when_the_run_ends_paused(analytics):
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
+    i = start_interaction(user_id="u")
+    call(i)
+    i.record_tool_call(tool_call_ids=["denied", "waiting"], tool_names=["approve_me", "approve_me"])
+    i.pause()
+    i.record_tool_result("denied", error=True, error_type="denied")
+    i.end(status="cancelled")
+    assert tool_counts(analytics) == [0, 1]
+    assert tool_events(analytics, "Approved") == [("denied", "denied")]
+
+
 def restored_without_agent_key(agent_name=None):
     first = start_interaction(user_id="u")
     call(first, "planner")

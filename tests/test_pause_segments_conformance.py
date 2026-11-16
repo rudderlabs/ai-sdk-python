@@ -182,7 +182,7 @@ def test_pause_segments(analytics, monkeypatch, case):
             elif op == "resume":
                 current.resume()
             else:
-                current.end()
+                current.end(status=step.get("status"))
 
     watch(current)
     run(case["steps"])

@@ -4766,6 +4766,12 @@ class Interaction:
                     _paused_interactions.pop(self.id, None)
                 if self._paused_at is not None:  # ended while paused: the final segment starts now
                     self._restart()
+                    # Never resumed: a tool the pause still waits on never ran, so nothing counts it.
+                    unrun = {id(c) for c in self._tool_calls if self._awaited(c)}
+                    self._tool_calls = [c for c in self._tool_calls if id(c) not in unrun]
+                    self._tool_calls_by_id = {
+                        k: c for k, c in self._tool_calls_by_id.items() if id(c) not in unrun
+                    }
         if finalizer_pause:
             if trace_id:
                 self.trace_id = trace_id
