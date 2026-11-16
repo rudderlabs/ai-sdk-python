@@ -212,3 +212,68 @@ def test_dated_rows_standalone_result_with_partial_call_counts_keeps_the_primary
     final = parse_message(_result(f"sdk-6111-primary-{uuid4()}", usage, model_usage, 0.003))
     record_claude_result(final, user_id="u", calls_by_model={NEWER: 2})
     assert analytics.one("ai_response_received")["properties"]["primary_provider"] == "anthropic"
+
+
+CANONICAL = "claude-sonnet-4-5"
+BEDROCK_NEWER, VERTEX_OLDER = f"us.anthropic.{NEWER}-v1:0", "claude-sonnet-4-5@20250929"
+
+
+def _standalone(model_usage, **options):
+    credited = []
+
+    def credits(call):
+        credited.append((call.model, call.call_count))
+        return call.call_count
+
+    rudderstack.ai.configure(emit_llm_calls=True, credits=credits)
+    usage = {"input_tokens": 30, "output_tokens": 6}
+    total = sum(row["costUSD"] for row in model_usage.values())
+    final = parse_message(_result(f"sdk-6111-f4-{uuid4()}", usage, model_usage, total))
+    return record_claude_result(final, user_id="u", **options), sorted(credited)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("primary_model", "expected"),
+    [
+        # A family name covers both rows: its costliest row is the main agent's, as with no primary.
+        (CANONICAL, [(OLDER, 1), (NEWER, 2)]),
+        (OLDER, [(OLDER, 2), (NEWER, 1)]),
+        (NEWER, [(OLDER, 1), (NEWER, 2)]),
+        # Another spelling of one row's snapshot names that row only.
+        (BEDROCK_NEWER, [(OLDER, 1), (BEDROCK_NEWER, 2)]),
+        (VERTEX_OLDER, [(VERTEX_OLDER, 2), (NEWER, 1)]),
+    ],
+)
+def test_standalone_result_primary_model_never_renames_another_dated_row(
+    analytics, primary_model, expected, reverse
+):
+    rows = {OLDER: _row(10, 2, 0, "firstParty", 0.0001), NEWER: _row(20, 4, 0, "firstParty", 0.0002)}
+    if reverse:
+        rows = dict(reversed(rows.items()))
+    props, credited = _standalone(rows, primary_model=primary_model)
+    assert credited == sorted(expected)
+    assert (props["llm_call_count"], props["total_credits"]) == (3, 3)
+    assert (props["total_input_tokens"], props["total_output_tokens"]) == (30, 6)
+    assert props["primary_model"] == CANONICAL
+    assert len(analytics.named("ai_llm_response_received")) == 2
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_standalone_result_family_primary_model_takes_its_costliest_rows_provider(analytics, reverse):
+    rows = {OLDER: _row(10, 2, 0, "firstParty", 0.002), NEWER: _row(20, 4, 0, "bedrock", 0.001)}
+    if reverse:
+        rows = dict(reversed(rows.items()))
+    props, credited = _standalone(rows, primary_model=CANONICAL)
+    assert credited == [(OLDER, 2), (NEWER, 1)]
+    assert props["primary_provider"] == "anthropic"
+
+
+def test_standalone_result_alias_row_still_takes_the_dated_primary_model(analytics):
+    rows = {
+        CANONICAL: _row(20, 4, 0, "firstParty", 0.0002),
+        "claude-haiku-4-5": _row(10, 2, 0, "firstParty", 0.0001),
+    }
+    props, credited = _standalone(rows, primary_model=NEWER)
+    assert credited == [("claude-haiku-4-5", 1), (NEWER, 2)]
+    assert props["llm_call_count"] == 3

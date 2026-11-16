@@ -449,10 +449,16 @@ def _recency(model: str) -> tuple[str, str]:
     return (match.group(1).replace("-", "") if match else "", canonical)
 
 
+def _covers(alias: str, model: str) -> bool:
+    """An alias stands for any deployed ID of its family; a dated ID only for its own snapshot."""
+    snapshot = _recency(alias)[0]
+    return _model_ids_match(alias, model) and (not snapshot or snapshot == _recency(model)[0])
+
+
 def _matching_model_id(alias: str, seen: set[str]) -> str | None:
     if alias in seen:
         return alias
-    matches = sorted((model for model in seen if _model_ids_match(alias, model)), key=_recency)
+    matches = sorted((model for model in seen if _covers(alias, model)), key=_recency)
     return matches[-1] if matches else None
 
 
@@ -961,6 +967,19 @@ class _Recorder:
         seen = set(self.calls.models.values()) | {m for m in (self.main_model, primary_model) if m}
         return _api_model_id(alias, seen)
 
+    def _main_row(self, model_usage: Mapping[str, Any], main: str) -> str | None:
+        """The main model's ``model_usage`` key: its own, its alias, else its family's costliest."""
+        if main in model_usage:
+            return main
+        return next(
+            (a for a in model_usage if self._api_model(a, main) == main),
+            max(
+                (a for a in model_usage if _model_ids_match(a, main)),
+                key=lambda a: _number(get(model_usage[a], "costUSD")),
+                default=None,
+            ),
+        )
+
     def _is_internal_row(self, alias: str, primary_model: str | None = None) -> bool:
         """A ``model_usage`` row is the CLI's own bookkeeping call (e.g. its small-model haiku call).
 
@@ -972,7 +991,7 @@ class _Recorder:
         if any(launch not in self.subagents_resolved for launch in self.subagent_launches):
             return False
         seen = set(self.calls.models.values()) | {m for m in (self.main_model, primary_model) if m}
-        if _matching_model_id(alias, seen) is not None:
+        if any(_model_ids_match(alias, model) for model in seen):
             return False
         return not any(_model_ids_match(alias, model) for model in self.subagent_models)
 
@@ -1026,10 +1045,8 @@ class _Recorder:
         first = next((call for call in calls if call[1]), None)
         if first is None or any(call[2].get("usage_known") is False for call in calls):
             return False
-        row = next(
-            (row for alias, row in model_usage.items() if self._api_model(alias) == self.main_model),
-            None,
-        )
+        alias = self._main_row(model_usage, first[0])
+        row = model_usage.get(alias) if alias else None
         if row is None:
             return False
         keys = ("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
@@ -1086,16 +1103,7 @@ class _Recorder:
     ) -> None:
         main = primary_model or self.main_model
         top = max(model_usage, key=lambda a: _number(get(model_usage[a], "costUSD")), default=None)
-        primary_alias = (
-            (main if main in model_usage else None)
-            or next((a for a in model_usage if self._api_model(a, main) == main), None)
-            or next(
-                (a for a in model_usage if _model_ids_match(self._api_model(a, main), main)),
-                top,
-            )
-            if main
-            else top
-        )
+        primary_alias = (main and self._main_row(model_usage, main)) or top
         if self.baseline_pending:
             self.baseline_pending = False
             if primary_alias and not self._includes_baseline(result, primary_alias, model_usage):
@@ -1270,6 +1278,8 @@ class _Recorder:
         primary = main or (api_model(top) if top else None)
         if primary:
             primary_row = next((u for a, u in model_usage.items() if api_model(a) == primary), None)
+            if primary_row is None and primary_alias and _model_ids_match(primary_alias, primary):
+                primary_row = model_usage[primary_alias]  # only the family is known: the row chosen for it
             self._select_primary(interaction, primary, self._provider(get(primary_row, "provider"), primary))
 
     def _record_from_messages(
