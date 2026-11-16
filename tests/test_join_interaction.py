@@ -410,3 +410,44 @@ def test_j7_an_openai_agents_span_started_inside_a_join_counts_there_and_keeps_i
     assert got["run-a"]["interaction_id"] != b.id
     assert got["child"]["parent_span_id"] == got["run-a"]["span_id"]
     processor.shutdown()
+
+
+@pytest.mark.parametrize("case", ["direct", "newer SDK span", "no SDK call"])
+def test_an_otel_model_span_inside_a_joined_parent_can_be_replaced(analytics: Any, case: str) -> None:
+    """A join's synthetic parent counts as an SDK span: only a direct SDK call replaces the OTel span."""
+    from opentelemetry.sdk.trace import TracerProvider
+
+    from rudderstack.ai.tracing import create_span_processor
+
+    ai.configure(emit_spans=True)
+    provider = TracerProvider()
+    provider.add_span_processor(create_span_processor(analytics.client, processor="simple"))
+    attributes = {"gen_ai.operation.name": "chat", "gen_ai.provider.name": "openai"}
+    with (
+        ai.ai_interaction(user_id="u") as interaction,
+        ai.join_interaction(interaction.id, parent_span_id="1234567890abcdef"),
+        provider.get_tracer("app").start_as_current_span("outer", attributes=attributes) as outer,
+    ):
+        if case == "direct":
+            call("m")
+            call("m")
+        elif case == "newer SDK span":
+            with ai.span(name="tool", operation="execute_tool"):
+                call("m")
+    assert provider.force_flush()
+    emitted = [e["properties"] for e in analytics.named("ai_otel_span")]
+    outer_id = f"{outer.get_span_context().span_id:016x}"
+    if case == "direct":
+        assert len(emitted) == 2
+        assert emitted[0]["span_id"] == outer_id
+        assert emitted[1]["parent_span_id"] == outer_id
+        assert emitted[1]["span_id"] != outer_id
+        assert not [s for s in emitted if s["span_name"] == "outer"]
+    else:
+        assert len([s for s in emitted if s["span_name"] == "outer"]) == 1
+        if case == "newer SDK span":
+            tool = next(s for s in emitted if s["span_name"] == "tool")
+            assert next(s for s in emitted if s["span_name"] == "chat m")["parent_span_id"] == tool["span_id"]
+        else:
+            assert len(emitted) == 1
+    provider.shutdown()
