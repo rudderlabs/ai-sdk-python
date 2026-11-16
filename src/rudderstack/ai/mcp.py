@@ -479,8 +479,11 @@ _CALLER_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+-]*(@[0-9]+)?$")  # used
 def _caller_model(meta: Mapping[str, Any]) -> dict[str, str]:
     """``caller_model`` from the known ``_meta`` keys' ``model`` only (shared fixture); client-asserted."""
     for key in (META_AI_INVOCATION, META_CODEX_TURN):
-        holder = meta.get(key)
-        model = holder.get("model") if isinstance(holder, Mapping) else None
+        try:
+            holder = meta.get(key)
+            model = holder.get("model") if isinstance(holder, Mapping) else None
+        except Exception:  # noqa: S112 - a throwing getter is no model
+            continue
         if not isinstance(model, str) or not (value := model.strip(_WHITE_SPACE)):
             continue
         valid = len(value) <= LABEL_MAX_CHARS and _CALLER_MODEL.fullmatch(value) is not None

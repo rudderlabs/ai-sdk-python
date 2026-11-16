@@ -83,3 +83,23 @@ async def test_read_before_identify_runs(local_analytics):
     req = await installed(build(local_analytics, identify=identify))._request(ctx)
     assert meta[rmcp.META_CODEX_TURN]["model"] == "server-mutated"  # identify ran
     assert req.caller_model["caller_model"] == "gpt-5.2-codex"
+
+
+class _ThrowingModel(dict):
+    def get(self, key, default=None):
+        if key == "model":
+            raise RuntimeError("boom")
+        return super().get(key, default)
+
+
+def test_throwing_model_getter_is_no_model():
+    meta = {rmcp.META_AI_INVOCATION: _ThrowingModel(), rmcp.META_CODEX_TURN: {"model": "gpt-5.2-codex"}}
+    assert rmcp._caller_model(meta)["caller_model"] == "gpt-5.2-codex"
+
+
+async def test_throwing_model_getter_keeps_the_request_tracked(local_analytics):
+    ctx = context(
+        "tools/call", {"name": "add", "arguments": {}, "_meta": {rmcp.META_AI_INVOCATION: _ThrowingModel()}}
+    )
+    req = await installed(build(local_analytics))._request(ctx)
+    assert dict(req.caller_model) == {}
