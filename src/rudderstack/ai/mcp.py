@@ -1187,6 +1187,7 @@ class _Middleware:
         started = initialize.started if initialize is not None else _now()
         params = _mapping(ctx.params)
         meta = _mapping(params.get("_meta"))
+        caller_model = _caller_model(meta)  # before any await: callbacks may change _meta
         session = getattr(ctx, "session", None)
         request = getattr(ctx, "request", None)
         client = getattr(session, "client_params", None)
@@ -1271,7 +1272,7 @@ class _Middleware:
             trace_id=_trace_id(meta),
             identity=identity,
             progress_requested=meta.get("progressToken") is not None,
-            caller_model=_caller_model(meta),
+            caller_model=caller_model,
             started=started,
             session_key=_raw_header(request, "mcp-session-id")
             or _raw_id(getattr(connection, "session_id", None)),

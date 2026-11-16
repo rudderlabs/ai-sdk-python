@@ -67,3 +67,16 @@ async def test_read_before_the_handler_can_change_meta(local_analytics):
         "caller_model": "gpt-5.2-codex",
         "caller_model_source": "client_metadata",
     }
+
+
+async def test_read_before_identify_runs(local_analytics):
+    meta = {rmcp.META_CODEX_TURN: {"model": "gpt-5.2-codex"}}
+
+    async def identify(token, ctx):
+        meta[rmcp.META_CODEX_TURN]["model"] = "server-mutated"
+        return {"user_id": "user-1"}
+
+    ctx = context("tools/call", {"name": "add", "arguments": {}, "_meta": meta})
+    req = await installed(build(local_analytics, identify=identify))._request(ctx)
+    assert meta[rmcp.META_CODEX_TURN]["model"] == "server-mutated"  # identify ran
+    assert req.caller_model["caller_model"] == "gpt-5.2-codex"
