@@ -123,3 +123,27 @@ def test_reports_a_rate_limited_session_and_exits_1(data_plane):
     assert answer["response_status"] == "error"
     assert answer["error_type"] == "rate_limit"
     assert answer["llm_call_count"] == 1
+
+
+@pytest.mark.e2e
+def test_exits_1_when_the_stream_ends_before_the_session_goes_idle(data_plane):
+    at = "2026-11-16T10:00:00.000000Z"
+    stream = [
+        {"id": "sevt_1", "type": "user.message", "content": [{"type": "text", "text": "Hi"}]},
+        {"id": "sevt_2", "type": "span.model_request_start"},
+    ]
+    sse = "".join(f"event: message\ndata: {json.dumps({**e, 'processed_at': at})}\n\n" for e in stream)
+    data_plane.script(
+        "managed_agents",
+        {"json": body("/v1/environments")},
+        {"json": body("/v1/agents")},
+        {"json": body("/v1/sessions")},
+        {"sse": sse},
+        {"json": {"data": []}},
+        {"json": body("/v1/sessions/sesn_016wWdgSK9ouXnMMGFJvH58e")},
+    )
+    try:
+        events = run(data_plane, 1)
+    finally:
+        data_plane.reset()
+    assert events[1]["properties"]["response_status"] == "cancelled"

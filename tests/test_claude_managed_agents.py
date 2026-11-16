@@ -1017,3 +1017,44 @@ def test_keeps_at_most_max_map_entries_event_ids_for_the_whole_process(analytics
             pass
     rudderstack.ai.flush()
     assert len([e for e in analytics.events if e["event"] == "ai_response_received"]) == 3
+
+
+def test_ends_a_turn_whose_stream_ended_after_a_terminal_session_error_as_that_error(analytics):
+    first, second = (s["events"] for s in SCENARIOS["paused_then_error"]["streams"])
+    terminal = [e for e in second if e["type"] == "session.error"]
+    # Fresh: the error ends the stream mid-turn. Resumed: a paused session's later stream.
+    for _ in track_session_events([*first[:2], *terminal], session={"id": "sesn_eof_fresh"}):
+        pass
+    for events in (first, terminal):
+        for _ in track_session_events(events, session={"id": "sesn_eof_resumed"}):
+            pass
+    rudderstack.ai.flush()
+    responses = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert [(r["response_status"], r.get("error_type")) for r in responses] == [
+        ("error", "connection_error"),
+        ("paused", None),
+        ("error", "connection_error"),
+    ]
+
+
+def test_keeps_a_history_turns_latency_when_the_reader_falls_behind_after_a_spill(analytics, monkeypatch):
+    rudderstack.ai.configure(limits={"max_calls_per_interaction": 1})
+    at = "2026-11-16T10:00:0{}.000Z".format
+
+    def stalled() -> Iterator[dict[str, Any]]:
+        yield {"id": "sevt_stall_u", "type": "user.message", "content": [], "processed_at": at(0)}
+        yield from _model_calls("stall", 1)
+        _shift_clock(monkeypatch, 60.0)  # the app reads the rest a minute later
+        yield {
+            "id": "sevt_stall_i",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "end_turn"},
+            "processed_at": at(2),
+        }
+
+    for _ in track_session_events(stalled(), session={"id": "sesn_stall"}):
+        pass
+    monkeypatch.undo()
+    rudderstack.ai.flush()
+    # The turn ran 2 s on the server; real reading time adds to it, so only the lower bound is exact.
+    assert 2000 - 5 <= analytics.one("ai_response_received")["properties"]["latency_ms"] <= 2000 + 1000

@@ -4585,20 +4585,23 @@ class Interaction:
         self._started_ns = time.time_ns()
 
     def _backdate(self, started_ns: int) -> None:
-        """Move the current segment's start back to ``started_ns`` (epoch ns) (internal).
+        """Move the current segment's start to ``started_ns`` (epoch ns, never past now) (internal).
 
         For an adapter that reads a segment's events after they happened. A first segment (never paused,
-        not restored) moves freely; a resumed one takes the time from the latest pause, so never before
+        not restored) moves freely; a resumed one moves between it and the latest pause, never before
         that pause began. No-op while paused.
         """
         with self._lock:
             if self._ended or self._paused_at is not None:
                 return
             first = not self._resumed and self._pause_count == 0
-            shift_ns = self._started_ns - started_ns
+            # Positive moves the start back, negative forward (a reader that fell behind the events).
+            shift_ns = self._started_ns - min(started_ns, time.time_ns())
             if not first:
                 shift_ns = min(shift_ns, int(self._last_pause_ms * 1e6))
-            if shift_ns <= 0:
+            # Forward never past now on the clock latency reads (it can drift from time.time_ns()).
+            shift_ns = max(shift_ns, int((self._started - time.monotonic()) * 1e9))
+            if shift_ns == 0:
                 return
             self._started -= shift_ns / 1e9
             self._started_ns -= shift_ns

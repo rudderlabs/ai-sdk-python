@@ -93,6 +93,7 @@ def main() -> int:
         session.id, events=[{"type": "user.message", "content": [{"type": "text", "text": PROMPT}]}]
     )
     code = 0
+    settled = False
     for event in track_session_events(
         stream, session=session, anonymous_id=ANONYMOUS_ID, feature="managed_agents_example"
     ):
@@ -110,11 +111,16 @@ def main() -> int:
                 ],
             )
         elif event.type == "session.status_idle" and event.stop_reason.type != "requires_action":
+            settled = True
             code = 0 if event.stop_reason.type == "end_turn" else 1
             break
         elif event.type == "session.status_terminated":
+            settled = True
             code = 1
             break
+    if not settled:
+        print("The stream ended before the session went idle", file=sys.stderr)
+        code = 1
     done = client.beta.sessions.retrieve(session.id)
     print(f"Session list cost: {done.usage.list_cost.amount if done.usage.list_cost else '0'} cents")
     return code

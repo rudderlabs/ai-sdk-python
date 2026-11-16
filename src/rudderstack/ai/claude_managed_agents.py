@@ -374,6 +374,9 @@ class _SessionTracker:
             # Ends as an exception ends an answer: the app's own is app_error, a timeout is timeout.
             status = _core.status_for_exception(error)
             self._finish(status, _core.answer_error_type_for_exception(error), None, None)
+        elif turn.error_type:
+            # A terminal session.error read before the stream ended: the session will not go on.
+            self._finish("error", turn.error_type, None, None)
         elif turn.waiting is not None:
             self._finish("paused", None, turn.waiting, None)
         else:
