@@ -2856,7 +2856,9 @@ def test_primary_row_prefers_current_deployed_id(analytics, older_delta, current
     primary = next(c for c in calls if c["input_tokens"] == 7)
     assert primary["finish_reason"] == "end_turn"
     assert primary["service_tier"] == "standard"
-    assert all("finish_reason" not in c and "service_tier" not in c for c in calls if c is not primary)
+    assert all("finish_reason" not in c for c in calls if c is not primary)
+    # Both rows' calls ran in the main loop: the turn's tier covers each of them.
+    assert all(c["service_tier"] == "standard" for c in calls)
 
 
 @pytest.mark.parametrize("reported_cost", [None, 0.02])

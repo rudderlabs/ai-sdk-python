@@ -1,0 +1,187 @@
+"""SDK-6111 / SDK-6017: call merging and pending usage across pause edge cases."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from rudderstack.ai import configure, start_interaction
+
+
+def report(interaction, *, span=False, **fields):
+    return interaction._record(
+        **{
+            "provider": "openai",
+            "model": "gpt-4.1",
+            "from_span": span,
+            "started_ns": 100_000_000,
+            "ended_ns": 110_000_000,
+            **fields,
+        }
+    )
+
+
+def call_tokens(analytics):
+    return sorted(e["properties"]["input_tokens"] for e in analytics.named("ai_llm_response_received"))
+
+
+def segments(analytics):
+    return [e["properties"] for e in analytics.named("ai_response_received")]
+
+
+@pytest.mark.parametrize("kind", ["wrapper", "span"])
+def test_p2_call_recorded_by_synchronous_track_callback_during_paused_call_delivery_keeps_usage_and_event(
+    analytics, monkeypatch, kind
+):
+    configure(emit_llm_calls=True)
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    # A timed span's call event waits until pause delivers it.
+    assert report(interaction, span=True, input_tokens=10)
+    assert not analytics.named("ai_llm_response_received")
+    send = interaction._send
+    entered = []
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if event == "ai_llm_response_received" and not entered:
+            entered.append(True)
+            assert report(
+                interaction,
+                span=kind == "span",
+                input_tokens=20,
+                started_ns=300_000_000,
+                ended_ns=310_000_000,
+            )
+
+    monkeypatch.setattr(interaction, "_send", deliver)
+    interaction.pause()
+    assert entered == [True]
+    interaction.resume()
+    interaction.end()
+    sent = segments(analytics)
+    assert sum(p["llm_call_count"] for p in sent) == 2
+    assert sum(p["total_input_tokens"] for p in sent) == 30
+    assert call_tokens(analytics) == [10, 20]
+
+
+def test_p2_tool_recorded_by_synchronous_track_callback_during_paused_call_delivery_fires_its_declared_event(
+    analytics, monkeypatch
+):
+    configure(emit_llm_calls=True, event_rules={"tools": {"lookup": {"event": "Looked Up"}}})
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    assert report(interaction, span=True, input_tokens=10)
+    send = interaction._send
+    entered = []
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if event == "ai_llm_response_received" and not entered:
+            entered.append(True)
+            interaction.record_tool_call(tool_call_ids=["call_1"], tool_names=["lookup"])
+
+    monkeypatch.setattr(interaction, "_send", deliver)
+    interaction.pause()
+    assert entered == [True]
+    assert segments(analytics)[0]["tool_call_count"] == 1
+    assert len(analytics.named("Looked Up")) == 1
+
+
+@pytest.mark.parametrize("response_id", [None, "same-response"])
+def test_p3_credits_hook_that_pauses_while_a_timed_twin_merges_keeps_wrapper_usage(analytics, response_id):
+    hook_calls = []
+    pauses = []
+
+    def credits(call):
+        hook_calls.append(call.input_tokens)
+        pauses.append(interaction.pause())  # same thread, while the selected twin is held
+        return 7
+
+    configure(emit_llm_calls=True, credits=credits)
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    assert report(interaction, span=True, usage_known=False, response_id=response_id)
+    accepted = report(interaction, input_tokens=100, response_id=response_id)
+    assert len(pauses) == 1 and pauses[0] is not None
+    assert accepted
+    assert not interaction.paused
+    interaction.end()
+    sent = segments(analytics)
+    assert [p["response_status"] for p in sent] == ["paused", "success"]
+    assert [p["total_input_tokens"] for p in sent] == [0, 100]
+    assert sum(p.get("total_credits", 0) for p in sent) == 7
+    calls = [e["properties"] for e in analytics.named("ai_llm_response_received")]
+    assert sum(c["input_tokens"] for c in calls) == 100
+    assert sum(c.get("credits", 0) for c in calls) == 7
+    assert hook_calls == [100]
+
+
+@pytest.mark.parametrize("field", ["cost_usd", "credits"])
+def test_p4_overflow_reports_behind_a_provisional_call_keep_the_first_report_flags(analytics, field):
+    configure(emit_llm_calls=True, limits={"max_calls_per_interaction": 1})
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    model = "unpriced-model"
+    # Priced and credited, so the interaction totals depend on the overflow group alone.
+    report(interaction, span=True, model=model, input_tokens=10, cost_usd=0.001, credits=1)
+    # Unpriced and uncredited, then priced or credited, in one breakdown group past the cap.
+    report(interaction, model=model, input_tokens=20, started_ns=200_000_000, ended_ns=210_000_000)
+    report(
+        interaction,
+        model=model,
+        input_tokens=30,
+        started_ns=300_000_000,
+        ended_ns=310_000_000,
+        **({"cost_usd": 0.004} if field == "cost_usd" else {"credits": 7}),
+    )
+    assert not analytics.named("ai_llm_response_received")
+    interaction.end()
+    total = "total_cost_usd" if field == "cost_usd" else "total_credits"
+    assert total not in segments(analytics)[-1]
+    overflow = [
+        e["properties"]
+        for e in analytics.named("ai_llm_response_received")
+        if e["properties"]["input_tokens"] == 50
+    ]
+    assert len(overflow) == 1
+    assert field not in overflow[0]
+
+
+WINDOW = {"started_ns": 100_000_000, "ended_ns": 110_000_000}
+CALL = {"provider": "openai", "model": "gpt-4o", "input_tokens": 10, "output_tokens": 2}
+
+
+@pytest.mark.parametrize("mode", ["in-process", "json"])
+def test_d3_span_twin_for_more_calls_keeps_explicit_credits_of_a_pending_call(analytics, monkeypatch, mode):
+    configure(credits=lambda _call: 1)
+    original = start_interaction(user_id="u")
+    send = original._send
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if event == "ai_response_received" and props.get("response_status") == "paused":
+            # Accepted during paused delivery: pending for the next segment.
+            original._record(**CALL, **WINDOW, response_id="resp_1", credits=7)
+
+    monkeypatch.setattr(original, "_send", deliver)
+    snapshot = original.pause()
+    monkeypatch.setattr(original, "_send", send)
+    assert snapshot["pending_calls"][0]["credits_explicit"] is True
+    if mode == "in-process":
+        original.resume()
+        interaction = original
+    else:
+        interaction = start_interaction(resume=json.loads(json.dumps(snapshot)))
+    interaction._record(**CALL, **WINDOW, from_span=True, call_count=2)
+    interaction.end()
+    assert segments(analytics)[-1]["llm_call_count"] == 2
+    assert segments(analytics)[-1]["total_credits"] == 7
+
+
+def test_d3_shared_explicit_credits_pending_call_keeps_its_credits_through_a_span_twin(analytics):
+    fixture = json.loads(
+        (Path(__file__).parents[1] / "spec/fixtures/pause-pending-usage-v0.1.json").read_text()
+    )["explicit_credits"]
+    configure(credits=lambda _call: fixture["hook_credits"])
+    interaction = start_interaction(resume=fixture["snapshot"])
+    interaction._record(**fixture["span"], from_span=True)
+    interaction.end()
+    last = segments(analytics)[-1]
+    assert {key: last.get(key) for key in fixture["expected"]} == fixture["expected"]

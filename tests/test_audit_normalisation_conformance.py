@@ -9,7 +9,7 @@ from claude_agent_sdk._internal.message_parser import parse_message
 from rudderstack.ai import ai_interaction, configure, register_price, track_action
 from rudderstack.ai._core import _property_name
 from rudderstack.ai._providers import canonical_model
-from rudderstack.ai.claude_agent_sdk import tracked_messages
+from rudderstack.ai.claude_agent_sdk import record_claude_result, tracked_messages
 
 FIXTURE = json.loads(
     (Path(__file__).resolve().parents[1] / "spec/fixtures/audit-normalisation-v0.1.json").read_text()
@@ -116,9 +116,12 @@ async def test_claude_agent_sdk_calls(analytics, case):
         for message in inputs["messages"]:
             yield parse_message(message)
 
-    with ai_interaction(user_id="u"):
-        async for _ in tracked_messages(messages(), resumed=inputs["resumed"]):
-            pass
+    with ai_interaction(user_id="u") as interaction:
+        if inputs.get("standalone"):
+            record_claude_result(parse_message(inputs["messages"][-1]), interaction, end=False)
+        else:
+            async for _ in tracked_messages(messages(), resumed=inputs["resumed"]):
+                pass
     properties = analytics.one("ai_response_received")["properties"]
     for key, value in expected.items():
         if key not in {"call_events", "groups"}:

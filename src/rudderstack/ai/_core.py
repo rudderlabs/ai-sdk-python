@@ -1305,6 +1305,7 @@ class _Call:
     call_event_pending: bool = False
     report_sequence: int = -1
     credits: float | None = None
+    credits_explicit: bool = False  # credits came from the report, not the hook: a twin never replaces them
     call_purpose: str | None = None
     fallback_used: bool | None = None
     byok: bool | None = None
@@ -1345,7 +1346,7 @@ class _Call:
         self.agent_name = self.agent_name or later.agent_name
         self.response_id = self.response_id or later.response_id
         if self.credits is None and self.error_type is None and not self.usage_known:
-            self.credits = later.credits
+            self.credits, self.credits_explicit = later.credits, later.credits_explicit
         for name in (
             "call_purpose",
             "fallback_used",
@@ -1366,7 +1367,7 @@ class _Call:
         self.service_tier = other.service_tier or self.service_tier
         self.server_tool_call_count = other.server_tool_call_count
         self.server_tool_cost_usd = other.server_tool_cost_usd
-        self.credits = other.credits
+        self.credits, self.credits_explicit = other.credits, other.credits_explicit
 
     def twin_distance(self, later: _Call) -> int | None:
         """How far apart two reports of possibly one call are; ``None`` when they can't be one call."""
@@ -1497,6 +1498,7 @@ _PENDING_CALL_FIELDS = (
     ("call_event_emitted", "call_event_emitted", "b"),
     ("usage_known", "usage_known", "pb"),
     ("credits", "credits", "pf"),
+    ("credits_explicit", "credits_explicit", "b"),
     ("call_purpose", "call_purpose", "s"),
     ("fallback_used", "fallback_used", "pb"),
     ("byok", "byok", "pb"),
@@ -2641,6 +2643,7 @@ class Interaction:
                 ended_ns=ended,
                 usage_known=usage_known,
                 credits=credits,
+                credits_explicit=credits is not None,
                 call_purpose=call_purpose,
                 fallback_used=fallback_used if isinstance(fallback_used, bool) else None,
                 byok=byok if isinstance(byok, bool) else None,
@@ -2670,11 +2673,14 @@ class Interaction:
                 and duplicate.call_count < call_count
                 else call
             )
+            # A twin's explicit credits already cover the calls a span stands for.
+            explicit_source = credit_source is not call and credit_source.credits_explicit
             if (
                 credits is None
                 and _config.credits
                 and error_type is None
                 and (usage_known or credit_source is not call)
+                and not explicit_source
             ):
                 segment_calls = self._calls
                 self._lock.release()
@@ -2740,7 +2746,7 @@ class Interaction:
                                     seen.agent_name = agent_name
                         return False
             call.credits = credits
-            if credit_source is not call:
+            if credit_source is not call and not explicit_source:
                 credit_source.credits = credits
             # A reentrant credits hook may have added the counterpart while the lock was released.
             if duplicate is None:

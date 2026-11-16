@@ -1117,12 +1117,19 @@ class _Recorder:
                 alias = next((a for a, _ in models if _model_ids_match(a, group.model)), None)
             if alias is not None:
                 observed_by_alias.setdefault(alias, []).append(group)
+
+        def api_model(alias: str) -> str:
+            model = self._api_model(alias, main)
+            # Without a stream nothing ties a row to another row's ID: each row is its own deployed ID.
+            return alias if self.standalone and model != alias and model in model_usage else model
+
+        rows: list[tuple[str, str, Any, dict[str, Any], list[_Group] | None]] = []
         # The main model's call is recorded last and carries the result's stop reason.
         for alias, usage in models:
             # The primary row is never dropped, whatever its alias looks like.
             if alias != primary_alias and self._is_internal_row(alias, main):
                 continue
-            model = self._api_model(alias, main)
+            model = api_model(alias)
             now, before = _totals(usage), self.previous.get(alias)
             # A counter that went down means the session was reset (e.g. /clear): start over.
             reset = (
@@ -1147,11 +1154,29 @@ class _Recorder:
             if not (_tokens(delta) or delta["cost"]):
                 continue  # restored from the transcript: no call this turn
             observed = observed_by_alias.get(alias)
-            if observed:
-                ordered = sorted(_split_model_totals(observed, delta), key=lambda g: g.main)
-                extras = _allocate_main_loop_extras(
-                    [g for g in ordered if g.main] if alias == primary_alias else [], result
-                )
+            ordered = sorted(_split_model_totals(observed, delta), key=lambda g: g.main) if observed else None
+            rows.append((alias, model, usage, delta, ordered))
+        # Turn extras cover the whole main loop, whichever deployed-ID rows its calls landed in.
+        main_groups = [g for *_, ordered in rows for g in ordered or [] if g.main]
+        # No main-loop call observed (a standalone result): the main model's family rows share them.
+        family: dict[str, _Group] = {}
+        if not main_groups and primary_alias:
+            for alias, model, _, delta, ordered in rows:
+                if ordered is None and _model_ids_match(alias, primary_alias):
+                    family[alias] = _Group(
+                        model,
+                        True,
+                        None,
+                        input=round_half_up(delta["input"]),
+                        output=round_half_up(delta["output"]),
+                        cache_read=round_half_up(delta["cache_read"]),
+                        cache_write=round_half_up(delta["cache_write"]),
+                        calls=1,
+                    )
+                    main_groups.append(family[alias])
+        extras = _allocate_main_loop_extras(main_groups, result)
+        for alias, model, usage, delta, ordered in rows:
+            if ordered:
                 weights = [_price_weight(g) for g in ordered]
                 total_weight = sum(weights)
                 # The model's thinking tokens follow each group's output tokens.
@@ -1213,7 +1238,7 @@ class _Recorder:
                 call_count=self.calls.get(model, 1),
                 agent_name=self.agent_name,
                 finish_reason=stop_reason if alias == primary_alias else None,
-                **(_main_loop_extras(result) if alias == primary_alias else {}),
+                **(extras[id(family[alias])] if alias in family else {}),
             )
         if not model_usage:
             # No per-model data (older or crashed runs): fall back to the main-loop usage.
@@ -1244,9 +1269,7 @@ class _Recorder:
             )
         primary = main or (self._api_model(top) if top else None)
         if primary:
-            primary_row = next(
-                (u for a, u in model_usage.items() if self._api_model(a, main) == primary), None
-            )
+            primary_row = next((u for a, u in model_usage.items() if api_model(a) == primary), None)
             self._select_primary(interaction, primary, self._provider(get(primary_row, "provider"), primary))
 
     def _record_from_messages(
@@ -1261,17 +1284,14 @@ class _Recorder:
         primary = self.main_model
         groups, main = self._message_groups(result)
         extras = _allocate_main_loop_extras([g for g in groups if g.main], result)
-        providers = {
-            _canonical_model_base(self._api_model(a)): get(u, "provider") for a, u in model_usage.items()
-        }
+        # Keyed by deployed ID: dated IDs of one family can run on different providers.
+        providers = {self._api_model(a): get(u, "provider") for a, u in model_usage.items()}
         stop_reason = get(result, "stop_reason")
         for group in sorted(groups, key=lambda g: g is main):
             _record_group(
                 interaction,
                 {
-                    "provider": self._provider(
-                        providers.get(_canonical_model_base(group.model)), group.model
-                    ),
+                    "provider": self._provider(providers.get(group.model), group.model),
                     "model": group.model,
                     "input_tokens": group.input + group.cache_read + group.cache_write,
                     "output_tokens": group.output,
@@ -1285,9 +1305,7 @@ class _Recorder:
                 group,
             )
         if primary:
-            self._select_primary(
-                interaction, primary, self._provider(providers.get(_canonical_model_base(primary)), primary)
-            )
+            self._select_primary(interaction, primary, self._provider(providers.get(primary), primary))
 
     def _message_groups(self, result: Any) -> tuple[list[_Group], _Group | None]:
         """This turn's messages by agent, loop and model; the main loop's tokens from ``result.usage``."""
