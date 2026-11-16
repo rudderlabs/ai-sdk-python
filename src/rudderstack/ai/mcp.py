@@ -500,7 +500,8 @@ def _plain_value(mapping: Any, key: str) -> Any:
     """
     if type(mapping) is not dict:
         return None
-    for name, value in mapping.items():
+    # A plain dict's copy runs no Python code, so another thread can't resize it mid-scan.
+    for name, value in mapping.copy().items():
         if type(name) is str and name == key:
             return value
     return None

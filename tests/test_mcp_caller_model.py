@@ -260,3 +260,32 @@ def test_colliding_key_runs_no_app_code(exc):
 
 def test_app_built_meta_is_not_read():
     assert rmcp._caller_model(_RaisingMeta({rmcp.META_CODEX_TURN: {"model": "gpt-5.2-codex"}})) == {}
+
+
+def test_read_survives_another_thread_resizing_meta():
+    import sys
+    import threading
+
+    holder = {f"k{i}": i for i in range(100_000)}
+    holder["model"] = "gpt-5.2-codex"
+    meta = {rmcp.META_CODEX_TURN: holder}
+    stop = threading.Event()
+
+    def churn():  # grows, then shrinks, so the size differs while the reader scans
+        while not stop.is_set():
+            for i in range(50):
+                holder[f"churn{i}"] = i
+            for i in range(50):
+                holder.pop(f"churn{i}", None)
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    worker = threading.Thread(target=churn)
+    worker.start()
+    try:
+        for _ in range(20):
+            assert rmcp._caller_model(meta)["caller_model"] == "gpt-5.2-codex"
+    finally:
+        stop.set()
+        worker.join()
+        sys.setswitchinterval(interval)
