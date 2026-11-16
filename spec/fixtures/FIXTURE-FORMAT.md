@@ -290,17 +290,18 @@ spans are off; the LangChain synchronous tracer protocol is disabled in that cas
 
 ## span-dedup-v0.1.json
 
-One `ai_otel_span` per model call when SDK spans (`emitSpans`) and the RudderStack span processor both see it, with `fixture_version: 1`, span schema `0.1` and product event spec `0.4.0`. Each scenario has `emit_spans`, an optional `requires: "integration"` (drivers without framework integrations skip it), a `tree` of nested scopes, `expected_spans`, `call_span` and `other_processors_see`. Run every scenario with `emitLlmCalls` on, the processor and a second plain processor on one provider, and a context manager that makes started spans active.
+One `ai_otel_span` per model call when SDK spans (`emitSpans`) and the RudderStack span processor both see it, with `fixture_version: 2`, span schema `0.1` and product event spec `0.4.0`. Each scenario has `emit_spans`, an optional `requires: "integration"` (drivers without framework integrations skip it), a `tree` of nested scopes, `expected_spans`, `call_span` and `other_processors_see`. Run every scenario with `emitLlmCalls` on, the processor and a second plain processor on one provider, and a context manager that makes started spans active.
 
 Tree nodes have a `kind`, a `label` and optional `children`, run in order inside the node's scope:
 
 - `interaction`: an interaction whose `userId` is the label;
 - `wrapper`: one provider wrapper call for model `label`; children run inside the provider request, as an instrumentation would;
-- `otel`: an active OpenTelemetry span named `label` with `gen_ai.operation.name` set to `operation`; `end_before_children: true` ends it before its children run while its context stays active; `legacy: true` sets only the older OpenLLMetry `llm.request.type: "chat"`, a model call the default export filter does not export;
+- `otel`: an active OpenTelemetry span named `label` with `gen_ai.operation.name` set to `operation`; `end_before_children: true` ends it before its children run while its context stays active; `legacy: true` sets only the older OpenLLMetry `llm.request.type: "chat"`, a model call the default export filter does not export but a direct SDK call can still replace;
 - `manual`: a `span()` named `label` with `operation`;
+- `agents_delayed_model`: an OpenAI Agents `generation` or `response` (named by `label`) inside a surrounding OTel span; delay its start callback until function children reserve the model ID. `child_state` is `sent`, `unsent` or `mixed`; run `lookup`, and also `second` for mixed. Release the model start while `lookup` remains open for unsent, after `lookup` ends for sent, or while `second` is open after `lookup` ended for mixed. These cases require integration support.
 - `integration`: an integration span named `label` with `operation`, its children running in its context; `framework_parent` names an earlier integration span passed as its explicit framework parent.
 
-`expected_spans` lists every exported `ai_otel_span` by label (a wrapper span's `chat <model>` name maps to its model label) with the label of its parent span, or `null` for a root. `call_span` is the label of the span whose ID every `ai_llm_response_received.span_id` carries, or `null` when no call event carries one. `other_processors_see` lists the OpenTelemetry spans the plain processor receives: deduplication never hides a span from other processors.
+`expected_spans` lists every exported `ai_otel_span` by label (a wrapper span's `chat <model>` name maps to its model label) with the label of its parent span, or `null` for a root. An expected span may have `replaces: "o"`: assert its trace ID, span ID and parent span ID equal OTel span `o`'s, while its name, attributes and timing belong to the SDK call. Do not export `o` to RudderStack; the plain processor still receives it unchanged. Later direct SDK calls are children of the replacement. `call_span` is the label of the span whose ID every `ai_llm_response_received.span_id` carries, or `null` when no call event carries one. It may also be an ordered array of labels for successive call events, such as `["w", "later"]`. `other_processors_see` lists the OpenTelemetry spans the plain processor receives: deduplication never hides a span from other processors.
 
 ## Tool output failure fixture
 

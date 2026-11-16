@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import collections
 import copy
 import logging
 import threading
@@ -16,7 +15,7 @@ from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
 
 from .. import _classify
-from .._bounded import BoundedDict, BoundedSet, limits
+from .._bounded import BoundedDict, BoundedSet
 from .._cookies import CookieIdentity
 from .._core import (
     AIContext,
@@ -29,9 +28,9 @@ from .._core import (
     open_interaction,
     tracking_suppressed,
 )
-from .._errors import guard, report, report_sdk
+from .._errors import guard, report
 from .._mcp_meta import TRACE_LINKED
-from .._span import OtelCallOwner, active_interaction, register_otel_call, sdk_owns_call, settle_otel_owner
+from .._span import active_interaction, otel_call_replaced, register_otel_call, sdk_owns_call
 from ._event import (
     ANONYMOUS_ID_ATTRIBUTE,
     CONVERSATION_ID_ATTRIBUTE,
@@ -106,12 +105,9 @@ class RudderStackSpanProcessor(SpanProcessor):
         self._pending: BoundedDict[tuple[int, int], dict[str, Any]] = BoundedDict("tracing.pending")
         # Every product span retains its owner, even if that owner pauses before the span ends.
         self._owners: BoundedDict[tuple[int, int], weakref.ref[Interaction]] = BoundedDict("tracing.owners")
-        # Model-call spans inside a call an SDK span already sends: recorded, never exported.
-        self._covered: BoundedSet[tuple[int, int]] = BoundedSet("tracing.covered")
-        # Spans that can own SDK calls, settled when they end.
-        self._call_owners: BoundedDict[tuple[int, int], OtelCallOwner] = BoundedDict("tracing.callOwners")
-        # Owners this processor exports, settled once the exporter receives them (or the queue drops them).
-        self._awaiting: dict[tuple[int, int], OtelCallOwner] = {}
+        # Model-call spans inside a call an SDK span sends: recorded, never exported. Kept until the span
+        # ends or is collected, never evicted, so a span in use is never exported twice.
+        self._covered: set[tuple[int, int]] = set()
         self._closed = False
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
@@ -133,82 +129,23 @@ class RudderStackSpanProcessor(SpanProcessor):
         self._inner.on_start(span, parent_context=parent_context)
 
     def _dedup(self, span: Span) -> None:
-        """One span per call: the outer of an SDK call span and an OTel model-call span owns it."""
-        if self._closed:  # a shut-down processor exports nothing: it can neither cover nor own a call
+        """Observe nesting once: the SDK span is always the one sent for a call."""
+        if self._closed:  # a shut-down processor exports nothing: it observes no call
             return
         interaction = current_interaction() or active_interaction()
         if interaction is None or interaction.ended or span_role(span) != "llm":
             return
         if sdk_owns_call(interaction):
+            key = _key(span)
             with self._lock:
-                evicted = self._covered.add_silent(_key(span))
-            self._covered.report_eviction(evicted)
-        # Every processor that sees it settles it; it owns calls only if one accepted it at start.
-        elif span.get_span_context().trace_flags.sampled:
-            cap = limits().max_map_entries
-            with self._lock:
-                full = len(self._call_owners) >= cap
-            if full:
-                # Never drop an owner in use: past the cap, new spans don't own calls (the SDK sends its own).
-                report_sdk(
-                    "limit_reached",
-                    "tracing.callOwners",
-                    f"tracing.callOwners reached limits.max_map_entries ({cap}); "
-                    "new OpenTelemetry model spans don't own calls",
-                )
-                return
-            owner = register_otel_call(span, interaction.id, self._exports(span))
-            with self._lock:
-                self._call_owners[_key(span)] = owner
+                self._covered.add(key)
+            weakref.finalize(span, self._uncover, key)
+        else:
+            register_otel_call(span, interaction.id)
 
-    def _exports(self, span: ReadableSpan) -> bool:
-        """This processor's export filter on ``span``; a throwing filter means no."""
-        try:
-            return bool(self.exporter.should_export(span))
-        except Exception as exc:  # a broken filter can't say the span qualifies
-            report("user_callback", "tracing.filter", exc)
-            return False
-
-    def _settle_owner(self, span: ReadableSpan, owner: OtelCallOwner, exported: bool | None = None) -> None:
-        """Decide once whether this processor exports an owner span (a throwing filter means no).
-
-        Its exporter reuses the decision. Once every processor that registered the span has decided
-        and none exports it, the SDK spans that joined it are sent in its place.
-        """
-        if exported is None:
-            exported = self._exports(span)
-        with guard("tracing.span_owner"):
-            self.exporter.settle_export(span, exported)
-        if not exported:
-            settle_otel_owner(owner, False)
-            return
-        # Exported only once the exporter receives it: a full batch queue can still drop it.
-        key = _key(span)
+    def _uncover(self, key: tuple[int, int]) -> None:
         with self._lock:
-            self._awaiting[key] = owner
-        self.exporter.on_export(span, lambda: self._settle_awaiting(key, True))
-
-    def _settle_awaiting(self, key: tuple[int, int], exported: bool) -> None:
-        with self._lock:
-            owner = self._awaiting.pop(key, None)
-        if owner is not None:
-            settle_otel_owner(owner, exported)
-
-    def _settle_evicted(self) -> None:
-        """The batch queue drops its oldest span when it is full: an owner dropped there was not exported."""
-        processor = getattr(self._inner, "_batch_processor", None)
-        queue = (
-            getattr(processor, "_queue", None)
-            if processor is not None
-            else getattr(self._inner, "queue", None)
-        )
-        if not isinstance(queue, collections.deque) or not queue.maxlen or len(queue) < queue.maxlen:
-            return
-        try:
-            victim = queue[-1]
-        except IndexError:
-            return
-        self._settle_awaiting(_key(victim), False)
+            self._covered.discard(key)
 
     def _tag(self, span: Span, parent_context: Context | None) -> None:
         """Identity, conversation and interaction on AI spans; other spans keep theirs for children only."""
@@ -274,54 +211,38 @@ class RudderStackSpanProcessor(SpanProcessor):
 
     def on_end(self, span: ReadableSpan) -> None:
         owner = None
-        covered = False
-        call_owner: OtelCallOwner | None = None
+        dropped = False
         try:
             with self._lock:
                 key = _key(span)
                 if key in self._suppressed:
                     self._suppressed.discard(key)
                     return
-                covered = key in self._covered
+                # Inside an SDK call, or replaced by one: the SDK span is the one sent.
+                dropped = key in self._covered
                 self._covered.discard(key)
-                call_owner = self._call_owners.pop(key, None) if self._call_owners else None
                 pending = self._pending.pop(key, None)
                 if pending and is_ai_span(span):
                     span = _with_attributes(span, pending)
                 # The owner resumes a paused run only when recording accepts the span as new work.
                 origin = self._owners.pop(key, None)
                 owner = origin() if origin is not None else None
+            dropped = dropped or otel_call_replaced(key)
         except Exception as exc:
             report("internal", "tracing.on_end", exc)
         if self._product_events:
             with guard("tracing.product_events"):
                 self._record_ancestry(span, owner)
                 record_span(span, self.exporter.analytics, owner)
-        if call_owner is not None:
-            self._settle_owner(span, call_owner)
-        if not covered:
-            if self._awaiting:
-                with guard("tracing.span_owner"):
-                    self._settle_evicted()
-            self._inner.on_end(span)
+        if dropped or self._closed:
+            return
+        self._inner.on_end(span)
 
     def shutdown(self) -> None:
-        # Owners still open never reach this exporter: their joined SDK spans go out instead.
-        with self._lock:
-            self._closed = True
-            owners = list(self._call_owners.values())
-            self._call_owners.clear()
-        for owner in owners:
-            with guard("tracing.span_owner"):
-                settle_otel_owner(owner, False)
+        self._closed = True
         with guard("tracing.shutdown"):
             _classify.wait(_default_wait())  # their events go out with the final flush
         self._inner.shutdown()
-        # Exported owners the queue never handed to the exporter: their joined SDK spans go out instead.
-        with self._lock:
-            unexported = list(self._awaiting)
-        for key in unexported:
-            self._settle_awaiting(key, False)
 
     def force_flush(self, timeout_millis: int = 30000) -> bool:
         # One deadline for classifications, the span batch and the client.

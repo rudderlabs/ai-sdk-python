@@ -44,25 +44,18 @@ _seq = itertools.count(1)
 
 @dataclass(eq=False)
 class OtelCallOwner:
-    """An OTel model-call span that can own SDK calls, and the SDK spans to send if it is not exported."""
+    """A model-call span a span processor saw start outside any SDK call, shared across processors."""
 
     interaction_id: str
     seq: int
-    registered: int = 0
-    """Span processors that registered the span."""
-    eligible: bool = False
-    """At least one of them accepted it at its start: only then can it own calls."""
-    settled: int = 0
-    """How many of them have decided, at the span's end."""
-    exported: bool = False
-    """Whether any of them exports it."""
-    done: bool = False
-    """Every registered processor has decided."""
-    fallbacks: list[Callable[[], None]] | None = None
+    replaced: bool = False
+    """An SDK call took its IDs: every RudderStack processor drops it at its end."""
 
 
-# OTel model-call spans a span processor saw start outside any SDK call.
+# OTel model-call spans a span processor saw start outside any SDK call, by span and by span key (the
+# end hook gets another object). Entries live as long as the span does: none is evicted while in use.
 _otel_calls: weakref.WeakKeyDictionary[Any, OtelCallOwner] = weakref.WeakKeyDictionary()
+_otel_calls_by_key: dict[tuple[int, int], OtelCallOwner] = {}
 _otel_calls_lock = threading.Lock()
 
 
@@ -155,9 +148,9 @@ class SpanHandle:
     """Start order, compared with OTel model-call spans to tell which one is nested."""
     call: bool = False
     """A provider wrapper's model call."""
-    otel_owned: bool = False
-    """The call joined an enclosing OTel model-call span: its IDs, sent only if that span is not exported."""
-    otel_owner: OtelCallOwner | None = None
+    otel_replaced: bool = False
+    """This call took an enclosing OTel model-call span's IDs."""
+    otel_replacement: OtelCallOwner | None = None
 
     def set_attributes(self, attributes: dict[str, Any]) -> None:
         """Add attributes while retaining the operation and source chosen at entry."""
@@ -209,10 +202,6 @@ class SpanHandle:
                             for k in ("gen_ai.input.messages", "gen_ai.output.messages")
                             if k in (self.attributes or {})
                         )
-                elif self.otel_owned:
-                    if self.finished_ns is None:
-                        self.finished_ns = time.time_ns()
-                    _defer_to_owner(self, lambda: safe_call(_send, self, error, failed, content_masked))
                 else:
                     safe_call(_send, self, error, failed, content_masked)
             finally:
@@ -226,7 +215,7 @@ class SpanHandle:
                 ):
                     safe_call(self.interaction.untrack_stream, self)
                 with _pending_lock:
-                    _pending_wrappers.pop(_pending_key(self), None)
+                    _pending_wrappers.pop(self.span_id, None)
 
 
 def _begin(
@@ -263,13 +252,8 @@ def _begin(
     if active is not None and active.interaction is not interaction:
         active = None
     if owner is not None:
-        # Joined to an OTel model-call span: its IDs. Its trace becomes the interaction's SDK trace when it
-        # has none yet, so a pause snapshot carries it and a JSON restore stays on one trace.
+        # Inside an OTel model-call span: its IDs (first call) or a child of it (later calls).
         trace_id, parent = owner.trace_id, None
-        if interaction is not None:
-            with interaction._lock:
-                if interaction._sdk_trace_id is None:
-                    interaction._sdk_trace_id = owner.trace_id
     else:
         parent = active or _otel_parent()
         if interaction is not None:
@@ -289,8 +273,8 @@ def _begin(
         trace_id=trace_id,
         span_id=owner.span_id if owner is not None else new_span_id(),
         seq=next(_seq),
-        otel_owned=owner is not None,
-        otel_owner=owner.owner if owner is not None else None,
+        otel_replaced=owner is not None and owner.owner is not None,
+        otel_replacement=owner.owner if owner is not None else None,
         started_ns=started_ns,
         parent_span_id=owner.parent_span_id if owner is not None else parent.span_id if parent else None,
         parent=active,
@@ -324,9 +308,9 @@ def begin_wrapper(
     active = (newest.integration_span or newest) if newest is not None else None
     if active is not None and _is_integration_chat(active):
         return replace(active, integration_span=active, completion_lock=threading.RLock())
-    # An enclosing OTel model-call span owns the call too: join its ID, never touch the app's span.
+    # The first SDK call takes the enclosing model-call span's IDs; the app's span is never touched.
     # Spans off: no lookup and no OpenTelemetry import, as on main.
-    owner = safe_call(otel_call_owner, interaction) if _config.emit_spans else None
+    owner = safe_call(otel_call_context, interaction) if _config.emit_spans else None
     handle = (
         safe_call(_begin, interaction, started_ns, wrapper=True, owner=owner, innermost=True) or SpanHandle()
     )
@@ -339,15 +323,10 @@ def begin_wrapper(
             **({"gen_ai.provider.name": provider} if provider else {}),
             **({"gen_ai.request.model": model} if model else {}),
         }
-        # Joined calls too: flush and shutdown finish them, and their owner decides what is sent.
+        # Flush also finishes unread streams with adopted IDs.
         with _pending_lock:
-            _pending_wrappers[_pending_key(handle)] = handle
+            _pending_wrappers[handle.span_id] = handle
     return handle
-
-
-def _pending_key(handle: SpanHandle) -> str:
-    # Calls joined to one OTel owner share its span ID.
-    return f"{handle.span_id}/{id(handle):x}" if handle.otel_owned else handle.span_id
 
 
 def _innermost(interaction: Any, extra: SpanHandle | None = None) -> SpanHandle | None:
@@ -382,83 +361,67 @@ def active_interaction() -> Any:
     return active.interaction if active is not None else None
 
 
-def register_otel_call(span: Any, interaction_id: str, accepted: bool) -> OtelCallOwner:
-    """Register a processor with an OTel model-call span it saw start outside any SDK call.
-
-    Every processor that sees it settles it at its end; ``accepted``: its filter took it at start.
-    """
+def register_otel_call(span: Any, interaction_id: str) -> None:
+    """Observe an OTel model-call span a processor saw start outside any SDK call, once for all processors."""
+    context = span.get_span_context()
+    key = (context.trace_id, context.span_id)
     with _otel_calls_lock:
-        owner = _otel_calls.get(span)
-        if owner is None:
-            owner = _otel_calls[span] = OtelCallOwner(interaction_id, next(_seq))
-        owner.registered += 1
-        owner.eligible = owner.eligible or accepted
-    return owner
-
-
-def _defer_to_owner(handle: SpanHandle, send: Callable[[], None]) -> None:
-    """Send a joined SDK span in its OTel owner's place, only if the processor does not export the owner."""
-    from ._bounded import limits
-    from ._errors import report_sdk
-
-    owner = handle.otel_owner
-    if owner is None:
-        return
-    cap = limits().max_map_entries
-    with _otel_calls_lock:
-        held = not owner.done
-        full = held and len(owner.fallbacks or []) >= cap
-        if held and not full:
-            owner.fallbacks = [*(owner.fallbacks or []), send]
-        exported = owner.exported
-    if full:  # past the cap this call has no span if the owner is not exported
-        report_sdk(
-            "limit_reached", "tracing.heldSpans", f"tracing.heldSpans reached limits.max_map_entries ({cap})"
-        )
-    elif not held and not exported:
-        send()
-
-
-def settle_otel_owner(owner: OtelCallOwner, exported: bool) -> None:
-    """One registered processor decided; once all have and none exports it, its joined SDK spans send."""
-    with _otel_calls_lock:
-        owner.exported = owner.exported or exported
-        owner.settled += 1
-        if owner.settled < owner.registered:
+        if span in _otel_calls:
             return
-        owner.done = True
-        fallbacks, owner.fallbacks = owner.fallbacks or [], None
-        exported = owner.exported
-    if not exported:
-        from ._core import safe_call
-
-        for send in fallbacks:
-            safe_call(send)
+        owner = _otel_calls[span] = OtelCallOwner(interaction_id, next(_seq))
+        _otel_calls_by_key[key] = owner
+    # Dropped with the span itself, after every processor's end hook has run.
+    weakref.finalize(span, _forget_otel_call, key, owner)
 
 
-def otel_call_owner(interaction: Any, extra: SpanHandle | None = None) -> Any:
-    """The active OTel model-call span of this interaction nested inside every active SDK span."""
+def _forget_otel_call(key: tuple[int, int], owner: OtelCallOwner) -> None:
+    with _otel_calls_lock:
+        if _otel_calls_by_key.get(key) is owner:
+            del _otel_calls_by_key[key]
+
+
+def otel_call_replaced(key: tuple[int, int]) -> bool:
+    """Whether an SDK call took this OTel span's IDs: every RudderStack processor then drops it."""
+    if not _otel_calls_by_key:  # nothing observed (spans off): no lock on the end path
+        return False
+    with _otel_calls_lock:
+        owner = _otel_calls_by_key.get(key)
+        return owner is not None and owner.replaced
+
+
+def otel_call_context(interaction: Any, extra: SpanHandle | None = None) -> Any:
+    """IDs for an SDK call starting directly inside an observed OTel model-call span of this interaction.
+
+    The first such call takes the span's trace, span and parent IDs and fixes the interaction's SDK
+    trace; later ones are its children. ``None`` when no such span is the innermost active one.
+    """
     if interaction is None or interaction.ended:
         return None
     try:
         current = importlib.import_module("opentelemetry.trace").get_current_span()
         with _otel_calls_lock:
             seen = _otel_calls.get(current)
-        if (
-            seen is None
-            or not seen.eligible
-            or seen.interaction_id != interaction.id
-            or not current.is_recording()
-        ):
+        if seen is None or seen.interaction_id != interaction.id or not current.is_recording():
             return None
         newest = _innermost(interaction, extra)
         if newest is not None and newest.seq > seen.seq:
             return None
         ctx = current.get_span_context()
+        trace_id, span_id = f"{ctx.trace_id:032x}", f"{ctx.span_id:016x}"
+        with _otel_calls_lock:
+            first = not seen.replaced
+            seen.replaced = True
+        if not first:
+            return SimpleNamespace(
+                trace_id=trace_id, span_id=new_span_id(), parent_span_id=span_id, owner=None
+            )
+        # Fixes the interaction's SDK trace as a child span would, so a pause snapshot carries it.
+        with interaction._lock:
+            interaction._sdk_trace_id = trace_id
         parent = getattr(current, "parent", None)
         return SimpleNamespace(
-            trace_id=f"{ctx.trace_id:032x}",
-            span_id=f"{ctx.span_id:016x}",
+            trace_id=trace_id,
+            span_id=span_id,
             parent_span_id=f"{parent.span_id:016x}" if parent is not None and parent.span_id else None,
             owner=seen,
         )
@@ -824,8 +787,8 @@ def begin_integration(
         return None
 
     def begin() -> SpanHandle | None:
-        # A model run inside an OTel model-call span joins that span, like a wrapper.
-        owner = otel_call_owner(interaction, None if root else parent) if operation == "chat" else None
+        # A model run inside an OTel model-call span takes its IDs, like a wrapper.
+        owner = otel_call_context(interaction, None if root else parent) if operation == "chat" else None
         with activate(None if root else parent or active_parent(interaction)):
             handle = _begin(
                 interaction,
