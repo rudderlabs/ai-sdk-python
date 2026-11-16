@@ -185,6 +185,13 @@ async def test_memory_stays_bounded_and_every_event_arrives() -> None:
             "mcp.clientSeen": len(state.seen),
             "mcp.clients": len(state.clients),
             "mcp.servers": len(rmcp._states),
+            "mcp.inputRequired": len(state.pending),
+            "mcp.toolSchemas": len(state.listing._tools),
+            "mcp.nativeContext": len(state.listing._native_context),
+            "mcp.resources": len(state.listing._resources),
+            "mcp.resourceTemplates": len(state.listing._templates),
+            "mcp.validators": len(state.listing._validators),
+            "mcp.expiries": len(rmcp._expiries._due),
         }
         p2 = done["interactions"] - sent1["interactions"]
         summary = "\n".join(
@@ -220,6 +227,9 @@ async def test_memory_stays_bounded_and_every_event_arrives() -> None:
         assert len(_core._open_interactions) == 0
         assert len(_core._paused_interactions) == 0
         assert all(size <= MAX_MAP_ENTRIES for size in maps.values()), maps
+        if done["mcp_calls"] > MAX_MAP_ENTRIES:
+            assert maps["mcp.scopes"] == MAX_MAP_ENTRIES, maps
+            assert maps["mcp.argHashes"] == MAX_MAP_ENTRIES, maps
         assert errors["internal"] == 0, "no SDK step may fail"
         assert end_blocks <= warm_blocks * BLOCK_GROWTH + BLOCK_SLACK
     finally:
