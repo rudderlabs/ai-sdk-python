@@ -362,3 +362,25 @@ def test_f3_credits_hook_that_pauses_prices_the_report_it_leaves_as_a_new_call_b
         [(0, None), (10, 1)] if order == "span first" else [(10, 1), (0, None)]
     )
     assert hook_calls == ([3, 1] if order == "span first" else [1, 3])
+
+
+@pytest.mark.parametrize("span", [False, True], ids=["wrapper", "span"])
+def test_f7_same_source_repeat_stays_a_repeat_and_never_reaches_a_pausing_credits_hook(analytics, span):
+    hook_calls = []
+
+    def credits(call):
+        hook_calls.append(call.input_tokens)
+        if len(hook_calls) == 2:
+            interaction.pause()
+
+    configure(emit_llm_calls=True, credits=credits)
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    assert report(interaction, span=span, response_id="resp_1", input_tokens=10)
+    assert not report(interaction, span=span, response_id="resp_1", input_tokens=10, agent_name="planner")
+    # Unlike Node and Go, a repeat is never priced again here, so its hook cannot pause.
+    assert hook_calls == [10]
+    interaction.end()
+    sent = segments(analytics)
+    assert sum(p["llm_call_count"] for p in sent) == 1
+    assert sum(p["total_input_tokens"] for p in sent) == 10
+    assert call_tokens(analytics) == [10]
