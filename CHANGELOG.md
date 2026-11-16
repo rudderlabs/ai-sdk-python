@@ -10,6 +10,38 @@
 - SDK-5992: per-event sampling with stable interaction draws and `sample_rate` on kept events; answers remain unsampled by default.
 - SDK-5991: repeated pause/resume segments, JSON snapshot restoration and optional `ai_task_started` for new background runs.
 
+## [0.14.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.13.0...v0.14.0) (2026-11-16)
+
+
+### Features
+
+* accept a per-feature capture_content policy ([#107](https://github.com/rudderlabs/ai-sdk-python/issues/107)) ([d994e48](https://github.com/rudderlabs/ai-sdk-python/commit/d994e48fef5bdcde647a15542f5d759cd5c21b31))
+* **crewai:** track CrewAI native model calls and tools ([#106](https://github.com/rudderlabs/ai-sdk-python/issues/106)) ([42d090b](https://github.com/rudderlabs/ai-sdk-python/commit/42d090bcfbae800ac7c8bcaf79ea47efafc2f630))
+* **dspy:** record DSPy tool runs, including ReAct ([#109](https://github.com/rudderlabs/ai-sdk-python/issues/109)) ([12e2c5e](https://github.com/rudderlabs/ai-sdk-python/commit/12e2c5ebb297eb43dcc6a134b397be8b37fbd9f1))
+* **mcp:** name HTTP clients from the User-Agent when no clientInfo is found ([#94](https://github.com/rudderlabs/ai-sdk-python/issues/94)) ([628f3e8](https://github.com/rudderlabs/ai-sdk-python/commit/628f3e8587aa3363001b40077ed9c6af807b05c0))
+* **mcp:** send an opt-in redacted error_message on failed requests ([#95](https://github.com/rudderlabs/ai-sdk-python/issues/95)) ([d797e50](https://github.com/rudderlabs/ai-sdk-python/commit/d797e50aea478f34e3a2720a29e38750960a0692))
+* **mcp:** send error_message from the final response on mcp 2.x ([#103](https://github.com/rudderlabs/ai-sdk-python/issues/103)) ([5ff3941](https://github.com/rudderlabs/ai-sdk-python/commit/5ff39415eaeac9827d5c82722dd89a21548ebea9))
+* record framework integration spans under emit_spans ([#96](https://github.com/rudderlabs/ai-sdk-python/issues/96)) ([6260462](https://github.com/rudderlabs/ai-sdk-python/commit/626046260c01e8d983bfd7edfe919c3eedd869dd))
+
+
+### Bug Fixes
+
+* count a forced schema tool with no result as structured output ([#111](https://github.com/rudderlabs/ai-sdk-python/issues/111)) ([dddc22c](https://github.com/rudderlabs/ai-sdk-python/commit/dddc22c774942ffe9e2a53ebcc6ec81cea184bd0))
+* count a model request once when spans nest or LlamaIndex adds a prep span ([#108](https://github.com/rudderlabs/ai-sdk-python/issues/108)) ([104f7ca](https://github.com/rudderlabs/ai-sdk-python/commit/104f7ca6af0b27303bc19054ed911d77075185a0))
+* count tool outputs with successful false as failed calls ([#101](https://github.com/rudderlabs/ai-sdk-python/issues/101)) ([fbc4a6a](https://github.com/rudderlabs/ai-sdk-python/commit/fbc4a6a16fd23889459c4ecd0c4982c0e08fb2c7))
+* **litellm:** track litellm.responses and aresponses calls ([#112](https://github.com/rudderlabs/ai-sdk-python/issues/112)) ([a8347c5](https://github.com/rudderlabs/ai-sdk-python/commit/a8347c5f04a125c560e9fe64026c0c38867695a9))
+* map cache writes, provider IDs, finish reasons, Traceloop tools and Mirascope usage ([#104](https://github.com/rudderlabs/ai-sdk-python/issues/104)) ([40cc5a1](https://github.com/rudderlabs/ai-sdk-python/commit/40cc5a155061271353a95d45547436d30660ac92))
+* **mcp:** count a cancelled first call to a native capability tool ([#110](https://github.com/rudderlabs/ai-sdk-python/issues/110)) ([8fe540a](https://github.com/rudderlabs/ai-sdk-python/commit/8fe540addec3e2d36bfc73c031f8ec0ee39e972b))
+* treat Pydantic AI, Mirascope and Eve message keys as span content ([#102](https://github.com/rudderlabs/ai-sdk-python/issues/102)) ([5743584](https://github.com/rudderlabs/ai-sdk-python/commit/5743584a8b0513e5d5514aa5c8bd69c2a2b59c30))
+
+
+### Documentation
+
+* add a Using Composio note to the integrations guide ([#97](https://github.com/rudderlabs/ai-sdk-python/issues/97)) ([80b6aa3](https://github.com/rudderlabs/ai-sdk-python/commit/80b6aa3311670544356d54253029510d99667a63))
+* **litellm:** add verified CrewAI and DSPy guides ([#105](https://github.com/rudderlabs/ai-sdk-python/issues/105)) ([7e72090](https://github.com/rudderlabs/ai-sdk-python/commit/7e7209093d2236a7a43852dc3747c0820e62cc0c))
+* **mcp:** add auth provider recipe for identifying users ([#98](https://github.com/rudderlabs/ai-sdk-python/issues/98)) ([900e0ba](https://github.com/rudderlabs/ai-sdk-python/commit/900e0ba03aac10b55b7b418eaf45972e075dcd1c))
+* **tracing:** add verified Pydantic AI and Google ADK span guides ([#100](https://github.com/rudderlabs/ai-sdk-python/issues/100)) ([91cbebf](https://github.com/rudderlabs/ai-sdk-python/commit/91cbebf5a23647238e8212d6649b03770d27275e))
+
 ## [0.13.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.12.0...v0.13.0) (2026-11-13)
 
 
