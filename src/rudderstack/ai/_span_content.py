@@ -63,6 +63,12 @@ CONTENT_ATTRIBUTE_KEYS: tuple[str, ...] = (
     "embedding_settings",
     # Tool descriptions and schemas (GenAI semconv: opt-in, may be sensitive)
     "gen_ai.tool.definitions",
+    # Mirascope ops: request and response messages, traced call arguments and outputs, annotations
+    "mirascope.response.messages",
+    "mirascope.response.content",
+    "mirascope.trace.arg_values",
+    "mirascope.trace.output",
+    "mirascope.annotation.reasoning",
 )
 """Known content keys removed from span, event, resource, scope and link attributes unless capture is on.
 
@@ -107,6 +113,9 @@ Deprecated as a ``rudderstack.ai.tracing`` export: internal, removed in 1.0.
 SCOPED_CONTENT_ATTRIBUTE_KEYS: dict[str, tuple[str, ...]] = {
     # Pydantic AI image generation prompts and embedding inputs
     "pydantic-ai": ("prompt", "inputs"),
+    # Mirascope's native error text (its default tracer names); handled like exception.message
+    "mirascope.llm": ("error.message",),
+    "mirascope.ops": ("error.message",),
 }
 """Generic attribute keys that are content only on spans from the named instrumentation scope."""
 

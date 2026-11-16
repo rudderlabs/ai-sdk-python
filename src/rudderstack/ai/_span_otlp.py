@@ -67,10 +67,12 @@ def encode_span(
             if content and not capture_content:
                 continue
             clean = strip_binary(value)
+            # Error text (exception.*, Mirascope's scoped error.message) is masked even in masked content.
+            error_text = key.startswith("exception.") or key == "error.message"
             if (
                 content
                 and mask is not None
-                and ((not content_masked and key not in masked_content_keys) or key.startswith("exception."))
+                and ((not content_masked and key not in masked_content_keys) or error_text)
             ):
                 clean = mask_value(clean, mask)
                 if clean is None and value is not None:
