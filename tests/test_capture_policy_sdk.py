@@ -335,3 +335,10 @@ def test_fixture_invalid_at_call_site(analytics, case, entry):
     with pytest.raises(TypeError):
         call()
     assert not analytics.events
+
+
+def test_span_http_alone_counts_as_capture_on(analytics):
+    configure(capture_content={"default": False, "spans": {"http": True}})
+    assert start_interaction(user_id="u").capture_content is True
+    assert rudderstack.ai._capture.resolve_capture([{"spans": {"http": True}}]).any is True
+    assert rudderstack.ai._capture.resolve_capture([{"spans": {"http": False}}]).any is False

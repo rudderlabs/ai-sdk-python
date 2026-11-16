@@ -96,6 +96,7 @@ class ResolvedCapture:
             or self.intent_summary is True
             or self.spans.messages
             or self.spans.tool_calls
+            or self.spans.http
         )
 
 
