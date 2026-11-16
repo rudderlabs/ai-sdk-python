@@ -4612,15 +4612,15 @@ class Interaction:
             snapshot["sdk_trace_id"] = self._sdk_trace_id
         snapshot.update({k: v for k in _RESUMED_FIELDS if (v := getattr(self, k))})
         if self._primary is not None:
-            provider, model, calls, persistent = self._primary
-            snapshot["primary"] = {"model": model, "calls": calls}
+            provider, model, primary_calls, persistent = self._primary
+            snapshot["primary"] = {"model": model, "calls": primary_calls}
             if provider is not None:
                 snapshot["primary"]["provider"] = provider
             if persistent:
                 snapshot["primary"]["persistent"] = True
         if self._outcome_hint is not None:
-            status, error, calls, reason = self._outcome_hint
-            snapshot["outcome_hint"] = {"status": status, "calls": calls}
+            status, error, hint_calls, reason = self._outcome_hint
+            snapshot["outcome_hint"] = {"status": status, "calls": hint_calls}
             if error is not None:
                 snapshot["outcome_hint"]["errorType"] = error
             if reason is not None:

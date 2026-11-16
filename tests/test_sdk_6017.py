@@ -699,3 +699,28 @@ def test_holds_the_declared_event_of_a_tool_settled_while_paused(analytics):
     interaction.end()
     assert tool_events(analytics, "Approved") == [("call_1", "success")]
     assert tool_counts(analytics) == [0, 1]
+
+
+@pytest.mark.parametrize("cap", [1, 3])
+@pytest.mark.parametrize("mode", MODES)
+def test_approval_tool_flood_is_bounded_at_twice_the_cap(analytics, cap, mode):
+    configure(limits={"max_calls_per_interaction": cap}, tool_breakdown=True)
+    first = start_interaction(user_id="u")
+    call(first)
+    flood = 20 * cap
+    for n in range(flood):
+        tool(first, f"wait{n}", "approve_me")
+    snapshot = first.pause()
+    assert len(snapshot["pending_tools"]) == 2 * cap
+    assert len(first.pause()["pending_tools"]) == 2 * cap
+    assert tool_counts(analytics) == [flood - 2 * cap]
+    if mode == "json":
+        i = start_interaction(resume=portable(snapshot))
+    else:
+        first.resume()
+        i = first
+    for n in range(2 * cap):
+        i.record_tool_result(f"wait{n}", result="ok", error=False)
+    i.end()
+    assert tool_counts(analytics) == [flood - 2 * cap, 2 * cap]
+    assert sum(tool_counts(analytics)) == flood
