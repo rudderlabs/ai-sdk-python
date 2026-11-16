@@ -1,0 +1,92 @@
+"""Join an open interaction by ID where the SDK's context is lost."""
+
+from __future__ import annotations
+
+import contextvars
+import re
+from typing import Any
+
+from . import _classify, _span
+from ._core import Interaction, _config, _interaction_var, open_interaction, safe_call
+
+_SPAN_ID = re.compile(r"[0-9a-f]{16}")
+
+
+def _joined_parent(interaction: Interaction, span_id: Any) -> _span.SpanHandle | None:
+    """New SDK spans nest under ``span_id`` in the interaction's SDK trace."""
+    if not isinstance(span_id, str) or not _SPAN_ID.fullmatch(span_id) or not int(span_id, 16):
+        return None
+    with interaction._lock:
+        if interaction._sdk_trace_id is None:
+            interaction._sdk_trace_id = _span.new_trace_id()
+        trace_id = interaction._sdk_trace_id
+    return _span.SpanHandle(
+        trace_id=trace_id,
+        span_id=span_id,
+        interaction=interaction,
+        interaction_id=interaction.id,
+        seq=next(_span._seq),
+    )
+
+
+class _JoinScope:
+    def __init__(self, interaction_id: Any, parent_span_id: Any) -> None:
+        self.interaction_id, self.parent_span_id = interaction_id, parent_span_id
+        self.tokens: list[tuple[contextvars.ContextVar[Any], contextvars.Token[Any]]] = []
+
+    def _resolve(self) -> tuple[Interaction, _span.SpanHandle | None] | None:
+        interaction = open_interaction(self.interaction_id) if isinstance(self.interaction_id, str) else None
+        if interaction is None:
+            _classify.warn_once(
+                "join:unknown",
+                "join_interaction: no open interaction has this ID in this process; "
+                "the block runs in the current context",
+            )
+            return None
+        parent = None
+        if _config.emit_spans and self.parent_span_id is not None:
+            parent = _joined_parent(interaction, self.parent_span_id)
+            if parent is None:
+                _classify.warn_once(
+                    "join:parent",
+                    "join_interaction: parent_span_id must be 16 lowercase hex characters, "
+                    "not all zero; ignored",
+                )
+        return interaction, parent
+
+    def __enter__(self) -> Interaction | None:
+        joined: tuple[Interaction, _span.SpanHandle | None] | None = safe_call(self._resolve)
+        if joined is None:
+            return None
+        interaction, parent = joined
+        self.tokens.append((_interaction_var, _interaction_var.set(interaction)))
+        if parent is not None:
+            self.tokens.append((_span._active, _span._active.set(parent)))
+        return interaction
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        while self.tokens:
+            var, token = self.tokens.pop()
+            var.reset(token)
+
+    async def __aenter__(self) -> Interaction | None:
+        return self.__enter__()
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.__exit__(exc_type, exc, tb)
+
+
+def join_interaction(interaction_id: str, *, parent_span_id: str | None = None) -> _JoinScope:
+    """Run a block in an open interaction found by its ID, for code that lost the SDK's context.
+
+    Use it with ``with`` or ``async with`` where context variables are not copied: a bare thread, a
+    callback library, an in-process job queue. Wrapper calls, :func:`span` and integrations inside
+    the block report into the joined interaction, which wins over the current one; the block gets
+    it (or ``None``). With ``emit_spans``, ``parent_span_id`` (a span handle's ``span_id``, even of
+    a span that already ended) parents the SDK spans started directly in the block, in the
+    interaction's trace, ahead of the current SDK or OpenTelemetry parent; it is ignored with spans
+    off. An unknown or ended ID, or a malformed ``parent_span_id``, logs a warning (once per kind)
+    and the block runs in the current context (or without the parent). Never raises; exceptions
+    from the block propagate unchanged.
+    """
+    return _JoinScope(interaction_id, parent_span_id)

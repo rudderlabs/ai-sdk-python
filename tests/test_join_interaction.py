@@ -1,0 +1,167 @@
+"""join_interaction: explicit IDs where the SDK's context is lost (SDK-6799 part 3)."""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import json
+import logging
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import rudderstack.ai as ai
+from rudderstack.ai import _classify
+from rudderstack.ai._intercept import BaseStreamObserver, build_interceptor
+
+FIXTURE = json.loads(
+    (Path(__file__).resolve().parents[1] / "spec" / "fixtures" / "explicit-context-v0.1.json").read_text()
+)
+
+
+def call(model: str) -> None:
+    """One provider wrapper call, as wrap_openai builds one."""
+
+    def response(i: Any, result: Any, model: Any, started: int, kwargs: Any) -> None:
+        i.record_call(provider="openai", model=model, requested_model=model, started_ns=started, **result)
+
+    build_interceptor(
+        provider="openai",
+        integration="openai",
+        analytics=None,
+        on_response=response,
+        make_observer=lambda i, e, m, s, k: BaseStreamObserver(i, e, m, "openai"),
+    )(lambda **kwargs: {"response_id": f"r-{model}", "input_tokens": 1, "output_tokens": 1})(model=model)
+
+
+def join_warnings(caplog: Any) -> int:
+    return sum(
+        1 for r in caplog.records if r.levelno == logging.WARNING and "join_interaction" in r.getMessage()
+    )
+
+
+@pytest.mark.parametrize("scenario", FIXTURE["scenarios"], ids=[s["name"] for s in FIXTURE["scenarios"]])
+def test_shared_fixture(scenario: dict[str, Any], analytics: Any, caplog: Any) -> None:
+    ai.configure(emit_spans=scenario["emit_spans"])
+    _classify._warned.discard("join:unknown")
+    _classify._warned.discard("join:parent")
+    caplog.set_level(logging.WARNING, logger="rudderstack.ai")
+    interactions: dict[str, str] = {}
+    spans: dict[str, str] = {}
+
+    def run_all(steps: list[dict[str, Any]]) -> None:
+        for step in steps:
+            run(step)
+
+    def run(step: dict[str, Any]) -> None:
+        children = step.get("children", [])
+        kind = step["kind"]
+        if kind == "interaction":
+            with ai.ai_interaction(user_id=step["label"]) as interaction:
+                interactions[step["label"]] = interaction.id
+                run_all(children)
+        elif kind == "lost":
+            # A bare worker thread or callback library: no interaction, context or span.
+            contextvars.Context().run(run_all, children)
+        elif kind == "join":
+            parent = step.get("parent")
+            parent_span_id = None if parent is None else "xyz" if parent == "invalid" else spans[parent]
+            with ai.join_interaction(
+                interactions.get(step["interaction"], "unknown-id"), parent_span_id=parent_span_id
+            ):
+                run_all(children)
+        elif kind == "manual":
+            with ai.span(name=step["label"], operation="execute_tool") as handle:
+                spans[step["label"]] = handle.span_id
+                run_all(children)
+        else:
+            call(step["label"])
+
+    run_all(scenario["steps"])
+    expected = scenario["expected"]
+    labels = {interaction_id: label for label, interaction_id in interactions.items()}
+    answers = analytics.named("ai_response_received")
+    counts = {
+        label: sum(
+            e["properties"]["llm_call_count"]
+            for e in answers
+            if labels.get(e["properties"]["interaction_id"]) == label
+        )
+        for label in expected["answers"]
+    }
+    assert counts == expected["answers"]
+    assert (
+        sum(1 for e in answers if e["properties"]["interaction_id"] not in labels)
+        == expected["other_answers"]
+    )
+    assert join_warnings(caplog) == expected["warnings"]
+    exported = [e["properties"] for e in analytics.named("ai_otel_span")]
+    by_id = {p["span_id"]: p["span_name"].removeprefix("chat ") for p in exported}
+    got = [
+        {
+            "label": p["span_name"].removeprefix("chat "),
+            "parent": None if p["parent_span_id"] is None else by_id.get(p["parent_span_id"], "?"),
+        }
+        for p in exported
+    ]
+    assert sorted(got, key=json.dumps) == sorted(expected["spans"], key=json.dumps)
+    first = next(iter(expected["answers"]))
+    assert all(labels.get(p["interaction_id"]) == first for p in exported)
+
+
+def test_a_bare_thread_pool_joins_by_id_with_its_parent_span(analytics: Any) -> None:
+    ai.configure(emit_spans=True)
+    seen: list[Any] = []
+
+    with (
+        ai.ai_interaction(user_id="u") as interaction,
+        ai.span(name="tool", operation="execute_tool") as tool,
+    ):
+
+        def job() -> None:
+            seen.append(ai.current_interaction())  # submit() copies no context variables
+            with ai.join_interaction(interaction.id, parent_span_id=tool.span_id) as joined:
+                assert joined is interaction
+                call("m")
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(job).result()
+    assert seen == [None]
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
+    spans = {e["properties"]["span_name"]: e["properties"] for e in analytics.named("ai_otel_span")}
+    assert spans["chat m"]["parent_span_id"] == spans["tool"]["span_id"]
+    assert spans["chat m"]["trace_id"] == spans["tool"]["trace_id"]
+
+
+def test_results_and_errors_pass_through_and_bad_input_only_warns(analytics: Any, caplog: Any) -> None:
+    errors: list[Any] = []
+    ai.configure(on_error=lambda error, info: errors.append(error))
+    caplog.set_level(logging.WARNING, logger="rudderstack.ai")
+    with ai.ai_interaction(user_id="u") as interaction:
+        with ai.join_interaction(interaction.id) as joined:
+            assert joined is interaction
+        with pytest.raises(ValueError, match="app"), ai.join_interaction(interaction.id):
+            raise ValueError("app")
+        assert ai.current_interaction() is interaction
+        _classify._warned.discard("join:unknown")
+        for bad in ("missing", None, 42):
+            with ai.join_interaction(bad) as joined:  # type: ignore[arg-type]
+                assert joined is None
+                assert ai.current_interaction() is interaction
+    assert not errors
+    assert join_warnings(caplog) == 1  # once per kind
+
+
+async def test_async_with_joins_and_restores_the_context(analytics: Any) -> None:
+    with ai.ai_interaction(user_id="u") as interaction:
+
+        async def job() -> None:
+            async with ai.join_interaction(interaction.id) as joined:
+                assert ai.current_interaction() is joined is interaction
+                call("m")
+            assert ai.current_interaction() is None
+
+        await asyncio.get_running_loop().run_in_executor(None, lambda: asyncio.run(job()))
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1

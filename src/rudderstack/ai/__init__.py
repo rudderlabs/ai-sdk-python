@@ -67,6 +67,7 @@ from ._core import (
     WRAPPER_NAME as LIBRARY_NAME,
 )
 from ._errors import ErrorInfo, ErrorKind, OnError, RudderStackAIError
+from ._join import join_interaction
 from ._pricing import (
     CreditCall,
     CreditsFn,
@@ -129,6 +130,7 @@ __all__ = [
     "error_type_for_exception",
     "estimate_cost",
     "flush",
+    "join_interaction",
     "mask_text",
     "propagate",
     "register_price",
