@@ -240,3 +240,23 @@ async def test_mcp_policy_key_falls_through_to_configure(analytics):
 def test_mcp_rejects_invalid_policy(analytics):
     with pytest.raises(TypeError):
         rmcp.wrap_mcp_server(_server(), capture_content={"x": 1})
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"default": True, "answer_text": None},
+        {"default": None},
+        {"spans": None},
+        {"spans": {"messages": None}},
+        {"default": True, "spans": {"default": True, "http": None}},
+    ],
+)
+def test_none_value_in_a_mapping_is_rejected_before_anything_applies(analytics, value):
+    configure(capture_content=False, emit_spans=False)
+    with pytest.raises(TypeError):
+        configure(capture_content=value, emit_spans=True)
+    assert rudderstack.ai._core._config.capture_content is False
+    assert rudderstack.ai._core._config.emit_spans is False
+    with pytest.raises(TypeError):
+        rmcp.wrap_mcp_server(_server(), capture_content=value)

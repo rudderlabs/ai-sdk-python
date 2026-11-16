@@ -105,7 +105,8 @@ def _check_keys(value: Mapping[Any, Any], keys: frozenset[str], where: str) -> N
             raise TypeError(f"{where}.{key} is not a capture_content option")
         if key == "spans" and where == "capture_content":
             continue
-        if v is not None and not isinstance(v, bool):
+        # None too: leave a key out to inherit, as None would otherwise fall through to `default`.
+        if not isinstance(v, bool):
             raise TypeError(f"{where}.{key} must be a boolean")
 
 
@@ -128,8 +129,8 @@ def capture_content_of(value: Any) -> bool | CaptureContent | None:
             )
         return bool(value)
     _check_keys(value, _POLICY_KEYS, "capture_content")
-    spans = value.get("spans")
-    if spans is not None and not isinstance(spans, bool):
+    spans = value.get("spans", False)
+    if not isinstance(spans, bool):
         if not isinstance(spans, Mapping):
             raise TypeError("capture_content.spans must be a boolean or a mapping")
         _check_keys(spans, _SPAN_KEYS, "capture_content.spans")
