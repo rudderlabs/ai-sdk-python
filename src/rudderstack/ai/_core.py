@@ -4242,7 +4242,8 @@ class Interaction:
             )
             return None
         if paused:
-            # Freeze the rules of tools settled since the pause into the snapshot.
+            # A tool settled since the pause has its result only here: its rules freeze into the snapshot.
+            # One still without an outcome keeps them for its result.
             return self._frozen_snapshot()
         return self._complete_pause(open_streams, reason, response_text, extra_properties)
 
@@ -4263,7 +4264,7 @@ class Interaction:
         try:
             if finish is not None:
                 finish()
-            snapshot = self._prepare_pending_tool_rules()
+            snapshot = self._prepare_pending_tool_rules(settled_only=finish is None)
         finally:
             if snapshot is None:  # preparation already released the guard when it returned a snapshot
                 with self._lock:
@@ -4271,7 +4272,7 @@ class Interaction:
                     self._pausing = False
         return snapshot
 
-    def _prepare_pending_tool_rules(self) -> dict[str, Any]:
+    def _prepare_pending_tool_rules(self, *, settled_only: bool = False) -> dict[str, Any]:
         """Freeze rules for unfired tools accepted during delivery, then snapshot.
 
         The last pending check and the snapshot share one lock hold, so no tool slips in unfrozen.
@@ -4287,7 +4288,10 @@ class Interaction:
                 pending = [
                     tool
                     for tool in self._tool_calls
-                    if not tool.fired and id(tool) not in visited and not self._awaited(tool)
+                    if not tool.fired
+                    and id(tool) not in visited
+                    and not self._awaited(tool)
+                    and (tool.resolved or not settled_only)
                 ]
                 if not pending:
                     snapshot = self._snapshot()

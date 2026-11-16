@@ -567,6 +567,25 @@ def test_a_tool_past_the_cap_counts_as_unknown_at_the_end_of_the_segment_that_re
     assert analytics.named("Approved") == []
 
 
+@pytest.mark.parametrize("mode", MODES)
+def test_an_unsettled_tool_keeps_its_rules_for_its_result_when_a_paused_run_is_snapshotted_again(
+    analytics, mode
+):
+    when_calls = result_rule()
+    i = start_interaction(user_id="u")
+    call(i)
+    tool(i, "call_1", "search")
+    i.pause()
+    # Seen, so no longer waited on, but without an outcome yet.
+    i.record_tool_result("call_1", duration_ms=5)
+    i = continued_fresh(i, mode)
+    assert when_calls == []
+    i.record_tool_result("call_1", result="raw-result", error=False)
+    i.end()
+    assert tool_counts(analytics) == [0, 1]
+    assert tool_events(analytics, "Searched") == [("call_1", "success")]
+
+
 def test_never_counts_a_pending_tool_of_a_run_that_is_not_resumed(analytics):
     configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
     i = start_interaction(user_id="u")

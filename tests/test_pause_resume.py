@@ -1274,8 +1274,8 @@ def test_snapshot_is_taken_with_the_last_pending_tool_check(analytics, monkeypat
     interaction = start_interaction(user_id="u", emit_prompt=False)
     prepare = interaction._prepare_pending_tool_rules
 
-    def prepare_then_race():
-        snapshot = prepare()
+    def prepare_then_race(**kwargs):
+        snapshot = prepare(**kwargs)
         interaction.record_tool_call(tool_names=["late"], tool_call_ids=["raced"])  # after the check
         return snapshot
 
@@ -1406,8 +1406,8 @@ def test_finished_pause_does_not_clear_a_later_pause_guard(analytics, monkeypatc
     interaction = start_interaction(user_id="u", emit_prompt=False)
     prepare = interaction._prepare_pending_tool_rules
 
-    def prepare_then_race():
-        snapshot = prepare()
+    def prepare_then_race(**kwargs):
+        snapshot = prepare(**kwargs)
         interaction.resume()
         with interaction._lock:  # a second pause begins before the first returns
             interaction._pausing = True
