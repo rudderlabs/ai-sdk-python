@@ -2822,10 +2822,14 @@ class Interaction:
                                 service_tier=source.service_tier,
                                 cost_usd=source.cost_usd,
                                 call_count=count,
-                                agent_name=agent_name,
-                                call_purpose=call_purpose,
-                                fallback_used=fallback_used,
-                                byok=byok,
+                                agent_name=source.agent_name if source.agent_name is not None else agent_name,
+                                call_purpose=source.call_purpose
+                                if source.call_purpose is not None
+                                else call_purpose,
+                                fallback_used=source.fallback_used
+                                if source.fallback_used is not None
+                                else fallback_used,
+                                byok=source.byok if source.byok is not None else byok,
                             )
                         )
                         priced = credits_of(raw_credits)

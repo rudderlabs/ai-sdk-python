@@ -915,6 +915,38 @@ def test_r4_late_twins_after_aggregate_reports_preserve_primary_order(
 
 
 @pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
+@pytest.mark.parametrize("span_first", [False, True])
+@pytest.mark.parametrize("field", ["agent_name", "call_purpose", "fallback_used", "byok"])
+def test_r5_aggregate_twin_pricing_retains_metadata_with_usage(
+    analytics, monkeypatch, mode, span_first, field
+):
+    fixture = json.loads(
+        (Path(__file__).parents[1] / "spec/fixtures/pause-pending-usage-v0.1.json").read_text()
+    )["aggregate_twin_metadata"]
+    value = True if field in ("byok", "fallback_used") else "answer"
+    configure(
+        emit_llm_calls=True,
+        credits=lambda c: c.call_count * (fixture["credits_per_call"] if getattr(c, field) == value else 1),
+    )
+    wrapper = {**CALL, **WINDOW, "response_id": "r5", "cost_usd": fixture["cost_usd"], field: value}
+    span = {
+        **CALL,
+        **WINDOW,
+        "response_id": "r5",
+        "from_span": True,
+        "usage_known": False,
+        "input_tokens": 0,
+        "call_count": fixture["call_count"],
+    }
+    interaction = review_pending(monkeypatch, mode, lambda i: i._record(**(span if span_first else wrapper)))
+    interaction._record(**(wrapper if span_first else span))
+    interaction.end()
+    response = segments(analytics)[-1]
+    assert {key: response.get(key) for key in fixture["expected"]} == fixture["expected"]
+    assert sum(p.get("total_credits", 0) for p in segments(analytics)) == 21
+
+
+@pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
 @pytest.mark.parametrize("span", [False, True])
 @pytest.mark.parametrize("error", [None, "timeout", "cancelled"])
 def test_r1_credits_follow_retained_status(analytics, monkeypatch, mode, span, error):
