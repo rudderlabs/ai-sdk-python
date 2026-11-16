@@ -135,7 +135,6 @@ Only the OpenAI Agents SDK integration adds `_meta`. Elsewhere the MCP call is m
 | The session's MCP URL through the OpenAI Agents SDK `MCPServerStreamableHttp` | The meta-tools, with `mcp_server` set to the name you gave the server |
 
 - To see which app tools ran, and which of them failed, give the agent direct tools. Inside `COMPOSIO_MULTI_EXECUTE_TOOL`, each app tool's result, failure included, is part of the meta-tool's output, which `tool_breakdown` does not read.
-- A failed direct tool (no connected account, an API error): Composio's LangChain provider raises, so the call counts as failed (`api_error`). Its OpenAI Agents provider returns `{"successful": false, "error": ...}` as the tool's output instead, so the call counts as a success.
 - Composio's MCP server sends no RudderStack MCP events, so there is nothing to join on the server side.
 
 ## Vercel AI SDK
