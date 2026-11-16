@@ -122,6 +122,80 @@ The first convention a span carries decides. A recorded call carries provider, m
 
 A call reported by both a wrapper and a span counts once: by response ID, otherwise the closest call from the other source with the same provider and a compatible model (equal, or one extends the other) whose time window overlaps within a millisecond, keeping the wrapper's token counts. A tool span without a call ID completes the same tool's call a wrapper counted instead of adding one.
 
+## Frameworks through OpenTelemetry
+
+Use the framework's instrumentation with `product_events=True` and keep one `ai_interaction` open until the run, including its stream, finishes. These setups were verified with Anthropic `claude-haiku-4-5`, tool execution, streaming, cache reads and writes, and provider errors. Register prices for your model; none ship with the SDK:
+
+```python
+from rudderstack.ai import ai_interaction, configure, register_price
+from rudderstack.ai.tracing import register_tracing
+
+configure(analytics=analytics, tool_breakdown=True)
+register_price(
+    "claude-haiku-4-5",
+    provider="anthropic",
+    input_per_mtok=1,
+    output_per_mtok=5,
+    cached_input_per_mtok=0.1,
+    cache_write_per_mtok=1.25,
+)
+```
+
+### Pydantic AI
+
+Use [Pydantic AI's native instrumentation](https://ai.pydantic.dev/logfire/#using-an-alternative-observability-backend); no separate instrumentor is needed.
+
+```sh
+pip install "rudderstack-ai[tracing]==0.13.0" "pydantic-ai-slim[anthropic]==2.68.0" "anthropic==2.8.0"
+```
+
+```python
+import os
+from pydantic_ai import Agent, InstrumentationSettings
+
+os.environ["ANTHROPIC_OPEN_TELEMETRY"] = "false"
+tracing = register_tracing(analytics, product_events=True)
+Agent.instrument_all(InstrumentationSettings(include_content=False))
+agent = Agent("anthropic:claude-haiku-4-5", tools=[lookup_weather])
+```
+
+Keep `include_content=False`: Pydantic AI's default puts the conversation and answer on its agent spans (`pydantic_ai.all_messages`, `final_result`), which the SDK's content controls don't mask. Disable the Anthropic SDK's own spans before creating clients to avoid overlapping instrumentation. Pass the same conversation ID to Pydantic AI and the interaction:
+
+```python
+with ai_interaction(user_id=user_id, conversation_id=chat_id):
+    result = await agent.run(question, conversation_id=chat_id)
+```
+
+For streaming, consume `agent.run_stream(question, conversation_id=chat_id)` and its `stream_text()` inside the interaction. Native agent spans contain aggregate usage but do not count as additional model calls.
+
+### Google ADK
+
+Use [ADK's native tracing](https://google.github.io/adk-docs/observability/) and its [LiteLLM model wrapper](https://google.github.io/adk-docs/agents/models/) for Anthropic; no separate instrumentor is needed.
+
+```sh
+pip install "rudderstack-ai[tracing]==0.13.0" "google-adk==2.14.1" "litellm==1.109.1"
+```
+
+```python
+import os
+from google.adk.agents import Agent
+from google.adk.models.lite_llm import LiteLlm
+
+os.environ["ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS"] = "false"
+tracing = register_tracing(analytics, product_events=True)
+agent = Agent(name="weather", model=LiteLlm(model="anthropic/claude-haiku-4-5"), tools=[lookup_weather])
+```
+
+Set `ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=false` before ADK starts tracing: with the legacy telemetry schema (`ADK_TELEMETRY_SCHEMA_VERSION_OPT_IN=1`), ADK otherwise puts prompts and responses on its spans, which the SDK's content controls don't mask. Use the ADK session's ID as `conversation_id`, because native spans already carry it. After creating the session and runner:
+
+```python
+with ai_interaction(user_id=user_id, conversation_id=session.id):
+    async for event in runner.run_async(user_id=user_id, session_id=session.id, new_message=message):
+        ...
+```
+
+For streaming, pass `run_config=RunConfig(streaming_mode=StreamingMode.SSE)` and consume every event inside the interaction. ADK reports the requested model for LiteLLM calls; these runs verified a single Anthropic model, without routing or fallbacks. Agent spans do not add model calls.
+
 ## Options
 
 `RudderStackSpanExporter(analytics=None, **options)`, `create_span_processor(analytics=None, processor="batch", propagate_identity=True, product_events=False, batch_config=None, link_trace_id=False, **options)` and `register_tracing(analytics=None, tracer_provider=None, resource=None, set_global=True, processor="batch", propagate_identity=True, product_events=False, batch_config=None, link_trace_id=False, **options)`:
