@@ -103,3 +103,23 @@ async def test_throwing_model_getter_keeps_the_request_tracked(local_analytics):
     )
     req = await installed(build(local_analytics))._request(ctx)
     assert dict(req.caller_model) == {}
+
+
+class _CountingModel(dict):
+    reads = 0
+
+    def get(self, key, default=None):
+        if key == "model":
+            type(self).reads += 1
+        return super().get(key, default)
+
+
+@pytest.mark.parametrize("method", ["resources/read", "prompts/get", "tools/list", "ping", "initialize"])
+async def test_read_only_on_tool_calls(local_analytics, method):
+    _CountingModel.reads = 0
+    meta = {
+        rmcp.META_AI_INVOCATION: _CountingModel(model="x"),
+        rmcp.META_CODEX_TURN: _CountingModel(model="y"),
+    }
+    req = await installed(build(local_analytics))._request(context(method, {"_meta": meta}))
+    assert dict(req.caller_model) == {} and _CountingModel.reads == 0

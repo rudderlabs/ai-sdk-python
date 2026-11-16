@@ -1190,7 +1190,8 @@ class _Middleware:
         started = initialize.started if initialize is not None else _now()
         params = _mapping(ctx.params)
         meta = _mapping(params.get("_meta"))
-        caller_model = _caller_model(meta)  # before any await: callbacks may change _meta
+        # tools/call only, and before any await: callbacks may change _meta.
+        caller_model = _caller_model(meta) if ctx.method == "tools/call" else {}
         session = getattr(ctx, "session", None)
         request = getattr(ctx, "request", None)
         client = getattr(session, "client_params", None)
