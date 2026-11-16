@@ -233,6 +233,52 @@ async def test_session_client_keeps_its_own_title(local_analytics):
     )
 
 
+@pytest.mark.parametrize("blank", ["", " \u0007 "])
+async def test_stdio_title_only_initialize_keeps_title_on_first_tool_call(local_analytics, blank):
+    server = build(local_analytics)
+    if V1:
+        import mcp.types as types
+        from mcp.shared.memory import create_connected_server_and_client_session
+
+        connection = create_connected_server_and_client_session(
+            server,
+            client_info=types.Implementation(name=blank, version=blank, title="Session title"),
+        )
+    else:
+        import mcp_types as types
+        from mcp import Client
+
+        connection = Client(
+            server,
+            mode="legacy",
+            client_info=types.Implementation(name=blank, version=blank, title="Session title"),
+        )
+
+    async with connection as client:
+        result = await client.call_tool("add", {"a": 1, "b": 2})
+        assert not (result.isError if V1 else result.is_error)
+
+    assert local_analytics.one("mcp_tool_called")["properties"]["tool_status"] == "success"
+    props = local_analytics.one("mcp_client_seen")["properties"]
+    assert props["transport"] == "stdio"
+    assert props["client_title"] == "Session title"
+    assert "client_name" not in props and "client_version" not in props
+
+
+@pytest.mark.parametrize("callback", ["resolve_client", "client_info_fallback"])
+@pytest.mark.parametrize("resolved", [{}, {"title": "Callback title"}])
+async def test_unnamed_callback_keeps_title_only_session(local_analytics, callback, resolved):
+    mw = installed(build(local_analytics, **{callback: lambda ctx: resolved}))
+    ctx = context("tools/call", {})
+    ctx.request = None
+    ctx.session = SimpleNamespace(
+        client_params=SimpleNamespace(clientInfo={"name": "", "version": "", "title": "Session title"})
+    )
+
+    req = await mw._request(ctx)
+    assert (req.client_name, req.client_version, req.client_title) == (None, None, "Session title")
+
+
 @pytest.mark.parametrize("title_source", ["initialize", "meta"])
 @pytest.mark.parametrize("source", ["session", "resolver"])
 @pytest.mark.parametrize("label", ["name", "version"])

@@ -1107,6 +1107,9 @@ class _Middleware:
             ua_client = _client_from_user_agent(_header(request, "user-agent", raw=True))
             if ua_client is not None:
                 info = ua_client
+        if not _has_client_label(info) and title is None:
+            # Keep a title-only session only after every name/version source is exhausted.
+            title = _client_label(_mapping(candidates[2]).get("title"))
         return _Request(
             method=ctx.method,
             request_id=_request_id(ctx.request_id),
