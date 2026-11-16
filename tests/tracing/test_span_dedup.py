@@ -695,3 +695,30 @@ def test_a_full_owner_registry_never_drops_an_owner_in_use(analytics: Any) -> No
     assert len(sent) == 3  # plus the second call's own wrapper span
     assert "limit_reached" in kinds
     provider.shutdown()
+
+
+@pytest.mark.parametrize("joined", ["wrapper", "integration"])
+@pytest.mark.parametrize("restore", ["in_process", "json"])
+def test_a3_a_joined_call_fixes_the_interactions_sdk_trace(analytics: Any, joined: str, restore: str) -> None:
+    from rudderstack.ai._span import begin_integration, finish_integration
+
+    ai.configure(emit_spans=True)
+    setup = Setup(analytics)
+    interaction = ai.start_interaction(user_id="u")
+    with interaction.activate(), setup.tracer.start_as_current_span("chat outer", attributes=MODEL) as outer:
+        if joined == "wrapper":
+            wrapped(lambda **k: {"response_id": "r1"})(model="gpt-4o-mini")
+        else:
+            finish_integration(begin_integration(interaction, "model", "chat"))
+        snapshot = json.loads(json.dumps(interaction.pause()))
+    owner_trace = f"{outer.get_span_context().trace_id:032x}"
+    assert snapshot.get("sdk_trace_id") == owner_trace
+    resumed = ai.start_interaction(resume=snapshot) if restore == "json" else interaction
+    if restore == "in_process":
+        resumed.resume()
+    with resumed.activate(), ai.span(name="after", operation="execute_tool"):
+        pass
+    resumed.end()
+    after = next(e for e in analytics.named("ai_otel_span") if e["properties"]["span_name"] == "after")
+    assert after["properties"]["trace_id"] == owner_trace
+    setup.provider.shutdown()

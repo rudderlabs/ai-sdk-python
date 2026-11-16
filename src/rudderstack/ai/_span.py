@@ -261,8 +261,13 @@ def _begin(
     if active is not None and active.interaction is not interaction:
         active = None
     if owner is not None:
-        # Joined to an OTel model-call span: its IDs, without fixing the interaction's SDK trace.
+        # Joined to an OTel model-call span: its IDs. Its trace becomes the interaction's SDK trace when it
+        # has none yet, so a pause snapshot carries it and a JSON restore stays on one trace.
         trace_id, parent = owner.trace_id, None
+        if interaction is not None:
+            with interaction._lock:
+                if interaction._sdk_trace_id is None:
+                    interaction._sdk_trace_id = owner.trace_id
     else:
         parent = active or _otel_parent()
         if interaction is not None:
