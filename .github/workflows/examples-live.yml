@@ -42,7 +42,7 @@ jobs:
 
       - name: Install the package and every example
         # LiteLLM requires openai<3; its example has no live run (it needs the LiteLLM proxy tier).
-        run: uv sync --locked --all-packages --all-extras --no-extra litellm --no-extra all
+        run: uv sync --locked --all-packages --all-extras --no-extra litellm --no-extra all --no-extra crewai
 
       - name: Run the examples against the live APIs
         env:

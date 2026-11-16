@@ -19,7 +19,7 @@ your request handler ── ai_interaction ── wrapped client / LangChain han
 
 ## Install
 
-Python 3.12 or later. Install the extra for each library you use: `openai`, `anthropic`, `google-genai` (Gemini API or Vertex AI), `bedrock` (boto3 Bedrock Runtime), `langchain` (LangChain, LangGraph, Deep Agents), `openai-agents` (OpenAI Agents SDK), `claude-agent-sdk`, `litellm` (LiteLLM SDK), `mcp` (MCP servers built on the official `mcp` package), and `tracing` for OpenTelemetry spans (`rudderstack.ai.tracing`); `check` is only for the [migration check](#checking-a-migration). `all` installs every integration extra, not `tracing` or `check`.
+Python 3.12 or later. Install the extra for each library you use: `openai`, `anthropic`, `google-genai` (Gemini API or Vertex AI), `bedrock` (boto3 Bedrock Runtime), `langchain` (LangChain, LangGraph, Deep Agents), `openai-agents` (OpenAI Agents SDK), `claude-agent-sdk`, `litellm` (LiteLLM SDK), `crewai` (CrewAI native providers and tools), `mcp` (MCP servers built on the official `mcp` package), and `tracing` for OpenTelemetry spans (`rudderstack.ai.tracing`); `check` is only for the [migration check](#checking-a-migration). `all` installs every integration extra except `crewai`, `tracing` and `check`. CrewAI needs its own compatible OpenAI/MCP/Pydantic versions.
 
 ```bash
 pip install "rudderstack-ai[openai]"  # or: uv add "rudderstack-ai[openai]"
@@ -262,6 +262,17 @@ For frameworks with their own lifecycle hooks, `start_interaction()` creates an 
 
 A gateway's call is reported under the served model's vendor (`openai/gpt-4o` → `openai`, full name in `model`). When a router or fallback served another model than the one asked for, `requested_model` (on `usage_breakdown` entries and `ai_llm_response_received`) holds the requested one; a dated version of the same model is not another model. Cost: the gateway's reported cost, then your registered price ([Cloud model IDs and pricing](#cloud-model-ids-and-pricing)), otherwise none. Details: [docs/integrations.md](docs/integrations.md#openai).
 
+### CrewAI
+
+```python
+from rudderstack.ai.crewai import instrument_crewai
+
+instrument_crewai()
+crew.kickoff()  # one answer with native model calls, tools and agent attribution
+```
+
+Tracks CrewAI's default native providers and its LiteLLM path. Kickoffs flush their events automatically; direct Agent/Flow runs need `flush()` from `rudderstack.ai.crewai` inside `ai_interaction`. See [scoping, content, deduplication and dependency compatibility](docs/integrations.md#crewai).
+
 ### LiteLLM
 
 ```python
@@ -274,7 +285,7 @@ reply = litellm.completion(
 )
 ```
 
-Tracks `litellm.completion` / `acompletion` (sync, async, streamed), and so the frameworks built on LiteLLM: smolagents, [CrewAI](docs/integrations.md#crewai) and [DSPy](docs/integrations.md#dspy) (each needs one setting to use LiteLLM). A call with `fallbacks=` is one call, from the model that answered. Cost is LiteLLM's `response_cost`, then a registered price. LiteLLM 1.83.1 to 1.106.x require `openai<3`; 1.108.0 and later allow `openai` 3. See [docs/integrations.md](docs/integrations.md#litellm) and the [fallback example](examples/litellm-quickstart).
+Tracks `litellm.completion` / `acompletion` (sync, async, streamed), and so the frameworks built on LiteLLM: smolagents and [DSPy](docs/integrations.md#dspy) (set to use LiteLLM); CrewAI has [its own integration](#crewai). A call with `fallbacks=` is one call, from the model that answered. Cost is LiteLLM's `response_cost`, then a registered price. LiteLLM 1.83.1 to 1.106.x require `openai<3`; 1.108.0 and later allow `openai` 3. See [docs/integrations.md](docs/integrations.md#litellm) and the [fallback example](examples/litellm-quickstart).
 
 ### Cloud model IDs and pricing
 
@@ -633,6 +644,7 @@ Kinds: `internal` (an SDK bug or a value it could not handle), `user_callback` (
 | `claude-agent-sdk` | `>=0.2.82,<0.3` | 0.2.82 and latest |
 | `openai-agents` | `>=0.8.4,<0.25` | 0.8.4 and latest |
 | `boto3` / `botocore` (Bedrock) | `>=1.37.24,<2` | 1.37.24 and latest |
+| `crewai` | `>=1.15.39,<2` | 1.15.39, native Anthropic and the real event bus |
 | `litellm` | `>=1.88.6,<2` | 1.88.6 and latest |
 | `mcp` (MCP servers) | `>=1.30.0,<3` | 1.30.0 and latest |
 | `opentelemetry-api` / `-sdk` / `-exporter-otlp-proto-common` (tracing) | `>=1.30.0,<2` | 1.30.0 and latest |

@@ -7,10 +7,10 @@ Thanks for helping improve `rudderstack-ai`. This guide covers the local setup, 
 You need [uv](https://docs.astral.sh/uv/) 0.12.24 exactly: `pyproject.toml` pins it (`[tool.uv] required-version`), and an older uv refuses to run (`uv run` fails). Check with `uv --version`; Homebrew users run `brew upgrade uv`, or use `uvx uv@0.12.24 <command>` without upgrading. uv installs the right Python for you.
 
 ```bash
-uv sync --all-packages --all-extras --no-extra litellm --no-extra all   # package, every extra but LiteLLM, dev tools and all examples
+uv sync --all-packages --all-extras --no-extra litellm --no-extra all --no-extra crewai   # package, every extra but LiteLLM, dev tools and all examples
 ```
 
-Two integrations need versions the workspace cannot lock next to the rest, so each has its own dependency group and environment, and the default suite skips their tests. Run them as their CI jobs do:
+Three integrations need versions the workspace cannot lock next to the rest, so each has its own dependency group and environment, and the default suite skips their tests. Run them as their CI jobs do:
 
 - **LiteLLM** (`litellm` job): LiteLLM 1.83.1 and later require `openai<3`, and the workspace uses openai 3.
 
@@ -18,6 +18,14 @@ Two integrations need versions the workspace cannot lock next to the rest, so ea
   UV_PROJECT_ENVIRONMENT=.venv-litellm uv sync --no-default-groups --group litellm
   UV_PROJECT_ENVIRONMENT=.venv-litellm uv run --no-sync pytest tests/test_litellm.py \
     'tests/e2e/test_examples.py::test_example_script[litellm-quickstart-litellm]' -m 'not live' --cov=rudderstack.ai.litellm
+  ```
+
+- **CrewAI** (`crewai` job): CrewAI 1.15.39 requires `openai<3`, `mcp<2` and `pydantic<2.13`.
+
+  ```bash
+  UV_PROJECT_ENVIRONMENT=.venv-crewai uv sync --no-default-groups --group crewai --group lint
+  CREWAI_STORAGE_DIR=/tmp/rudderstack-crewai-tests UV_PROJECT_ENVIRONMENT=.venv-crewai \
+    uv run --no-sync pytest tests/test_crewai.py --cov=rudderstack.ai.crewai
   ```
 
 - **`mcp` 1.x** (`mcp-v1` job): the workspace locks `mcp` 2.x; the `mcp1` group pins `mcp==1.30.0` for `FastMCP` and the 1.x adapter.
