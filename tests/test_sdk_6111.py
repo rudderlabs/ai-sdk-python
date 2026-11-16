@@ -322,3 +322,43 @@ def test_f2_nested_spans_accepted_by_another_thread_before_pause_captures_totals
     sent = segments(analytics)
     assert [p["llm_call_count"] for p in sent] == [2, 0]
     assert [p["total_input_tokens"] for p in sent] == [30, 0]
+
+
+@pytest.mark.parametrize("pauser", ["hook", "another thread"])
+@pytest.mark.parametrize("order", ["span first", "wrapper first"])
+def test_f3_credits_hook_that_pauses_prices_the_report_it_leaves_as_a_new_call_by_itself(
+    analytics, order, pauser
+):
+    hook_calls = []
+
+    def credits(call):
+        hook_calls.append(call.call_count)
+        # Only the report that follows its twin pauses.
+        if len(hook_calls) == (1 if order == "span first" else 2):
+            if pauser == "hook":
+                interaction.pause()
+            else:
+                thread = threading.Thread(target=interaction.pause)
+                thread.start()
+                thread.join()
+        return call.call_count
+
+    configure(emit_llm_calls=True, credits=credits)
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    # One aggregate of three calls with unknown usage, and its twin for one call with usage.
+    aggregate = {"span": True, "model": "gpt-4o-2024-08-06", "usage_known": False, "call_count": 3}
+    wrapper = {"model": "gpt-4o", "input_tokens": 10}
+    for call in [aggregate, wrapper] if order == "span first" else [wrapper, aggregate]:
+        assert report(interaction, **call)
+    interaction.end()
+    sent = segments(analytics)
+    assert [p["response_status"] for p in sent] == ["paused", "success"]
+    # The pause closed the twin's segment, so the later report is a call of its own count.
+    assert [p["llm_call_count"] for p in sent] == ([3, 1] if order == "span first" else [1, 3])
+    # Only the wrapper's one call has usage to price: never the aggregate's count.
+    assert [p.get("total_credits") for p in sent] == ([None, 1] if order == "span first" else [1, None])
+    calls = [e["properties"] for e in analytics.named("ai_llm_response_received")]
+    assert [(c["input_tokens"], c.get("credits")) for c in calls] == (
+        [(0, None), (10, 1)] if order == "span first" else [(10, 1), (0, None)]
+    )
+    assert hook_calls == ([3, 1] if order == "span first" else [1, 3])

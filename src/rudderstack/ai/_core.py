@@ -2676,41 +2676,49 @@ class Interaction:
             )
             # A twin's explicit credits already cover the calls a span stands for.
             explicit_source = credit_source is not call and credit_source.credits_explicit
+            credits_hook = _config.credits
             if (
                 credits is None
-                and _config.credits
+                and credits_hook
                 and error_type is None
                 and (usage_known or credit_source is not call)
                 and not explicit_source
             ):
-                segment_calls = self._calls
-                self._lock.release()
-                try:
-                    raw_credits = _config.credits(
-                        CreditCall(
-                            provider=credit_source.provider,
-                            model=credit_source.raw_model or credit_source.model,
-                            input_tokens=credit_source.input_tokens,
-                            output_tokens=credit_source.output_tokens,
-                            reasoning_tokens=credit_source.reasoning_tokens,
-                            cached_input_tokens=credit_source.cached_input_tokens,
-                            cache_write_tokens=credit_source.cache_write_tokens,
-                            service_tier=credit_source.service_tier,
-                            cost_usd=credit_source.cost_usd,
-                            call_count=call_count,
-                            agent_name=agent_name,
-                            call_purpose=call_purpose,
-                            fallback_used=fallback_used,
-                            byok=byok,
+
+                def price(source: _Call, count: int) -> float | None:
+                    """Run the hook without the lock; it is held again on return."""
+                    self._lock.release()
+                    try:
+                        raw_credits = credits_hook(
+                            CreditCall(
+                                provider=source.provider,
+                                model=source.raw_model or source.model,
+                                input_tokens=source.input_tokens,
+                                output_tokens=source.output_tokens,
+                                reasoning_tokens=source.reasoning_tokens,
+                                cached_input_tokens=source.cached_input_tokens,
+                                cache_write_tokens=source.cache_write_tokens,
+                                service_tier=source.service_tier,
+                                cost_usd=source.cost_usd,
+                                call_count=count,
+                                agent_name=agent_name,
+                                call_purpose=call_purpose,
+                                fallback_used=fallback_used,
+                                byok=byok,
+                            )
                         )
-                    )
-                    credits = credits_of(raw_credits)
-                    if raw_credits is not None and credits is None:
-                        raise ValueError("credits hook must return a finite nonnegative amount or None")
-                except Exception as exc:
-                    report("user_callback", "credits", exc)
-                finally:
-                    self._lock.acquire()
+                        priced = credits_of(raw_credits)
+                        if raw_credits is not None and priced is None:
+                            raise ValueError("credits hook must return a finite nonnegative amount or None")
+                        return priced
+                    except Exception as exc:
+                        report("user_callback", "credits", exc)
+                        return None
+                    finally:
+                        self._lock.acquire()
+
+                segment_calls = self._calls
+                credits = price(credit_source, call_count)
                 if self.ended and not (from_span and self.accepts_span_calls):
                     return False
                 # Another thread can pause while the hook waits, detaching the selected twin.
@@ -2718,9 +2726,15 @@ class Interaction:
                 if duplicate is not None and (
                     segment_calls is not self._calls or not any(seen is duplicate for seen in self._calls)
                 ):
+                    # The twin's usage or larger call count no longer prices this report.
+                    stale = credit_source is not call or call_count != reported_call_count
                     duplicate = None
                     credit_source = call
                     call_count = call.call_count = reported_call_count
+                    if stale:
+                        credits = price(call, call_count) if usage_known else None
+                        if self.ended and not (from_span and self.accepts_span_calls):
+                            return False
                 if (
                     key is not None
                     and key in self._seen_response_ids
