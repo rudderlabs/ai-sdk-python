@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import collections
 import copy
 import logging
 import threading
@@ -109,6 +110,8 @@ class RudderStackSpanProcessor(SpanProcessor):
         self._covered: BoundedSet[tuple[int, int]] = BoundedSet("tracing.covered")
         # Spans that can own SDK calls, settled when they end.
         self._call_owners: BoundedDict[tuple[int, int], OtelCallOwner] = BoundedDict("tracing.callOwners")
+        # Owners this processor exports, settled once the exporter receives them (or the queue drops them).
+        self._awaiting: dict[tuple[int, int], OtelCallOwner] = {}
         self._closed = False
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
@@ -176,7 +179,36 @@ class RudderStackSpanProcessor(SpanProcessor):
             exported = self._exports(span)
         with guard("tracing.span_owner"):
             self.exporter.settle_export(span, exported)
-        settle_otel_owner(owner, exported)
+        if not exported:
+            settle_otel_owner(owner, False)
+            return
+        # Exported only once the exporter receives it: a full batch queue can still drop it.
+        key = _key(span)
+        with self._lock:
+            self._awaiting[key] = owner
+        self.exporter.on_export(span, lambda: self._settle_awaiting(key, True))
+
+    def _settle_awaiting(self, key: tuple[int, int], exported: bool) -> None:
+        with self._lock:
+            owner = self._awaiting.pop(key, None)
+        if owner is not None:
+            settle_otel_owner(owner, exported)
+
+    def _settle_evicted(self) -> None:
+        """The batch queue drops its oldest span when it is full: an owner dropped there was not exported."""
+        processor = getattr(self._inner, "_batch_processor", None)
+        queue = (
+            getattr(processor, "_queue", None)
+            if processor is not None
+            else getattr(self._inner, "queue", None)
+        )
+        if not isinstance(queue, collections.deque) or not queue.maxlen or len(queue) < queue.maxlen:
+            return
+        try:
+            victim = queue[-1]
+        except IndexError:
+            return
+        self._settle_awaiting(_key(victim), False)
 
     def _tag(self, span: Span, parent_context: Context | None) -> None:
         """Identity, conversation and interaction on AI spans; other spans keep theirs for children only."""
@@ -268,6 +300,9 @@ class RudderStackSpanProcessor(SpanProcessor):
         if call_owner is not None:
             self._settle_owner(span, call_owner)
         if not covered:
+            if self._awaiting:
+                with guard("tracing.span_owner"):
+                    self._settle_evicted()
             self._inner.on_end(span)
 
     def shutdown(self) -> None:
@@ -282,6 +317,11 @@ class RudderStackSpanProcessor(SpanProcessor):
         with guard("tracing.shutdown"):
             _classify.wait(_default_wait())  # their events go out with the final flush
         self._inner.shutdown()
+        # Exported owners the queue never handed to the exporter: their joined SDK spans go out instead.
+        with self._lock:
+            unexported = list(self._awaiting)
+        for key in unexported:
+            self._settle_awaiting(key, False)
 
     def force_flush(self, timeout_millis: int = 30000) -> bool:
         # One deadline for classifications, the span batch and the client.

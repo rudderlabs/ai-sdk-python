@@ -697,6 +697,52 @@ def test_a_full_owner_registry_never_drops_an_owner_in_use(analytics: Any) -> No
     provider.shutdown()
 
 
+class _Collecting:
+    """A RudderStack client stand-in that keeps what it is sent; ``block`` holds one span's export."""
+
+    def __init__(self, block: str | None = None) -> None:
+        import threading
+
+        self.events: list[dict[str, Any]] = []
+        self.block = block
+        self.entered, self.release = threading.Event(), threading.Event()
+
+    def track(self, **kwargs: Any) -> None:
+        self.events.append(kwargs)
+        if self.block and (kwargs.get("properties") or {}).get("span_name") == self.block:
+            self.entered.set()
+            self.release.wait(5)
+
+    def flush(self) -> None:
+        pass
+
+    def span_names(self) -> list[str]:
+        return [e["properties"]["span_name"] for e in self.events if e.get("event") == "ai_otel_span"]
+
+
+def test_a1_an_owner_the_batch_queue_drops_still_leaves_the_call_a_span(analytics: Any) -> None:
+    client = _Collecting(block="busy")
+    ai.configure(analytics=client, emit_spans=True)
+    provider = TracerProvider()
+    provider.add_span_processor(
+        create_span_processor(
+            client,
+            export_all_spans=True,
+            batch_config={"max_queue_size": 1, "max_export_batch_size": 1, "schedule_delay_millis": 60000},
+        )
+    )
+    tracer = provider.get_tracer("app")
+    tracer.start_span("busy").end()
+    assert client.entered.wait(5)
+    with ai.ai_interaction(user_id="u"), tracer.start_as_current_span("chat outer", attributes=MODEL):
+        wrapped(lambda **k: {"response_id": "r1"})(model="gpt-4o-mini")
+    tracer.start_span("queued").end()  # the full queue evicts the owner
+    client.release.set()
+    assert provider.force_flush()
+    assert sorted(client.span_names()) == ["busy", "chat gpt-4o-mini", "queued"]
+    provider.shutdown()
+
+
 @pytest.mark.parametrize("joined", ["wrapper", "integration"])
 @pytest.mark.parametrize("closing", ["provider", "processor"])
 @pytest.mark.parametrize("kind", ["simple", "batch"])

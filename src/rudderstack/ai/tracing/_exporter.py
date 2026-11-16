@@ -6,6 +6,7 @@ import logging
 import threading
 import time
 import weakref
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -109,6 +110,8 @@ class RudderStackSpanExporter(SpanExporter):
         self._filter = filter
         # A span processor's end-of-span decision for an owner span, reused at export: made once.
         self._decisions: weakref.WeakKeyDictionary[Any, bool] = weakref.WeakKeyDictionary()
+        # Run when the exporter receives an owner span: only then is it exported.
+        self._received: weakref.WeakKeyDictionary[Any, Callable[[], None]] = weakref.WeakKeyDictionary()
         self._decisions_lock = threading.Lock()
         self._resolve_identity = resolve_identity
         self._max_event_bytes = max_event_bytes
@@ -140,6 +143,11 @@ class RudderStackSpanExporter(SpanExporter):
         if self._filter is not None:
             return self._filter(span)
         return self._export_all_spans or is_ai_span(span)
+
+    def on_export(self, span: ReadableSpan, callback: Callable[[], None]) -> None:
+        """Run ``callback`` once this exporter receives ``span`` in :meth:`export`."""
+        with self._decisions_lock:
+            self._received[span] = callback
 
     def settle_export(self, span: ReadableSpan, exported: bool) -> None:
         """Record a span processor's decision for ``span``; :meth:`should_export` returns it."""
@@ -192,6 +200,13 @@ class RudderStackSpanExporter(SpanExporter):
             return SpanExportResult.FAILURE
         result = SpanExportResult.SUCCESS
         for span in spans:
+            with self._decisions_lock:
+                received = self._received.pop(span, None)
+            if received is not None:
+                try:
+                    received()
+                except Exception as exc:
+                    report("internal", "tracing.span_owner", exc)
             try:
                 if not self.should_export(span):
                     continue
