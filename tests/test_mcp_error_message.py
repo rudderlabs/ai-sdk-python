@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import importlib
 import importlib.metadata
 import json
@@ -888,3 +889,63 @@ async def test_v2_task_spawned_by_a_handler_emits_after_the_response(local_analy
             await done.wait()
     servers = sorted(e["properties"]["server_name"] for e in local_analytics.named("mcp_tool_called"))
     assert servers == ["errors-mcp", "outer-mcp"]
+
+
+@V2
+async def test_v2_nested_request_before_call_next_cannot_take_the_capture(local_analytics):
+    from mcp import Client
+
+    inner = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(inner, analytics=local_analytics.client, capture_content=True)
+    clients = {}
+
+    async def outer_tool(*args):
+        raise Error(code=types.INTERNAL_ERROR, message="Outer final text")
+
+    async def before(ctx, call_next):
+        # Runs before the SDK's middleware; the in-process request has the same id as this one.
+        if ctx.method == "tools/call":
+            with contextlib.suppress(Error):
+                await clients["inner"].call_tool("lookup", {})
+        return await call_next(ctx)
+
+    outer = Server("outer-mcp", on_call_tool=outer_tool)
+    rmcp.wrap_mcp_server(outer, analytics=local_analytics.client, capture_content=True)
+    outer_middleware(outer, before)
+    async with Client(inner, mode="2026-07-28") as clients["inner"], connect(outer, "legacy") as client:
+        await clients["inner"].list_tools()  # the nested tools/call then shares the outer call's id, 2
+        with pytest.raises(Error, match="Outer final text"):
+            await client.call_tool("lookup", {})
+    assert {e["properties"]["request_id"] for e in local_analytics.named("mcp_tool_called")} == {"2"}
+    events = {
+        e["properties"]["server_name"]: e["properties"] for e in local_analytics.named("mcp_tool_called")
+    }
+    assert "error_message" not in events["errors-mcp"]
+    assert events["outer-mcp"]["error_message"] == "Outer final text"
+
+
+@V2
+async def test_v2_retried_call_next_records_the_last_attempt(local_analytics):
+    attempts = []
+
+    async def tool(*args):
+        attempts.append(None)
+        raise Error(code=types.INTERNAL_ERROR, message=f"Attempt {len(attempts)}")
+
+    async def retry(ctx, call_next):
+        try:
+            return await call_next(ctx)
+        except Error:
+            params = {**ctx.params, "arguments": {"attempt": 2}}
+            return await call_next(dataclasses.replace(ctx, params=params))
+
+    server = Server("retry-mcp", on_call_tool=tool)
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    outer_middleware(server, retry)
+    async with connect(server, "legacy") as client:
+        with pytest.raises(Error, match="Attempt 2"):
+            await client.call_tool("lookup", {})
+    first, second = (e["properties"] for e in local_analytics.named("mcp_tool_called"))
+    assert (first["argument_keys"], second["argument_keys"]) == ([], ["unknown"])  # unregistered names
+    assert "error_message" not in first
+    assert second["error_message"] == "Attempt 2"

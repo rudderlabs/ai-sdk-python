@@ -897,15 +897,24 @@ class _ResponseCapture:
     method: str | None = None
     pending: list[Callable[[], None]] = field(default_factory=list)
     props: dict[str, Any] | None = None
+    dispatch: Any = None  # the request's dispatch context, when the observer knows it
     claimed: bool = False
     closed: bool = False
 
-    def claim(self, request_id: Any) -> bool:
+    def claim(self, request_id: Any, dispatch: Any) -> bool:
         """Bind to the middleware run for this request; a nested in-process request never matches."""
-        if self.claimed or self.closed or type(request_id) is not type(self.request_id):
+        if self.closed or type(request_id) is not type(self.request_id) or request_id != self.request_id:
             return False
-        self.claimed = request_id == self.request_id
-        return self.claimed
+        if self.dispatch is not None and dispatch is not self.dispatch:
+            return False
+        if self.claimed:
+            if self.dispatch is None:
+                return False  # cannot tell a retry from a nested request with the same id
+            # Outer middleware called call_next again: only the last attempt's failure is the final one.
+            pending, self.pending, self.props = self.pending, [], None
+            self._emit(pending)
+        self.claimed = True
+        return True
 
     def matches(self, response: Any) -> bool:
         """``response`` is this request's JSON-RPC result or error (ids compared by type and value)."""
@@ -930,6 +939,10 @@ class _ResponseCapture:
                     self.props["error_message"] = message
         except Exception as exc:
             report("internal", "mcp.response", exc)
+        self._emit(pending)
+
+    @staticmethod
+    def _emit(pending: list[Callable[[], None]]) -> None:
         for emit in pending:
             try:
                 emit()
@@ -1088,7 +1101,9 @@ class _Middleware:
 
     async def __call__(self, ctx: Any, call_next: Callable[[Any], Awaitable[Any]]) -> Any:
         capture = _response.get()
-        if capture is None or capture.claim(getattr(ctx, "request_id", None)):
+        # mcp 2.x keeps the request's dispatch context on the per-request session.
+        dispatch = getattr(getattr(ctx, "session", None), "_request_outbound", None)
+        if capture is None or capture.claim(getattr(ctx, "request_id", None), dispatch):
             return await self._serve(ctx, call_next)
         # A request this capture is not for, e.g. an in-process server called from a handler.
         token = _response.set(None)

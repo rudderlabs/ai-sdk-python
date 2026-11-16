@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import functools
 import importlib
+import inspect
 import logging
 from collections.abc import Awaitable
 from typing import Any
@@ -71,7 +72,9 @@ def _install_stream() -> None:
         method = getattr(req, "method", None)
         if method not in _TRACKED:
             return await handle(self, *args, **kwargs)
-        capture = _ResponseCapture(getattr(req, "id", None), method)
+        capture = _ResponseCapture(
+            getattr(req, "id", None), method, dispatch=args[1] if len(args) > 1 else kwargs.get("dctx")
+        )
         token = _response.set(capture)
         try:
             return await handle(self, *args, **kwargs)
@@ -98,6 +101,14 @@ def _install_stream() -> None:
     dispatcher._write = observed_write
 
 
+def _dispatch_of(coro: Any) -> Any:
+    """The dispatch context ``serve_one`` was called with (an unstarted coroutine's arguments)."""
+    try:
+        return inspect.getcoroutinelocals(coro).get("dctx")
+    except Exception:
+        return None
+
+
 def _install_modern() -> None:
     module = importlib.import_module("mcp.server._streamable_http_modern")
     respond = getattr(module, "_to_jsonrpc_response", None)
@@ -110,7 +121,7 @@ def _install_modern() -> None:
     @functools.wraps(respond)
     async def observed_response(request_id: Any, coro: Awaitable[Any], *args: Any, **kwargs: Any) -> Any:
         # The method is unknown here; the middleware records it when it holds an event.
-        capture = _ResponseCapture(request_id)
+        capture = _ResponseCapture(request_id, dispatch=_dispatch_of(coro))
         token = _response.set(capture)
         message: Any = None
         try:
