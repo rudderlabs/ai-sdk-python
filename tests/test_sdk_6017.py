@@ -254,6 +254,55 @@ def test_a_duration_only_result_recorded_during_paused_delivery_ends_the_wait(an
     assert tool_events(analytics, "Approved") == [("call_1", "unknown")]
 
 
+def result_rule():
+    """``when`` passes only the real result, so an outcome frozen without it suppresses the event."""
+    calls = []
+
+    def when(args, result):
+        calls.append(result)
+        return result == "raw-result"
+
+    configure(event_rules={"tools": {"search": {"event": "Searched", "when": when}}})
+    return calls
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_rules_run_when_a_tool_recorded_unresolved_during_paused_delivery_settles_after_resume(
+    analytics, monkeypatch, mode
+):
+    when_calls = result_rule()
+    first = start_interaction(user_id="u")
+    call(first)
+    on_first_paused_response(monkeypatch, first, lambda: tool(first, "late", "search"))
+    i = continued_fresh(first, mode)
+    assert when_calls == []
+    i.record_tool_result("late", result="raw-result", error=False)
+    i.end()
+    assert tool_counts(analytics) == [0, 1]
+    assert tool_events(analytics, "Searched") == [("late", "success")]
+    assert when_calls == ["raw-result"]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_rules_are_frozen_with_the_result_when_an_awaited_tool_settles_during_paused_delivery(
+    analytics, monkeypatch, mode
+):
+    when_calls = result_rule()
+    first = start_interaction(user_id="u")
+    call(first)
+    tool(first, "call_1", "search")
+    on_first_paused_response(
+        monkeypatch, first, lambda: first.record_tool_result("call_1", result="raw-result", error=False)
+    )
+    snapshot = first.pause()
+    assert "raw-result" not in json.dumps(snapshot)
+    i = continued_fresh(first, mode)
+    i.end()
+    assert tool_counts(analytics) == [0, 1]
+    assert tool_events(analytics, "Searched") == [("call_1", "success")]
+    assert when_calls == ["raw-result"]
+
+
 def test_never_counts_a_pending_tool_of_a_run_that_is_not_resumed(analytics):
     configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
     i = start_interaction(user_id="u")

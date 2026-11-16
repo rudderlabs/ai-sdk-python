@@ -4190,8 +4190,8 @@ class Interaction:
     ) -> dict[str, Any]:
         snapshot: dict[str, Any] | None = None
         try:
-            awaited = self._finish_pause(open_streams, reason, response_text, extra_properties)
-            snapshot = self._prepare_pending_tool_rules(awaited)
+            self._finish_pause(open_streams, reason, response_text, extra_properties)
+            snapshot = self._prepare_pending_tool_rules()
         finally:
             if snapshot is None:  # preparation already released the guard when it returned a snapshot
                 with self._lock:
@@ -4199,18 +4199,25 @@ class Interaction:
                     self._pausing = False
         return snapshot
 
-    def _prepare_pending_tool_rules(self, awaited: set[int]) -> dict[str, Any]:
+    def _prepare_pending_tool_rules(self) -> dict[str, Any]:
         """Freeze rules for unfired tools accepted during delivery, then snapshot.
 
         The last pending check and the snapshot share one lock hold, so no tool slips in unfrozen.
+        A tool the pause waits on now, whenever it was recorded, is left out: its rules run when it
+        settles.
         """
         visited: set[int] = set()
         while True:
             with self._lock:
-                pending = [tool for tool in self._tool_calls if not tool.fired and id(tool) not in visited]
+                # Delivery can record calls and tools: order them as a JSON restore does, which
+                # also decides the tools that still wait.
+                self._restart_order()
+                pending = [
+                    tool
+                    for tool in self._tool_calls
+                    if not tool.fired and id(tool) not in visited and not self._awaited(tool)
+                ]
                 if not pending:
-                    # Delivery can record calls and tools: order them as a JSON restore does.
-                    self._restart_order()
                     snapshot = self._snapshot()
                     self._pausing = False
                     return snapshot
@@ -4219,8 +4226,7 @@ class Interaction:
                 rules = _config.tool_rules
                 name = tool.raw_name or tool.name
                 rule = rules.get(name) if rules and name else None
-                # An awaited tool's rules run when it settles, so they are not frozen here.
-                if rule is not None and not self._structured_pending(tool) and id(tool) not in awaited:
+                if rule is not None and not self._structured_pending(tool):
                     if tool.rule_outcome is None:
                         tool.rule_outcome = self._evaluate_tool_rule(rule, tool)
                     tool.args = tool.result = None
@@ -4232,8 +4238,8 @@ class Interaction:
         reason: PauseReason | None,
         response_text: str | None,
         extra_properties: Mapping[str, Any] | None,
-    ) -> set[int]:
-        """Send the paused segment; returns the tools the pause waits on, whose rules are not frozen."""
+    ) -> None:
+        """Send the paused segment."""
         # Finalizers, tool callbacks, redaction and emission must run without the interaction lock.
         if _open_interactions.get(self.id) is self:
             _paused_interactions[self.id] = self
@@ -4246,7 +4252,6 @@ class Interaction:
         self.flush_prompt()
         # Capture the surviving answer before the first pause-time tool-event pass.
         visited: set[int] = set()
-        awaited: set[int] = set()
 
         def unfired_tools() -> list[_ToolCall]:  # lock held
             # Carried tools are checked on every pass: a later call by their agent ends the wait.
@@ -4296,7 +4301,6 @@ class Interaction:
                     self._last_call = self._last_ok = self._outcome_hint = self._primary = None
                     self._tool_overflow = {}
                     carried = [c for c in self._tool_calls if self._carried(c)]
-                    awaited = {id(c) for c in carried if self._awaited(c)}
                     self._tool_calls = carried
                     self._tool_calls_by_id = {c.call_id: c for c in carried if c.call_id}
                     self._restart_order()
@@ -4314,7 +4318,6 @@ class Interaction:
         )
         if _open_interactions.get(self.id) is self:
             _open_interactions.pop(self.id, None)
-        return awaited
 
     def resume(self) -> None:
         """Resume a paused run in this process: the next segment starts now.
