@@ -14,17 +14,17 @@ The overhead is the median (p50) of the same call with and without the SDK. "CI"
 
 | Work | Budget (CI) | CI | Laptop |
 | --- | --- | --- | --- |
-| Interaction with one wrapped model call | ≤ 1 ms | 496 µs | 149 µs |
-| Interaction with one `record_call`, no wrapper | | 141 µs | 80 µs |
-| MCP `tools/call` through `wrap_mcp_server` | ≤ 500 µs | 220 µs | 118 µs |
-| Each streamed chunk | ≤ 35 µs | 17 µs | 10 µs |
-| `emit_spans`, added per model call | ≤ +550 µs | +263 µs | +105 µs |
-| `emit_spans`, added per streamed chunk | ≤ +7 µs | +3.5 µs | +2.2 µs |
-| `capture_content` with `emit_llm_calls`, 8 KB of prompt and answer | ≤ 10 ms | 4.6 ms | 2.5 ms |
+| Interaction with one wrapped model call | ≤ 1 ms | 396 µs | 149 µs |
+| Interaction with one `record_call`, no wrapper | | 110 µs | 80 µs |
+| MCP `tools/call` through `wrap_mcp_server` | ≤ 500 µs | 173 µs | 118 µs |
+| Each streamed chunk | ≤ 35 µs | 15 µs | 10 µs |
+| `emit_spans`, added per model call | ≤ +550 µs | +212 µs | +105 µs |
+| `emit_spans`, added per streamed chunk | ≤ +7 µs | +2.8 µs | +2.2 µs |
+| `capture_content` with `emit_llm_calls`, 8 KB of prompt and answer | ≤ 10 ms | 3.7 ms | 2.5 ms |
 
 Masking captured text is the slowest step: each of 19 built-in rules is a regular-expression pass over the whole string. SDK-6931 tracks making it faster, after which this budget will tighten.
 
-These figures include CPython's own cost of running the SDK; the provider and MCP SDKs' cost is in both sides and cancels out. The budget is a published target, not a CI gate. One figure is gated: each scenario's extra peak memory per call, which repeats exactly from run to run (11.5 KB for an interaction with one wrapped call, 2.4 KB for an MCP call, 31 KB with content capture), must stay within `tests/bench/memory_budget.json`, set at the measurement plus 25%.
+These figures include CPython's own cost of running the SDK; the provider and MCP SDKs' cost is in both sides and cancels out. The budget is a published target, not a CI gate. One figure is gated: each scenario's extra peak memory per call, which repeats exactly from run to run (11.5 KB for an interaction with one wrapped call, 2.2 KB for an MCP call, 31 KB with content capture), must stay within `tests/bench/memory_budget.json`, set at the measurement plus 25%.
 
 ## How it is measured
 
@@ -44,9 +44,9 @@ Each run reports p50 and p99 per call, CPU time (`time.process_time_ns`), extra 
 
 ## Load
 
-`uv run pytest -m load tests/load` runs 100 asyncio workers at 200 interactions per second. Nine in ten interactions make two wrapped `AsyncOpenAI` calls with a tool call between them, and every tenth makes one streamed call instead; every fiftieth provider request fails with HTTP 429. Each interaction is followed by an MCP `tools/call` carrying the interaction's ID. Events go through `rudder-sdk-python` to a local data plane. A second phase repeats the workload while the data plane answers HTTP 500.
+`uv run pytest -m load tests/load` runs 200 asyncio workers at a target of 500 interactions per second, as the Node.js and Go SDKs do. Nine in ten interactions make two wrapped `AsyncOpenAI` calls with a tool call between them, and every tenth makes one streamed call instead; every fiftieth provider request fails with HTTP 429. Each interaction is followed by an MCP `tools/call` carrying the interaction's ID. Events go through `rudder-sdk-python` to a local data plane. A second phase repeats the workload while the data plane answers HTTP 500.
 
-The run fails if any prompt, answer or tool-call event goes missing while the data plane is healthy, an interaction stays open, an MCP map grows past its cap (lowered to 2,000 so a short run evicts), the SDK reports an `internal` error, live memory blocks after a full collection grow more than 25% (plus 50,000 blocks) from the end of warm-up, the data plane rejected nothing in the second phase, or the flush after it recovers does not finish. On CI, 30 seconds at 200 interactions per second delivered all 6,000 answers and 6,000 tool calls, with 701,000 live memory blocks after warm-up and 702,000 at the end. Pull requests run 30 seconds; `main` and a nightly job run 5 minutes. `LOAD_SECONDS`, `LOAD_RATE` and `LOAD_WORKERS` change the run.
+The run fails if any prompt, answer or tool-call event goes missing while the data plane is healthy, an interaction stays open, an MCP map grows past its cap (lowered to 2,000 so a short run evicts), the SDK reports an `internal` error, live memory blocks after a full collection grow more than 25% (plus 50,000 blocks) from the end of warm-up, the data plane rejected nothing in the second phase, or the flush after it recovers does not finish. On CI, one CPython process on 2 cores reached 258 interactions per second, CPU-bound, and every one of the 7,770 prompts, answers and tool calls it sent in 30 seconds arrived; live memory blocks went from 779,000 after warm-up to 736,000 at the end. Pull requests run 30 seconds; `main` and a nightly job run 5 minutes. `LOAD_SECONDS`, `LOAD_RATE` and `LOAD_WORKERS` change the run.
 
 One process with one event loop tops out at about 400 interactions per second on the laptop, CPU-bound, without losing events. Past the RudderStack client's queue (`max_queue_size`, 10,000 events) the client drops events, reported as `limit_reached`. While the data plane is down, the client retries and then drops batches; the SDK's memory stays flat.
 
