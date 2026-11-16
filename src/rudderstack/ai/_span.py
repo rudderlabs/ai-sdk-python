@@ -301,13 +301,14 @@ def begin_wrapper(
     interaction: Any, started_ns: int, *, provider: str | None = None, model: str | None = None
 ) -> SpanHandle:
     """Allocate one invocation span before calling the provider."""
-    from ._core import safe_call
+    from ._core import _config, safe_call
 
     active: SpanHandle | None = safe_call(integration_parent, interaction)
     if active is not None and active.attributes.get("gen_ai.operation.name") == "chat":
         return replace(active, integration_span=active, completion_lock=threading.RLock())
     # An enclosing OTel model-call span owns the call too: join its ID, never touch the app's span.
-    owner = safe_call(otel_call_owner, interaction)
+    # Spans off: no lookup and no OpenTelemetry import, as on main.
+    owner = safe_call(otel_call_owner, interaction) if _config.emit_spans else None
     handle = safe_call(_begin, interaction, started_ns, wrapper=True, owner=owner) or SpanHandle()
     if handle.span_id:
         handle.call = True

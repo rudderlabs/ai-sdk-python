@@ -387,3 +387,24 @@ def test_the_joined_span_is_sent_in_place_of_an_owner_the_filter_rejects_at_end(
     assert (only["trace_id"], only["span_id"]) == (f"{ids.trace_id:032x}", f"{ids.span_id:016x}")
     assert analytics.one("ai_llm_response_received")["properties"]["span_id"] == f"{ids.span_id:016x}"
     provider.shutdown()
+
+
+def test_a_spans_off_wrapper_call_never_looks_up_an_owner_or_imports_opentelemetry(
+    analytics: Any, monkeypatch: Any
+) -> None:
+    from rudderstack.ai import _span
+
+    looked_up: list[Any] = []
+    imported: list[str] = []
+    real_import = _span.importlib.import_module
+    monkeypatch.setattr(_span, "otel_call_owner", lambda *args, **kwargs: looked_up.append(args))
+    monkeypatch.setattr(
+        _span.importlib,
+        "import_module",
+        lambda name, *args: imported.append(name) or real_import(name, *args),
+    )
+    with ai.ai_interaction(user_id="u"):
+        wrapped(lambda **k: {"response_id": "r1"})(model="gpt-4o-mini")
+    assert looked_up == []
+    assert [name for name in imported if name.startswith("opentelemetry")] == []
+    assert analytics.one("ai_response_received")["properties"]["llm_call_count"] == 1
