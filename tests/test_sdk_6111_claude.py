@@ -1,5 +1,7 @@
 """SDK-6111 (Claude Agent SDK adapter): turn extras across deployed-ID rows, provider hints, dated rows."""
 
+import json
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -277,3 +279,37 @@ def test_standalone_result_alias_row_still_takes_the_dated_primary_model(analyti
     props, credited = _standalone(rows, primary_model=NEWER)
     assert credited == [("claude-haiku-4-5", 1), (NEWER, 2)]
     assert props["llm_call_count"] == 3
+
+
+def _shared_case(name):
+    path = Path(__file__).parent.parent / "spec/fixtures/audit-normalisation-v0.1.json"
+    cases = json.loads(path.read_text())["calls"]
+    return next(case for case in cases if case["name"] == name)["input"]["messages"]
+
+
+@pytest.mark.parametrize(
+    ("name", "main", "sub", "resumed"),
+    [
+        ("claude subagent result on an older dated id", NEWER, OLDER, False),
+        ("claude subagent result on a newer dated id", OLDER, NEWER, False),
+        ("claude subagent result on another dated id under one alias row", NEWER, OLDER, False),
+        ("claude resumed subagent result on an older dated id", NEWER, OLDER, True),
+    ],
+)
+async def test_subagent_result_on_another_dated_id_keeps_its_own_calls_tokens_and_agent(
+    analytics, name, main, sub, resumed
+):
+    credited = []
+
+    def credits(call):
+        credited.append((call.model, call.call_count, call.agent_name))
+
+    rudderstack.ai.configure(emit_llm_calls=True, credits=credits)
+    await _run(_shared_case(name), resumed=resumed)
+    assert credited == [(sub, 1, "researcher"), (main, 2, None)]
+    props = analytics.one("ai_response_received")["properties"]
+    assert [
+        (r.get("agent_name"), r["call_count"], r["input_tokens"], r["output_tokens"])
+        for r in props["usage_breakdown"]
+    ] == [("researcher", 1, 50, 5), (None, 2, 220, 30)]
+    assert props["finish_reason"] == "end_turn"
