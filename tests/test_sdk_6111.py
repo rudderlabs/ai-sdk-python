@@ -763,6 +763,31 @@ def test_r1_cancelled_calls_never_gain_credits(analytics, monkeypatch, field, mo
     assert all("credits" not in e["properties"] for e in analytics.named("ai_llm_response_received"))
 
 
+@pytest.mark.parametrize("error", ["timeout", "api_error", "rate_limit", "content_filter"])
+@pytest.mark.parametrize("field", ["agent_name", "call_purpose", "fallback_used", "byok"])
+@pytest.mark.parametrize("explicit", [None, True, False])
+def test_r2_legacy_failed_pending_calls_keep_credits(analytics, error, field, explicit):
+    fixture = json.loads(
+        (Path(__file__).parents[1] / "spec/fixtures/pause-pending-usage-v0.1.json").read_text()
+    )["legacy_failed_credits"]
+    configure(emit_llm_calls=True, credits=lambda _: pytest.fail("failed call priced"))
+    snapshot = fixture["snapshot"]
+    snapshot["pending_calls"][0]["error_type"] = error
+    if explicit is not None:
+        snapshot["pending_calls"][0]["credits_explicit"] = explicit
+    interaction = start_interaction(resume=snapshot)
+    interaction._record(
+        **CALL,
+        **WINDOW,
+        response_id="legacy",
+        **{field: True if field in ("fallback_used", "byok") else "answer"},
+    )
+    interaction.end()
+    response = segments(analytics)[-1]
+    assert {key: response.get(key) for key in fixture["expected"]} == fixture["expected"]
+    assert analytics.named("ai_llm_response_received")[0]["properties"]["credits"] == 7
+
+
 def review_pending(monkeypatch, mode, record):
     original = start_interaction(user_id="u")
     if mode == "segment":

@@ -2512,6 +2512,8 @@ class Interaction:
         own_byok = seen.byok if seen.byok is not None else own_byok
         priced = None if seen.error_type == "cancelled" else credits_of(credits)
         explicit = priced is not None
+        if priced is None and seen.error_type is not None and seen.error_type != "cancelled":
+            priced = seen.credits
         hook = _config.credits
         if (
             priced is None
@@ -4005,6 +4007,8 @@ class Interaction:
                 restored["call_index"] = None  # a positive integer
             if valid_span_source(p.get("span_source")):
                 restored["span_source"] = p["span_source"]
+            if "credits_explicit" not in p:
+                restored["credits_explicit"] = restored["credits"] is not None
             call = _Call(**restored)
             call.report_sequence = self._call_count
             if p.get("unpriced") is True:
