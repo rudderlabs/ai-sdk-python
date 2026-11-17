@@ -124,3 +124,61 @@ def test_bad_used_outcome_alias_preserves_identity_and_pending_call(alias):
     restored.end()
     assert restored.id == original.id
     assert recorder.named("ai_response_received")[-1]["total_input_tokens"] == 31
+
+
+@pytest.mark.parametrize("flag", ["byok", "fallback_used"])
+@pytest.mark.parametrize("source", ["redactor", "getter"])
+def test_capture_before_third_pricing_attempt(flag, source):
+    recorder = Recorder()
+    armed, attempts = False, 0
+    errors = []
+    call = {**WINDOW, "response_id": "budget"}
+
+    def enrich():
+        if armed:
+            interaction.record_span_call(**call, input_tokens=10, **{flag: True})
+
+    def credits(basis):
+        nonlocal attempts
+        if armed and basis.input_tokens == 100:
+            attempts += 1
+            if attempts < 3:
+                interaction.record_span_call(**call, input_tokens=10, **{flag: not getattr(basis, flag)})
+        return basis.input_tokens * (2 if getattr(basis, flag) else 1)
+
+    def redact(text):
+        if source == "redactor" and text == "late-change":
+            enrich()
+        return text
+
+    class Message(dict):
+        def items(self):
+            if source == "getter":
+                enrich()
+            return super().items()
+
+    configure(
+        analytics=recorder,
+        emit_llm_calls=True,
+        capture_content=True,
+        credits=credits,
+        redact=redact,
+        on_error=lambda _error, info: errors.append(info["kind"]),
+    )
+    interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction.record_span_call(**call, input_tokens=10, **{flag: False})
+    armed = True
+    interaction.record_call(
+        **call,
+        input_tokens=100,
+        output_text="late-change",
+        input_messages=[Message(role="user", parts=[{"type": "text", "content": "prompt"}])],
+    )
+    armed = False
+    interaction.end()
+    assert attempts == 3
+    assert errors == []
+    published = recorder.named("ai_llm_response_received")[-1]
+    assert published[flag] is True
+    assert published["credits"] == 200
+    assert recorder.named("ai_response_received")[-1]["total_credits"] == 200

@@ -1847,7 +1847,7 @@ async def _track_run(
         with guard("claude_agent_sdk.stream_error"):  # the user's exception is re-raised whatever happens
             status, error_type = (
                 ("error", "app_error")
-                if consumer_error
+                if consumer_error and status_for_exception(exc) != "cancelled"
                 else (status_for_exception(exc), error_type_for_exception(exc))
             )
             # The SDK's own failure, not app code: an enclosing ai_interaction keeps this error_type.

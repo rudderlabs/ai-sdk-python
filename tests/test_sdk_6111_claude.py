@@ -1,5 +1,6 @@
 """SDK-6111 (Claude Agent SDK adapter): turn extras across deployed-ID rows, provider hints, dated rows."""
 
+import asyncio
 import copy
 import json
 from pathlib import Path
@@ -473,3 +474,37 @@ async def test_r7_provider_iteration_errors_keep_provider_classification(analyti
     assert raised.value is error
     response = analytics.named("ai_response_received")[-1]["properties"]
     assert response["error_type"] == "api_error"
+
+
+class AbortError(Exception):
+    pass
+
+
+class CancelledError(Exception):
+    pass
+
+
+@pytest.mark.parametrize("outer", [False, True])
+@pytest.mark.parametrize(
+    "error_class", [asyncio.CancelledError, AbortError, CancelledError, KeyboardInterrupt]
+)
+async def test_injected_cancellation_stays_cancelled(analytics, outer, error_class):
+    failure = error_class()
+
+    async def consume():
+        async def messages():
+            yield parse_message(_assistant(str(uuid4()), "first", OLDER, 10, 2))
+
+        stream = tracked_messages(messages(), user_id="u")
+        await anext(stream)
+        with pytest.raises(error_class) as raised:
+            await stream.athrow(failure)
+        assert raised.value is failure
+
+    if outer:
+        with ai_interaction(user_id="u"):
+            await consume()
+    else:
+        await consume()
+    response = analytics.named("ai_response_received")[-1]["properties"]
+    assert (response["response_status"], response["error_type"]) == ("cancelled", "cancelled")
