@@ -1,7 +1,7 @@
 """Dedup honours an OTel span's own ``rudderstack.interaction_id`` (SDK-6799 part 3).
 
-A model span the app routed to another open interaction is that interaction's: the ambient interaction's
-SDK call never covers or adopts it. An unknown or ended ID falls back to the ambient interaction.
+A model span the app routed to another interaction (open, ended, paused or unknown) is never covered or
+adopted by the ambient interaction's SDK call. No ID, or the ambient interaction's own, dedups as before.
 """
 
 from __future__ import annotations
@@ -71,14 +71,11 @@ def run(analytics: Any, order: str, owner: str, processor: str, route: str, emit
     foreign = ai.start_interaction(user_id="foreign-user")
     if route == "ended":
         foreign.end()
+    if route == "paused":
+        foreign.pause()
     result: dict[str, Any] = {"foreign": foreign}
     with ai.ai_interaction(user_id="local-user") as local:
-        target = {
-            "foreign": foreign.id,
-            "ended": foreign.id,
-            "unknown": "no-such-interaction",
-            "ambient": local.id,
-        }[route]
+        target = {"unknown": "no-such-interaction", "ambient": local.id, "none": None}.get(route, foreign.id)
         if order == "inner":
             result["sdk"] = local_call(owner, lambda: model_span(tracer, target).end())
         else:
@@ -86,6 +83,8 @@ def run(analytics: Any, order: str, owner: str, processor: str, route: str, emit
             with trace.use_span(span, end_on_exit=False):
                 result["sdk"] = local_call(owner, lambda: None)
             span.end()
+    if route == "paused":
+        foreign.resume()
     if route != "ended":
         foreign.end()
     assert provider.force_flush()
@@ -103,31 +102,32 @@ def answers(analytics: Any, user: str) -> list[int]:
 
 
 @pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("route", ["foreign", "ended", "paused", "unknown"])
 @pytest.mark.parametrize("processor", ["simple", "batch"])
 @pytest.mark.parametrize("owner", ["wrapper", "integration"])
 @pytest.mark.parametrize("order", ["inner", "outer"])
-def test_a_span_routed_to_another_open_interaction_is_never_covered_or_adopted(
-    analytics: Any, order: str, owner: str, processor: str, emit_spans: bool
+def test_a_span_routed_to_another_interaction_is_never_covered_or_adopted(
+    analytics: Any, order: str, owner: str, processor: str, route: str, emit_spans: bool
 ) -> None:
-    result = run(analytics, order, owner, processor, "foreign", emit_spans)
+    result = run(analytics, order, owner, processor, route, emit_spans)
     names = sorted(s["span_name"] for s in result["spans"])
     assert names == (sorted(["otel model", result["sdk"]]) if emit_spans else ["otel model"])
-    [foreign_span] = [s for s in result["spans"] if s["span_name"] == "otel model"]
-    assert foreign_span["interaction_id"] == result["foreign"].id
     if order == "outer" and emit_spans:
+        [foreign_span] = [s for s in result["spans"] if s["span_name"] == "otel model"]
         [sdk] = [s for s in result["spans"] if s["span_name"] == result["sdk"]]
         assert sdk["span_id"] != foreign_span["span_id"]
-    # Product events route as before: the foreign span's call counts for the foreign interaction.
-    assert answers(analytics, "foreign-user") == [1]
+    # Product events route as before: an open foreign interaction counts the span's call.
+    if route == "foreign":
+        assert answers(analytics, "foreign-user") == [1]
     if owner == "wrapper":
         assert answers(analytics, "local-user") == [1]
 
 
-@pytest.mark.parametrize("route", ["unknown", "ended", "ambient"])
+@pytest.mark.parametrize("route", ["ambient", "none"])
 @pytest.mark.parametrize("processor", ["simple", "batch"])
 @pytest.mark.parametrize("owner", ["wrapper", "integration"])
 @pytest.mark.parametrize("order", ["inner", "outer"])
-def test_an_unknown_ended_or_ambient_id_dedups_with_the_ambient_call(
+def test_no_id_or_the_ambient_id_dedups_with_the_ambient_call(
     analytics: Any, order: str, owner: str, processor: str, route: str
 ) -> None:
     result = run(analytics, order, owner, processor, route)

@@ -65,16 +65,17 @@ IDENTITY_ATTRIBUTES: tuple[str, ...] = ("user.id", "session.id")
 """Identity attributes the processor copies from parent to child spans (``propagate_identity``)."""
 
 
-def _span_interaction(span: Any, ambient: Interaction | None) -> Interaction | None:
-    """The open interaction a span's ``rudderstack.interaction_id`` names, else ``ambient``.
+def _dedup_interaction(named: str | None, ambient: Interaction | None) -> Interaction | None:
+    """The interaction whose SDK calls may cover or adopt a span that carried ``named`` before tagging.
 
-    Product events route the same way; dedup must never give one interaction's span to another's call.
+    No ID, or the ambient interaction's own: the ambient one. Another ID: only the open, unpaused
+    interaction it names; otherwise none, and the span exports as without dedup. A span routed to another
+    interaction is never given to the ambient interaction's call.
     """
-    named = as_string((span.attributes or {}).get(INTERACTION_ID_ATTRIBUTE))
     if named is None or (ambient is not None and named == ambient.id):
         return ambient
     found = open_interaction(named)
-    return found if found is not None and not found.ended else ambient
+    return found if found is not None and not found.ended and not found.paused else None
 
 
 class RudderStackSpanProcessor(SpanProcessor):
@@ -135,22 +136,23 @@ class RudderStackSpanProcessor(SpanProcessor):
                     evicted = self._suppressed.add_silent(_key(span))
                 self._suppressed.report_eviction(evicted)
                 return
+            named = as_string((span.attributes or {}).get(INTERACTION_ID_ATTRIBUTE))  # before tagging
             self._tag(span, parent_context)
             with self._lock:
                 origin = self._owners.get(_key(span))
             self._record_ancestry(span, origin() if origin else current_interaction())
             if _config.emit_spans:
                 _tree.observe(span, trace.get_current_span(parent_context))
-                self._dedup(span)
+                self._dedup(span, named)
         except Exception as exc:
             report("internal", "tracing.on_start", exc)
         self._inner.on_start(span, parent_context=parent_context)
 
-    def _dedup(self, span: Span) -> None:
+    def _dedup(self, span: Span, named: str | None) -> None:
         """Observe nesting once: the SDK span is the one sent when it can be sent."""
         if self._closed:  # a shut-down processor exports nothing: it observes no call
             return
-        interaction = _span_interaction(span, current_interaction() or active_interaction())
+        interaction = _dedup_interaction(named, current_interaction() or active_interaction())
         if interaction is None or interaction.ended or span_role(span) != "llm":
             return
         owner = sdk_owns_call(interaction)
