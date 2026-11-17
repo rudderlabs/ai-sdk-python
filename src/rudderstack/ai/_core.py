@@ -1319,6 +1319,7 @@ class _Call:
     call_event_pending: bool = False
     pricing_revision: int = 0
     pricing_active: bool = False
+    pricing_pending: bool = False
     report_sequence: int = -1
     credits: float | None = None
     credits_explicit: bool = False  # credits came from the report, not the hook: a twin never replaces them
@@ -1487,6 +1488,7 @@ class _ToolCall:
 
 
 _PENDING_CALL_FIELDS = (
+    ("pricing_pending", "pricing_pending", "b"),
     ("span_id", "span_id", "s"),
     ("provider", "provider", "s"),
     ("model", "model", "s"),
@@ -1546,6 +1548,8 @@ _PENDING_TOOL_FIELDS = (
 def _pending_record(value: _Call | _ToolCall, fields: tuple[tuple[str, str, str], ...]) -> dict[str, Any]:
     record = {key: v for key, field, _ in fields if (v := getattr(value, field)) is not None and v != ""}
     if isinstance(value, _Call):
+        if not value.pricing_pending:
+            record.pop("pricing_pending", None)
         record["report_sequence"] = value.report_sequence + 1
         # Epoch milliseconds, the encoding shared with Node.js and Go.
         for key, ns in (("started_at", value.started_ns), ("ended_at", value.ended_ns)):
@@ -2087,6 +2091,8 @@ class Interaction:
         if snapshot is not None:
             _paused_interactions.pop(self.id, None)  # the restored run takes over the paused slot
         _open_interactions[self.id] = self
+        if snapshot is not None:
+            self._price_restored_calls()
 
     def _init_state(self) -> None:
         self._started = time.monotonic()
@@ -2095,6 +2101,7 @@ class Interaction:
         self._span_response_text: str | None = None
         self._span_response_source: _Call | None = None
         self._answer_source: _Call | None = None
+        self._held_pricing: list[_Call] = []
         self._calls: list[_Call] = []  # at most max_calls_per_interaction, then folded into _overflow
         self._overflow: dict[tuple[str | None, ...], _Call] = {}
         self._pending_overflow: dict[tuple[str | None, ...], _Call] = {}
@@ -2588,7 +2595,10 @@ class Interaction:
                     byok=current.byok,
                 )
                 seen.pricing_active = True
+                seen.pricing_pending = True
+                seen.credits = None
                 self._lock.release()
+                failed = False
                 try:
                     raw = hook(basis)
                     priced = credits_of(raw)
@@ -2596,20 +2606,25 @@ class Interaction:
                         raise ValueError("credits hook must return a finite nonnegative amount or None")
                 except Exception as exc:
                     priced = None
+                    failed = True
                     report("user_callback", "credits", exc)
                 finally:
                     self._lock.acquire()
                     seen.pricing_active = False
-                if revision == seen.pricing_revision:
+                if failed or revision == seen.pricing_revision:
                     break
             else:
                 priced = None
                 notices.append(RuntimeError("pricing basis changed during three credits attempts"))
         # A hook can close the segment. Its tombstone still deduplicates this repeat.
-        if self._ended or not any(call is seen for call in self._calls):
+        if self._ended or not any(call is seen for call in [*self._calls, *self._held_pricing]):
             return
         if not seen.credits_explicit:
             seen.credits, seen.credits_explicit = priced, explicit
+        if not seen.pricing_active or seen.credits_explicit:
+            seen.pricing_pending = False
+        if self._paused_at is not None or self._pausing:
+            return
         self._lock.release()
         try:
             self._emit_pending_calls(ready_only=True)
@@ -2719,7 +2734,7 @@ class Interaction:
                 key = (provider or "", response_id)  # response IDs are unique per provider only
                 if key in self._seen_response_ids:
                     # Already reported (e.g. by a provider wrapper); a framework may add the agent.
-                    for seen in self._calls:
+                    for seen in [*self._calls, *self._held_pricing]:
                         if (seen.provider or "", seen.response_id) == key:
                             if seen.from_span != from_span and not seen.matched:
                                 if seen.agent_name is None and agent_name is not None:
@@ -3204,7 +3219,9 @@ class Interaction:
                     self._filter_span_calls()
                 pending = []
                 for call in self._calls:
-                    if not call.call_event_pending:
+                    if not call.call_event_pending or (
+                        call.pricing_pending and (self._pausing or self._paused_at is not None)
+                    ):
                         continue
                     if ready_only and (
                         call.pricing_active
@@ -4037,8 +4054,11 @@ class Interaction:
         }
         # Redactors may add tools. Drain their events outside the lock, including any added by rules.
         while True:
+            with self._lock:
+                self._hold_pricing_calls()
             self._emit_pending_calls()
             with self._lock:
+                self._hold_pricing_calls()
                 unfired = [c for c in self._tool_calls if not c.fired and id(c) not in visited]
                 # Another thread can record a call between the drain above and this lock.
                 self._filter_span_calls()
@@ -4053,6 +4073,14 @@ class Interaction:
                     self._calls, self._overflow, self._call_count = [], {}, 0
                     self._pending_overflow = {}
                     self._last_call = self._last_ok = self._outcome_hint = self._primary = None
+                    for call in self._held_pricing:
+                        self._calls.append(call)
+                        call.report_sequence = self._call_count
+                        self._call_count += 1
+                        self._last_call = call
+                        if call.error_type is None:
+                            self._last_ok = (call, call.report_sequence)
+                    self._held_pricing = []
                     self._tool_overflow = {}
                     self._tool_calls = [c for c in self._tool_calls if self._structured_pending(c)]
                     self._tool_calls_by_id = {c.call_id: c for c in self._tool_calls if c.call_id}
@@ -4071,6 +4099,77 @@ class Interaction:
         )
         if _open_interactions.get(self.id) is self:
             _open_interactions.pop(self.id, None)
+
+    def _hold_pricing_calls(self) -> None:
+        for call in list(self._calls):
+            if not call.pricing_active or not call.pricing_pending:
+                continue
+            call.pricing_pending = True
+            call.credits = None
+            self._held_pricing.append(call)
+            self._calls.remove(call)
+            self._call_count -= 1
+            if self._last_call is call:
+                self._last_call = self._calls[-1] if self._calls else None
+            if self._last_ok is not None and self._last_ok[0] is call:
+                self._last_ok = None
+
+    def _price_restored_calls(self) -> None:
+        hook = _config.credits
+        for call in list(self._calls):
+            if not call.pricing_pending:
+                continue
+            with self._pricing_lock() as notices:
+                call.credits = None
+                if hook and call.error_type is None and call.usage_known:
+                    for attempt in range(3):
+                        if self._ended or call.credits_explicit:
+                            break
+                        if call.error_type is not None or not call.usage_known:
+                            break
+                        revision = call.pricing_revision
+                        basis = CreditCall(
+                            provider=call.provider,
+                            model=call.raw_model or call.model,
+                            input_tokens=call.input_tokens,
+                            output_tokens=call.output_tokens,
+                            reasoning_tokens=call.reasoning_tokens,
+                            cached_input_tokens=call.cached_input_tokens,
+                            cache_write_tokens=call.cache_write_tokens,
+                            service_tier=call.service_tier,
+                            cost_usd=call.cost_usd,
+                            call_count=call.call_count,
+                            agent_name=call.agent_name,
+                            call_purpose=call.call_purpose,
+                            fallback_used=call.fallback_used,
+                            byok=call.byok,
+                        )
+                        call.pricing_active = True
+                        self._lock.release()
+                        failed = False
+                        try:
+                            raw = hook(basis)
+                            priced = credits_of(raw)
+                            if raw is not None and priced is None:
+                                raise ValueError(
+                                    "credits hook must return a finite nonnegative amount or None"
+                                )
+                        except Exception as exc:
+                            priced = None
+                            failed = True
+                            report("user_callback", "credits", exc)
+                        finally:
+                            self._lock.acquire()
+                            call.pricing_active = False
+                        if failed or revision == call.pricing_revision:
+                            if not self._ended:
+                                call.credits = priced
+                            break
+                        if attempt == 2:
+                            notices.append(
+                                RuntimeError("pricing basis changed during three credits attempts")
+                            )
+                call.pricing_pending = False
 
     def resume(self) -> None:
         """Resume a paused run in this process: the next segment starts now.
