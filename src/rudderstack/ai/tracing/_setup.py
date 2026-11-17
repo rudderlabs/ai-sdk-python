@@ -65,6 +65,18 @@ IDENTITY_ATTRIBUTES: tuple[str, ...] = ("user.id", "session.id")
 """Identity attributes the processor copies from parent to child spans (``propagate_identity``)."""
 
 
+def _span_interaction(span: Any, ambient: Interaction | None) -> Interaction | None:
+    """The open interaction a span's ``rudderstack.interaction_id`` names, else ``ambient``.
+
+    Product events route the same way; dedup must never give one interaction's span to another's call.
+    """
+    named = as_string((span.attributes or {}).get(INTERACTION_ID_ATTRIBUTE))
+    if named is None or (ambient is not None and named == ambient.id):
+        return ambient
+    found = open_interaction(named)
+    return found if found is not None and not found.ended else ambient
+
+
 class RudderStackSpanProcessor(SpanProcessor):
     """Batch (or simple) span processor around a :class:`RudderStackSpanExporter`.
 
@@ -138,7 +150,7 @@ class RudderStackSpanProcessor(SpanProcessor):
         """Observe nesting once: the SDK span is the one sent when it can be sent."""
         if self._closed:  # a shut-down processor exports nothing: it observes no call
             return
-        interaction = current_interaction() or active_interaction()
+        interaction = _span_interaction(span, current_interaction() or active_interaction())
         if interaction is None or interaction.ended or span_role(span) != "llm":
             return
         owner = sdk_owns_call(interaction)
