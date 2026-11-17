@@ -1961,6 +1961,70 @@ def open_interaction(interaction_id: str) -> Interaction | None:
     return None if interaction is None or interaction.ended else interaction
 
 
+@dataclass(slots=True)
+class _CallbackScope:
+    """One callback entry; pricing reservations live on their owning scope."""
+
+    interaction: Interaction
+    pricing: bool = False
+    key: tuple[int, Any] | None = None
+    previous: _CallbackScope | None = None
+    entry: int = 0
+    active_pricing: bool = False
+
+    def __enter__(self) -> None:
+        owner = self.interaction
+        self.key = caller()
+        with owner._lock:
+            if owner._callback_scopes is None:
+                owner._callback_scopes = {}
+            self.previous = owner._callback_scopes.get(self.key)
+            self.entry = next(callback_sequence)
+            owner._callback_scopes[self.key] = self
+            self.pricing = self.pricing and _config.credits is not None
+            self.active_pricing = self.pricing
+            if self.active_pricing:
+                owner._pricing_count += 1
+
+    def __exit__(self, *_exc: Any) -> None:
+        owner = self.interaction
+        with owner._lock:
+            assert owner._callback_scopes is not None
+            assert self.key is not None
+            if self.previous is None:
+                del owner._callback_scopes[self.key]
+            else:
+                owner._callback_scopes[self.key] = self.previous
+            if self.active_pricing:
+                owner._pricing_count -= 1
+                if owner._pricing_condition is not None:
+                    owner._pricing_condition.notify_all()
+
+
+@dataclass(slots=True)
+class _PricingLock:
+    """Release pricing before notices; allocate a notice buffer only on instability."""
+
+    interaction: Interaction
+    notices: list[Exception] | None = None
+
+    def __enter__(self) -> _PricingLock:
+        self.interaction._lock.acquire()
+        return self
+
+    def append(self, notice: Exception) -> None:
+        if self.notices is None:
+            self.notices = []
+        self.notices.append(notice)
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.interaction._lock.release()
+        self.interaction._settle_pricing()
+        if self.notices is not None:
+            for notice in self.notices:
+                report("credits_unstable", "credits", notice)
+
+
 class Interaction:
     """One user prompt and one final answer, however many model calls it takes.
 
@@ -2028,9 +2092,12 @@ class Interaction:
         trigger_event_id: str | None = None,
         resume: Mapping[str, Any] | None = None,
     ) -> None:
-        fresh_options = dict(locals())
-        fresh_options.pop("self")
-        fresh_options["resume"] = None
+        fresh_options = None
+        if resume is not None:
+            fresh_options = dict(locals())
+            fresh_options.pop("self")
+            fresh_options.pop("fresh_options")
+            fresh_options["resume"] = None
         # Outside the startup guard: an invalid capture_content mapping raises to the caller.
         capture_content = capture_content_of(capture_content)
         # Safe values first: when reading the arguments fails, the interaction runs untracked.
@@ -2143,7 +2210,7 @@ class Interaction:
             if snapshot is not None:
                 self._restore_pending(snapshot)
         except Exception as exc:
-            if resume is not None:
+            if fresh_options is not None:
                 _warn_emit(
                     "invalid_resume", "resume: not a paused interaction snapshot; starting a new interaction"
                 )
@@ -2192,11 +2259,9 @@ class Interaction:
         self._ending = False
         self._ended = False
         self._lock = threading.RLock()
-        self._pricing_condition = threading.Condition(self._lock)
+        self._pricing_condition: threading.Condition | None = None
         self._pricing_count = 0
-        self._pricing_tokens: dict[tuple[int, Any], list[list[bool]]] = {}
-        self._callback_callers: dict[tuple[int, Any], int] = {}
-        self._callback_entries: dict[tuple[int, Any], int] = {}
+        self._callback_scopes: dict[tuple[int, Any], _CallbackScope] | None = None
         self._pause_pricing_wait_s = _PAUSE_PRICING_WAIT_S
         self._pending_cap: int | None = None
         # Turn content for intent classification only: kept in memory, never sent.
@@ -2236,46 +2301,22 @@ class Interaction:
     def _custom_properties(self, props: Mapping[str, Any]) -> dict[str, Any]:
         return _drop_custom_content(props, self.capture)
 
-    @contextlib.contextmanager
-    def _sdk_scope(self, pricing: bool = False) -> Iterator[None]:
-        key = caller()
-        active_pricing = pricing and _config.credits is not None
-        token = [active_pricing]
-        with self._lock:
-            previous_entry = self._callback_entries.get(key, 0)
-            self._callback_entries[key] = next(callback_sequence)
-            self._callback_callers[key] = self._callback_callers.get(key, 0) + 1
-            if active_pricing:
-                self._pricing_count += 1
-                self._pricing_tokens.setdefault(key, []).append(token)
-        try:
-            yield
-        finally:
-            with self._lock:
-                depth = self._callback_callers[key] - 1
-                if depth:
-                    self._callback_callers[key] = depth
-                    self._callback_entries[key] = previous_entry
-                else:
-                    del self._callback_callers[key]
-                    del self._callback_entries[key]
-                if active_pricing:
-                    tokens = self._pricing_tokens[key]
-                    tokens.pop()
-                    if not tokens:
-                        del self._pricing_tokens[key]
-                    if token[0]:
-                        self._pricing_count -= 1
-                        self._pricing_condition.notify_all()
+    def _sdk_scope(self, pricing: bool = False) -> _CallbackScope:
+        return _CallbackScope(self, pricing)
 
     def _settle_pricing(self) -> None:
         """Release this report's wait reservation after publication, before delivery/notices."""
+        if not self._pricing_count:
+            return
         with self._lock:
-            tokens = self._pricing_tokens.get(caller(), [])
-            if tokens and tokens[-1][0]:
-                tokens[-1][0] = False
+            scope = self._callback_scopes.get(caller()) if self._callback_scopes else None
+            while scope is not None and not scope.pricing:
+                scope = scope.previous
+            if scope is not None and scope.active_pricing:
+                scope.active_pricing = False
                 self._pricing_count -= 1
-                self._pricing_condition.notify_all()
+                if self._pricing_condition is not None:
+                    self._pricing_condition.notify_all()
 
     @property
     def paused(self) -> bool:
@@ -2638,7 +2679,7 @@ class Interaction:
     def _enrich_repeat(
         self,
         seen: _Call,
-        notices: list[Exception],
+        notices: _PricingLock,
         agent_name: str | None,
         call_purpose: str | None,
         fallback_used: bool | None,
@@ -2745,18 +2786,8 @@ class Interaction:
         finally:
             self._lock.acquire()
 
-    @contextlib.contextmanager
-    def _pricing_lock(self) -> Iterator[list[Exception]]:
-        """Settle retained usage before reporting notices that can re-enter the interaction."""
-        notices: list[Exception] = []
-        try:
-            with self._lock:
-                yield notices
-        finally:
-            # Like the cap notice, deliver only after the mutation's lock hold has ended.
-            self._settle_pricing()
-            for notice in notices:
-                report("credits_unstable", "credits", notice)
+    def _pricing_lock(self) -> _PricingLock:
+        return _PricingLock(self)
 
     @sdk_pricing
     def _record(
@@ -4057,19 +4088,17 @@ class Interaction:
     ) -> dict[str, Any] | None:
         refused = None
         with self._lock:
-            if self._callback_callers.get(caller(), 0) and not in_error_handler(
-                self._callback_entries.get(caller(), 0)
-            ):
+            scope = self._callback_scopes.get(caller()) if self._callback_scopes else None
+            if scope is not None and not in_error_handler(scope.entry):
                 refused = "in_callback"
             elif self._ending or self._pausing or self._ended:
                 return None
-            elif self._pricing_count and not (
-                in_error_handler(self._callback_entries.get(caller(), 0))
-                and self._callback_callers.get(caller(), 0)
-            ):
+            elif self._pricing_count and not (scope is not None and in_error_handler(scope.entry)):
                 try:
                     asyncio.get_running_loop()
                 except RuntimeError:
+                    if self._pricing_condition is None:
+                        self._pricing_condition = threading.Condition(self._lock)
                     settled = self._pricing_condition.wait_for(
                         lambda: self._pricing_count == 0, timeout=self._pause_pricing_wait_s
                     )
