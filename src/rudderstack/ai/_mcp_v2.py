@@ -82,7 +82,8 @@ def _install_stream() -> None:
         try:
             return await handle(self, *args, **kwargs)
         finally:
-            capture.flush()  # no-op once the response write flushed it
+            if not capture.deferred:
+                capture.flush()
             _response.reset(token)
 
     @functools.wraps(write)
@@ -91,12 +92,14 @@ def _install_stream() -> None:
         # Only the dispatcher that opened the capture: an in-memory peer's task can inherit the context.
         if capture is None or capture.writer is not self or not capture.matches(message):
             return await write(self, message, *args, **kwargs)
+        capture.snapshot(message)
         try:
             out = await write(self, message, *args, **kwargs)
         except BaseException:
             capture.flush()
             raise
-        capture.flush(message)
+        if not capture.deferred:
+            capture.flush(True)
         return out
 
     setattr(observed_request, _PATCHED, True)
@@ -148,7 +151,7 @@ def _install_modern() -> None:
                 capture.flush()
                 raise
             if final:
-                capture.flush(capture.response)
+                capture.flush(True)
 
         if "send" in kwargs:
             kwargs["send"] = observed_send
@@ -169,8 +172,8 @@ def _install_modern() -> None:
         # The method is unknown here; the middleware records it when it holds an event.
         capture.request_id, capture.dispatch = request_id, _dispatch_of(coro)
         message = await respond(request_id, coro, *args, **kwargs)
-        if capture.matches(message):
-            capture.response = message
+        if capture.pending and capture.matches(message):
+            capture.snapshot(message)
         return message
 
     setattr(observed_request, _PATCHED, True)

@@ -471,6 +471,9 @@ def flush(timeout: float | None = None) -> bool:
     try:
         seconds = _seconds(timeout, CLIENT_FLUSH_TIMEOUT)
         deadline = time.monotonic() + seconds
+        from .mcp import _drain_held_captures
+
+        _drain_held_captures(orphaned_only=True)
         _mark_flushed()
         from ._span import finish_pending_wrappers
 
@@ -492,6 +495,9 @@ async def aflush(timeout: float | None = None) -> bool:  # noqa: ASYNC109 - same
     try:
         seconds = _seconds(timeout, CLIENT_FLUSH_TIMEOUT)
         deadline = time.monotonic() + seconds
+        from .mcp import _drain_held_captures
+
+        _drain_held_captures(orphaned_only=True)
         _mark_flushed()
         from ._span import finish_pending_wrappers
 
@@ -559,6 +565,12 @@ def _finish_by_deadline(work: Callable[[], None], deadline: float) -> bool:
 
 
 def _end_open_interactions() -> None:
+    from .mcp import _drain_held_captures
+
+    try:
+        _drain_held_captures()
+    except Exception as exc:
+        report("internal", "shutdown", exc)
     _classify.stopped = True
     for interaction in list(_open_interactions.values()):
         if not interaction.ended:
@@ -821,10 +833,14 @@ def _mark_flushed() -> None:
 
 def _exit_flush() -> None:
     """``atexit``: flush for at most :data:`EXIT_FLUSH_TIMEOUT` when events were sent since the last flush."""
-    if not _config.flush_on_exit or not _unflushed:
+    if not _config.flush_on_exit:
         return
     try:
-        flush(EXIT_FLUSH_TIMEOUT)
+        from .mcp import _drain_held_captures
+
+        _drain_held_captures()
+        if _unflushed:
+            flush(EXIT_FLUSH_TIMEOUT)
     except Exception as exc:
         report("internal", "flush_on_exit", exc)
 

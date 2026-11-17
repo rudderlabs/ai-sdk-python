@@ -86,6 +86,8 @@ test = [
     "jsonschema==4.26.0",
     "httpx==0.28.1",
     "rudder-sdk-python==2.2.1",
+    # The MCP hold tests also run under anyio's Trio backend.
+    "trio==0.35.0",
     # Web frameworks the request middleware (rudderstack.ai.middleware) is tested with.
     "starlette==1.7.0",
     "django==6.1.1",

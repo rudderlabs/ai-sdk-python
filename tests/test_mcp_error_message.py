@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import dataclasses
+import functools
 import importlib
 import importlib.metadata
 import json
 import logging
+import threading
 import warnings
 from pathlib import Path
 
 import anyio
+import httpx
 import pytest
 
 import rudderstack.ai
@@ -37,8 +41,46 @@ def observed(mode):
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case["name"])
-def test_error_message_fixture(local_analytics, case):
-    assert rmcp._error_message(result=case.get("result"), error=case.get("error")) == case["expected"]
+async def test_error_message_fixture(local_analytics, case):
+    if not case.get("write"):
+        assert rmcp._error_message(result=case.get("result"), error=case.get("error")) == case.get("expected")
+        return
+    rmcp.wrap_mcp_server(build("lowlevel", "rpc"), analytics=local_analytics.client)
+    props, emitted = {}, []
+    capture = rmcp._ResponseCapture(1, "tools/call", [lambda: emitted.append(props.copy())], props)
+
+    class Stream:
+        async def send(self, message):
+            if case["write"] == "fails":
+                raise anyio.BrokenResourceError
+
+    response = (
+        types.JSONRPCError(jsonrpc="2.0", id=1, error=types.ErrorData(**case["error"]))
+        if "error" in case
+        else types.JSONRPCResponse(jsonrpc="2.0", id=1, result=case["result"])
+    )
+    if V1:
+        from rudderstack.ai import _mcp_v1
+
+        server = build("lowlevel", "rpc")
+        writer = _mcp_v1._InitializeWriter(Stream(), _mcp_v1._InitializeReader(Stream(), server), server)
+        writer.responses[1] = capture
+        message = importlib.import_module("mcp.shared.message").SessionMessage(types.JSONRPCMessage(response))
+        with contextlib.suppress(anyio.BrokenResourceError):
+            await writer.send(message)
+    else:
+        from mcp.shared.jsonrpc_dispatcher import JSONRPCDispatcher
+
+        dispatcher = type("Dispatcher", (), {"_write_stream": Stream()})()
+        capture.writer = dispatcher
+        token = rmcp._response.set(capture)
+        try:
+            with contextlib.suppress(anyio.BrokenResourceError):
+                await JSONRPCDispatcher._write(dispatcher, response)
+        finally:
+            rmcp._response.reset(token)
+    assert len(emitted) == 1
+    assert emitted[0].get("error_message") == case.get("expected")
 
 
 @pytest.mark.parametrize(
@@ -1125,3 +1167,1067 @@ async def test_error_message_follows_a_rewrap_before_the_response(analytics):
     props = analytics.one("mcp_tool_called")["properties"]
     assert props["tool_status"] == "error"
     assert "error_message" not in props
+
+
+@pytest.mark.parametrize("method", ["tools/call", "resources/read", "prompts/get"])
+async def test_unresolved_write_times_out_without_message(local_analytics, monkeypatch, method):
+    monkeypatch.setattr(rmcp, "_RESPONSE_TIMEOUT", 0.01, raising=False)
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+    emitted = []
+    monkeypatch.setattr(
+        middleware, "_emit", lambda event, req, props, *args: emitted.append((event, props.copy()))
+    )
+    capture = rmcp._ResponseCapture(1, method, claimed=True)
+    token = rmcp._response.set(capture)
+    try:
+        event = {
+            "tools/call": "mcp_tool_called",
+            "resources/read": "mcp_resource_read",
+            "prompts/get": "mcp_prompt_used",
+        }[method]
+        middleware._send(event, None, {"tool_status": "error", "error_type": "api_error"})
+        middleware._send("lookup_failed", None, {})
+        assert not emitted
+        await anyio.sleep(0.03)
+        assert [name for name, _ in emitted] == [event, "lookup_failed"]
+        assert "error_message" not in emitted[0][1]
+        capture.flush(True)
+        assert len(emitted) == 2
+    finally:
+        capture.flush()
+        rmcp._response.reset(token)
+
+
+@pytest.mark.parametrize("redactor_context", [False, True], ids=["default", "request_context"])
+@pytest.mark.parametrize("stateless", [False, True], ids=["stateful", "stateless"])
+@pytest.mark.parametrize("failed_write", [True, False], ids=["fails", "succeeds"])
+@pytest.mark.parametrize("json_response", [True, False], ids=["json", "sse"])
+@pytest.mark.parametrize("modern", [False, True], ids=["stream", "modern"])
+async def test_http_final_body_write_failure(
+    local_analytics, json_response, modern, failed_write, stateless, redactor_context
+):
+    if V1 and modern:
+        pytest.skip("modern HTTP requires MCP 2.x")
+    import httpx
+
+    serve_http = importlib.import_module("test_mcp_v1" if V1 else "mcp_support").serve_http
+
+    server = build("highlevel", "error")
+    tenant = contextvars.ContextVar("http_redactor_tenant", default=None)
+    seen = []
+
+    def identify(auth):
+        tenant.set("request-tenant")
+        return {"user_id": "user"}
+
+    def redact(text):
+        seen.append(tenant.get())
+        return "[tenant]" if tenant.get() == "request-tenant" else text
+
+    if redactor_context:
+        rudderstack.ai.configure(redact=redact)
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True, identify=identify)
+    if V1:
+        server.settings.json_response = json_response
+        server.settings.stateless_http = stateless
+        app = server.streamable_http_app()
+    else:
+        app = server.streamable_http_app(json_response=json_response, stateless_http=stateless)
+
+    async def failing_app(scope, receive, send):
+        async def failing_send(message):
+            if (
+                failed_write
+                and message["type"] == "http.response.body"
+                and TEXT.encode() in message.get("body", b"")
+            ):
+                raise anyio.BrokenResourceError
+            await send(message)
+
+        await app(scope, receive, failing_send)
+
+    with serve_http(failing_app) as url:
+        async with httpx.AsyncClient(base_url=url) as client:
+            headers = {"Accept": "application/json, text/event-stream"}
+            if not modern:
+                initialized = await client.post(
+                    "/mcp",
+                    headers=headers,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 0,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-11-25",
+                            "capabilities": {},
+                            "clientInfo": {"name": "test", "version": "1"},
+                        },
+                    },
+                )
+                session = initialized.headers.get("mcp-session-id")
+                if session:
+                    headers["mcp-session-id"] = session
+                headers["mcp-protocol-version"] = "2025-11-25"
+                await client.post(
+                    "/mcp", headers=headers, json={"jsonrpc": "2.0", "method": "notifications/initialized"}
+                )
+            else:
+                headers.update(
+                    {"mcp-protocol-version": "2026-07-28", "mcp-method": "tools/call", "mcp-name": "lookup"}
+                )
+            try:
+                response = await client.post(
+                    "/mcp",
+                    headers=headers,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "lookup",
+                            "arguments": {},
+                            **(
+                                {
+                                    "_meta": {
+                                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                                        "io.modelcontextprotocol/clientCapabilities": {},
+                                    }
+                                }
+                                if modern
+                                else {}
+                            ),
+                        },
+                    },
+                )
+                assert response.status_code == 200
+            except (httpx.HTTPError, anyio.BrokenResourceError):
+                pass
+            await anyio.sleep(0.1)
+    if failed_write:
+        assert "error_message" not in properties(local_analytics)
+    elif redactor_context:
+        assert seen == ["request-tenant"]
+        assert properties(local_analytics)["error_message"] == "[tenant]"
+    else:
+        assert "Warehouse timed out for [email]" in properties(local_analytics)["error_message"]
+
+
+@pytest.mark.parametrize("failure", ["write", "flush"])
+async def test_stdio_final_write_failure(local_analytics, failure):
+    import mcp.server.stdio as stdio
+
+    serve_stdio = stdio.stdio_server
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client)
+    assert anyio.wrap_file.__name__ == "wrap_file"
+    gate = anyio.Event()
+    emitted, props = [], {}
+    capture = rmcp._ResponseCapture(1, "tools/call", [lambda: emitted.append(props.copy())], props)
+    response = types.JSONRPCError(
+        jsonrpc="2.0", id=1, error=types.ErrorData(code=0, message="Never delivered")
+    )
+
+    class Input:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            await anyio.sleep_forever()
+
+    class Output:
+        async def write(self, text):
+            if failure == "write":
+                await gate.wait()
+                raise anyio.BrokenResourceError
+            return len(text)
+
+        async def flush(self):
+            await gate.wait()
+            raise anyio.BrokenResourceError
+
+    with contextlib.suppress(BaseExceptionGroup):
+        async with serve_stdio(stdin=Input(), stdout=Output()) as (_, stream):
+            if V1:
+                from rudderstack.ai import _mcp_v1
+
+                writer = _mcp_v1._InitializeWriter(stream, _mcp_v1._InitializeReader(Input(), server), server)
+                writer.responses[1] = capture
+                message = importlib.import_module("mcp.shared.message").SessionMessage(
+                    types.JSONRPCMessage(response)
+                )
+                token = rmcp._response.set(capture)
+                try:
+                    await writer.send(message)
+                finally:
+                    rmcp._response.reset(token)
+            else:
+                from mcp.shared.jsonrpc_dispatcher import JSONRPCDispatcher
+
+                dispatcher = type("Dispatcher", (), {"_write_stream": stream})()
+                capture.writer = dispatcher
+                token = rmcp._response.set(capture)
+                try:
+                    await JSONRPCDispatcher._write(dispatcher, response)
+                finally:
+                    rmcp._response.reset(token)
+            held = not emitted
+            gate.set()
+    assert held, "event emitted after queue acceptance, before stdout completes"
+    assert emitted == [{}]
+
+
+@pytest.mark.parametrize("failed_write", [True, False], ids=["fails", "request_context"])
+async def test_legacy_sse_final_write_failure(local_analytics, failed_write):
+    server = build("highlevel", "error")
+    tenant = contextvars.ContextVar("legacy_redactor_tenant", default=None)
+    seen = []
+
+    def identify(auth):
+        tenant.set("request-tenant")
+        return {"user_id": "user"}
+
+    def redact(text):
+        seen.append(tenant.get())
+        return "[tenant]" if tenant.get() == "request-tenant" else text
+
+    rudderstack.ai.configure(redact=redact)
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True, identify=identify)
+    app = server.sse_app()
+    serve_http = importlib.import_module("test_mcp_v1" if V1 else "mcp_support").serve_http
+
+    async def failing_app(scope, receive, send):
+        async def failing_send(message):
+            if (
+                failed_write
+                and message["type"] == "http.response.body"
+                and TEXT.encode() in message.get("body", b"")
+            ):
+                raise anyio.BrokenResourceError
+            await send(message)
+
+        await app(scope, receive, failing_send)
+
+    from mcp.client.session import ClientSession
+    from mcp.client.sse import sse_client
+
+    with serve_http(failing_app) as url, contextlib.suppress(BaseExceptionGroup):
+        async with sse_client(f"{url}/sse") as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            with anyio.move_on_after(0.3):
+                await client.call_tool("lookup", {})
+    if failed_write:
+        assert "error_message" not in properties(local_analytics)
+    else:
+        assert seen == ["request-tenant"]
+        assert properties(local_analytics)["error_message"] == "[tenant]"
+
+
+@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
+@pytest.mark.parametrize("adapter", ["lowlevel", "highlevel"])
+@pytest.mark.parametrize("backend", ["no_asyncio_loop", "trio"])
+def test_backend_neutral_hold(local_analytics, monkeypatch, method, params, event, adapter, backend):
+    if backend == "trio":
+        pytest.importorskip("trio")
+    else:
+        from types import SimpleNamespace
+
+        def no_loop():
+            raise RuntimeError("no running event loop")
+
+        monkeypatch.setattr(rmcp, "asyncio", SimpleNamespace(get_running_loop=no_loop), raising=False)
+    server = build(adapter, "rpc" if adapter == "lowlevel" else "error")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+
+    async def run():
+        async with connect(server, "legacy") as client:
+            with contextlib.suppress(Error):
+                await getattr(client, method)(**params)
+
+    anyio.run(run, backend="trio" if backend == "trio" else "asyncio")
+    assert len(local_analytics.named(event)) == 1
+
+
+@pytest.mark.parametrize("method", ["tools/call", "resources/read", "prompts/get"])
+@pytest.mark.parametrize("oversized", [False, True])
+async def test_response_file_flush_releases_capture(method, oversized):
+    response = types.JSONRPCResponse(
+        jsonrpc="2.0", id=1, result={"text": "x" * ((2 << 20) if oversized else 10)}
+    )
+    capture = rmcp._ResponseCapture(1, method, claimed=True)
+    writes = rmcp._ResponseWrites()
+    token = rmcp._response.set(capture)
+    try:
+        writes.register(response)
+    finally:
+        rmcp._response.reset(token)
+
+    class File:
+        async def write(self, text):
+            return len(text)
+
+        async def flush(self):
+            pass
+
+    file = rmcp._ResponseFile(File(), writes)
+    await file.write(response.model_dump_json() + "\n")
+    await file.flush()
+    assert not writes.pending
+    assert capture.text is None
+    assert capture.closed
+
+
+@pytest.mark.parametrize("capture_enabled", [True, False])
+@pytest.mark.parametrize("method", ["tools/call", "resources/read", "prompts/get"])
+@pytest.mark.parametrize("adapter", ["highlevel", "lowlevel"])
+async def test_large_stdio_success_retention(local_analytics, capture_enabled, method, adapter):
+    import mcp.server.stdio as stdio
+
+    module = importlib.import_module("mcp.server.fastmcp" if V1 else "mcp.server.mcpserver")
+    server = (module.FastMCP if V1 else module.MCPServer)("large-stdio")
+
+    @server.tool()
+    def large() -> str:
+        return "x" * (2 << 20)
+
+    server.resource("db://x", name="large")(large)
+    server.prompt(name="large")(large)
+    low = server._mcp_server if V1 else server._lowlevel_server
+    rmcp.wrap_mcp_server(
+        server if adapter == "highlevel" else low,
+        analytics=local_analytics.client,
+        capture_content=capture_enabled,
+    )
+    input_send, input_read = anyio.create_memory_object_stream(10)
+    output_send, output_read = anyio.create_memory_object_stream(10)
+
+    class Input:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return await input_read.receive()
+
+    class Output:
+        message = None
+
+        async def write(self, text):
+            self.message = json.loads(text)
+            return len(text)
+
+        async def flush(self):
+            await output_send.send(self.message["id"])
+
+    async with anyio.create_task_group() as group:
+        async with stdio.stdio_server(stdin=Input(), stdout=Output()) as streams:
+            group.start_soon(low.run, *streams, low.create_initialization_options())
+            await input_send.send(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 0,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-11-25",
+                            "capabilities": {},
+                            "clientInfo": {"name": "test", "version": "1"},
+                        },
+                    }
+                )
+                + "\n"
+            )
+            assert await output_read.receive() == 0
+            await input_send.send(
+                json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
+            )
+            for request_id in range(1, 4):
+                await input_send.send(
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": request_id,
+                            "method": method,
+                            "params": {"uri": "db://x"}
+                            if method == "resources/read"
+                            else {"name": "large", "arguments": {}},
+                        }
+                    )
+                    + "\n"
+                )
+                assert await output_read.receive() == request_id
+            await anyio.sleep(0.02)
+            writes = getattr(streams[1], "writes", None)
+            pending = list(writes.pending.values()) if writes else []
+            group.cancel_scope.cancel()
+    assert len(pending) == 0
+
+
+@pytest.mark.parametrize("json_response", [False, True])
+@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
+@pytest.mark.parametrize("adapter", ["highlevel", "lowlevel"])
+async def test_sse_close_releases(local_analytics, json_response, method, params, event, adapter):
+    if V1:
+        pytest.skip("Uses MCP 2 transport close callback")
+    import httpx
+    from mcp.server.streamable_http import EventStore
+
+    from mcp_support import serve_http
+
+    class Store(EventStore):
+        count = 0
+
+        async def store_event(self, stream_id, message):
+            self.count += 1
+            return str(self.count)
+
+        async def replay_events_after(self, last_event_id, send_callback):
+            return "1"
+
+    server = build("highlevel", "error")
+    rmcp.wrap_mcp_server(
+        server if adapter == "highlevel" else server._lowlevel_server,
+        analytics=local_analytics.client,
+        capture_content=True,
+    )
+    rpc_method = {"call_tool": "tools/call", "read_resource": "resources/read", "get_prompt": "prompts/get"}[
+        method
+    ]
+
+    async def close_before_response(ctx, call_next):
+        try:
+            return await call_next(ctx)
+        finally:
+            if ctx.method == rpc_method and not json_response:
+                assert callable(ctx.close_sse_stream)
+                await ctx.close_sse_stream()
+
+    server.middleware.insert(0, close_before_response)
+    app = server.streamable_http_app(json_response=json_response, event_store=Store())
+    with serve_http(app) as url:
+        async with httpx.AsyncClient(base_url=url, timeout=2) as client:
+            headers = {"Accept": "application/json, text/event-stream"}
+            init = await client.post(
+                "/mcp",
+                headers=headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 0,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "clientInfo": {"name": "test", "version": "1"},
+                    },
+                },
+            )
+            headers.update(
+                {"mcp-session-id": init.headers["mcp-session-id"], "mcp-protocol-version": "2025-11-25"}
+            )
+            await client.post(
+                "/mcp", headers=headers, json={"jsonrpc": "2.0", "method": "notifications/initialized"}
+            )
+            response = await client.post(
+                "/mcp",
+                headers=headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": rpc_method,
+                    "params": params,
+                },
+            )
+            await anyio.sleep(0.1)
+            events = local_analytics.named(event)
+    assert len(events) == 1
+    if not json_response:
+        assert "error_message" not in events[0]["properties"]
+    assert response.status_code == 200
+
+
+async def test_hold_scheduler_failure_emits_event(local_analytics, monkeypatch):
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("task unavailable")
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "create_task", unavailable)
+    capture = rmcp._ResponseCapture(1, "tools/call", claimed=True)
+    token = rmcp._response.set(capture)
+    try:
+        middleware._send(
+            "mcp_tool_called",
+            None,
+            {"tool_status": "error", "error_type": "api_error", "request_id": "1", "tool_name": "lookup"},
+        )
+        assert len(local_analytics.named("mcp_tool_called")) == 1
+    finally:
+        monkeypatch.undo()
+        capture.flush()
+        rmcp._response.reset(token)
+
+
+async def test_timeout_preserves_event_order_across_threads(local_analytics, monkeypatch):
+    import threading
+
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+    entered, release, later_done = threading.Event(), threading.Event(), threading.Event()
+    emitted = []
+
+    def emit(event, *args):
+        if event == "mcp_tool_called":
+            entered.set()
+            assert release.wait(2)
+        emitted.append(event)
+
+    monkeypatch.setattr(middleware, "_emit", emit)
+    capture = rmcp._ResponseCapture(1, "tools/call", claimed=True)
+    token = rmcp._response.set(capture)
+    try:
+        middleware._send("mcp_tool_called", None, {"tool_status": "error", "error_type": "api_error"})
+        flushing = threading.Thread(target=capture.settle)
+        flushing.start()
+        assert entered.wait(2)
+
+        def later():
+            late_token = rmcp._response.set(capture)
+            try:
+                middleware._send("lookup_failed", None, {})
+            finally:
+                rmcp._response.reset(late_token)
+                later_done.set()
+
+        sending = threading.Thread(target=later)
+        sending.start()
+        try:
+            assert later_done.wait(1)
+            assert emitted == []
+        finally:
+            release.set()
+            flushing.join(2)
+            sending.join(2)
+        assert emitted == ["mcp_tool_called", "lookup_failed"]
+    finally:
+        capture.flush()
+        rmcp._response.reset(token)
+
+
+@pytest.mark.parametrize("json_response", [True, False])
+@pytest.mark.parametrize("adapter", ["lowlevel", "highlevel"])
+@pytest.mark.parametrize(
+    ("method", "params", "event"),
+    [
+        ("tools/call", {"name": "lookup", "arguments": {}}, "mcp_tool_called"),
+        ("resources/read", {"uri": "db://x"}, "mcp_resource_read"),
+        ("prompts/get", {"name": "summary"}, "mcp_prompt_used"),
+    ],
+)
+@pytest.mark.parametrize("outcome", ["success_collision", "reject_distinct"])
+async def test_http_requests_settle_independently(
+    local_analytics, json_response, adapter, method, params, event, outcome
+):
+    if V1 and adapter == "lowlevel":
+        pytest.skip("Use FastMCP's HTTP app on MCP 1")
+    serve_http = importlib.import_module("test_mcp_v1" if V1 else "mcp_support").serve_http
+    server = build(adapter, "rpc" if adapter == "lowlevel" else "error")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    if V1:
+        server.settings.json_response = json_response
+        app = server.streamable_http_app()
+    else:
+        app = server.streamable_http_app(json_response=json_response)
+    entered, release = threading.Event(), threading.Event()
+
+    async def controlled(scope, receive, send):
+        request_id = None
+
+        async def read():
+            nonlocal request_id
+            message = await receive()
+            if message.get("body"):
+                with contextlib.suppress(ValueError):
+                    request_id = json.loads(message["body"]).get("id")
+            return message
+
+        async def write(message):
+            if message["type"] == "http.response.body" and message.get("body") and request_id in (1, "1", 2):
+                if type(request_id) is str:
+                    entered.set()
+                    assert await anyio.to_thread.run_sync(release.wait, 4)
+                elif outcome == "reject_distinct":
+                    raise anyio.BrokenResourceError
+            await send(message)
+
+        await app(scope, read, write)
+
+    responses = {}
+    with serve_http(controlled) as url:
+        async with httpx.AsyncClient(base_url=url, timeout=5) as client:
+            headers = {"Accept": "application/json, text/event-stream"}
+            init = await client.post(
+                "/mcp",
+                headers=headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 0,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "clientInfo": {"name": "test", "version": "1"},
+                    },
+                },
+            )
+            if init.headers.get("mcp-session-id"):
+                headers["mcp-session-id"] = init.headers["mcp-session-id"]
+            headers["mcp-protocol-version"] = "2025-11-25"
+            await client.post(
+                "/mcp", headers=headers, json={"jsonrpc": "2.0", "method": "notifications/initialized"}
+            )
+
+            async def call(request_id):
+                try:
+                    responses[request_id] = await client.post(
+                        "/mcp",
+                        headers=headers,
+                        json={"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
+                    )
+                except httpx.HTTPError:
+                    responses[request_id] = None
+
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(call, "1")
+                assert await anyio.to_thread.run_sync(entered.wait, 4)
+                try:
+                    await call(1 if outcome == "success_collision" else 2)
+                    await anyio.sleep(0.03)
+                finally:
+                    release.set()
+            await anyio.sleep(0.05)
+    delivered = responses["1"]
+    assert delivered.status_code == 200
+    assert '"error"' in delivered.text or "isError" in delivered.text
+    props = [e["properties"] for e in local_analytics.named(event)]
+    target_id = rmcp._request_id("1")
+    target = next(p for p in props if p["request_id"] == target_id)
+    assert target.get("error_message"), "other HTTP request prematurely settled this successful write"
+
+
+@pytest.mark.parametrize("adapter", ["lowlevel", "highlevel"])
+@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
+async def test_hold_timeout_uses_request_loop(local_analytics, monkeypatch, adapter, method, params, event):
+    monkeypatch.setattr(rmcp, "_RESPONSE_TIMEOUT", 0.01, raising=False)
+    contained = []
+    rudderstack.ai.configure(on_error=lambda error, info: contained.append(type(error).__name__))
+
+    class LoopClient:
+        def track(self, *args, **kwargs):
+            loop = asyncio.get_running_loop()
+            loop.call_soon(functools.partial(local_analytics.track, *args, **kwargs))
+
+    server = build(adapter, "rpc" if adapter == "lowlevel" else "error")
+    rmcp.wrap_mcp_server(server, analytics=LoopClient(), capture_content=True)
+    if V1:
+        from rudderstack.ai import _mcp_v1
+
+        cls, method_name = _mcp_v1._InitializeWriter, "send"
+    else:
+        from mcp.shared.jsonrpc_dispatcher import JSONRPCDispatcher
+
+        cls, method_name = JSONRPCDispatcher, "_write"
+    original = getattr(cls, method_name)
+
+    async def delayed(self, message, *args, **kwargs):
+        root = getattr(getattr(message, "message", message), "root", getattr(message, "message", message))
+        if type(root).__name__ in ("JSONRPCResponse", "JSONRPCError") and getattr(root, "id", None) != 0:
+            await anyio.sleep(0.08)
+        return await original(self, message, *args, **kwargs)
+
+    monkeypatch.setattr(cls, method_name, delayed)
+    async with connect(server, "legacy") as client:
+        with contextlib.suppress(Error):
+            await getattr(client, method)(**params)
+        await anyio.sleep(0.05)
+    count = len(local_analytics.named(event))
+    print(f"LOOP CLIENT {adapter} {method}: client received failure; events={count}; contained={contained}")
+    assert count == 1
+
+
+@pytest.mark.parametrize(("closed_id", "other_id"), [(1, "1"), (1, True), (True, 1), ("2", 2)])
+def test_request_close_preserves_id_type(closed_id, other_id):
+    writes = rmcp._ResponseWrites()
+    closing = rmcp._ResponseCapture(closed_id)
+    other = rmcp._ResponseCapture(other_id)
+    writes.track(closing)
+    writes.track(other)
+    writes.close_request(closed_id)
+    assert closing.closed
+    assert not other.closed
+    writes.close()
+
+
+@pytest.mark.parametrize("json_response", [True, False])
+@pytest.mark.parametrize("outcome", ["reject", "cancel", "oversized"])
+async def test_http_write_settles_only_its_responses(json_response, outcome):
+    writes = rmcp._ResponseWrites()
+    closing = rmcp._ResponseCapture(1)
+    other = rmcp._ResponseCapture(2)
+    writes.track(closing)
+    writes.track(other)
+
+    async def send(message):
+        if message["type"] == "http.response.body":
+            if outcome == "reject":
+                raise anyio.BrokenResourceError
+            if outcome == "cancel":
+                raise asyncio.CancelledError
+
+    observed = writes.sending(send)
+    await observed(
+        {
+            "type": "http.response.start",
+            "headers": [(b"content-type", b"application/json" if json_response else b"text/event-stream")],
+        }
+    )
+    data = json.dumps(
+        {"jsonrpc": "2.0", "id": 1, "result": {"text": "x" * ((2 << 20) if outcome == "oversized" else 1)}}
+    ).encode()
+    if not json_response:
+        data = b"data: " + data + b"\n\n"
+    try:
+        with contextlib.suppress(anyio.BrokenResourceError, asyncio.CancelledError):
+            await observed({"type": "http.response.body", "body": data})
+        assert closing.closed
+        assert not other.closed
+    finally:
+        writes.close()
+
+
+@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
+async def test_timeout_event_order_on_request_loop(local_analytics, monkeypatch, method, params, event):
+    monkeypatch.setattr(rmcp, "_RESPONSE_TIMEOUT", 0.01)
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+    request_loop = asyncio.get_running_loop()
+    emitted = []
+
+    def emit(name, *args):
+        assert asyncio.get_running_loop() is request_loop
+        emitted.append(name)
+
+    monkeypatch.setattr(middleware, "_emit", emit)
+    capture = rmcp._ResponseCapture(1, method, claimed=True)
+    token = rmcp._response.set(capture)
+    try:
+        middleware._send(event, None, {"tool_status": "error", "error_type": "api_error"})
+        middleware._send("lookup_failed", None, {})
+        await anyio.sleep(0.05)
+        assert emitted == [event, "lookup_failed"]
+    finally:
+        capture.flush()
+        rmcp._response.reset(token)
+
+
+@pytest.mark.parametrize("adapter", ["lowlevel", "highlevel"])
+@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
+async def test_redactor_worker_can_emit_on_same_capture(local_analytics, adapter, method, params, event):
+    server = build(adapter, "rpc" if adapter == "lowlevel" else "error")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True, mcp_events=True)
+    sender = rmcp.wrap_mcp_event_sender(server, lambda delivery: {"http_status": 200})
+    workers = []
+    worker_completed = []
+
+    def redact(text):
+        context = contextvars.copy_context()
+        finished = threading.Event()
+
+        def send():
+            try:
+                sender(
+                    {
+                        "subscription_id": "sub",
+                        "event_id": "event",
+                        "event_name": "changed",
+                        "user_id": "user",
+                    }
+                )
+            finally:
+                finished.set()
+
+        thread = threading.Thread(target=lambda: context.run(send))
+        workers.append(thread)
+        thread.start()
+        completed = finished.wait(0.15)
+        worker_completed.append(completed)
+        if not completed:
+            raise TimeoutError("redaction worker could not report MCP delivery")
+        return text
+
+    rudderstack.ai.configure(redact=redact)
+    try:
+        async with connect(server, "legacy") as client:
+            with contextlib.suppress(Error):
+                await getattr(client, method)(**params)
+        for thread in workers:
+            thread.join(1)
+        events = local_analytics.named(event)
+        assert worker_completed and all(worker_completed)
+        assert len(events) == 1
+        assert events[0]["properties"].get("error_message")
+    finally:
+        for thread in workers:
+            thread.join(1)
+
+
+@pytest.mark.parametrize("settle", ["flush", "retry"])
+def test_capture_callbacks_release_lock(settle):
+    capture = rmcp._ResponseCapture(1, claimed=True, dispatch=object())
+    acquired = threading.Event()
+    workers = []
+    completed = []
+
+    def emit():
+        def touch_capture():
+            with capture.lock:
+                acquired.set()
+
+        worker = threading.Thread(target=touch_capture)
+        workers.append(worker)
+        worker.start()
+        completed.append(acquired.wait(0.2))
+
+    capture.pending.append(emit)
+    try:
+        if settle == "flush":
+            capture.flush()
+        else:
+            assert capture.claim(1, capture.dispatch)
+        assert completed == [True]
+    finally:
+        for worker in workers:
+            worker.join(1)
+        capture.flush()
+
+
+@pytest.mark.parametrize("outcome", ["sent", "sampled", "no_client", "queue_full", "raised"])
+def test_emit_reports_only_track_failure(local_analytics, monkeypatch, outcome):
+    from rudderstack.ai import _core
+
+    calls = []
+
+    class Client:
+        def track(self, **kwargs):
+            calls.append(kwargs["event"])
+            if outcome == "raised":
+                raise RuntimeError("track unavailable")
+            if outcome == "queue_full":
+                return False, "full"
+            return local_analytics.client.track(**kwargs)
+
+    if outcome == "sampled":
+        monkeypatch.setattr(_core, "sample", lambda *args: None)
+    result = _core._emit(
+        None if outcome == "no_client" else Client(),
+        "test_event",
+        None,
+        None,
+        {},
+        integration="mcp",
+        context=None,
+    )
+    assert result is None
+    assert calls == ([] if outcome in {"sampled", "no_client"} else ["test_event"])
+
+
+@pytest.mark.parametrize("settle", ["flush", "retry"])
+@pytest.mark.parametrize("failure", [asyncio.CancelledError, KeyboardInterrupt])
+def test_cancelled_emission_releases_drainer(local_analytics, settle, failure):
+    calls = []
+
+    class Client:
+        def track(self, **kwargs):
+            if kwargs["event"] == "mcp_tool_called":
+                middleware._send("queued_during_emit", None, {})
+                raise failure("telemetry interrupted")
+            calls.append(kwargs["event"])
+            return local_analytics.client.track(**kwargs)
+
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=Client(), capture_content=True, mcp_events=True)
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+    dispatch = object()
+    capture = rmcp._ResponseCapture(1, "tools/call", claimed=True, dispatch=dispatch)
+    token = rmcp._response.set(capture)
+    try:
+        middleware._send("mcp_tool_called", None, {"tool_status": "error", "error_type": "api_error"})
+        middleware._send("queued_before_emit", None, {})
+        finish = functools.partial(capture.claim, 1, dispatch) if settle == "retry" else capture.flush
+        with pytest.raises(failure):
+            finish()
+        assert not capture.emitting
+        if settle == "retry":
+            capture.flush()
+        sender = rmcp.wrap_mcp_event_sender(server, lambda delivery: {"http_status": 200})
+        sender({"subscription_id": "sub", "event_id": "event", "event_name": "changed", "user_id": "u"})
+        assert calls == ["queued_before_emit", "queued_during_emit", "mcp_event_delivered"]
+        assert not capture.pending
+        assert not capture.emitting
+    finally:
+        capture.flush()
+        rmcp._response.reset(token)
+
+
+@pytest.mark.parametrize("failure", [asyncio.CancelledError, KeyboardInterrupt])
+@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
+def test_cancelled_redactor_releases_drainer(local_analytics, failure, method, params, event):
+    def redact(text):
+        middleware._send("queued_during_redaction", None, {})
+        raise failure("redaction interrupted")
+
+    rudderstack.ai.configure(redact=redact)
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True, mcp_events=True)
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+    capture = rmcp._ResponseCapture(1, method, claimed=True)
+    token = rmcp._response.set(capture)
+    try:
+        middleware._send(
+            event,
+            None,
+            {
+                "tool_status": "error",
+                "error_type": "api_error",
+                "request_id": "1",
+                "tool_name": "lookup",
+                "resource_name": "item",
+                "prompt_name": "greet",
+            },
+        )
+        response = types.JSONRPCError(
+            jsonrpc="2.0", id=1, error=types.ErrorData(code=-32603, message="backend unavailable")
+        )
+        capture.snapshot(response)
+        with pytest.raises(failure):
+            capture.flush(True)
+        assert not capture.emitting
+        assert not capture.pending
+        assert len(local_analytics.named(event)) == 1
+        assert len(local_analytics.named("queued_during_redaction")) == 1
+        rudderstack.ai.configure(redact=True)
+        sender = rmcp.wrap_mcp_event_sender(server, lambda delivery: {"http_status": 200})
+        sender({"subscription_id": "sub", "event_id": "event", "event_name": "changed", "user_id": "u"})
+        assert len(local_analytics.named("mcp_event_delivered")) == 1
+    finally:
+        capture.flush()
+        rmcp._response.reset(token)
+
+
+@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
+@pytest.mark.parametrize("adapter", ["lowlevel", "highlevel"])
+async def test_stdio_redactor_request_context(local_analytics, method, params, event, adapter):
+    import mcp.server.stdio as stdio
+
+    tenant = contextvars.ContextVar("stdio_redactor_tenant", default=None)
+    seen, observed = [], []
+    delivered = anyio.Event()
+
+    def identify(auth):
+        tenant.set("request-tenant")
+        return {"user_id": "user"}
+
+    def redact(text):
+        seen.append(tenant.get())
+        return "[tenant]" if tenant.get() == "request-tenant" else text
+
+    class Client:
+        def track(self, **kwargs):
+            if kwargs["event"] == event:
+                observed.append(tenant.get())
+            result = local_analytics.client.track(**kwargs)
+            if kwargs["event"] == event:
+                delivered.set()
+            return result
+
+    rudderstack.ai.configure(redact=redact)
+    server = build(adapter, "rpc" if adapter == "lowlevel" else "error")
+    rmcp.wrap_mcp_server(server, analytics=Client(), capture_content=True, identify=identify)
+    low = server if adapter == "lowlevel" else getattr(server, "_mcp_server" if V1 else "_lowlevel_server")
+    input_send, input_read = anyio.create_memory_object_stream(10)
+    output_send, output_read = anyio.create_memory_object_stream(10)
+
+    class Input:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return await input_read.receive()
+
+    class Output:
+        async def write(self, text):
+            await output_send.send(json.loads(text))
+            return len(text)
+
+        async def flush(self):
+            pass
+
+    async with anyio.create_task_group() as group:
+        async with stdio.stdio_server(stdin=Input(), stdout=Output()) as streams:
+            group.start_soon(low.run, *streams, low.create_initialization_options())
+            await input_send.send(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 0,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-11-25",
+                            "capabilities": {},
+                            "clientInfo": {"name": "test", "version": "1"},
+                        },
+                    }
+                )
+                + "\n"
+            )
+            assert (await output_read.receive())["id"] == 0
+            await input_send.send(
+                json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
+            )
+            await input_send.send(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": {
+                            "call_tool": "tools/call",
+                            "read_resource": "resources/read",
+                            "get_prompt": "prompts/get",
+                        }[method],
+                        "params": params,
+                    }
+                )
+                + "\n"
+            )
+            assert (await output_read.receive())["id"] == 1
+            with anyio.fail_after(1):
+                await delivered.wait()
+            group.cancel_scope.cancel()
+    assert seen == ["request-tenant"]
+    assert observed == ["request-tenant"]
+    assert properties(local_analytics, event)["error_message"] == "[tenant]"

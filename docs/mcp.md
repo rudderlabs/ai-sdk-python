@@ -90,6 +90,18 @@ Wrapping a server again replaces its options and keeps its state. Tracking never
 | `rudderstack.ai.mcp.wrap_mcp_event_sender(server, sender)` | Experimental: wraps a webhook sender to record `mcp_event_delivered`. |
 | `rudderstack.ai.openai_agents.rudderstack_mcp_tool_meta(resolver=None)` | Agent side: the `_meta` that joins the server's events to the answer ([below](#joining-the-calling-agent)). |
 
+## Error messages: observing the final response
+
+With content capture, failed request events and later events of the same request wait until the final response write succeeds or fails, or for 10 seconds on the request's own event loop. Only a successful write adds `error_message`. Cancellation or request-stream close releases the events without it. If the loop is closed or the hold was created without a loop, flush releases them without `error_message`; shutdown and process exit release all remaining holds. An analytics client that only works on a running event loop can't send events released this way, or after its loop has closed: they are reported and dropped. A late completion adds nothing. The SDK observes HTTP bodies and SSE frames, stdio write/flush, and response streams; in-memory connections use stream acceptance. Responses and write errors are unchanged.
+The same limit applies to analytics clients bound to a Trio run when events are drained from a worker thread or after the run finishes.
+
+With content capture's `error_message` policy on, a failed request's event waits for its response write. On serverless platforms, call `rudderstack.ai.flush()` after the ASGI adapter has returned the response (for example, after Mangum's handler returns), not inside the tool or request handler:
+
+```python
+response = mangum_handler(event, context)
+rudderstack.ai.flush()
+```
+
 ## Events
 
 Tool, prompt and argument names are emitted only when the server's own registry lists them (otherwise `unknown`; argument names are sorted by code point, with unlisted and duplicate names collapsed), `protocol_version` only as `YYYY-MM-DD` and client capabilities only from the MCP set (else `unknown`). `request_id` is an integer or whole-number float up to 9007199254740991 as a decimal string, any non-empty string `sha256:` plus the first 16 hex characters of its SHA-256, and anything else (empty, null, boolean, fraction, out of range) `unknown`; a declared-event callback's `request_id`, `argument_keys`, `invalid_arguments`, `tool_name` and client labels are replaced or cleaned the same way, under their snake_case names. Client name, title and version have Unicode control characters removed, whitespace collapsed and trimmed, and are capped at 64 code points (empty values are omitted; a title alone is kept). Call counters, client-seen windows, remembered and session clients and pending `input_required` continuations (dropped after an hour) are keyed by server, raw account, raw user and raw session or interaction ID, so one caller never inherits another's.
