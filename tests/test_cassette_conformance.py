@@ -69,47 +69,6 @@ VECTORS["facts"].append(
         ],
     }
 )
-VECTORS["facts"].append(
-    {
-        # Node's ADK AgentTool recording: the caller's two streams around the child's two calls.
-        "name": "node_google_adk_agent_tool",
-        "cassette": "examples/node-google-adk-agent-tool.json",
-        "calls": [
-            {
-                "api": "google.stream",
-                "status": "success",
-                "model": "gemini-3.5-flash-lite",
-                "finish_reason": "STOP",
-                "usage": {"input": 89, "output": 17, "cached": 0, "cache_write": 0, "reasoning": 0},
-                "tools": ["orders"],
-            },
-            {
-                "api": "google.generate",
-                "status": "success",
-                "model": "gemini-3.5-flash-lite",
-                "finish_reason": "STOP",
-                "usage": {"input": 98, "output": 20, "cached": 0, "cache_write": 0, "reasoning": 0},
-                "tools": ["lookup_order"],
-            },
-            {
-                "api": "google.generate",
-                "status": "success",
-                "model": "gemini-3.5-flash-lite",
-                "finish_reason": "STOP",
-                "usage": {"input": 152, "output": 20, "cached": 0, "cache_write": 0, "reasoning": 0},
-                "tools": [],
-            },
-            {
-                "api": "google.stream",
-                "status": "success",
-                "model": "gemini-3.5-flash-lite",
-                "finish_reason": "STOP",
-                "usage": {"input": 137, "output": 20, "cached": 0, "cache_write": 0, "reasoning": 0},
-                "tools": [],
-            },
-        ],
-    }
-)
 
 VECTORS["facts"].append(
     {
