@@ -1238,6 +1238,9 @@ class _ResponseWrites:
         if capture is not None:
             with capture.lock:
                 if not capture.closed and capture.matches(response):
+                    if not capture.pending:
+                        capture.settle()
+                        return
                     self.track(capture)
                     capture.deferred = True
                     capture.response = response
@@ -1924,6 +1927,9 @@ class _Middleware:
                         capture.allows = self._error_message_allowed
             if first:
                 try:
+                    writes = getattr(getattr(capture.writer, "_write_stream", None), "writes", None)
+                    if writes is not None:
+                        writes.track(capture)
                     capture.start_hold()
                 except Exception as exc:
                     report("internal", "mcp.response", exc)

@@ -16,6 +16,7 @@ import contextlib
 import contextvars
 import gc
 import importlib
+import json
 import threading
 import time
 import weakref
@@ -404,6 +405,119 @@ async def test_capture_off_never_holds(local_analytics, monkeypatch, request_ind
             await getattr(client, method)(**params)
     assert len(local_analytics.named(event)) == 1
     assert "error_message" not in local_analytics.named(event)[0]["properties"]
+
+
+@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
+@pytest.mark.parametrize(
+    ("capture_content", "outcome"),
+    [(False, "rpc"), ({"default": True, "error_message": False}, "rpc"), (True, "success")],
+    ids=["capture_off_failure", "error_message_off_failure", "capture_on_success"],
+)
+async def test_handler_flush_without_hold(
+    local_analytics, monkeypatch, method, params, event, capture_content, outcome
+):
+    import mcp.server.stdio as stdio
+
+    registrations, flushed = [], []
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("uncaptured failure or success started a hold")
+
+    if hasattr(rmcp._ResponseCapture, "start_hold"):
+        monkeypatch.setattr(rmcp._ResponseCapture, "start_hold", unexpected)
+        monkeypatch.setattr(rmcp._ResponseHolder, "wait", unexpected)
+        track = rmcp._ResponseWrites.track
+
+        def record(writes, capture):
+            registrations.append(capture.request_id)
+            return track(writes, capture)
+
+        monkeypatch.setattr(rmcp._ResponseWrites, "track", record)
+
+    server = build("lowlevel", outcome)
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=capture_content)
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+    serve = middleware._serve
+
+    async def handler(ctx, call_next):
+        try:
+            return await serve(ctx, call_next)
+        finally:
+            if ctx.method in ("tools/call", "resources/read", "prompts/get"):
+                capture = rmcp._response.get()
+                assert capture is not None and not capture.pending
+                assert getattr(capture, "holder", None) is None
+                assert not getattr(rmcp, "_held_captures", ())
+                assert not getattr(rmcp, "_hold_tasks", ())
+                assert rudderstack.ai.flush()
+                flushed.append(len(local_analytics.named(event)))
+                assert flushed == [1]
+
+    monkeypatch.setattr(middleware, "_serve", handler)
+    input_send, input_read = anyio.create_memory_object_stream(10)
+    output_send, output_read = anyio.create_memory_object_stream(10)
+
+    class Input:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return await input_read.receive()
+
+    class Output:
+        async def write(self, text):
+            await output_send.send(json.loads(text))
+            return len(text)
+
+        async def flush(self):
+            pass
+
+    async with anyio.create_task_group() as group:
+        async with stdio.stdio_server(stdin=Input(), stdout=Output()) as streams:
+            group.start_soon(server.run, *streams, server.create_initialization_options())
+            await input_send.send(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 0,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-11-25",
+                            "capabilities": {},
+                            "clientInfo": {"name": "test", "version": "1"},
+                        },
+                    }
+                )
+                + "\n"
+            )
+            with anyio.fail_after(5):
+                assert (await output_read.receive())["id"] == 0
+                await input_send.send(
+                    json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
+                )
+                await input_send.send(
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": {
+                                "call_tool": "tools/call",
+                                "read_resource": "resources/read",
+                                "get_prompt": "prompts/get",
+                            }[method],
+                            "params": params,
+                        }
+                    )
+                    + "\n"
+                )
+                assert (await output_read.receive())["id"] == 1
+            assert not getattr(getattr(streams[1], "writes", None), "pending", {})
+            group.cancel_scope.cancel()
+    assert flushed == [1]
+    assert not registrations
+    assert "error_message" not in local_analytics.one(event)["properties"]
 
 
 @pytest.mark.parametrize("drain", ["registry", "aflush"])

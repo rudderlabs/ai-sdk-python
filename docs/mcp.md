@@ -94,7 +94,12 @@ Wrapping a server again replaces its options and keeps its state. Tracking never
 
 With content capture, failed request events and later events of the same request wait until the final response write succeeds or fails, or for 10 seconds on the request's own event loop. Only a successful write adds `error_message`. Cancellation or request-stream close releases the events without it. If the loop is closed or the hold was created without a loop, flush releases them without `error_message`; shutdown and process exit release all remaining holds. An analytics client that only works on a running event loop can't send events released this way, or after its loop has closed: they are reported and dropped. A late completion adds nothing. The SDK observes HTTP bodies and SSE frames, stdio write/flush, and response streams; in-memory connections use stream acceptance. Responses and write errors are unchanged.
 
-`flush()` doesn't wait for held events. A failed request whose response is still being written is sent once its write finishes, so a `flush()` in the tool handler, or before the response has been fully written, can return before that event reaches the analytics client. If each invocation must deliver its own events, as on serverless platforms, call `flush()` after the response has been written. If the event loop shuts down while a write is still in flight, the event is sent without `error_message` before the loop closes.
+With content capture's `error_message` policy on, a failed request's event waits for its response write. On serverless platforms, call `rudderstack.ai.flush()` after the ASGI adapter has returned the response (for example, after Mangum's handler returns), not inside the tool or request handler:
+
+```python
+response = mangum_handler(event, context)
+rudderstack.ai.flush()
+```
 
 ## Events
 
