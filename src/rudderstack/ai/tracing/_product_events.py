@@ -80,8 +80,9 @@ def record_span(
 ) -> None:
     """Record a finished LLM-call or tool span into the open interaction it names.
 
-    The interaction is the one in ``rudderstack.interaction_id``. Other spans, and spans of unknown or
-    ended interactions, are ignored.
+    Use the owner retained at span start when supplied; a changed ID never redirects it. Spans without
+    a start-time owner resolve ``rudderstack.interaction_id`` at end, including late AI attributes.
+    Other spans, and spans of unknown or ended interactions, are ignored.
     """
     role = span_role(span)
     if role is None:
@@ -90,9 +91,9 @@ def record_span(
     interaction_id = as_string(a.get(INTERACTION_ID_ATTRIBUTE))
     if interaction_id is None:
         return
-    interaction = (
-        owner if owner is not None and owner.id == interaction_id else open_interaction(interaction_id)
-    )
+    if owner is not None and owner.id != interaction_id:
+        return
+    interaction = owner if owner is not None else open_interaction(interaction_id)
     if interaction is None or not interaction.accepts_span_calls:
         logger.debug("span %r of an unknown or ended interaction (%s) ignored", span.name, interaction_id)
         return

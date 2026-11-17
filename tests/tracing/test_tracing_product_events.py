@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import time
+import weakref
 from collections.abc import Iterator
+from contextvars import Context
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -891,3 +894,142 @@ def test_framework_tool_failure_precedes_output_and_counts_once(analytics, trace
     assert entry["error_count"] == 1
     assert entry["error_types"] == {"timeout": 1}
     assert analytics.one("lookup_done")["properties"]["tool_status"] == "error"
+
+
+@pytest.mark.parametrize("ambient", ["none", "foreign"])
+@pytest.mark.parametrize("processor", ["simple", "batch"])
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("owner_state", ["paused", "ended", "open"])
+def test_named_span_keeps_its_tenant_when_interaction_id_is_reused(
+    analytics: Recorder, make_client: Any, ambient: str, processor: str, emit_spans: bool, owner_state: str
+) -> None:
+    rudderstack.ai.configure(emit_spans=emit_spans, emit_llm_calls=True, capture_content=True)
+    tenant_a, tenant_b = make_client(), make_client()
+    provider = TracerProvider()
+    span_processor = create_span_processor(analytics.client, processor=processor, product_events=True)
+    provider.add_span_processor(span_processor)
+    tracer = provider.get_tracer("tenant-isolation")
+    owner = rudderstack.ai.start_interaction(
+        interaction_id="shared",
+        user_id="tenant-a",
+        conversation_id="conversation-a",
+        analytics=tenant_a.client,
+    )
+
+    def start() -> Any:
+        assert (rudderstack.ai.current_interaction() is None) == (ambient == "none")
+        return tracer.start_span(
+            "private model",
+            attributes={
+                **CHAT,
+                "rudderstack.interaction_id": "shared",
+                "user.id": "tenant-a",
+                "gen_ai.conversation.id": "conversation-a",
+                "gen_ai.completion.0.content": "tenant-a private output",
+            },
+        )
+
+    if ambient == "foreign":
+        with rudderstack.ai.ai_interaction(user_id="foreign-user", analytics=analytics.client):
+            pending = start()
+    else:
+        pending = Context().run(start)
+    if owner_state == "paused":
+        owner.pause()
+    elif owner_state == "ended":
+        owner.end()
+    with rudderstack.ai.ai_interaction(
+        interaction_id="shared",
+        user_id="tenant-b",
+        conversation_id="conversation-b",
+        analytics=tenant_b.client,
+    ):
+        pending.end()
+    owner.end()
+    assert provider.force_flush()
+    provider.shutdown()
+
+    assert tenant_b.named("ai_llm_response_received") == [], tenant_b.events
+    assert all(e["properties"]["llm_call_count"] == 0 for e in tenant_b.named("ai_response_received"))
+    assert "tenant-a private output" not in json.dumps(tenant_b.events)
+    calls = tenant_a.named("ai_llm_response_received")
+    assert len(calls) == (0 if owner_state == "ended" else 1)
+    if calls:
+        assert calls[0]["userId"] == "tenant-a"
+        assert calls[0]["properties"]["conversation_id"] == "conversation-a"
+        assert any(
+            e["properties"].get("response_text") == "tenant-a private output"
+            for e in tenant_a.named("ai_response_received")
+        )
+    assert not span_processor._owners
+
+
+@pytest.mark.parametrize("processor", ["simple", "batch"])
+def test_named_span_owner_is_retained_until_end_even_past_map_limit(
+    analytics: Recorder, make_client: Any, processor: str
+) -> None:
+    rudderstack.ai.configure(emit_llm_calls=True, capture_content=True, limits={"max_map_entries": 1})
+    tenant_a, tenant_b = make_client(), make_client()
+    provider = TracerProvider()
+    span_processor = create_span_processor(analytics.client, processor=processor, product_events=True)
+    provider.add_span_processor(span_processor)
+    tracer = provider.get_tracer("owner-lifetime")
+    owner = rudderstack.ai.start_interaction(
+        interaction_id="shared", user_id="tenant-a", analytics=tenant_a.client
+    )
+    attributes = {**CHAT, "rudderstack.interaction_id": "shared", "user.id": "tenant-a"}
+    first = tracer.start_span("first", attributes=attributes)
+    second = tracer.start_span("second", attributes=attributes)
+    reference = weakref.ref(owner)
+    owner.end()
+    del owner
+    gc.collect()
+    assert reference() is not None
+    with rudderstack.ai.ai_interaction(
+        interaction_id="shared", user_id="tenant-b", analytics=tenant_b.client
+    ):
+        first.end()
+        gc.collect()
+        assert reference() is not None
+        second.end()
+    gc.collect()
+    assert reference() is None
+    assert not span_processor._owners
+    assert provider.force_flush()
+    provider.shutdown()
+    assert tenant_b.named("ai_llm_response_received") == []
+    assert tenant_b.one("ai_response_received")["properties"]["llm_call_count"] == 0
+
+
+@pytest.mark.parametrize("named_at_start", [False, True])
+def test_span_without_start_owner_still_resolves_late_ai_attributes(
+    analytics: Recorder, named_at_start: bool
+) -> None:
+    rudderstack.ai.configure(emit_llm_calls=True, capture_content=True)
+    provider = TracerProvider()
+    span_processor = create_span_processor(analytics.client, processor="simple", product_events=True)
+    provider.add_span_processor(span_processor)
+    attributes = {"rudderstack.interaction_id": "late-owner"} if named_at_start else {}
+    pending = provider.get_tracer("late-owner").start_span("late model", attributes=attributes)
+    assert not span_processor._owners
+    with ai_interaction(interaction_id="late-owner", user_id="late-user"):
+        pending.set_attributes(
+            {**CHAT, "rudderstack.interaction_id": "late-owner", "gen_ai.completion.0.content": "late answer"}
+        )
+        pending.end()
+    assert provider.force_flush()
+    provider.shutdown()
+    assert analytics.one("ai_llm_response_received")["userId"] == "late-user"
+    assert answer(analytics)["llm_call_count"] == 1
+    assert answer(analytics)["response_text"] == "late answer"
+
+
+def test_pinned_span_cannot_redirect_to_a_late_interaction_id(analytics: Recorder, tracer: Tracer) -> None:
+    owner = rudderstack.ai.start_interaction(interaction_id="original", user_id="original-user")
+    pending = tracer.start_span("chat", attributes={**CHAT, "rudderstack.interaction_id": owner.id})
+    with ai_interaction(interaction_id="redirected", user_id="other-user"):
+        pending.set_attribute("rudderstack.interaction_id", "redirected")
+        pending.end()
+    owner.end()
+    assert analytics.named("ai_llm_response_received") == []
+    assert all(e["properties"]["llm_call_count"] == 0 for e in analytics.named("ai_response_received"))
