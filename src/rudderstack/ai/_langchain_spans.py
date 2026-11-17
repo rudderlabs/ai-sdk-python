@@ -41,7 +41,8 @@ def start(self: Any, run_id: Any, name: str, args: Any, kwargs: Any) -> None:
     if info is None:
         return
     parent_info = self._runs.get(kwargs.get("parent_run_id"))
-    parent = getattr(parent_info, "span", None)
+    # A parent run that already closed keeps its emitted span: the child stays in its trace.
+    parent = getattr(parent_info, "span", None) or self.closed_span(kwargs.get("parent_run_id"))
     attrs: dict[str, Any] = {}
     if "model" in name or "llm" in name:
         operation, span_name = "chat", f"chat {info.model or ''}".strip()

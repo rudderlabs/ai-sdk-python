@@ -296,3 +296,84 @@ def test_r7_a_joined_agents_model_whose_parent_starts_late_keeps_its_adopted_ids
     )
     processor.shutdown()
     provider.shutdown()
+
+
+def _late_child(kind: str, config: Any) -> str:
+    """A LangChain child run started from a finished parent's saved config; returns its span name."""
+    from langchain_core.callbacks import CallbackManagerForRetrieverRun
+    from langchain_core.documents import Document
+    from langchain_core.retrievers import BaseRetriever
+    from langchain_core.tools import tool
+
+    if kind == "model":
+        FakeListChatModel(responses=["ok"]).invoke("hi", config)
+        return "chat"
+    if kind == "chain":
+        RunnableLambda(lambda value: value).invoke("hi", {**config, "run_name": "late chain"})
+        return "late chain"
+    if kind == "tool":
+
+        @tool
+        def lookup(query: str) -> str:
+            """Look something up."""
+            return query
+
+        lookup.invoke({"query": "x"}, config)
+        return "lookup"
+
+    class Docs(BaseRetriever):
+        def _get_relevant_documents(
+            self, query: str, *, run_manager: CallbackManagerForRetrieverRun
+        ) -> list[Document]:
+            return [Document(page_content=query)]
+
+    Docs().invoke("q", config)
+    return "retrieval"
+
+
+@pytest.mark.parametrize("joined", [False, True])
+@pytest.mark.parametrize("original_state", ["open", "ended"])
+@pytest.mark.parametrize("kind", ["model", "chain", "tool", "retriever"])
+def test_r8_a_late_langchain_child_keeps_its_finished_parents_span_and_trace(
+    analytics: Any, kind: str, original_state: str, joined: bool
+) -> None:
+    ai.configure(emit_spans=True)
+    original = ai.start_interaction(user_id="original")
+    target = ai.start_interaction(user_id="joined")
+    handler = RudderStackCallbackHandler()
+    kept: dict[str, Any] = {}
+
+    def body(_input: Any, config: Any) -> str:
+        kept["config"] = config
+        return "queued"
+
+    with original.activate():
+        RunnableLambda(body).invoke("hi", {"callbacks": [handler], "run_name": "old chain"})
+    if original_state == "ended":
+        original.end()
+    if joined:
+        with ai.join_interaction(target.id):
+            name = _late_child(kind, kept["config"])
+    else:
+        name = _late_child(kind, kept["config"])
+    original.end()
+    target.end()
+    spans = [e["properties"] for e in analytics.named("ai_otel_span")]
+    parent = next(s for s in spans if s["span_name"] == "old chain")
+    children = [
+        s
+        for s in spans
+        if (
+            s["span_name"] == name
+            or (name == "chat" and (s.get("gen_ai") or {}).get("operation_name") == "chat")
+        )
+        and s is not parent
+    ]
+    if not joined and original_state == "ended":
+        # No open interaction to count in: the late child is ignored, as before.
+        assert children == []
+        return
+    [child] = children
+    assert (child["parent_span_id"], child["trace_id"]) == (parent["span_id"], parent["trace_id"])
+    owner = target if joined else original
+    assert child["interaction_id"] == owner.id

@@ -45,6 +45,7 @@ import contextlib
 import logging
 import threading
 import time
+import weakref
 from collections import deque
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
@@ -520,17 +521,34 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         # Remember detached parents so late descendants cannot open empty root interactions.
         self._closed_runs: set[UUID] = set()
         self._closed_order: deque[UUID] = deque()
+        # The emitted span identity of a closed run (and its interaction, held weakly): a child started
+        # later from its saved callback config keeps that framework parent and trace. Bounded with
+        # the closed IDs; it outlives the interaction, since a join can still count the child elsewhere.
+        self._closed_spans: dict[UUID, tuple[SpanHandle, weakref.ref[Interaction]]] = {}
         self._lock = threading.Lock()
         self._swept = 0.0
 
-    def _remember_closed_locked(self, run_id: UUID) -> None:
-        """Remember a detached or ignored run while holding ``_lock``."""
+    def _remember_closed_locked(self, run_id: UUID, info: _RunInfo | None = None) -> None:
+        """Remember a detached or ignored run, and its span's identity, while holding ``_lock``."""
+        span = info.span if info is not None else None
+        if span is not None and span.span_id and info is not None:
+            self._closed_spans[run_id] = (
+                SpanHandle(trace_id=span.trace_id, span_id=span.span_id, ended=True),
+                weakref.ref(info.interaction),
+            )
         if run_id in self._closed_runs:
             return
         self._closed_runs.add(run_id)
         self._closed_order.append(run_id)
         if len(self._closed_order) > 4096:
-            self._closed_runs.discard(self._closed_order.popleft())
+            oldest = self._closed_order.popleft()
+            self._closed_runs.discard(oldest)
+            self._closed_spans.pop(oldest, None)
+
+    def closed_span(self, run_id: Any) -> SpanHandle | None:
+        """The span a closed run emitted, for a child started later from its saved config."""
+        closed = self._closed_spans.get(run_id) if run_id is not None else None
+        return closed[0] if closed is not None else None
 
     def _attach(
         self,
@@ -550,12 +568,22 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             scope = _join_var.get()
             joined = scope[0] if scope is not None else None
             joins = joined is not None and not joined.ended and parent_run_id is not None
+            late = None
             if not joins and (
                 parent_run_id in self._closed_runs or (parent is not None and parent.interaction.ended)
             ):
-                self._remember_closed_locked(run_id)
-                return None
-            if joined is not None and joins and (parent is None or parent.interaction is not joined):
+                # A child started later from a closed run's saved config counts in that run's
+                # interaction while it is open; otherwise there is nowhere to count it.
+                closed = self._closed_spans.get(parent_run_id) if parent is None and parent_run_id else None
+                late = closed[1]() if closed is not None else None
+                if late is None or late.ended:
+                    self._remember_closed_locked(run_id)
+                    return None
+            if late is not None:
+                info = _RunInfo(late, owned=False)
+                info.interaction.note_integration(INTEGRATION)
+                info.interaction.adopt_analytics(self.analytics)
+            elif joined is not None and joins and (parent is None or parent.interaction is not joined):
                 info = _RunInfo(joined, owned=False)
                 # As for a root run: the handler's client and integration tag.
                 info.interaction.note_integration(INTEGRATION)
@@ -615,11 +643,11 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             stale = [interaction for interaction, seen in last_seen.values() if now - seen > STALE_S]
             # Runs of an interaction already ended (by the app, or the TTL) whose callbacks never came.
             for run_id in [r for r, i in self._runs.items() if i.interaction.ended and i.open_call is None]:
-                self._remember_closed_locked(run_id)
+                self._remember_closed_locked(run_id, self._runs[run_id])
                 del self._runs[run_id]
             for run_id in [r for r, i in self._runs.items() if any(i.interaction is s for s in stale)]:
                 if self._runs[run_id].open_call is None:
-                    self._remember_closed_locked(run_id)
+                    self._remember_closed_locked(run_id, self._runs[run_id])
                     del self._runs[run_id]  # open model calls leave as cancelled calls when it ends
         for interaction in stale:
             safe_call(interaction.end, status="cancelled")
@@ -628,7 +656,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         with self._lock:
             info = self._runs.pop(run_id, None)
             if info is not None:
-                self._remember_closed_locked(run_id)
+                self._remember_closed_locked(run_id, info)
             return info
 
     def _end_owned(self, run_id: UUID, error: BaseException | None = None) -> None:
