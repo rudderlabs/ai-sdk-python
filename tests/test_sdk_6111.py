@@ -1357,3 +1357,20 @@ def test_repeat_pricing_after_concurrent_authoritative_replacement(analytics, mo
     assert p["total_input_tokens"] == 100
     assert p["llm_call_count"] == 2
     assert p["total_credits"] == 400
+
+
+@pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
+@pytest.mark.parametrize("field", ["byok", "fallback_used"])
+@pytest.mark.parametrize("response_id", ["flags", None])
+def test_aggregate_twin_retains_wrapper_flags(analytics, monkeypatch, mode, field, response_id):
+    configure(
+        emit_llm_calls=True, credits=lambda c: c.input_tokens * c.call_count * (2 if getattr(c, field) else 1)
+    )
+    call = dict(provider="openai", model="gpt-4o", response_id=response_id, **WINDOW)
+    i = review_pending(
+        monkeypatch, mode, lambda target: target._record(**call, input_tokens=100, **{field: True})
+    )
+    i._record(**call, from_span=True, input_tokens=10, call_count=2, **{field: False})
+    i.end()
+    assert segments(analytics)[-1]["total_credits"] == 400
+    assert analytics.named("ai_llm_response_received")[-1]["properties"][field] is True
