@@ -1374,3 +1374,46 @@ def test_aggregate_twin_retains_wrapper_flags(analytics, monkeypatch, mode, fiel
     i.end()
     assert segments(analytics)[-1]["total_credits"] == 400
     assert analytics.named("ai_llm_response_received")[-1]["properties"][field] is True
+
+
+@pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
+@pytest.mark.parametrize("response_id", ["detached", None])
+@pytest.mark.parametrize("own_flags", [None, False])
+def test_detached_call_publishes_own_metadata(analytics, monkeypatch, mode, response_id, own_flags):
+    armed = False
+
+    def hook(c):
+        nonlocal armed
+        if armed:
+            armed = False
+            i.pause()
+        return (
+            7
+            if c.call_purpose == "new-purpose" and c.byok is own_flags and c.fallback_used is own_flags
+            else 2
+        )
+
+    configure(emit_llm_calls=True, credits=hook)
+    call = dict(provider="openai", model="gpt-4o", response_id=response_id, **WINDOW)
+    i = review_pending(
+        monkeypatch,
+        mode,
+        lambda target: target._record(
+            **call,
+            from_span=True,
+            usage_known=False,
+            call_purpose="old-purpose",
+            byok=True,
+            fallback_used=True,
+        ),
+    )
+    armed = True
+    i._record(**call, input_tokens=100, call_purpose="new-purpose", byok=own_flags, fallback_used=own_flags)
+    i.end()
+    event = analytics.named("ai_llm_response_received")[-1]["properties"]
+    assert event["input_tokens"] == 100
+    assert event["credits"] == 7
+    assert event["call_purpose"] == "new-purpose"
+    assert event.get("byok") is own_flags
+    assert event.get("fallback_used") is own_flags
+    assert sum(p["total_input_tokens"] for p in segments(analytics)) == 100

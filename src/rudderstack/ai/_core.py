@@ -2902,7 +2902,15 @@ class Interaction:
                     segment_calls is not self._calls or not any(seen is duplicate for seen in self._calls)
                 ):
                     # The twin's usage or larger call count no longer prices this report.
-                    stale = credit_source is not call or call_count != reported_call_count
+                    stale = (
+                        credit_source is not call
+                        or call_count != reported_call_count
+                        or any(
+                            getattr(duplicate, field) is not None
+                            and getattr(duplicate, field) != getattr(call, field)
+                            for field in ("agent_name", "call_purpose", "fallback_used", "byok")
+                        )
+                    )
                     duplicate = None
                     credit_source = call
                     call_count = call.call_count = reported_call_count
