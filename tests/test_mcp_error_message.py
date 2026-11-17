@@ -1382,3 +1382,299 @@ async def test_legacy_sse_final_write_failure(local_analytics):
             with anyio.move_on_after(0.3):
                 await client.call_tool("lookup", {})
     assert "error_message" not in properties(local_analytics)
+
+
+@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
+@pytest.mark.parametrize("adapter", ["lowlevel", "highlevel"])
+@pytest.mark.parametrize("backend", ["no_asyncio_loop", "trio"])
+def test_backend_neutral_hold(local_analytics, monkeypatch, method, params, event, adapter, backend):
+    if backend == "trio":
+        pytest.importorskip("trio")
+    else:
+        from types import SimpleNamespace
+
+        def no_loop():
+            raise RuntimeError("no running event loop")
+
+        monkeypatch.setattr(rmcp, "asyncio", SimpleNamespace(get_running_loop=no_loop), raising=False)
+    server = build(adapter, "rpc" if adapter == "lowlevel" else "error")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+
+    async def run():
+        async with connect(server, "legacy") as client:
+            with contextlib.suppress(Error):
+                await getattr(client, method)(**params)
+
+    anyio.run(run, backend="trio" if backend == "trio" else "asyncio")
+    assert len(local_analytics.named(event)) == 1
+
+
+@pytest.mark.parametrize("method", ["tools/call", "resources/read", "prompts/get"])
+@pytest.mark.parametrize("oversized", [False, True])
+async def test_response_file_flush_releases_capture(method, oversized):
+    response = types.JSONRPCResponse(
+        jsonrpc="2.0", id=1, result={"text": "x" * ((2 << 20) if oversized else 10)}
+    )
+    capture = rmcp._ResponseCapture(1, method, claimed=True)
+    writes = rmcp._ResponseWrites()
+    token = rmcp._response.set(capture)
+    try:
+        writes.register(response)
+    finally:
+        rmcp._response.reset(token)
+
+    class File:
+        async def write(self, text):
+            return len(text)
+
+        async def flush(self):
+            pass
+
+    file = rmcp._ResponseFile(File(), writes)
+    await file.write(response.model_dump_json() + "\n")
+    await file.flush()
+    assert not writes.pending
+    assert capture.response is None
+    assert capture.closed
+
+
+@pytest.mark.parametrize("capture_enabled", [True, False])
+@pytest.mark.parametrize("method", ["tools/call", "resources/read", "prompts/get"])
+@pytest.mark.parametrize("adapter", ["highlevel", "lowlevel"])
+async def test_large_stdio_success_retention(local_analytics, capture_enabled, method, adapter):
+    import mcp.server.stdio as stdio
+
+    module = importlib.import_module("mcp.server.fastmcp" if V1 else "mcp.server.mcpserver")
+    server = (module.FastMCP if V1 else module.MCPServer)("large-stdio")
+
+    @server.tool()
+    def large() -> str:
+        return "x" * (2 << 20)
+
+    server.resource("db://x", name="large")(large)
+    server.prompt(name="large")(large)
+    low = server._mcp_server if V1 else server._lowlevel_server
+    rmcp.wrap_mcp_server(
+        server if adapter == "highlevel" else low,
+        analytics=local_analytics.client,
+        capture_content=capture_enabled,
+    )
+    input_send, input_read = anyio.create_memory_object_stream(10)
+    output_send, output_read = anyio.create_memory_object_stream(10)
+
+    class Input:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return await input_read.receive()
+
+    class Output:
+        message = None
+
+        async def write(self, text):
+            self.message = json.loads(text)
+            return len(text)
+
+        async def flush(self):
+            await output_send.send(self.message["id"])
+
+    async with anyio.create_task_group() as group:
+        async with stdio.stdio_server(stdin=Input(), stdout=Output()) as streams:
+            group.start_soon(low.run, *streams, low.create_initialization_options())
+            await input_send.send(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 0,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-11-25",
+                            "capabilities": {},
+                            "clientInfo": {"name": "test", "version": "1"},
+                        },
+                    }
+                )
+                + "\n"
+            )
+            assert await output_read.receive() == 0
+            await input_send.send(
+                json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
+            )
+            for request_id in range(1, 4):
+                await input_send.send(
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": request_id,
+                            "method": method,
+                            "params": {"uri": "db://x"}
+                            if method == "resources/read"
+                            else {"name": "large", "arguments": {}},
+                        }
+                    )
+                    + "\n"
+                )
+                assert await output_read.receive() == request_id
+            await anyio.sleep(0.02)
+            writes = getattr(streams[1], "writes", None)
+            pending = list(writes.pending.values()) if writes else []
+            group.cancel_scope.cancel()
+    assert len(pending) == 0
+
+
+@pytest.mark.parametrize("json_response", [False, True])
+@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
+@pytest.mark.parametrize("adapter", ["highlevel", "lowlevel"])
+async def test_sse_close_releases(local_analytics, json_response, method, params, event, adapter):
+    if V1:
+        pytest.skip("Uses MCP 2 transport close callback")
+    import httpx
+    from mcp.server.streamable_http import EventStore
+
+    from mcp_support import serve_http
+
+    class Store(EventStore):
+        count = 0
+
+        async def store_event(self, stream_id, message):
+            self.count += 1
+            return str(self.count)
+
+        async def replay_events_after(self, last_event_id, send_callback):
+            return "1"
+
+    server = build("highlevel", "error")
+    rmcp.wrap_mcp_server(
+        server if adapter == "highlevel" else server._lowlevel_server,
+        analytics=local_analytics.client,
+        capture_content=True,
+    )
+    rpc_method = {"call_tool": "tools/call", "read_resource": "resources/read", "get_prompt": "prompts/get"}[
+        method
+    ]
+
+    async def close_before_response(ctx, call_next):
+        try:
+            return await call_next(ctx)
+        finally:
+            if ctx.method == rpc_method and not json_response:
+                assert callable(ctx.close_sse_stream)
+                await ctx.close_sse_stream()
+
+    server.middleware.insert(0, close_before_response)
+    app = server.streamable_http_app(json_response=json_response, event_store=Store())
+    with serve_http(app) as url:
+        async with httpx.AsyncClient(base_url=url, timeout=2) as client:
+            headers = {"Accept": "application/json, text/event-stream"}
+            init = await client.post(
+                "/mcp",
+                headers=headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 0,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "clientInfo": {"name": "test", "version": "1"},
+                    },
+                },
+            )
+            headers.update(
+                {"mcp-session-id": init.headers["mcp-session-id"], "mcp-protocol-version": "2025-11-25"}
+            )
+            await client.post(
+                "/mcp", headers=headers, json={"jsonrpc": "2.0", "method": "notifications/initialized"}
+            )
+            response = await client.post(
+                "/mcp",
+                headers=headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": rpc_method,
+                    "params": params,
+                },
+            )
+            await anyio.sleep(0.1)
+            events = local_analytics.named(event)
+    assert len(events) == 1
+    if not json_response:
+        assert "error_message" not in events[0]["properties"]
+    assert response.status_code == 200
+
+
+async def test_hold_scheduler_failure_emits_event(local_analytics, monkeypatch):
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("timer unavailable")
+
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(rmcp, "threading", SimpleNamespace(Timer=unavailable))
+    capture = rmcp._ResponseCapture(1, "tools/call", claimed=True)
+    token = rmcp._response.set(capture)
+    try:
+        middleware._send(
+            "mcp_tool_called",
+            None,
+            {"tool_status": "error", "error_type": "api_error", "request_id": "1", "tool_name": "lookup"},
+        )
+        assert len(local_analytics.named("mcp_tool_called")) == 1
+    finally:
+        capture.flush()
+        rmcp._response.reset(token)
+
+
+async def test_timeout_preserves_event_order_across_threads(local_analytics, monkeypatch):
+    import threading
+
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+    entered, release, later_done = threading.Event(), threading.Event(), threading.Event()
+    emitted = []
+
+    def emit(event, *args):
+        if event == "mcp_tool_called":
+            entered.set()
+            assert release.wait(2)
+        emitted.append(event)
+
+    monkeypatch.setattr(middleware, "_emit", emit)
+    capture = rmcp._ResponseCapture(1, "tools/call", claimed=True)
+    token = rmcp._response.set(capture)
+    try:
+        middleware._send("mcp_tool_called", None, {"tool_status": "error", "error_type": "api_error"})
+        flushing = threading.Thread(target=capture.flush)
+        flushing.start()
+        assert entered.wait(2)
+
+        def later():
+            late_token = rmcp._response.set(capture)
+            try:
+                middleware._send("lookup_failed", None, {})
+            finally:
+                rmcp._response.reset(late_token)
+                later_done.set()
+
+        sending = threading.Thread(target=later)
+        sending.start()
+        try:
+            assert not later_done.wait(0.05)
+        finally:
+            release.set()
+            flushing.join(2)
+            sending.join(2)
+        assert emitted == ["mcp_tool_called", "lookup_failed"]
+    finally:
+        capture.flush()
+        rmcp._response.reset(token)

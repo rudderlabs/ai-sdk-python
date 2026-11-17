@@ -20,7 +20,6 @@ The ``mcp`` package is imported lazily: this module imports without it.
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import contextvars
 import functools
@@ -995,7 +994,8 @@ class _ResponseCapture:
     closed: bool = False
     deferred: bool = False
     release: Callable[[], None] | None = None
-    timer: asyncio.TimerHandle | None = None
+    timer: threading.Timer | None = None
+    lock: Any = field(default_factory=threading.RLock, repr=False)
     allows: Callable[[], bool] | None = None
     """The live ``error_message`` flag, read again when the final response arrives."""
 
@@ -1022,29 +1022,33 @@ class _ResponseCapture:
         return type(response_id) is type(self.request_id) and response_id == self.request_id
 
     def flush(self, response: Any = None) -> None:
-        if self.release is not None:
-            self.release()
-            self.release = None
-        if self.timer is not None:
-            self.timer.cancel()
-            self.timer = None
-        self.closed = True  # tasks spawned by the handler still hold it; their events go out directly
-        pending, self.pending = self.pending, []
-        if not pending:
-            return
-        try:
-            # The policy may have changed while the request ran (e.g. configure()): the final say is now.
-            if self.props is not None and response is not None and (self.allows is None or self.allows()):
-                result = _mapping(_wire(getattr(response, "result", None)))
-                message = _error_message(
-                    error=_wire(getattr(response, "error", None)),
-                    result=result if self.method == "tools/call" and result.get("isError") is True else None,
-                )
-                if message is not None:
-                    self.props["error_message"] = message
-        except Exception as exc:
-            report("internal", "mcp.response", exc)
-        self._emit(pending)
+        with self.lock:
+            if self.closed:
+                return
+            self.closed = True
+            if self.release is not None:
+                self.release()
+                self.release = None
+            if self.timer is not None:
+                self.timer.cancel()
+                self.timer = None
+            self.response = None
+            pending, self.pending = self.pending, []
+            try:
+                if self.props is not None and response is not None and (self.allows is None or self.allows()):
+                    result = _mapping(_wire(getattr(response, "result", None)))
+                    message = _error_message(
+                        error=_wire(getattr(response, "error", None)),
+                        result=result
+                        if self.method == "tools/call" and result.get("isError") is True
+                        else None,
+                    )
+                    if message is not None:
+                        self.props["error_message"] = message
+            except Exception as exc:
+                report("internal", "mcp.response", exc)
+            self.props = self.allows = self.dispatch = self.writer = None
+            self._emit(pending)
 
     @staticmethod
     def _emit(pending: list[Callable[[], None]]) -> None:
@@ -1065,21 +1069,35 @@ class _ResponseWrites:
     def __init__(self) -> None:
         self.pending: dict[tuple[type, Any], _ResponseCapture] = {}
 
-    def register(self, response: Any) -> None:
-        capture = _response.get()
-        if capture is not None and not capture.closed and capture.matches(response):
+    def track(self, capture: _ResponseCapture) -> None:
+        with capture.lock:
+            if capture.closed:
+                return
             key = (type(capture.request_id), capture.request_id)
             self.pending[key] = capture
-            capture.deferred = True
-            capture.response = response
 
             def release() -> None:
-                self.pending.pop(key, None)
+                if self.pending.get(key) is capture:
+                    self.pending.pop(key, None)
 
             capture.release = release
 
+    def register(self, response: Any) -> None:
+        capture = _response.get()
+        if capture is not None:
+            with capture.lock:
+                if not capture.closed and capture.matches(response):
+                    self.track(capture)
+                    capture.deferred = True
+                    capture.response = response
+
+    def close_request(self, request_id: Any) -> None:
+        for capture in list(self.pending.values()):
+            if str(capture.request_id) == str(request_id):
+                capture.flush()
+
     def deliver(self, body: bytes) -> None:
-        if not self.pending or len(body) > 1 << 20:
+        if not self.pending:
             return
         try:
             message = json.loads(body)
@@ -1088,7 +1106,7 @@ class _ResponseWrites:
             request_id = message.get("id")
             capture = self.pending.get((type(request_id), request_id))
             if capture is not None and ("result" in message or "error" in message):
-                capture.flush(capture.response)
+                capture.flush(capture.response if len(body) <= 1 << 20 else None)
         except (ValueError, TypeError):
             pass
 
@@ -1234,6 +1252,11 @@ def _install_response_stdio() -> None:
     stdio.anyio = StdioFiles()
 
 
+_request_closes: contextvars.ContextVar[list[Any] | None] = contextvars.ContextVar(
+    "mcp_request_closes", default=None
+)
+
+
 def _install_response_transports() -> None:
     _install_response_stdio()
     # Queue acceptance precedes the HTTP body write.
@@ -1254,10 +1277,44 @@ def _install_response_transports() -> None:
 
         async def observed_handle(self: Any, scope: Any, receive: Any, send: Any) -> Any:
             writes = getattr(self, "__rudderstack_ai_writes", None)
-            return await handle(self, scope, receive, writes.sending(send) if writes else send)
+            closed: list[Any] = []
+            token = _request_closes.set(closed)
+            try:
+                return await handle(self, scope, receive, writes.sending(send) if writes else send)
+            finally:
+                if writes is not None:
+                    for request_id in closed:
+                        writes.close_request(request_id)
+                _request_closes.reset(token)
 
         cast(Any, observed_connect).__rudderstack_ai_observed__ = True
         cls.connect, cls.handle_request = observed_connect, observed_handle
+
+    cleanup = cls._clean_up_memory_streams
+    close_stream = getattr(cls, "close_sse_stream", None)
+    if not getattr(cleanup, "__rudderstack_ai_observed__", False):
+
+        async def observed_cleanup(self: Any, request_id: Any) -> Any:
+            try:
+                return await cleanup(self, request_id)
+            finally:
+                closed = _request_closes.get()
+                if closed is not None:
+                    closed.append(request_id)
+
+        cast(Any, observed_cleanup).__rudderstack_ai_observed__ = True
+        cls._clean_up_memory_streams = observed_cleanup
+        if callable(close_stream):
+
+            def observed_close_stream(self: Any, request_id: Any) -> Any:
+                try:
+                    return close_stream(self, request_id)
+                finally:
+                    writes = getattr(self, "__rudderstack_ai_writes", None)
+                    if writes is not None:
+                        writes.close_request(request_id)
+
+            cls.close_sse_stream = observed_close_stream
 
     sse = importlib.import_module("mcp.server.sse").SseServerTransport
     connect_sse = sse.connect_sse
@@ -1629,28 +1686,37 @@ class _Middleware:
         anonymous_id: str | None = None,
     ) -> None:
         capture = _response.get()
-        if (
-            capture is not None
-            and capture.claimed
-            and not capture.closed
-            and (
-                capture.pending
-                or (
-                    self.capture.error_message
-                    and event in _HELD_EVENTS
-                    and props.get("tool_status") == "error"
-                    and props.get("error_type") != "cancelled"
-                )
-            )
-        ):
-            # Held for the response write; later events of the request keep their place behind it.
-            if not capture.pending:
-                capture.timer = asyncio.get_running_loop().call_later(_RESPONSE_TIMEOUT, capture.flush)
-                capture.props = props
-                capture.method = capture.method or (req.method if req is not None else None)
-                capture.allows = self._error_message_allowed
-            capture.pending.append(functools.partial(self._emit, event, req, props, user_id, anonymous_id))
-            return
+        if capture is not None:
+            with capture.lock:
+                if (
+                    capture.claimed
+                    and not capture.closed
+                    and (
+                        capture.pending
+                        or (
+                            self.capture.error_message
+                            and event in _HELD_EVENTS
+                            and props.get("tool_status") == "error"
+                            and props.get("error_type") != "cancelled"
+                        )
+                    )
+                ):
+                    first = not capture.pending
+                    capture.pending.append(
+                        functools.partial(self._emit, event, req, props, user_id, anonymous_id)
+                    )
+                    if first:
+                        capture.props = props
+                        capture.method = capture.method or (req.method if req is not None else None)
+                        capture.allows = self._error_message_allowed
+                        try:
+                            capture.timer = threading.Timer(_RESPONSE_TIMEOUT, capture.flush)
+                            capture.timer.daemon = True
+                            capture.timer.start()
+                        except Exception as exc:
+                            report("internal", "mcp.response", exc)
+                            capture.flush()
+                    return
         self._emit(event, req, props, user_id, anonymous_id)
 
     def _emit(

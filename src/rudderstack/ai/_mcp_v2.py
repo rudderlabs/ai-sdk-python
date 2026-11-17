@@ -78,6 +78,9 @@ def _install_stream() -> None:
             getattr(req, "id", None), method, dispatch=args[1] if len(args) > 1 else kwargs.get("dctx")
         )
         capture.writer = self
+        writes = getattr(self._write_stream, "writes", None)
+        if writes is not None:
+            writes.track(capture)
         token = _response.set(capture)
         try:
             return await handle(self, *args, **kwargs)
