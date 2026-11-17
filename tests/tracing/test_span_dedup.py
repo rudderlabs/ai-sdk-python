@@ -7,19 +7,21 @@ every RudderStack processor, and the first direct SDK call inside an outer one t
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from opentelemetry import trace
-from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 import rudderstack.ai as ai
 from rudderstack.ai._intercept import BaseStreamObserver, build_interceptor
 from rudderstack.ai._span import activate, begin_integration, finish_integration
+from rudderstack.ai._span_event import message_size
 from rudderstack.ai.tracing import create_span_processor
 
 FIXTURE = json.loads(
@@ -43,15 +45,33 @@ def wrapped(fn: Any) -> Any:
     )(fn)
 
 
+class _EarlyChild(SpanProcessor):
+    """A processor before RudderStack's that starts and ends a child of a named span in its start hook."""
+
+    def __init__(self) -> None:
+        self.children: dict[str, dict[str, str]] = {}
+        self.tracer: Any = None
+
+    def on_start(self, span: Any, parent_context: Any = None) -> None:
+        child = self.children.get(span.name)
+        if child is not None:
+            context = trace.set_span_in_context(span, parent_context)
+            self.tracer.start_span(
+                child["label"], context, attributes={"gen_ai.operation.name": child["operation"]}
+            ).end()
+
+
 class Setup:
     """RudderStack's processor and another vendor's (the APM) on one provider."""
 
-    def __init__(self, analytics: Any) -> None:
+    def __init__(self, analytics: Any, processor: str = "simple") -> None:
         self.apm = InMemorySpanExporter()
         self.provider = TracerProvider()
-        self.provider.add_span_processor(create_span_processor(analytics.client, processor="simple"))
+        self.early = _EarlyChild()
+        self.provider.add_span_processor(self.early)
+        self.provider.add_span_processor(create_span_processor(analytics.client, processor=processor))
         self.provider.add_span_processor(SimpleSpanProcessor(self.apm))
-        self.tracer = self.provider.get_tracer("app")
+        self.tracer = self.early.tracer = self.provider.get_tracer("app")
         self.analytics = analytics
 
     def spans(self) -> list[dict[str, Any]]:
@@ -113,18 +133,98 @@ def run_agents_delayed_model(model: str, child_state: str) -> None:
     processor.on_trace_end(SimpleNamespace(trace_id=trace_id))
 
 
+def check_budget_core(analytics: Any, expected: dict[str, Any], label: Any) -> None:
+    """An SDK span shed for size keeps exactly the admitted core plus what still fits."""
+    event = next(
+        e for e in analytics.named("ai_otel_span") if label(e["properties"]["span_name"]) == expected["label"]
+    )
+    properties = event["properties"]
+    resource = properties["otlp"]["resourceSpans"][0]
+    scope = resource["scopeSpans"][0]
+    sdk = scope["spans"][0]
+    assert sorted(a["key"] for a in sdk["attributes"]) == expected["attribute_keys"]
+    for key in expected.get("shed_attribute_keys", []):
+        assert key not in {a["key"] for a in sdk["attributes"]}
+    assert {
+        "schema_version": "0.1",
+        "span_name": expected["label"],
+        "span_kind": "client",
+        "start_time": "2025-10-09T08:53:20.000Z",
+        "end_time": "2025-10-09T08:53:21.500Z",
+        "duration_ms": 1500,
+        "status_code": "ok",
+        "conversation_id": "conversation",
+        "truncated": expected["truncated"],
+    }.items() <= properties.items()
+    assert {
+        "operation_name": "chat",
+        "provider_name": "openai",
+        "request_model": "m",
+        "conversation_id": "conversation",
+    }.items() <= properties["gen_ai"].items()
+    assert (event["userId"], event["anonymousId"], event["event"]) == ("A", "anon", "ai_otel_span")
+    assert event["messageId"] == f"{properties['trace_id']}-{properties['span_id']}"
+    assert datetime.fromisoformat(event["timestamp"]) == datetime(2025, 10, 9, 8, 53, 21, 500000, UTC)
+    assert event["context"]["wrapperLibrary"]["name"] == "rudderstack-ai"
+    assert {
+        "traceId": properties["trace_id"],
+        "spanId": properties["span_id"],
+        "name": expected["label"],
+        "kind": 3,
+        "startTimeUnixNano": "1760000000000000000",
+        "endTimeUnixNano": "1760000001500000000",
+        "status": {"code": 1},
+    }.items() <= sdk.items()
+    assert scope["scope"]["name"] == "rudderstack-ai"
+    assert (sdk["events"], sdk["links"], resource["resource"]["attributes"]) == ([], [], [])
+    assert message_size({k: v for k, v in event.items() if k in BUDGET_FIELDS}) <= 32_000
+    attributes = {a["key"]: a["value"] for a in sdk["attributes"]}
+    assert {
+        "gen_ai.operation.name": {"stringValue": "chat"},
+        "gen_ai.provider.name": {"stringValue": "openai"},
+        "gen_ai.system": {"stringValue": "openai"},
+        "gen_ai.request.model": {"stringValue": "m"},
+        "gen_ai.conversation.id": {"stringValue": "conversation"},
+        "rudderstack.interaction_id": {"stringValue": properties["interaction_id"]},
+        "rudderstack.span_source": {"stringValue": "integration"},
+        "user.id": {"stringValue": "A"},
+        "rudderstack.anonymous_id": {"stringValue": "anon"},
+    }.items() <= attributes.items()
+
+
+# The fields the SDK measured; the client adds its own (type, library, sentAt, ...) after the budget.
+BUDGET_FIELDS = ("event", "userId", "anonymousId", "messageId", "timestamp", "properties")
+
+
 @pytest.mark.parametrize("scenario", FIXTURE["scenarios"], ids=[s["name"] for s in FIXTURE["scenarios"]])
 def test_shared_fixture(scenario: dict[str, Any], analytics: Any) -> None:
-    ai.configure(emit_spans=scenario["emit_spans"], emit_llm_calls=True)
-    setup = Setup(analytics)
+    ai.configure(
+        emit_spans=scenario["emit_spans"],
+        emit_llm_calls=True,
+        capture_content=scenario.get("capture_content", False),
+    )
+    setup = Setup(analytics, scenario.get("processor", "simple"))
     integrations: dict[str, Any] = {}
     otel: dict[str, Any] = {}
+
+    def expand(attributes: dict[str, Any] | None) -> dict[str, Any]:
+        return {
+            key: [value["repeat"]] * value["count"] if isinstance(value, dict) else value
+            for key, value in (attributes or {}).items()
+        }
+
+    def ns(ms: int | None) -> int | None:
+        return None if ms is None else ms * 1_000_000
 
     def run(node: dict[str, Any]) -> None:
         children = node.get("children", [])
         kind, label = node["kind"], node["label"]
         if kind == "interaction":
-            with ai.ai_interaction(user_id=label):
+            with ai.ai_interaction(
+                user_id=label,
+                anonymous_id=node.get("anonymous_id"),
+                conversation_id=node.get("conversation_id"),
+            ):
                 for child in children:
                     run(child)
         elif kind == "manual":
@@ -137,18 +237,24 @@ def test_shared_fixture(scenario: dict[str, Any], analytics: Any) -> None:
                 label,
                 node["operation"],
                 integrations.get(node.get("framework_parent", "")),
+                expand(node.get("initial_attributes")),
+                ns(node.get("start_time_ms")),
             )
             integrations[label] = handle
             with activate(handle):
                 for child in children:
                     run(child)
-            finish_integration(handle)
+            if handle is not None:
+                handle.set_attributes(expand(node.get("completion_attributes")))
+            finish_integration(handle, ended_ns=ns(node.get("end_time_ms")))
         elif kind == "otel":
             attributes = (
                 {"llm.request.type": node["operation"]}
                 if node.get("legacy")
                 else {"gen_ai.operation.name": node["operation"], "gen_ai.system": "openai"}
             )
+            if "child_before_processor" in node:
+                setup.early.children[label] = node["child_before_processor"]
             span = otel[label] = setup.tracer.start_span(label, attributes=attributes)
             if node.get("end_before_children"):
                 span.end()
@@ -185,6 +291,8 @@ def test_shared_fixture(scenario: dict[str, Any], analytics: Any) -> None:
     want = [{"label": s["label"], "parent": s["parent"]} for s in scenario["expected_spans"]]
     assert sorted(got, key=json.dumps) == sorted(want, key=json.dumps)
     for expected in scenario["expected_spans"]:
+        if "attribute_keys" in expected:
+            check_budget_core(analytics, expected, label)
         if "replaces" in expected:
             [sent] = [p for p in exported if label(p["span_name"]) == expected["label"]]
             assert (sent["trace_id"], sent["span_id"], sent["parent_span_id"]) == hex_ids(
