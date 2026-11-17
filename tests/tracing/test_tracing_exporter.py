@@ -338,7 +338,7 @@ def test_a_failing_span_mapping_skips_the_span(
     make_harness: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     h = make_harness()
-    monkeypatch.setattr(RudderStackSpanExporter, "to_message", lambda self, span: 1 / 0)
+    monkeypatch.setattr(RudderStackSpanExporter, "_message", lambda self, span, delivery: 1 / 0)
     with caplog.at_level(logging.WARNING, "rudderstack.ai"):
         with h.tracer.start_as_current_span("chat", attributes=GEN_AI_ATTRS):
             pass

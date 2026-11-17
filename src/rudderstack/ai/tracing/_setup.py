@@ -38,6 +38,7 @@ from .._span import (
     register_otel_call,
     sdk_owns_call,
 )
+from . import _tree
 from ._event import (
     ANONYMOUS_ID_ATTRIBUTE,
     CONVERSATION_ID_ATTRIBUTE,
@@ -127,6 +128,7 @@ class RudderStackSpanProcessor(SpanProcessor):
                 origin = self._owners.get(_key(span))
             self._record_ancestry(span, origin() if origin else current_interaction())
             if _config.emit_spans:
+                _tree.observe(span, trace.get_current_span(parent_context))
                 self._dedup(span)
         except Exception as exc:
             report("internal", "tracing.on_start", exc)
@@ -141,8 +143,15 @@ class RudderStackSpanProcessor(SpanProcessor):
             return
         owner = sdk_owns_call(interaction)
         if owner is not None:
+            context = span.get_span_context()
+            # An earlier processor or admission hook already sent a child under this span's IDs: keep it.
+            if _tree.published(span) and (
+                f"{context.trace_id:032x}" != owner.trace_id or f"{context.span_id:016x}" != owner.span_id
+            ):
+                return
             owner.otel_covered = True  # its completion sheds optional fields rather than dropping
             cover_otel_call(span)  # shared: every RudderStack processor drops it at its end
+            _tree.cover(span, owner)  # its descendants export under the SDK call
         else:
             register_otel_call(span, interaction.id)
 
@@ -233,6 +242,9 @@ class RudderStackSpanProcessor(SpanProcessor):
                 record_span(span, self.exporter.analytics, owner)
         if dropped or self._closed:
             return
+        if _config.emit_spans:
+            with guard("tracing.on_end"):
+                self.exporter._deliveries[span] = _tree.delivery(span)
         self._inner.on_end(span)
 
     def shutdown(self) -> None:
