@@ -5,6 +5,7 @@
 
 - **SDK-5688 — benchmarks, load and property tests — 2026-11-16.** Each SDK repo adds overhead benchmarks, a load test and property tests (fuzz tests in Go) of the `_meta`, usage and stream parsers, seeded from the recorded streams in `fixtures/cassettes/examples/`, and documents the measured overhead and limits in `docs/performance.md`. No spec, schema or fixture change.
 
+- **SDK-6111 callback audit — 2026-11-17.** Python and Go settle bookkeeping and release SDK locks before invoking user callbacks, including callbacks reached through span/stream completion and MCP eviction notices. Python also detaches flush-error and classifier-overflow notices and CrewAI event deliveries. Flush still waits for terminal span reporting within its deadline. Go keeps stream observer operations ordered while invoking hooks outside parser and completion mutexes. Credits hooks remain side-effect free and idempotent because pricing may retry. No schema change.
 
 - **SDK-6111 follow-up — 2026-11-17.** Outcome hints read legacy `error_type` and `pause_reason` only when the canonical `errorType` and `pauseReason` keys are absent, including canonical null values. Unused aliases cannot invalidate restoration or change the saved interaction ID. If pricing re-entry matches an authoritative twin and enriches it again, retries price the newest retained usage and metadata, and publish the returned credits with that same basis and metadata in call events, response totals and snapshots. No schema change.
 

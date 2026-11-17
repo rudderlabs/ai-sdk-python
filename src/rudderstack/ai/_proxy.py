@@ -144,9 +144,10 @@ class _StreamProxyBase:
             if self._done or self._finishing:
                 return
             self._finishing = True
-            try:
-                self._finish_once(status, exc)
-            finally:
+        try:
+            self._finish_once(status, exc)
+        finally:
+            with self._completion_lock:
                 self._done = True
                 self._finishing = False
 

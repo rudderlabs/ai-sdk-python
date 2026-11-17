@@ -484,7 +484,11 @@ def flush(timeout: float | None = None) -> bool:
         _mark_flushed()
         from ._span import finish_pending_wrappers
 
-        settled = _finish_by_deadline(finish_pending_wrappers, deadline) if _config.emit_spans else True
+        settled = (
+            _finish_by_deadline(functools.partial(finish_pending_wrappers, wait=True), deadline)
+            if _config.emit_spans
+            else True
+        )
         done = _classify.wait(
             min(max(0, deadline - time.monotonic()), _default_wait())
         )  # later results are dropped anyway
@@ -509,7 +513,9 @@ async def aflush(timeout: float | None = None) -> bool:  # noqa: ASYNC109 - same
         from ._span import finish_pending_wrappers
 
         settled = (
-            await asyncio.to_thread(_finish_by_deadline, finish_pending_wrappers, deadline)
+            await asyncio.to_thread(
+                _finish_by_deadline, functools.partial(finish_pending_wrappers, wait=True), deadline
+            )
             if _config.emit_spans
             else True
         )
@@ -622,12 +628,12 @@ class _Failures:
     def finish(self) -> bool:
         """Stop collecting and report the first error collected; ``False`` when there was one.
 
-        Reported under the lock, so a late error (reported by :meth:`add` once this returns) never takes the
-        ``flush_failed`` slot of the rate limit ahead of the error the caller collected.
+        Detach the collected errors before reporting; callbacks can re-enter the collector.
         """
         with self._lock:
             self._closed = True
-            return _no_failure(self._items, self.where)
+            failures, self._items = self._items, []
+        return _no_failure(failures, self.where)
 
 
 def _no_failure(failures: list[BaseException], where: str) -> bool:
@@ -687,10 +693,13 @@ def note_client(analytics: Any) -> None:
         if len(_clients) >= _limits().max_map_entries:  # forget collected clients before evicting live ones
             for key in [k for k, r in _clients.items() if r() is None]:
                 del _clients[key]
+        client_ref: Callable[[], Any]
         try:
-            _clients[id(analytics)] = weakref.ref(analytics)
+            client_ref = weakref.ref(analytics)
         except TypeError:
-            _clients[id(analytics)] = functools.partial(lambda client: client, analytics)
+            client_ref = functools.partial(lambda client: client, analytics)
+        cap = _clients.set_silent(id(analytics), client_ref)
+    _clients.report_eviction(cap)
     _arm_exit_flush()
 
 

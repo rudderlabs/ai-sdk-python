@@ -7,6 +7,7 @@ or credentials); only the SDK's own :class:`RudderStackAIError` prints its messa
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import functools
 import logging
 import threading
@@ -69,7 +70,37 @@ def set_handler(handler: OnError | None) -> None:
         _warned.clear()
 
 
+_deferred: contextvars.ContextVar[list[tuple[ErrorKind, str, BaseException]] | None] = contextvars.ContextVar(
+    "rudderstack_ai_deferred_notices", default=None
+)
+
+
+@contextlib.contextmanager
+def defer_reports() -> Iterator[None]:
+    """Detach notices during state mutation and deliver after the enclosing SDK lock is released."""
+    if _deferred.get() is not None:
+        yield
+        return
+    notices: list[tuple[ErrorKind, str, BaseException]] = []
+    token = _deferred.set(notices)
+    try:
+        yield
+    finally:
+        _deferred.reset(token)
+        for kind, where, error in notices:
+            report(kind, where, error)
+
+
 def report(kind: ErrorKind, where: str, error: BaseException) -> None:
+    """Detach a contained failure during locked mutation, otherwise deliver it immediately."""
+    notices = _deferred.get()
+    if notices is not None:
+        notices.append((kind, where, error))
+        return
+    _deliver_report(kind, where, error)
+
+
+def _deliver_report(kind: ErrorKind, where: str, error: BaseException) -> None:
     """Report a contained failure: to ``on_error`` (rate-limited per kind), else one warning per kind.
 
     Never raises.

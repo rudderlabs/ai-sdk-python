@@ -25,7 +25,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from ._errors import report, report_sdk
+from ._errors import defer_reports, report, report_sdk
 from ._otel import suppress_instrumentation
 from ._pricing import estimate_cost, round_half_up
 from ._redact import has_sensitive
@@ -797,7 +797,7 @@ def _submit[R](
     if use_loop and loop is None:
         _no_loop(None)
         return None
-    with pending.lock:
+    with defer_reports(), pending.lock:
         if pending.count() >= MAX_IN_FLIGHT + MAX_QUEUED:
             _warn_dropped(interaction.id)
             return None
@@ -820,12 +820,12 @@ def _submit[R](
 
 
 def _forget_task(task: asyncio.Task[Any]) -> None:
-    with pending.lock:
+    with defer_reports(), pending.lock:
         pending.tasks.discard(task)
 
 
 def _forget_future(future: concurrent.futures.Future[Any]) -> None:
-    with pending.lock:
+    with defer_reports(), pending.lock:
         pending.futures.discard(future)
 
 
@@ -859,7 +859,7 @@ async def _run_task[R](
 ) -> None:
     from ._core import suppress_tracking
 
-    with pending.lock:
+    with defer_reports(), pending.lock:
         semaphore = pending.semaphores.get(loop)
         if semaphore is None:
             semaphore = pending.semaphores[loop] = asyncio.Semaphore(MAX_IN_FLIGHT)
@@ -884,7 +884,7 @@ def wait(timeout: float) -> bool:
     loop can't be waited for synchronously (use :func:`await_pending`).
     """
     deadline = time.monotonic() + timeout
-    with pending.lock:
+    with defer_reports(), pending.lock:
         futures = list(pending.futures)
         tasks = list(pending.tasks)
     _, not_done = concurrent.futures.wait(futures, timeout=timeout)
@@ -912,7 +912,7 @@ def wait(timeout: float) -> bool:
 async def await_pending(seconds: float) -> bool:
     """Await pending classifications for at most ``seconds``; ``True`` when all finished."""
     loop = asyncio.get_running_loop()
-    with pending.lock:
+    with defer_reports(), pending.lock:
         futures = list(pending.futures)
         tasks = [t for t in pending.tasks if t.get_loop() is loop]
         others = [t for t in pending.tasks if t.get_loop() is not loop]
