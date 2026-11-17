@@ -19,6 +19,20 @@ def test_pause_segments(analytics, monkeypatch, case):
     config = case["config"]
     rules = config.get("event_rules")
     redactors = []
+    errors = []
+    attempts = 0
+
+    def credits(call):
+        nonlocal attempts
+        pricing = config["credits"]
+        steps = pricing["on_hook"]
+        invocation = attempts
+        attempts += 1
+        if invocation < len(steps):
+            run(steps[invocation])
+        return (
+            call.input_tokens * pricing["per_input_token"] * (pricing["byok_multiplier"] if call.byok else 1)
+        )
 
     def redact(text):
         for n, hook in enumerate(redactors):
@@ -29,6 +43,8 @@ def test_pause_segments(analytics, monkeypatch, case):
 
     configure(
         redact=redact,
+        credits=credits if "credits" in config else None,
+        on_error=lambda _error, info: errors.append(info["kind"]),
         emit_llm_calls=config.get("emit_llm_calls", False),
         capture_content=config.get("capture_content", False),
         **(
@@ -65,6 +81,8 @@ def test_pause_segments(analytics, monkeypatch, case):
             if op == "record_call":
                 fields = {
                     "provider": step["provider"],
+                    "response_id": step.get("response_id"),
+                    "byok": step.get("byok"),
                     "model": step["model"],
                     "input_tokens": step.get("input_tokens", 0),
                     "started_ns": step["started_ms"] * 1_000_000 if "started_ms" in step else None,
@@ -124,6 +142,13 @@ def test_pause_segments(analytics, monkeypatch, case):
     assert [e["properties"]["input_tokens"] for e in analytics.named("ai_llm_response_received")] == expected[
         "call_events"
     ]
+    assert errors == expected.get("errors", [])
+    if "call_credits" in expected:
+        assert [
+            e["properties"].get("credits") for e in analytics.named("ai_llm_response_received")
+        ] == expected["call_credits"]
+        if None in expected["call_credits"]:
+            assert "total_credits" not in segments[0]
     tools = [e for e in analytics.events if not e["event"].startswith("ai_")]
     assert [
         {

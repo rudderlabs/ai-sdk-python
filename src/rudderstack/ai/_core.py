@@ -315,6 +315,10 @@ def configure(
             ``Client``). The global fallback: a client passed to an interaction, context or
             adapter wins over it. Pass ``None`` to clear it.
         credits: Price successful calls in app credits after USD pricing; None clears the hook.
+            Must be side-effect free and idempotent: re-entrant enrichment inside the hook or
+            concurrent enrichment from another thread can change usage/pricing metadata and run
+            it more than once per call. After 3 attempts credits are omitted and on_error receives
+            kind ``credits_unstable``, where ``credits``.
         prices: ``{model: {"input_per_mtok": ..., "output_per_mtok": ..., "cached_input_per_mtok": ...,
             "cache_write_per_mtok": ..., "provider": ...}}``, added to the registered prices.
         azure_deployment_models: ``{deployment_name: model}`` for Azure OpenAI deployments, whose names
@@ -2591,15 +2595,11 @@ class Interaction:
                 priced = None
                 self._lock.release()
                 try:
-                    self._lock.release()
-                    try:
-                        report(
-                            "user_callback",
-                            "credits",
-                            RuntimeError("pricing basis changed during three credits attempts"),
-                        )
-                    finally:
-                        self._lock.acquire()
+                    report(
+                        "credits_unstable",
+                        "credits",
+                        RuntimeError("pricing basis changed during three credits attempts"),
+                    )
                 finally:
                     self._lock.acquire()
         # A hook can close the segment. Its tombstone still deduplicates this repeat.
@@ -2901,7 +2901,7 @@ class Interaction:
                         if duplicate is None or version == duplicate.pricing_revision:
                             return priced
                     report(
-                        "user_callback",
+                        "credits_unstable",
                         "credits",
                         RuntimeError("pricing basis changed during three credits attempts"),
                     )
@@ -3170,33 +3170,37 @@ class Interaction:
 
     def _emit_pending_calls(self, *, ready_only: bool = False) -> None:
         """Emit each retained call once, preserving order and running delivery outside the lock."""
-        filtered = -1
         while True:
             with self._lock:
-                # Calls recorded during delivery can be nested spans of one model call: filter first.
-                if not ready_only and filtered != self._call_count:
+                # Filter new spans between passes; every call pending at this pass's start emits.
+                if not ready_only:
                     self._filter_span_calls()
-                    filtered = self._call_count
-                call = next((c for c in self._calls if c.call_event_pending), None)
-                if call is None:
-                    if not self._pending_overflow:
-                        return
-                    key = next(iter(self._pending_overflow))
-                    call = self._pending_overflow.pop(key)
-                if ready_only and call.pricing_active:
+                pending = []
+                for call in self._calls:
+                    if not call.call_event_pending:
+                        continue
+                    if ready_only and (
+                        call.pricing_active
+                        or (
+                            not call.matched
+                            and (call.from_span or not call.usage_known)
+                            and call.started_ns
+                            and call.ended_ns
+                            and call.latency_ms is not None
+                        )
+                    ):
+                        break
+                    pending.append(call)
+                else:
+                    pending.extend(self._pending_overflow.values())
+                    self._pending_overflow.clear()
+                if not pending:
                     return
-                if (
-                    ready_only
-                    and not call.matched
-                    and (call.from_span or not call.usage_known)
-                    and call.started_ns
-                    and call.ended_ns
-                    and call.latency_ms is not None
-                ):
-                    return
-                call.call_event_pending = False
-                call.call_event_emitted = True
-            self._emit_llm_call(call, call.response_id)
+            for call in pending:
+                with self._lock:
+                    call.call_event_pending = False
+                    call.call_event_emitted = True
+                self._emit_llm_call(call, call.response_id)
 
     def _fold(self, call: _Call, cap: int) -> None:
         """A call past ``max_calls_per_interaction``: only its totals are kept, in its breakdown group."""

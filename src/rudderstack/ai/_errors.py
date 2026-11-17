@@ -19,6 +19,7 @@ logger = logging.getLogger("rudderstack.ai")
 ErrorKind = Literal[
     "internal",
     "user_callback",
+    "credits_unstable",
     "limit_reached",
     "redaction_timeout",
     "flush_timeout",
@@ -26,7 +27,8 @@ ErrorKind = Literal[
     "client_outdated",
 ]
 """What failed: ``internal`` (an SDK bug or a value it could not handle), ``user_callback`` (your redact,
-classifier, evaluator or event-rule function raised), ``limit_reached`` (a memory cap refused or dropped
+classifier, evaluator or event-rule function raised), ``credits_unstable`` (pricing changed during
+all three credits attempts), ``limit_reached`` (a memory cap refused or dropped
 data), ``redaction_timeout``, ``flush_timeout`` (a flush or shutdown gave up waiting), ``flush_failed``
 (your RudderStack client's own ``flush()`` raised: the error is your client's, passed on unchanged) and
 ``client_outdated`` (the RudderStack client is too old)."""
