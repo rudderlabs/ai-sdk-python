@@ -11,7 +11,7 @@ import pytest
 
 pytest.importorskip("mcp.server.mcpserver", reason="needs the mcp extra")
 
-from hypothesis import assume, given
+from hypothesis import given
 from hypothesis import strategies as st
 from mcp import Client
 from property_support import Collect, json_value, spec_errors
@@ -77,11 +77,6 @@ def w3c_field(length: int) -> st.SearchStrategy[str]:
     return hex_field(length) | hex_field(length).map(str.upper) | st.just("0" * length)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="SDK-6930: Python reads uppercase, version ff and all-zero parent IDs, and rejects later "
-    "versions' extra fields (https://linear.app/rudderstack/issue/SDK-6930)",
-)
 @given(
     st.sampled_from(["00", "01", "ff", "FF"]) | w3c_field(2),
     w3c_field(32),
@@ -93,11 +88,15 @@ def test_reads_the_trace_id_exactly_when_a_traceparent_is_valid_w3c(
     version: str, trace: str, parent: str, flags: str, rest: str
 ) -> None:
     # The W3C rule: lowercase hex, not version ff, neither ID all zeros; version 00 is exactly 55
-    # characters, and only later versions may add fields after the flags. Node.js and Go read 00 with
-    # extra fields today (SDK-6930), so that case is left out.
-    assume(version != "00" or rest == "")
+    # characters, and only later versions may add fields after the flags.
     lower = all(f == f.lower() for f in (version, trace, parent, flags))
-    valid = lower and version != "ff" and trace.strip("0") != "" and parent.strip("0") != ""
+    valid = (
+        lower
+        and version != "ff"
+        and trace.strip("0") != ""
+        and parent.strip("0") != ""
+        and (version != "00" or rest == "")
+    )
     assert rmcp._trace_id({"traceparent": f"{version}-{trace}-{parent}-{flags}{rest}"}) == (
         trace if valid else None
     )

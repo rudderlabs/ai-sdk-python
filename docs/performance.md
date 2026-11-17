@@ -67,7 +67,7 @@ What happens at each cap is in [`Limits`](api.md); an event over the size budget
 
 `tests/property/` runs [Hypothesis](https://hypothesis.readthedocs.io) properties with the unit tests:
 
-- **MCP `_meta`:** any `_meta` leaves the tool result unchanged and yields one conforming `mcp_tool_called`; the join reads only bounded IDs. The rule that a `traceparent` gives a trace ID exactly when it is valid W3C is marked as an expected failure until SDK-6930 aligns the parser with Node.js and Go.
+- **MCP `_meta`:** any `_meta` leaves the tool result unchanged and yields one conforming `mcp_tool_called`; the join reads only bounded IDs. A `traceparent` gives a trace ID exactly when it is valid W3C.
 - **Usage:** whatever an OpenAI, Anthropic or Gemini response carries as usage, the app gets the provider SDK's result (or its error) unchanged, and every event validates with non-negative integer token totals.
 - **Streams:** recorded OpenAI Chat, OpenAI Responses and Anthropic streams give the same chunks and events however their bytes are split; a cut or corrupted stream reaches the app exactly as the provider SDK alone delivers it, and still ends in one conforming answer.
 
