@@ -126,7 +126,7 @@ def test_an_interaction_open_past_the_ttl_ends_incomplete(analytics, errors):
     assert props["end_reason"] == "ttl_expired"
     assert props["total_input_tokens"] == 5
     assert {"kind": "limit_reached", "where": "interactionTtlMs"} in errors
-    assert stale.id not in _core._open_interactions
+    assert id(stale) not in _core._open_interactions
     fresh.end()
 
 
@@ -245,13 +245,13 @@ def test_a_paused_run_keeps_its_slot_and_resumes_in_process_and_from_a_snapshot(
     configure(limits={"max_open_interactions": 1})
     a = start_interaction(user_id="u", emit_prompt=False)
     snapshot = a.pause()
-    assert a.paused and a.id not in _core._open_interactions
+    assert a.paused and id(a) not in _core._open_interactions
     b = start_interaction(user_id="u", emit_prompt=False)
     assert b.record_call(provider="openai", model="gpt-4o-mini") is False
     assert errors == [{"kind": "limit_reached", "where": "maxOpenInteractions"}]
     # Resuming a counted run always succeeds, in process and from its snapshot.
     a.resume()
-    assert not a.paused and _core._open_interactions[a.id] is a
+    assert not a.paused and _core._open_interactions[id(a)] is a
     assert a.pause() is not None
     restored = start_interaction(user_id="u", resume=snapshot, emit_prompt=False)
     assert restored.record_call(provider="openai", model="gpt-4o-mini") is True

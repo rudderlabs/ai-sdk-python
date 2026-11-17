@@ -93,7 +93,7 @@ def record_span(
         return
     if owner is not None and owner.id != interaction_id:
         return
-    interaction = owner if owner is not None else open_interaction(interaction_id)
+    interaction = owner if owner is not None else open_interaction(interaction_id, include_paused=True)
     if interaction is None or not interaction.accepts_span_calls:
         logger.debug("span %r of an unknown or ended interaction (%s) ignored", span.name, interaction_id)
         return

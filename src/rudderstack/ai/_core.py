@@ -589,7 +589,9 @@ def _end_open_interactions() -> None:
     except Exception as exc:
         report("internal", "shutdown", exc)
     _classify.stopped = True
-    for interaction in list(_open_interactions.values()):
+    with _registry_lock:
+        interactions = list(_open_interactions.values())
+    for interaction in interactions:
         if not interaction.ended:
             try:
                 interaction._end_by_sdk("shutdown")
@@ -1906,11 +1908,12 @@ def _text_or_none(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
-# Interactions not yet ended, by id, so a span's rudderstack.interaction_id finds its interaction.
-# Weak values: an interaction that is never ended must not leak.
-_open_interactions: weakref.WeakValueDictionary[str, Interaction] = weakref.WeakValueDictionary()
-# Paused runs hold their slot toward limits.max_open_interactions until they end, so resuming never fails.
-_paused_interactions: weakref.WeakValueDictionary[str, Interaction] = weakref.WeakValueDictionary()
+# Each object owns its entries, even when applications reuse an interaction ID.
+# Values remain weak; active product spans separately retain their start-time owner.
+_registry_lock = threading.RLock()
+_open_interactions: weakref.WeakValueDictionary[int, Interaction] = weakref.WeakValueDictionary()
+_paused_interactions: weakref.WeakValueDictionary[int, Interaction] = weakref.WeakValueDictionary()
+_next_owner_order = 0
 
 
 _next_sweep = 0.0
@@ -1927,7 +1930,8 @@ def _sweep_open(force: bool = False) -> None:
         return
     _next_sweep = now + SWEEP_EVERY_S
     cutoff = now - _limits().interaction_ttl_ms / 1000
-    stale = [i for i in list(_open_interactions.values()) if not i.ended and i._started < cutoff]
+    with _registry_lock:
+        stale = [i for i in list(_open_interactions.values()) if not i.ended and i._started < cutoff]
     if not stale:
         return
     _sweeping.active = True  # ending one never starts another sweep
@@ -1950,20 +1954,46 @@ def _sweep_open_guarded() -> None:
         report("internal", "interaction.end", exc)
 
 
-def _admit(interaction_id: str | None = None) -> bool:
-    """Whether a new interaction may be tracked: fewer than ``limits.max_open_interactions`` open or paused.
-
-    A run this process already counts as paused is always admitted: resuming it takes its own slot back.
-    """
+def _register_interaction(interaction: Interaction, *, restored: bool) -> bool:
+    """Admit and register one object atomically; a restore takes only its matching paused slot."""
+    global _next_owner_order
     try:
-        if interaction_id is not None and interaction_id in _paused_interactions:
-            return True
+        # Sweeps end interactions and emit events, so they must run outside the registry lock.
         _sweep_open()
         cap = _limits().max_open_interactions
-        if len(_open_interactions) + len(_paused_interactions) >= cap:
+        with _registry_lock:
+            full = len(_open_interactions) + len(_paused_interactions) >= cap
+        if full:
             _sweep_open(force=True)
-        if len(_open_interactions) + len(_paused_interactions) < cap:
-            return True
+        with _registry_lock:
+            previous = None
+            if restored:
+                previous = next(
+                    (
+                        i
+                        for i in list(_paused_interactions.values())
+                        if (i.id, i.conversation_id, i.user_id, i.anonymous_id)
+                        == (
+                            interaction.id,
+                            interaction.conversation_id,
+                            interaction.user_id,
+                            interaction.anonymous_id,
+                        )
+                    ),
+                    None,
+                )
+            if previous is not None:
+                _paused_interactions.pop(id(previous), None)
+                interaction._owner_order = previous._owner_order
+            elif len(_open_interactions) + len(_paused_interactions) < cap:
+                _next_owner_order += 1
+                interaction._owner_order = _next_owner_order
+                full = False
+            else:
+                full = True
+            if previous is not None or not full:
+                _open_interactions[id(interaction)] = interaction
+                return True
         report_sdk(
             "limit_reached",
             "maxOpenInteractions",
@@ -1977,11 +2007,16 @@ def _admit(interaction_id: str | None = None) -> bool:
 
 
 def open_interaction(interaction_id: str, *, include_paused: bool = False) -> Interaction | None:
-    """The open owner of this id, optionally including a paused owner (internal)."""
-    interaction = _open_interactions.get(interaction_id)
-    if interaction is None and include_paused:
-        interaction = _paused_interactions.get(interaction_id)
-    return None if interaction is None or interaction.ended else interaction
+    """Resolve the newest registered matching owner without changing its lookup position."""
+    with _registry_lock:
+        owners = list(_open_interactions.values())
+        owners.extend(_paused_interactions.values())
+        owner = max(
+            (i for i in owners if i.id == interaction_id and not i.ended),
+            key=lambda i: i._owner_order,
+            default=None,
+        )
+        return owner if owner is None or include_paused or not owner.paused else None
 
 
 @dataclass(slots=True)
@@ -2125,6 +2160,7 @@ class Interaction:
         capture_content = capture_content_of(capture_content)
         # Safe values first: when reading the arguments fails, the interaction runs untracked.
         self._untracked = False
+        self._owner_order = 0
         self.user_id: str | None = None
         self.anonymous_id: str | None = None
         self.session_id: int | None = None
@@ -2242,12 +2278,9 @@ class Interaction:
             self._untracked = True
             report("internal", "interaction.start", exc)
             return
-        if not _admit(self.id if snapshot is not None else None):
+        if not _register_interaction(self, restored=snapshot is not None):
             self._untracked = True
             return
-        if snapshot is not None:
-            _paused_interactions.pop(self.id, None)  # the restored run takes over the paused slot
-        _open_interactions[self.id] = self
 
     def _init_state(self) -> None:
         self._started = time.monotonic()
@@ -4330,9 +4363,9 @@ class Interaction:
     ) -> None:
         """Send the paused segment."""
         # Finalizers, tool callbacks, redaction and emission must run without the interaction lock.
-        if _open_interactions.get(self.id) is self:
-            _paused_interactions[self.id] = self
-            _open_interactions.pop(self.id, None)
+        with _registry_lock:
+            if _open_interactions.pop(id(self), None) is self:
+                _paused_interactions[id(self)] = self
         for stream in open_streams:
             try:
                 stream.finish_cancelled()
@@ -4408,8 +4441,6 @@ class Interaction:
             "ai_response_received",
             fit_response_properties(self._paused_properties, set(extras) - set(computed)),
         )
-        if _open_interactions.get(self.id) is self:
-            _open_interactions.pop(self.id, None)
 
     def resume(self) -> None:
         """Resume a paused run in this process: the next segment starts now.
@@ -4420,17 +4451,19 @@ class Interaction:
             if self._paused_at is None or self._ending or self._pausing:
                 return
             self._restart()
-            self._register_resumed()
+            self._reopen()
 
-    def _register_resumed(self) -> None:
-        """Restore this owner's lookup only if no replacement holds its ID."""
-        paused = _paused_interactions.get(self.id)
-        if paused is self:
-            _paused_interactions.pop(self.id, None)
-        elif paused is not None:
-            return
-        # A pinned span or matching ambient context can still record into this older owner.
-        _open_interactions.setdefault(self.id, self)
+    def _reopen(self) -> None:
+        """Move only this object's entry; keep its original registration order."""
+        with _registry_lock:
+            _paused_interactions.pop(id(self), None)
+            _open_interactions[id(self)] = self
+
+    def _unregister(self) -> None:
+        """Remove only this object's open and paused entries."""
+        with _registry_lock:
+            _open_interactions.pop(id(self), None)
+            _paused_interactions.pop(id(self), None)
 
     def _restart(self) -> None:
         """Count the pause so far as paused time; the next segment's clocks start now."""
@@ -4454,7 +4487,7 @@ class Interaction:
             self._paused_ms = max(0.0, self._paused_ms - active_ns / 1e6)
             self._started -= active_ns / 1e9
             self._started_ns -= active_ns
-            self._register_resumed()
+            self._reopen()
 
     def _restore_pending(self, snapshot: Mapping[str, Any]) -> None:
         self._compactions = _count(
@@ -4794,10 +4827,7 @@ class Interaction:
         except Exception as exc:
             report("internal", "interaction.end", exc)
             self._ending = self._ended = True
-            if _open_interactions.get(self.id) is self:
-                _open_interactions.pop(self.id, None)
-            if _paused_interactions.get(self.id) is self:
-                _paused_interactions.pop(self.id, None)
+            self._unregister()
             return None
         _sweep_open_guarded()  # the TTL check also runs on ends (at most once a second)
         return props
@@ -4870,8 +4900,7 @@ class Interaction:
                 self._pause_count += 1
             else:
                 self._ended = True
-                if _paused_interactions.get(self.id) is self:
-                    _paused_interactions.pop(self.id, None)
+                self._unregister()
                 if self._paused_at is not None:  # ended while paused: the final segment starts now
                     self._restart()
                     # Never resumed: a tool the pause still waits on never ran, so nothing counts it.
@@ -4886,8 +4915,7 @@ class Interaction:
             reason = pause_reason or (hint[3] if hint is not None else None)
             self._complete_pause([], cast("PauseReason | None", reason), response_text, extra_properties)
             return self._paused_properties
-        if _open_interactions.get(self.id) is self:
-            _open_interactions.pop(self.id, None)
+        self._unregister()
         if trace_id:
             self.trace_id = trace_id
         self.flush_prompt()

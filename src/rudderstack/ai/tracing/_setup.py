@@ -23,6 +23,7 @@ from .._core import (
     _config,
     _cookie_identity,
     _default_wait,
+    _registry_lock,
     current_context,
     current_interaction,
     open_interaction,
@@ -175,11 +176,12 @@ class RudderStackSpanProcessor(SpanProcessor):
         # A span naming another interaction is routed there (or dropped), not to the ambient one.
         if self._product_events:
             named = as_string(own.get(INTERACTION_ID_ATTRIBUTE))
-            owner = (
-                interaction
-                if named is None or (interaction is not None and named == interaction.id)
-                else open_interaction(named, include_paused=True)
-            )
+            with _registry_lock:
+                owner = (
+                    interaction
+                    if named is None or (interaction is not None and named == interaction.id)
+                    else open_interaction(named, include_paused=True)
+                )
             if owner is not None:
                 with self._lock:
                     self._owners[_key(span)] = owner

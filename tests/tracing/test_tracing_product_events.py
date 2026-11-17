@@ -1012,9 +1012,7 @@ def test_resuming_pinned_owner_preserves_replacement_tenants_next_span(
         if replacement_paused:
             replacement.pause()
         pending.end()
-        registered_before_followup = rudderstack.ai._core.open_interaction("shared") or (
-            rudderstack.ai._core._paused_interactions.get("shared")
-        )
+        registered_before_followup = rudderstack.ai._core.open_interaction("shared", include_paused=True)
 
         def finish_b() -> None:
             start("B_PRIVATE").end()
@@ -1043,14 +1041,16 @@ def test_resuming_pinned_owner_preserves_replacement_tenants_next_span(
 
 @pytest.mark.parametrize("processor", ["simple", "batch"])
 @pytest.mark.parametrize("owner_paused", [False, True])
+@pytest.mark.parametrize("emit_spans", [False, True])
 def test_matching_ambient_owner_wins_over_reused_id_lookup(
-    analytics: Recorder, make_client: Any, processor: str, owner_paused: bool
+    analytics: Recorder, make_client: Any, processor: str, owner_paused: bool, emit_spans: bool
 ) -> None:
     rudderstack.ai.configure(emit_llm_calls=True, capture_content=True)
     tenant_a, tenant_b = make_client(), make_client()
     provider = TracerProvider()
     span_processor = create_span_processor(analytics.client, processor=processor, product_events=True)
     provider.add_span_processor(span_processor)
+    rudderstack.ai.configure(emit_spans=emit_spans)
     tracer = provider.get_tracer("ambient-owner")
     with ai_interaction(interaction_id="shared", user_id="tenant-a", analytics=tenant_a.client) as owner:
         if owner_paused:
@@ -1094,13 +1094,9 @@ def test_explicit_resume_preserves_replacement_owner(
     if replacement_paused:
         replacement.pause()
     owner.resume()
-    registered_owner = rudderstack.ai._core.open_interaction("shared") or (
-        rudderstack.ai._core._paused_interactions.get("shared")
-    )
+    registered_owner = rudderstack.ai._core.open_interaction("shared", include_paused=True)
     owner.end()
-    registered_after_end = rudderstack.ai._core.open_interaction("shared") or (
-        rudderstack.ai._core._paused_interactions.get("shared")
-    )
+    registered_after_end = rudderstack.ai._core.open_interaction("shared", include_paused=True)
     replacement.end()
     assert registered_owner is replacement
     assert registered_after_end is replacement
