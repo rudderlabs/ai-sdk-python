@@ -31,6 +31,8 @@ from ._core import (
     start_interaction,
 )
 from ._errors import report
+from ._intercept import tool_result_value
+from ._tool_results import tool_result_outcome
 
 __all__ = ["atrack_session_events", "track_session_events"]
 
@@ -153,7 +155,17 @@ class _Tool:
     error_type: str | None = None
     duration_ms: float | None = None
     result: Any = None
+    output_error: bool = False
     settled: bool = False
+
+
+def _result_outcome(event: dict[str, Any]) -> dict[str, Any]:
+    """A tool result event's outcome as the Anthropic wrapper reads a ``tool_result``."""
+    return tool_result_outcome(
+        result_parsed=True,
+        error=event.get("is_error") is True,
+        result=tool_result_value(event.get("content")),
+    )
 
 
 def _bounded(where: str) -> Callable[[], BoundedDict[str, Any]]:
@@ -600,8 +612,10 @@ class _SessionTracker:
             if error_type:
                 tool.error, tool.error_type = True, error_type
                 return
-            tool.result = event.get("content")
-            tool.error = event.get("is_error") is True
+            outcome = _result_outcome(event)
+            tool.result, tool.error = outcome["result"], outcome["error"]
+            tool.error_type = outcome.get("error_type")
+            tool.output_error = outcome.get("_tool_output_error", False)
             return
         # A tool already recorded into the answer (past the call cap, or in the caller's interaction).
         interaction = turn.interaction if turn.interaction is not None else turn.borrowed
@@ -612,12 +626,7 @@ class _SessionTracker:
         if error_type:
             interaction.record_tool_result(tool_id, error=True, error_type=error_type, duration_ms=duration)
         else:
-            interaction.record_tool_result(
-                tool_id,
-                error=event.get("is_error") is True,
-                duration_ms=duration,
-                result=event.get("content"),
-            )
+            interaction.record_tool_result(tool_id, duration_ms=duration, **_result_outcome(event))
 
     def _error(self, turn: _Turn | None, event: dict[str, Any]) -> None:
         error = _obj(event.get("error")) or {}
@@ -767,6 +776,7 @@ class _SessionTracker:
                         error_type=t.error_type,
                         duration_ms=t.duration_ms,
                         result=t.result,
+                        _tool_output_error=t.output_error,
                     )
                 elif not final:
                     # Recorded before its result: the result settles it in the answer later.

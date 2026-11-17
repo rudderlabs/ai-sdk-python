@@ -1334,3 +1334,32 @@ def test_async_keeps_a_turn_in_the_ai_context_its_running_event_was_read_in(anal
     rudderstack.ai.flush()
     assert client_a.names() == ["ai_user_prompt_created", "ai_response_received"]
     assert client_b.events == []
+
+
+def test_reads_a_tool_result_as_the_anthropic_wrapper_does_vendor_failures_included(analytics):
+    rudderstack.ai.configure(tool_breakdown=True)
+    at = "2026-11-16T10:00:01.000Z"
+    failure = [{"type": "text", "text": '{"successful":false,"temperature":21}'}]
+    events = [
+        {"id": "sevt_vendor_u", "type": "user.message", "content": [], "processed_at": at},
+        {"id": "sevt_vendor_t", "type": "agent.tool_use", "name": "weather", "input": {}, "processed_at": at},
+        {
+            "id": "sevt_vendor_r",
+            "type": "agent.tool_result",
+            "tool_use_id": "sevt_vendor_t",
+            "is_error": False,
+            "content": failure,
+            "processed_at": at,
+        },
+        {
+            "id": "sevt_vendor_i",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "end_turn"},
+            "processed_at": at,
+        },
+    ]
+    for _ in track_session_events(events, session={"id": "sesn_vendor"}):
+        pass
+    rudderstack.ai.flush()
+    (breakdown,) = analytics.one("ai_response_received")["properties"]["tool_breakdown"]
+    assert (breakdown["tool_name"], breakdown["call_count"], breakdown["error_count"]) == ("weather", 1, 1)
