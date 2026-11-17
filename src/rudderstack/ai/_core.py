@@ -2723,7 +2723,11 @@ class Interaction:
         own_byok = own_byok if isinstance(own_byok, bool) else seen.byok
         priced = None if seen.error_type == "cancelled" else credits_of(credits)
         explicit = priced is not None
-        if priced is None and seen.error_type is not None:
+        if (
+            priced is None
+            and seen.error_type is not None
+            and (seen.error_type != "cancelled" or seen.credits_explicit)
+        ):
             priced = seen.credits
         hook = _config.credits
         metadata = (agent, purpose, fallback, own_byok)

@@ -92,6 +92,8 @@ def test_pause_segments(analytics, monkeypatch, case):
                     "provider": step["provider"],
                     "response_id": step.get("response_id"),
                     "byok": step.get("byok"),
+                    "agent_name": step.get("agent_name"),
+                    "fallback_used": step.get("fallback_used"),
                     "error_type": step.get("error_type"),
                     "call_purpose": step.get("call_purpose"),
                     "credits": step.get("credits"),
@@ -160,7 +162,14 @@ def test_pause_segments(analytics, monkeypatch, case):
                     assert snapshot is None
                     assert not current.paused
                 if step.get("json") and snapshot is not None:
-                    current = watch(start_interaction(resume=json.loads(json.dumps(snapshot))))
+                    stored = json.loads(json.dumps(snapshot))
+                    if "pending_call_overrides" in step or "pending_call_omit" in step:
+                        assert len(stored["pending_calls"]) == 1
+                        pending = stored["pending_calls"][0]
+                        pending.update(step.get("pending_call_overrides", {}))
+                        for key in step.get("pending_call_omit", []):
+                            pending.pop(key, None)
+                    current = watch(start_interaction(resume=stored))
             elif op == "resume":
                 current.resume()
             else:
