@@ -2239,9 +2239,10 @@ def test_closed_loop_after_handback_releases_queue(
 
 
 @pytest.mark.parametrize("sent_before_failure", [0, 1])
+@pytest.mark.parametrize("later_worker", [False, True])
 @pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
 def test_stopped_loop_retries_failed_tail_in_order(
-    local_analytics, monkeypatch, sent_before_failure, method, params, event
+    local_analytics, monkeypatch, sent_before_failure, later_worker, method, params, event
 ):
     monkeypatch.setattr(rmcp, "_RESPONSE_TIMEOUT", 0.03)
     correlation = contextvars.ContextVar("restart_correlation")
@@ -2263,6 +2264,7 @@ def test_stopped_loop_retries_failed_tail_in_order(
         importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
     )
     capture = rmcp._ResponseCapture(1, method, claimed=True)
+    contexts = []
 
     async def start():
         context_token = correlation.set("request-tenant")
@@ -2282,6 +2284,7 @@ def test_stopped_loop_retries_failed_tail_in_order(
             )
             middleware._send("lookup_failed", None, {})
             middleware._send("later_event", None, {})
+            contexts.append(contextvars.copy_context())
         finally:
             rmcp._response.reset(token)
             correlation.reset(context_token)
@@ -2292,16 +2295,31 @@ def test_stopped_loop_retries_failed_tail_in_order(
         timer.join(0.1)
         assert timer.is_alive()
         assert attempts == [event, "lookup_failed"][: sent_before_failure + 1]
+        if later_worker:
+            worker = threading.Thread(
+                target=lambda: contexts[0].run(middleware._send, "worker_event", None, {})
+            )
+            worker.start()
+            worker.join(1)
+            assert not worker.is_alive()
+            assert [name for name, _, _ in sent] == [event][:sent_before_failure]
+            assert len(capture.pending) == 4 - sent_before_failure
         capture.flush()
         loop.run_until_complete(asyncio.sleep(0))
         loop.run_until_complete(asyncio.sleep(0))
         timer.join(1)
         assert not timer.is_alive()
-        assert [name for name, _, _ in sent] == [event, "lookup_failed", "later_event"]
+        expected = [event, "lookup_failed", "later_event"] + (["worker_event"] if later_worker else [])
+        assert [name for name, _, _ in sent] == expected
         assert (
             attempts
             == [event, "lookup_failed"][: sent_before_failure + 1]
-            + [event, "lookup_failed", "later_event"][sent_before_failure:]
+            + (
+                [event, "lookup_failed"][sent_before_failure : sent_before_failure + 1]
+                if later_worker
+                else []
+            )
+            + expected[sent_before_failure:]
         )
         assert all(tenant == "request-tenant" for _, _, tenant in sent)
         assert all(thread is threading.current_thread() for _, thread, _ in sent[sent_before_failure:])

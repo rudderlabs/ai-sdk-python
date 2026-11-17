@@ -980,6 +980,12 @@ _RESPONSE_TIMEOUT = 10.0
 _HELD_EVENTS = frozenset({"mcp_tool_called", "mcp_resource_read", "mcp_prompt_used"})
 
 
+# R1: Send each held event exactly once, in order; late settlement never resends.
+# R2: Report send failures without raising into the app.
+# R3: Keep a failed head and its tail while the owning loop is open; retry on the next drain.
+# R4: Drop failed sends only after the owning loop closes, or without an owning loop.
+# R5: At the deadline prefer the running request loop/token; otherwise drain on the timer.
+# R6: Release timers, captures and queued events after the queue empties or the loop closes.
 @dataclass
 class _ResponseCapture:
     """A request's failure event and those after it, held until its response write or request end."""
@@ -1000,6 +1006,7 @@ class _ResponseCapture:
     lock: Any = field(default_factory=threading.RLock, repr=False)
     allows: Callable[[], bool] | None = None
     """The live ``error_message`` flag, read again when the final response arrives."""
+    retry: tuple[asyncio.AbstractEventLoop, contextvars.Context] | None = None
 
     def claim(self, request_id: Any, dispatch: Any) -> bool:
         """Bind to the middleware run for this request; a nested in-process request never matches."""
@@ -1087,6 +1094,9 @@ class _ResponseCapture:
         retry: tuple[asyncio.AbstractEventLoop, contextvars.Context] | None = None,
     ) -> None:
         # Reentrant callbacks can enqueue without delaying the worker they wait for.
+        with self.lock:
+            self.retry = retry or self.retry
+            retry = self.retry
         error: BaseException | None = None
         while pending:
             handed_back = False
@@ -1101,7 +1111,7 @@ class _ResponseCapture:
                         if error is None:
                             error = exc
                         continue
-                    if sent is False and retry is not None:
+                    if sent is False and retry is not None and not retry[0].is_closed():
                         # Release ownership before crossing the loop boundary.
                         handed_back = True
                         loop, ctx = retry
@@ -1112,13 +1122,16 @@ class _ResponseCapture:
                             loop.call_soon_threadsafe(self._drain_queued, context=ctx)
                         except Exception as exc:
                             report("internal", "mcp.response", exc)
-                            self._drain_queued()
+                            if loop.is_closed():
+                                self._drain_queued()
                         return
             finally:
                 if not handed_back:
                     with self.lock:
                         pending, self.pending = self.pending, []
                         self.draining = bool(pending)
+                        if not pending:
+                            self.retry = None
         if error is not None:
             raise error
 
@@ -1881,7 +1894,15 @@ class _Middleware:
                 ):
                     first = not capture.pending and not capture.draining
                     capture.pending.append(
-                        functools.partial(self._emit, event, req, props, user_id, anonymous_id)
+                        functools.partial(
+                            contextvars.copy_context().run,
+                            self._emit,
+                            event,
+                            req,
+                            props,
+                            user_id,
+                            anonymous_id,
+                        )
                     )
                     held = True
                     if first:
