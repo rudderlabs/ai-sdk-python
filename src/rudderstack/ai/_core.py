@@ -3087,7 +3087,9 @@ class Interaction:
                 call.content = None
                 call.call_event_pending = False
 
-    def _capture_response(self, response_text: str | None, before_capture: Callable[[], None]) -> str | None:
+    def _capture_response(
+        self, response_text: str | None, before_capture: Callable[[], None], *, freeze: bool = False
+    ) -> str | None:
         """Redact the surviving answer and settle calls added by capture callbacks before emission."""
         with self._lock:
             selected = response_text if response_text is not None else self._span_response_text
@@ -3096,7 +3098,11 @@ class Interaction:
             before_capture()
             with self._lock:
                 self._filter_span_calls()
-                current = response_text if response_text is not None else self._span_response_text
+                current = (
+                    selected
+                    if freeze
+                    else (response_text if response_text is not None else self._span_response_text)
+                )
                 if current == selected:
                     self._span_parents.clear()
                     for call in self._calls:
@@ -3911,17 +3917,8 @@ class Interaction:
             except Exception as exc:
                 report("internal", "interaction.pause.stream", exc)
         self.flush_prompt()
-        # Tool rules can report model spans. Retain their evidence until all callbacks finish.
+        # Capture the surviving answer before the first pause-time tool-event pass.
         visited: set[int] = set()
-        while True:
-            with self._lock:
-                unfired = [c for c in self._tool_calls if not c.fired and id(c) not in visited]
-            if not unfired:
-                break
-            for call in unfired:
-                visited.add(id(call))
-                if not self._structured_pending(call):
-                    self._fire_tool_event(call)
         with self._lock:
             self._filter_span_calls()
         if reason is not None and not (isinstance(reason, str) and reason in _PAUSE_REASONS):
@@ -3939,7 +3936,7 @@ class Interaction:
                     if not self._structured_pending(call):
                         self._fire_tool_event(call)
 
-        masked = self._capture_response(response_text, drain_tools)
+        masked = self._capture_response(response_text, drain_tools, freeze=True)
         extras = {
             k: v
             for k, v in _drop_custom_content(extra_properties or {}, self.capture).items()

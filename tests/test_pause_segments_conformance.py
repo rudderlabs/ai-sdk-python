@@ -18,7 +18,17 @@ FIXTURE = json.loads(
 def test_pause_segments(analytics, monkeypatch, case):
     config = case["config"]
     rules = config.get("event_rules")
+    redactors = []
+
+    def redact(text):
+        for n, hook in enumerate(redactors):
+            if hook["text"] == text:
+                run(redactors.pop(n)["steps"])
+                break
+        return text
+
     configure(
+        redact=redact,
         emit_llm_calls=config.get("emit_llm_calls", False),
         capture_content=config.get("capture_content", False),
         **(
@@ -93,6 +103,8 @@ def test_pause_segments(analytics, monkeypatch, case):
                         )
             elif op == "on_event":
                 hooks.append(step)
+            elif op == "on_redact":
+                redactors.append(step)
             elif op == "pause":
                 snapshot = current.pause()
                 if step.get("json"):
