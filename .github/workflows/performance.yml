@@ -1,0 +1,97 @@
+name: Performance
+
+on:
+  push:
+    branches: ['main']
+  # No base-branch filter: stacked PRs target other feature branches.
+  pull_request:
+    types: ['opened', 'reopened', 'synchronize']
+  schedule:
+    # Nightly load soak.
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+env:
+  UV_VERSION: '0.12.24'
+  FORCE_COLOR: '1'
+
+jobs:
+  bench:
+    # Timings vary too much on shared runners to gate on; the numbers go to the job summary.
+    name: Benchmarks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read # actions/checkout
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.2.0 (newest release on the org allow-list)
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: '3.12'
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --locked --all-extras --no-extra litellm --no-extra all --no-extra crewai
+
+      - name: Run benchmarks
+        env:
+          # Extra peak memory per op must stay within tests/bench/memory_budget.json.
+          BENCH_GATE: '1'
+        run: uv run --no-sync pytest -m bench tests/bench
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-python
+          path: tests/bench/results/
+
+  load:
+    name: Load test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # actions/checkout
+    env:
+      # A 30-second smoke on PRs; a 5-minute soak on main and every night.
+      LOAD_SECONDS: ${{ github.event_name == 'pull_request' && '30' || '300' }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.2.0 (newest release on the org allow-list)
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: '3.12'
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --locked --all-extras --no-extra litellm --no-extra all --no-extra crewai
+
+      - name: Run the load test
+        run: uv run --no-sync pytest -m load tests/load

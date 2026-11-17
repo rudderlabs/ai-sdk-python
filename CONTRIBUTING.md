@@ -52,6 +52,8 @@ CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs these on every 
 | Unit tests + coverage | `uv run pytest --cov` (fails under 90%) |
 | Cross-SDK conformance fixtures | `uv run pytest tests/test_conformance.py tests/tracing/test_tracing_conformance.py tests/tracing/test_tracing_product_events_conformance.py tests/test_check.py` |
 | Examples end to end (incl. their 429 paths), OTLP payloads posted to a real Collector | `uv run pytest -m "e2e or otlp_receiver"` (see [below](#how-the-tests-work) for `OTLP_RECEIVER_URL`) |
+| Overhead benchmarks: per interaction, per stream chunk and per MCP call, with and without the SDK ([docs/performance.md](docs/performance.md)) | `uv run pytest -m bench tests/bench` |
+| Load test: sustained interactions and MCP calls through the real RudderStack client to a local data plane (`LOAD_SECONDS`, `LOAD_RATE`) | `uv run pytest -m load tests/load` |
 | Build and check distributions | `uv build --no-sources --package rudderstack-ai`, then `./scripts/check-dist.sh` |
 | LiteLLM SDK, `mcp` 1.x | see [Setup](#setup) |
 

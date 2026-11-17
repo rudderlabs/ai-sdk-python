@@ -6,6 +6,8 @@ updates:
       interval: 'weekly'
     cooldown:
       default-days: 7
+      exclude:
+        - 'rudderlabs/*'
     labels:
       - 'dependencies'
       - 'github_actions'
@@ -26,6 +28,8 @@ updates:
       interval: 'weekly'
     cooldown:
       default-days: 7
+      exclude:
+        - 'rudder-sdk-python'
     labels:
       - 'dependencies'
     open-pull-requests-limit: 4

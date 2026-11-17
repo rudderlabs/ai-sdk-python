@@ -547,6 +547,8 @@ signal.signal(signal.SIGTERM, lambda *_: rudderstack.ai.shutdown())  # or in you
 
 **Production.** Tracking failures are contained and reported through `on_error` ([Troubleshooting](#troubleshooting)). Memory is capped by `limits` ([Configuration](#configuration)): past a cap new interactions run untracked, and an interaction left open for an hour is ended as `incomplete` with `end_reason: ttl_expired`. For bursty traffic, size the client: `upload_size` (events per request, 100 by default) and `max_queue_size` (10,000; past it events are dropped, reported as `limit_reached`).
 
+**Overhead.** The SDK adds about 0.4 ms to an interaction with one wrapped model call on a 2-core CI runner (0.15 ms on a laptop), against hundreds of milliseconds for the model call itself, and about 0.2 ms to an MCP `tools/call`. Content capture adds a few milliseconds of masking. [Budget, measurements, load test and limits](docs/performance.md).
+
 ## Events
 
 | Event | When |
