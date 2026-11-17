@@ -2506,6 +2506,7 @@ class Interaction:
     def _enrich_repeat(
         self,
         seen: _Call,
+        notices: list[Exception],
         agent_name: str | None,
         call_purpose: str | None,
         fallback_used: bool | None,
@@ -2585,6 +2586,7 @@ class Interaction:
                     if raw is not None and priced is None:
                         raise ValueError("credits hook must return a finite nonnegative amount or None")
                 except Exception as exc:
+                    priced = None
                     report("user_callback", "credits", exc)
                 finally:
                     self._lock.acquire()
@@ -2593,15 +2595,7 @@ class Interaction:
                     break
             else:
                 priced = None
-                self._lock.release()
-                try:
-                    report(
-                        "credits_unstable",
-                        "credits",
-                        RuntimeError("pricing basis changed during three credits attempts"),
-                    )
-                finally:
-                    self._lock.acquire()
+                notices.append(RuntimeError("pricing basis changed during three credits attempts"))
         # A hook can close the segment. Its tombstone still deduplicates this repeat.
         if self._ended or not any(call is seen for call in self._calls):
             return
@@ -2612,6 +2606,18 @@ class Interaction:
             self._emit_pending_calls(ready_only=True)
         finally:
             self._lock.acquire()
+
+    @contextlib.contextmanager
+    def _pricing_lock(self) -> Iterator[list[Exception]]:
+        """Settle retained usage before reporting notices that can re-enter the interaction."""
+        notices: list[Exception] = []
+        try:
+            with self._lock:
+                yield notices
+        finally:
+            # Like the cap notice, deliver only after the mutation's lock hold has ended.
+            for notice in notices:
+                report("credits_unstable", "credits", notice)
 
     def _record(
         self,
@@ -2687,7 +2693,7 @@ class Interaction:
         if handle is not None:
             handle.content = content
             handle.content_captured = True
-        with self._lock:
+        with self._pricing_lock() as notices:
             if self._ended and not (from_span and self.accepts_span_calls):
                 logger.debug("rudderstack.ai: call reported after interaction %s ended", self.id)
                 return False
@@ -2714,6 +2720,7 @@ class Interaction:
                             else:
                                 self._enrich_repeat(
                                     seen,
+                                    notices,
                                     agent_name,
                                     call_purpose,
                                     fallback_used,
@@ -2900,11 +2907,7 @@ class Interaction:
                                 duplicate.pricing_active = False
                         if duplicate is None or version == duplicate.pricing_revision:
                             return priced
-                    report(
-                        "credits_unstable",
-                        "credits",
-                        RuntimeError("pricing basis changed during three credits attempts"),
-                    )
+                    notices.append(RuntimeError("pricing basis changed during three credits attempts"))
                     return None
 
                 segment_calls = self._calls
@@ -3006,6 +3009,7 @@ class Interaction:
                             self._pending_overflow[overflow_key] = replace(
                                 call,
                                 matched=True,
+                                call_event_pending=True,
                                 span_source=None,
                                 answer_text=None,
                                 fold=_Fold(
@@ -3198,6 +3202,8 @@ class Interaction:
                     return
             for call in pending:
                 with self._lock:
+                    if not call.call_event_pending:
+                        continue
                     call.call_event_pending = False
                     call.call_event_emitted = True
                 self._emit_llm_call(call, call.response_id)
