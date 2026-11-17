@@ -1072,6 +1072,15 @@ class _ResponseCapture:
             if pending:
                 self._drain(pending, retry)
 
+    def _drain_queued(self) -> None:
+        with self.lock:
+            if self.draining:
+                return
+            pending, self.pending = self.pending, []
+            self.draining = bool(pending)
+        if pending:
+            self._drain(pending)
+
     def _drain(
         self,
         pending: list[Callable[[], bool]],
@@ -1093,16 +1102,17 @@ class _ResponseCapture:
                             error = exc
                         continue
                     if sent is False and retry is not None:
-                        # Keep drain ownership so a concurrent flush cannot resend the tail.
+                        # Release ownership before crossing the loop boundary.
                         handed_back = True
                         loop, ctx = retry
+                        with self.lock:
+                            self.pending[:0] = pending[index:]
+                            self.draining = False
                         try:
-                            loop.call_soon_threadsafe(self._drain, pending[index:], context=ctx)
+                            loop.call_soon_threadsafe(self._drain_queued, context=ctx)
                         except Exception as exc:
                             report("internal", "mcp.response", exc)
-                            with self.lock:
-                                self.pending.clear()
-                                self.draining = False
+                            self._drain_queued()
                         return
             finally:
                 if not handed_back:
@@ -1126,6 +1136,16 @@ class _ResponseCapture:
         def fallback() -> None:
             retry = (loop, ctx.copy()) if loop is not None and not loop.is_closed() else None
             self.flush(retry=retry)
+            if loop is not None:
+                while True:
+                    with self.lock:
+                        if not self.pending and not self.draining:
+                            return
+                    if loop.is_closed():
+                        self._drain_queued()
+                        return
+                    completed.clear()
+                    completed.wait(0.5)
 
         if loop is not None and loop.is_running() and not loop.is_closed():
             try:
@@ -1847,17 +1867,16 @@ class _Middleware:
         held = False
         if capture is not None:
             with capture.lock:
-                if capture.draining or (
-                    capture.claimed
-                    and not capture.closed
-                    and (
-                        capture.pending
-                        or (
-                            self.capture.error_message
-                            and event in _HELD_EVENTS
-                            and props.get("tool_status") == "error"
-                            and props.get("error_type") != "cancelled"
-                        )
+                if (
+                    capture.draining
+                    or capture.pending
+                    or (
+                        capture.claimed
+                        and not capture.closed
+                        and self.capture.error_message
+                        and event in _HELD_EVENTS
+                        and props.get("tool_status") == "error"
+                        and props.get("error_type") != "cancelled"
                     )
                 ):
                     first = not capture.pending and not capture.draining
@@ -1893,6 +1912,8 @@ class _Middleware:
                 report("internal", "mcp.response", schedule_error)
                 capture.flush()
             if held:
+                if capture.closed:
+                    capture._drain_queued()
                 return
         self._emit(event, req, props, user_id, anonymous_id)
 
