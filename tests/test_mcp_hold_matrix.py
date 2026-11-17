@@ -1,7 +1,7 @@
 """SDK-6938 hold design, exercised through wrapped requests.
 1. Failed captured requests await final write or 10 s on their asyncio/Trio loop;
    cancellation emits E1, then queued E2/E3, without error_message.
-2. A weak registry drains at flush/shutdown/exit when the loop never runs again;
+2. Flush drains closed/no-loop holds; shutdown/exit drain all remaining holds;
    without a loop, only write settlement or registry drain emits.
 3. One idempotent settlement detaches under a short lock; app code runs outside it
    in the captured request context, preserving order and BaseException propagation.
@@ -30,6 +30,9 @@ from test_mcp_error_message import REQUESTS, V1, Error, build, connect, types
 STATES = [
     "write",
     "worker_write",
+    "running_flush",
+    "running_aflush",
+    "running_worker_flush",
     "failed_write",
     "deadline",
     "deadline_transient",
@@ -38,10 +41,12 @@ STATES = [
     "asyncio_run_end",
     "stop_restart",
     "stopped_flush",
+    "stopped_aflush",
     "stopped_write_flush",
     "stopped_shutdown",
     "stopped_exit",
     "closed_drain",
+    "closed_aflush",
     "no_loop_write",
     "no_loop_drain",
     "trio_write",
@@ -170,6 +175,16 @@ def test_hold_matrix(local_analytics, monkeypatch, state, request_index, bound, 
         armed = True
         if state in ("write", "trio_write", "failed_write"):
             captures[0].flush(None if state == "failed_write" else responses[id(captures[0])])
+        elif state.startswith("running_"):
+            if state == "running_aflush":
+                await rudderstack.ai.aflush()
+            elif state == "running_worker_flush":
+                await asyncio.to_thread(rudderstack.ai.flush)
+            else:
+                rudderstack.ai.flush()
+            assert not sent and captures[0].pending
+            worker(lambda: captures[0].flush(responses[id(captures[0])]))
+            await anyio.sleep(0.01)
         elif state == "worker_write":
             worker(lambda: captures[0].flush(responses[id(captures[0])]))
             await anyio.sleep(0.01)
@@ -200,22 +215,31 @@ def test_hold_matrix(local_analytics, monkeypatch, state, request_index, bound, 
             loop.run_until_complete(start())
         capture = captures[0]
         ref = weakref.ref(capture)
-        if state.startswith("stop") or state == "closed_drain":
+        if state.startswith(("stop", "closed")):
             time.sleep(0.06)
             assert not sent and capture.pending
             if state == "stop_restart":
                 loop.run_until_complete(asyncio.sleep(0.03))
             else:
-                if state == "closed_drain":
+                if state.startswith("closed"):
                     loop.close()
                 if state == "stopped_write_flush":
                     worker(lambda: capture.flush(responses[id(capture)]))
                 if state in ("stopped_flush", "stopped_write_flush"):
                     rudderstack.ai.flush()
+                elif state in ("stopped_aflush", "closed_aflush"):
+                    asyncio.run(rudderstack.ai.aflush())
+                elif state == "closed_drain":
+                    rudderstack.ai.flush()
                 elif state == "stopped_shutdown":
                     rudderstack.ai.shutdown()
                 else:
                     rmcp._drain_held_captures()
+                if state in ("stopped_flush", "stopped_aflush", "stopped_write_flush"):
+                    assert not sent and capture.pending and not capture.closed
+                    loop.run_until_complete(asyncio.sleep(0.06))
+                if state.startswith("closed"):
+                    assert not any(task.get_loop() is loop for task in rmcp._hold_tasks)
         elif state.startswith("no_loop"):
             assert not sent
             if state == "no_loop_write":
@@ -223,8 +247,6 @@ def test_hold_matrix(local_analytics, monkeypatch, state, request_index, bound, 
             else:
                 rmcp._drain_held_captures()
         dropped = bound and state in (
-            "stopped_flush",
-            "stopped_write_flush",
             "stopped_shutdown",
             "stopped_exit",
             "closed_drain",
@@ -238,7 +260,13 @@ def test_hold_matrix(local_analytics, monkeypatch, state, request_index, bound, 
         )
         assert bool(errors) == (dropped or state == "deadline_transient")
         if sent:
-            written = state in ("write", "worker_write", "trio_write", "no_loop_write")
+            written = state.startswith("running_") or state in (
+                "write",
+                "worker_write",
+                "trio_write",
+                "no_loop_write",
+                "stopped_write_flush",
+            )
             assert ("error_message" in sent[0][3]) == written
             if written:
                 assert redacted == [event]
@@ -412,22 +440,19 @@ def test_never_started_task_releases_capture(local_analytics, drain):
     assert not local_analytics.named("mcp_tool_called")
     task = next(t for t in rmcp._hold_tasks if t.get_loop() is loop)
     assert task.get_coro().cr_await is None
+    loop.close()
     if drain == "aflush":
         asyncio.run(rudderstack.ai.aflush())
     else:
         rmcp._drain_held_captures()
     assert len(local_analytics.named("mcp_tool_called")) == 1
     assert len(local_analytics.named("later_event")) == 1
+    assert task not in rmcp._hold_tasks
+    task._log_destroy_pending = False
+    task.get_coro().close()
     capture = None
     gc.collect()
     assert ref() is None
-
-    async def finish():
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-
-    loop.run_until_complete(finish())
-    loop.close()
 
 
 def test_process_exit_drains_closed_loop():

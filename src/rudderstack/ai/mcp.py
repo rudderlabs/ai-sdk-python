@@ -993,6 +993,7 @@ class _ResponseHolder:
     loop: asyncio.AbstractEventLoop | None = None
     trio_token: Any = None
     done: Any = None
+    task: asyncio.Task[None] | None = None
 
     def settle(self, response: Any = None) -> None:
         capture = self.capture
@@ -1012,11 +1013,13 @@ class _ResponseHolder:
             self.settle()
 
 
-def _drain_held_captures() -> None:
+def _drain_held_captures(*, orphaned_only: bool = False) -> None:
     error: BaseException | None = None
     with _held_lock:
         holders = list(_held_captures)
     for holder in holders:
+        if orphaned_only and holder.loop is not None and not holder.loop.is_closed():
+            continue
         try:
             holder.settle()
         except BaseException as exc:
@@ -1102,7 +1105,10 @@ class _ResponseCapture:
             except BaseException:
                 coroutine.close()
                 raise
-            _hold_tasks.add(task)
+            with self.lock:
+                holder.task = task
+                if not self.closed:
+                    _hold_tasks.add(task)
             task.add_done_callback(_hold_tasks.discard, context=contextvars.Context())
 
     def flush(self, response: Any = None) -> None:
@@ -1148,6 +1154,9 @@ class _ResponseCapture:
                 holder.capture = None
                 with _held_lock:
                     _held_captures.discard(holder)
+                    if holder.task is not None:
+                        _hold_tasks.discard(holder.task)
+                        holder.task = None
             props, allows, method = self.props, self.allows, self.method
             ctx, self.context = self.context, None
             self.props = self.allows = self.dispatch = self.writer = self.response = None
