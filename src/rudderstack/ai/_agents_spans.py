@@ -219,7 +219,11 @@ class AgentsIntegrationSpans:
                 }
             )
         handle.set_attributes(attrs)
-        error = get(get(sdk, "error"), "message")
+        # A failed span stays failed even when its error message can't be read.
+        failure = _span._read(lambda: get(sdk, "error"))
+        error = _span._read(lambda: get(failure, "message"))
+        if error is None and failure is not None:
+            error = "error"
         if (
             get(data, "type") == "function"
             and isinstance(output, str)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import copy
 import functools
 import importlib
 import itertools
@@ -681,9 +682,22 @@ def _send(handle: SpanHandle, error: Any, failed: bool, content_masked: bool) ->
     analytics = handle.analytics
     if analytics is None:
         return
-    normalized, end = _normalized(handle, error, failed)
-    core = handle.delivery_core if handle.otel_replaced or handle.otel_covered else None
-    message = span_message(normalized, delivery_core=core, **_message_options(handle, content_masked))
+    suppressed = _suppressed(handle)
+    end = max(handle.started_ns, handle.finished_ns if handle.finished_ns is not None else time.time_ns())
+    try:
+        normalized, end = _normalized(handle, error, failed)
+        message = span_message(
+            normalized,
+            delivery_core=handle.delivery_core if suppressed else None,
+            **_message_options(handle, content_masked),
+        )
+    except Exception:
+        # The OTel span is gone: the call still goes out as its admitted core.
+        if not suppressed:
+            raise
+        message = None
+    if message is None and suppressed:
+        message = _completion_core(handle, failed, end)
     if message:
         note_client(analytics)
         analytics.track(
@@ -695,6 +709,84 @@ def _send(handle: SpanHandle, error: Any, failed: bool, content_masked: bool) ->
             message_id=message["messageId"],
             timestamp=datetime.fromtimestamp(end // 1_000_000 / 1000, UTC),
         )
+
+
+def _suppressed(handle: SpanHandle) -> bool:
+    """This SDK span covered or replaced an OTel span: it must go out, at least as its admitted core."""
+    return (handle.otel_covered or handle.otel_replaced) and handle.delivery_core is not None
+
+
+def _read(read: Callable[[], Any]) -> Any:
+    """A caller-owned value, or ``None`` when reading it raises: one field never discards the others."""
+    try:
+        return read()
+    except Exception:
+        return None
+
+
+def _completion_attributes(attributes: dict[str, Any]) -> dict[str, Any]:
+    """Each attribute read and made portable on its own; one that raises is left out."""
+    out = {}
+    for key, value in attributes.items():
+        plain = _read(functools.partial(strip_binary, value))
+        if plain is not None:
+            out[key] = plain
+    return out
+
+
+def _decode(value: dict[str, Any]) -> Any:
+    if "arrayValue" in value:
+        return [_decode(v) for v in value["arrayValue"].get("values", [])]
+    if "kvlistValue" in value:
+        return {kv["key"]: _decode(kv["value"]) for kv in value["kvlistValue"].get("values", [])}
+    if "intValue" in value:
+        return int(value["intValue"])
+    return next(iter(value.values()), None)
+
+
+def _admitted_attributes(core: dict[str, Any]) -> dict[str, Any]:
+    """The span attributes admitted with the core: no caller-owned objects or capture hooks."""
+    span = core["properties"]["otlp"]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+    return {a["key"]: _decode(a["value"]) for a in span["attributes"]}
+
+
+def _completion_core(handle: SpanHandle, failed: bool, end: int) -> dict[str, Any]:
+    """The admitted core with the final IDs, timing and status."""
+    from ._span_event import iso
+
+    core = copy.deepcopy(handle.delivery_core)
+    assert core is not None
+    start = handle.started_ns
+    properties = core["properties"]
+    properties.update(
+        {
+            "trace_id": handle.trace_id,
+            "span_id": handle.span_id,
+            "parent_span_id": handle.parent_span_id,
+            "start_time": iso(start),
+            "end_time": iso(end),
+            "duration_ms": (max(0, end - start) // 1000) / 1000,
+            "status_code": "error" if failed else "ok",
+            "truncated": True,
+        }
+    )
+    span = properties["otlp"]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+    span.update(
+        {
+            "traceId": handle.trace_id,
+            "spanId": handle.span_id,
+            "startTimeUnixNano": str(start),
+            "endTimeUnixNano": str(end),
+            "status": {"code": 2 if failed else 1},
+        }
+    )
+    if handle.parent_span_id:
+        span["parentSpanId"] = handle.parent_span_id
+    else:
+        span.pop("parentSpanId", None)
+    core["messageId"] = f"{handle.trace_id}-{handle.span_id}"
+    core["timestamp"] = properties["end_time"]
+    return core
 
 
 def _message_options(handle: SpanHandle, content_masked: bool) -> dict[str, Any]:
@@ -711,7 +803,15 @@ def _message_options(handle: SpanHandle, content_masked: bool) -> dict[str, Any]
 def _normalized(handle: SpanHandle, error: Any, failed: bool) -> tuple[Any, int]:
     """The SDK span as a normalized span, and its end time."""
     i = handle.interaction
-    attributes = dict(handle.attributes or {})
+    suppressed = _suppressed(handle)
+    attributes = (
+        {
+            **_admitted_attributes(handle.delivery_core or {}),
+            **_completion_attributes(dict(handle.attributes or {})),
+        }
+        if suppressed
+        else dict(handle.attributes or {})
+    )
     if i:
         attributes["rudderstack.interaction_id"] = handle.interaction_id
         if handle.conversation_id:
@@ -725,7 +825,11 @@ def _normalized(handle: SpanHandle, error: Any, failed: bool) -> tuple[Any, int]
         else:
             attributes.pop(key, None)
     end = max(handle.started_ns, handle.finished_ns if handle.finished_ns is not None else time.time_ns())
-    error_message = str(error) if isinstance(error, BaseException | str) else None
+    error_message = (
+        (_read(lambda: str(error)) if suppressed else str(error))
+        if isinstance(error, BaseException | str)
+        else None
+    )
     error_type = (
         type(error).__name__
         if isinstance(error, BaseException)
