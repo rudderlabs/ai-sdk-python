@@ -716,8 +716,14 @@ class _SessionTracker:
     def _idle(self, event: dict[str, Any], at: int | None) -> None:
         stop = _obj(event.get("stop_reason")) or {}
         reason = _str(stop.get("type"))
-        # Still waiting on the app: nothing to resume yet.
-        turn = self._turn if reason == "requires_action" else self._ending("session.status_idle", at)
+        # Still waiting on the app: nothing to resume yet. A pause right after the running event
+        # (a subagent's tool) still opens and pauses that turn.
+        if reason != "requires_action":
+            turn = self._ending("session.status_idle", at)
+        elif self._turn is None and self._running_owner is not None:
+            turn = self._open("session.status_idle", at)
+        else:
+            turn = self._turn
         if turn is None:
             return
         if reason == "requires_action":
@@ -991,6 +997,10 @@ def _plain_copy(value: Any, seen: dict[int, Any]) -> Any:
         seen[id(value)] = items
         items.extend(_plain_copy(item, seen) for item in value)
         return items
+    if isinstance(value, tuple):
+        # Element-wise, so a mutable dict inside a tuple is not shared; the cycle is not reachable
+        # through an immutable tuple, so no placeholder is needed.
+        return tuple(_plain_copy(item, seen) for item in value)
     if isinstance(value, set):
         return set(value)
     return value
@@ -1008,6 +1018,8 @@ def _tracker(
     if _core.tracking_suppressed():
         return None  # the SDK's own work (a classifier or evaluator call) is never tracked
     conversation_id = interaction_kwargs.pop("conversation_id", None)
+    # Each turn's answer is its own: a resume snapshot would merge every turn into one.
+    interaction_kwargs.pop("resume", None)
     # The options as given now: the caller changing a mapping later does not change a turn.
     interaction_kwargs = {
         key: value if key in _LIVE else _plain_copy(value, {}) for key, value in interaction_kwargs.items()

@@ -2261,3 +2261,63 @@ def test_keeps_the_requests_cookies_as_they_were_when_the_stream_was_wrapped(ana
     _drain(tracked, is_async)
     rudderstack.ai.flush()
     assert [e["anonymousId"] for e in analytics.events] == ["original", "original"]
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("running", ["session.status_running", "session.status_rescheduled"])
+def test_pauses_a_turn_whose_running_event_is_followed_by_requires_action(analytics, is_async, running):
+    def at(ms: int) -> str:
+        return (
+            (datetime(2026, 11, 16, 10, tzinfo=UTC) + timedelta(milliseconds=ms))
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z")
+        )
+
+    def stream(tag: str, start: int) -> list[dict[str, Any]]:
+        return [
+            {"id": f"sevt_rp_r{tag}_{running}", "type": running, "processed_at": at(start)},
+            {
+                "id": f"sevt_rp_i{tag}_{running}",
+                "type": "session.status_idle",
+                "stop_reason": {"type": "requires_action", "event_ids": ["sevt_child_tool"]},
+                "processed_at": at(start + 200),
+            },
+        ]
+
+    session = {"id": f"sesn_running_pause_{running}_{is_async}"}
+    _drain(_wrap(stream("1", 0), is_async, session=session), is_async)
+    _drain(_wrap(stream("2", 1000), is_async, session=session), is_async)
+    rudderstack.ai.flush()
+    responses = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert [r["response_status"] for r in responses] == ["paused", "paused"]
+    assert len({r["interaction_id"] for r in responses}) == 1
+    assert 190 <= responses[0]["latency_ms"] <= 250
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+def test_keeps_a_tuple_in_the_context_as_it_was_when_the_stream_was_wrapped(analytics, is_async):
+    nested = {"plan": "original"}
+    events = SCENARIOS["text_turn_capture"]["streams"][0]["events"]
+    session = {"id": f"sesn_tuple_context_{is_async}"}
+    tracked = _wrap(events, is_async, session=session, context={"items": (nested,)})
+    nested["plan"] = "later"
+    _drain(tracked, is_async)
+    rudderstack.ai.flush()
+    assert analytics.events
+    for e in analytics.events:
+        assert e["context"]["items"][0]["plan"] == "original"
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+def test_ignores_a_resume_snapshot_each_turn_is_its_own_answer(analytics, is_async):
+    snapshot = start_interaction(user_id="u", emit_prompt=False).pause()
+    assert snapshot is not None
+    events = SCENARIOS["text_turn_capture"]["streams"][0]["events"]
+    for name in ("a", "b"):
+        session = {"id": f"sesn_resume_{name}_{is_async}"}
+        _drain(_wrap(events, is_async, session=session, resume=snapshot), is_async)
+    rudderstack.ai.flush()
+    answers = [e["properties"] for e in analytics.named("ai_response_received")]
+    ids = [a["interaction_id"] for a in answers if a["response_status"] == "success"]
+    assert len(ids) == 2
+    assert len({*ids, snapshot["interaction_id"]}) == 3
