@@ -2238,6 +2238,15 @@ def test_carries_a_tool_already_recorded_at_the_call_cap_when_a_pause_names_it(a
             "model_usage": {"input_tokens": 1, "output_tokens": 1},
             "processed_at": at(150),
         },
+        # The bounded draft buffer now spills held before bash arrives. Fill it again so
+        # bash is still recorded into the core before the pause, exercising the same D2 gap.
+        {
+            "id": "sevt_rec_spill",
+            "type": "agent.tool_use",
+            "name": "spill",
+            "input": {},
+            "processed_at": at(175),
+        },
         {
             "id": "sevt_rec_i",
             "type": "session.status_idle",
@@ -2379,3 +2388,305 @@ def test_ignores_a_resume_snapshot_each_turn_is_its_own_answer(analytics, is_asy
     ids = [a["interaction_id"] for a in answers if a["response_status"] == "success"]
     assert len(ids) == 2
     assert len({*ids, snapshot["interaction_id"]}) == 3
+
+
+def _whole_event(kind: str, **extra: Any) -> dict[str, Any]:
+    return {"type": kind, **extra}
+
+
+def _whole_call(**extra: Any) -> dict[str, Any]:
+    return _whole_event(
+        "span.model_request_end", model_usage={"input_tokens": 10, "output_tokens": 2}, **extra
+    )
+
+
+def _whole_idle(kind: str = "end_turn", event_ids: list[str] | None = None) -> dict[str, Any]:
+    return _whole_event("session.status_idle", stop_reason={"type": kind, "event_ids": event_ids or []})
+
+
+def _across_whole_state(
+    analytics, path, asynchronous, first, second, check, changed=None, control_first=None
+):
+    """Check both an uninterrupted control and a split, through sync and async public streams."""
+    rudderstack.ai.configure(emit_llm_calls=True, capture_content=True, tool_breakdown=True)
+    register_price("claude-haiku-5-5", provider="anthropic", input_per_mtok=1, output_per_mtok=2)
+    register_price("different-model", provider="anthropic", input_per_mtok=100, output_per_mtok=200)
+    options = {"session": {"id": "whole-state"}, "model": "claude-haiku-5-5", "agent_name": "original"}
+
+    async def feed(events):
+        for event in events:
+            yield event
+
+    def consume_events(events, opts):
+        if asynchronous:
+
+            async def read():
+                async with contextlib.aclosing(atrack_session_events(feed(events), **opts)) as tracked:
+                    async for _ in tracked:
+                        pass
+
+            asyncio.run(read())
+        else:
+            consume({"events": events}, opts)
+
+    for split in (False, True):
+        _clear_sessions()
+        before = len(analytics.events)
+
+        def read(split=split):
+            if split:
+                consume_events(first + ([_whole_idle("requires_action")] if path == "pause" else []), options)
+                consume_events(second, {**options, **(changed or {})})
+            else:
+                consume_events((control_first if control_first is not None else first) + second, options)
+
+        if path == "reconnect":
+            with ai_interaction(user_id="u"):
+                read()
+        else:
+            read()
+        check(analytics.events[before:])
+
+
+def _whole_properties(events, name):
+    return [e["properties"] for e in events if e["event"] == name]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("path", ["reconnect", "pause"])
+def test_request_keeps_starting_model_and_agent_across(analytics, path, asynchronous):
+    def check(events):
+        calls = _whole_properties(events, "ai_llm_response_received")
+        assert len(calls) == 1
+        assert calls[0]["model"] == "claude-haiku-5-5"
+        assert calls[0]["agent_name"] == "original"
+        assert calls[0]["cost_usd"] == 0.000014
+
+    _across_whole_state(
+        analytics,
+        path,
+        asynchronous,
+        [_whole_event("user.message"), _whole_event("span.model_request_start", id="request")],
+        [_whole_call(model_request_start_id="request"), _whole_idle()],
+        check,
+        {"model": "different-model", "agent_name": "replacement"},
+    )
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("path", ["reconnect", "pause"])
+def test_interrupt_survives(analytics, path, asynchronous):
+    def check(events):
+        assert _whole_properties(events, "ai_response_received")[-1]["response_status"] == "cancelled"
+
+    _across_whole_state(
+        analytics,
+        path,
+        asynchronous,
+        [_whole_event("user.message"), _whole_event("user.interrupt")],
+        [_whole_call(), _whole_idle()],
+        check,
+    )
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("path", ["reconnect", "pause"])
+def test_grader_keeps_primary_model_across(analytics, path, asynchronous):
+    def check(events):
+        responses = _whole_properties(events, "ai_response_received")
+        assert responses[-1]["primary_model"] == "claude-haiku-5-5"
+        assert sum(p.get("compaction_count", 0) for p in responses) == 1
+        assert sum(p["llm_call_count"] for p in responses) == 2
+
+    _across_whole_state(
+        analytics,
+        path,
+        asynchronous,
+        [
+            _whole_event("user.message"),
+            _whole_call(),
+            _whole_event("agent.thread_context_compacted"),
+            _whole_event("span.outcome_evaluation_start", id="grader"),
+        ],
+        [
+            _whole_event(
+                "span.outcome_evaluation_end",
+                outcome_evaluation_start_id="grader",
+                usage={"input_tokens": 100},
+            ),
+            _whole_idle(),
+        ],
+        check,
+    )
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("path", ["reconnect", "pause"])
+def test_retry_error_without_request_start_survives(analytics, path, asynchronous):
+    def check(events):
+        assert _whole_properties(events, "ai_llm_response_received")[-1]["error_type"] == "rate_limit"
+
+    first = [
+        _whole_event("user.message"),
+        _whole_event("agent.message", content=[{"type": "text", "text": "partial"}]),
+        _whole_event(
+            "session.error", error={"type": "model_rate_limited_error", "retry_status": {"type": "retrying"}}
+        ),
+    ]
+    # The control reads the start; the split stream joins mid-request, as in Node.
+    control = [first[0], _whole_event("span.model_request_start", id="uninterrupted-start"), *first[1:]]
+    _across_whole_state(
+        analytics,
+        path,
+        asynchronous,
+        first,
+        [_whole_call(is_error=True), _whole_idle()],
+        check,
+        control_first=control,
+    )
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("path", ["reconnect", "pause"])
+def test_subagent_approval_alone_survives(analytics, path, asynchronous):
+    def check(events):
+        assert _whole_properties(events, "ai_response_received")[-1]["pause_reason"] == "approval"
+
+    _across_whole_state(
+        analytics,
+        path,
+        asynchronous,
+        [
+            _whole_event("user.message"),
+            _whole_event(
+                "agent.tool_use",
+                id="child-tool",
+                session_thread_id="child",
+                evaluated_permission="ask",
+                name="approval",
+            ),
+        ],
+        [_whole_event("agent.thinking"), _whole_idle("requires_action", ["child-tool"])],
+        check,
+    )
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+def test_tool_keeps_starting_agent_across_pause(analytics, asynchronous):
+    def check(events):
+        tools = [
+            t for p in _whole_properties(events, "ai_response_received") for t in p.get("tool_breakdown", [])
+        ]
+        assert len(tools) == 1
+        assert tools[0]["agent_name"] == "original"
+        assert tools[0]["tool_name"] == "lookup"
+        assert tools[0]["call_count"] == 1
+        assert tools[0].get("error_count", 0) == 0
+
+    _across_whole_state(
+        analytics,
+        "pause",
+        asynchronous,
+        [
+            _whole_event("user.message"),
+            _whole_event("agent.custom_tool_use", id="tool", name="lookup", input={}),
+        ],
+        [_whole_event("user.custom_tool_result", custom_tool_use_id="tool", content="done"), _whole_idle()],
+        check,
+        {"agent_name": "replacement"},
+    )
+
+
+def _whole_tracker(session="inspect", interaction=None):
+    return claude_managed_agents._SessionTracker(
+        session={"id": session},
+        model=None,
+        agent_name=None,
+        analytics=None,
+        interaction=interaction,
+        conversation_id=None,
+        options={},
+    )
+
+
+def test_covers_every_real_opened_turn_field_with_state_or_the_explicit_stream_local_list(analytics):
+    from dataclasses import fields
+
+    tracker = _whole_tracker()
+    tracker.observe(_whole_event("user.message"))
+    turn = tracker._turn
+    assert turn is not None
+    locals_ = set(claude_managed_agents._STREAM_LOCAL_TURN_KEYS)
+    assert {f.name for f in fields(turn)} == {"state", *locals_}
+    assert {f.name for f in fields(turn.state)} == {
+        "continuation",
+        "prompted",
+        "prompt_text",
+        "starts",
+        "model_error",
+        "request_text",
+        "calls",
+        "tools",
+        "recorded",
+        "blocking",
+        "answer",
+        "interrupted",
+        "error_type",
+        "compactions",
+        "prompt_sent",
+        "last_model",
+        "has_grader",
+        "request_seen",
+    }
+    assert not locals_.intersection(f.name for f in fields(turn.state))
+    tracker.close()
+
+
+def test_bounds_carried_entries_and_every_turn_state_map_and_evicts_the_oldest(analytics):
+    rudderstack.ai.configure(limits={"max_map_entries": 2})
+    tracker = _whole_tracker()
+    tracker.observe(_whole_event("user.message"))
+    turn = tracker._turn
+    assert turn is not None
+    for entries in (turn.state.starts, turn.state.recorded, turn.state.blocking, turn.state.tools):
+        for key in ("oldest", "middle", "newest"):
+            entries[key] = None
+        assert list(entries) == ["middle", "newest"]
+        entries.clear()  # synthetic values must not be consumed by normal flush
+    tracker.close()
+    _clear_sessions()
+    for borrowed in (False, True):
+        interaction = start_interaction(emit_prompt=False) if borrowed else None
+        for session in ("oldest", "middle", "newest"):
+            tracker = _whole_tracker(session, interaction)
+            tracker.observe(_whole_event("user.message"))
+            tracker.observe(_whole_idle("requires_action"))
+            tracker.close()
+        entries = claude_managed_agents._borrowed_turns if borrowed else claude_managed_agents._paused_turns
+        assert list(entries) == ["middle", "newest"]
+        if interaction is not None:
+            interaction.end()
+        _clear_sessions()
+
+
+def test_full_tool_buffer_flushes_before_oldest_draft_is_lost(analytics):
+    rudderstack.ai.configure(limits={"max_map_entries": 2}, tool_breakdown=True)
+    tracker = _whole_tracker()
+    tracker.observe(_whole_event("user.message"))
+    turn = tracker._turn
+    assert turn is not None
+    for key in ("oldest", "middle", "newest"):
+        tracker.observe(_whole_event("agent.custom_tool_use", id=key, name=key))
+        assert len(turn.state.tools) <= 2
+    assert list(turn.state.tools) == ["newest"]
+    assert list(turn.state.recorded) == ["oldest", "middle"]
+    tracker.observe(_whole_idle())
+    assert {
+        t["tool_name"]
+        for p in _whole_properties(analytics.events, "ai_response_received")
+        for t in p.get("tool_breakdown", [])
+    } == {
+        "oldest",
+        "middle",
+        "newest",
+    }
