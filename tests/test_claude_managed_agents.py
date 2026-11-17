@@ -979,6 +979,81 @@ def test_settles_tools_across_a_reconnect_in_the_same_caller_interaction(analyti
         assert (breakdown["call_count"], breakdown["error_count"], breakdown["duration_ms"]) == (1, 1, 1600)
 
 
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("explicit", [False, True], ids=["ambient", "explicit"])
+def test_resumes_a_paused_answer_read_inside_another_callers_interaction_as_itself(
+    analytics, explicit, is_async
+):
+    rudderstack.ai.configure(tool_breakdown=True)
+    streams = [s["events"] for s in SCENARIOS["custom_tool_pause_resume"]["streams"]]
+    session = {**FIXTURE["session"], "id": f"sesn_resume_owner_{explicit}_{is_async}"}
+
+    def read(events: list[dict[str, Any]], options: dict[str, Any]) -> None:
+        if is_async:
+
+            async def main() -> None:
+                async for _ in atrack_session_events(_afeed(events), **options):
+                    pass
+
+            asyncio.run(main())
+        else:
+            for _ in track_session_events(events, **options):
+                pass
+
+    with ai_context(user_id="owner"):
+        read(streams[0], {"session": session})
+    with ai_interaction(user_id="other", emit_prompt=False) as caller:
+        # Why: an explicit interaction and an ambient one must both leave the paused answer's turn alone.
+        read(streams[1], {"session": session, **({"interaction": caller} if explicit else {})})
+        caller.end(status="success")
+    rudderstack.ai.flush()
+    responses = analytics.named("ai_response_received")
+    own = [r for r in responses if r["userId"] == "owner"]
+    assert [r["properties"]["response_status"] for r in own] == ["paused", "success"]
+    assert len({r["properties"]["interaction_id"] for r in own}) == 1
+    assert [r["properties"]["tool_call_count"] for r in own] == [0, 1]
+    assert [r["properties"]["tool_call_count"] for r in responses if r["userId"] == "other"] == [0]
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+def test_keeps_the_options_nested_objects_as_they_were_when_the_stream_was_wrapped(analytics, is_async):
+    rudderstack.ai.configure(identity_from_cookies=True)
+    events = SCENARIOS["text_turn_capture"]["streams"][0]["events"]
+    capture_content = {"default": False}
+    cookies = {"rl_anonymous_id": "%22original%22"}
+    attachment_types = ["image"]
+    options: dict[str, Any] = {
+        "session": {"id": f"sesn_nested_options_{is_async}"},
+        "capture_content": capture_content,
+        "cookies": cookies,
+        "attachment_count": 1,
+        "attachment_types": attachment_types,
+    }
+    tracked = (
+        atrack_session_events(_afeed(events), **options)
+        if is_async
+        else track_session_events(events, **options)
+    )
+    capture_content["default"] = True
+    cookies["rl_anonymous_id"] = "%22later%22"
+    attachment_types[0] = "audio"
+    if is_async:
+
+        async def drain() -> None:
+            async for _ in tracked:  # type: ignore[union-attr]
+                pass
+
+        asyncio.run(drain())
+    else:
+        for _ in tracked:  # type: ignore[union-attr]
+            pass
+    rudderstack.ai.flush()
+    assert [e["anonymousId"] for e in analytics.events] == ["original", "original"]
+    assert analytics.named("ai_user_prompt_created")[0]["properties"]["attachment_types"] == ["image"]
+    response = analytics.named("ai_response_received")[0]["properties"]
+    assert "prompt_text" not in response and "response_text" not in response
+
+
 _LATE_USER = {"id": "sevt_late_u", "type": "user.message", "content": []}
 _LATE_CALL = {
     "id": "sevt_late_c",

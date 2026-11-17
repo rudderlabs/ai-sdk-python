@@ -494,6 +494,10 @@ class _SessionTracker:
             )
             started, self._running_answer = self._running_answer, None
             self._running_at = self._running_owner = None
+            # A paused answer continues as itself wherever the rest is read: another request's
+            # interaction never takes over its tools, identity or client.
+            if continuation and self._session_id is not None and self._session_id in _paused_turns:
+                borrowed = turn.borrowed = None
             if borrowed is not None:
                 self._adopt_borrowed(turn)
             elif continuation:
