@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+import weakref
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -20,6 +21,7 @@ from .._core import (
 )
 from .._errors import report
 from .._span_normalized import span_message
+from . import _tree
 from ._event import (
     as_string,
     default_resolve_identity,
@@ -110,6 +112,11 @@ class RudderStackSpanExporter(SpanExporter):
         self._event_name = event_name
         self._extra_properties = extra_properties
         self._shutdown = False
+        # Set by a RudderStack processor at span end: how a covered subtree is sent (user callbacks
+        # still receive the app's span).
+        self._deliveries: weakref.WeakKeyDictionary[ReadableSpan, _tree.Delivery] = (
+            weakref.WeakKeyDictionary()
+        )
 
     @property
     def analytics(self) -> AnalyticsClient:
@@ -162,8 +169,11 @@ class RudderStackSpanExporter(SpanExporter):
         Returns the message in RudderStack's wire shape minus what the client adds (``type``,
         ``context.library``, ...), or ``None`` when it cannot fit ``max_event_bytes``.
         """
+        return self._message(span, None)
+
+    def _message(self, span: ReadableSpan, delivery: _tree.Delivery | None) -> dict[str, Any] | None:
         return span_message(
-            span,
+            _tree.project(span, delivery) if delivery is not None else span,
             capture_content=self._span_kinds(),
             event_name=self._event_name,
             max_event_bytes=self._max_event_bytes,
@@ -178,6 +188,7 @@ class RudderStackSpanExporter(SpanExporter):
             return SpanExportResult.FAILURE
         result = SpanExportResult.SUCCESS
         for span in spans:
+            delivery = self._deliveries.pop(span, None)
             try:
                 if not self.should_export(span):
                     continue
@@ -185,7 +196,9 @@ class RudderStackSpanExporter(SpanExporter):
                 report("user_callback", "tracing.filter", exc)
                 continue
             try:
-                message = self.to_message(span)
+                message = self._message(span, delivery)
+                if message is not None and delivery is not None:
+                    _tree.note_sent(span, delivery, message)
             except Exception as exc:
                 report("internal", "tracing.export", exc)
                 continue

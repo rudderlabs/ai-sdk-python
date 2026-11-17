@@ -20,6 +20,7 @@ from .._cookies import CookieIdentity
 from .._core import (
     AIContext,
     Interaction,
+    _config,
     _cookie_identity,
     _default_wait,
     current_context,
@@ -29,6 +30,14 @@ from .._core import (
 )
 from .._errors import guard, report
 from .._mcp_meta import TRACE_LINKED
+from .._span import (
+    active_interaction,
+    cover_otel_call,
+    end_otel_call,
+    register_otel_call,
+    sdk_owns_call,
+)
+from . import _tree
 from ._event import (
     ANONYMOUS_ID_ATTRIBUTE,
     CONVERSATION_ID_ATTRIBUTE,
@@ -53,6 +62,19 @@ ProcessorKind = Literal["batch", "simple"]
 
 IDENTITY_ATTRIBUTES: tuple[str, ...] = ("user.id", "session.id")
 """Identity attributes the processor copies from parent to child spans (``propagate_identity``)."""
+
+
+def _dedup_interaction(named: str | None, ambient: Interaction | None) -> Interaction | None:
+    """The interaction whose SDK calls may cover or adopt a span that carried ``named`` before tagging.
+
+    No ID, or the ambient interaction's own: the ambient one. Another ID: only the open, unpaused
+    interaction it names; otherwise none, and the span exports as without dedup. A span routed to another
+    interaction is never given to the ambient interaction's call.
+    """
+    if named is None or (ambient is not None and named == ambient.id):
+        return ambient
+    found = open_interaction(named)
+    return found if found is not None and not found.ended and not found.paused else None
 
 
 class RudderStackSpanProcessor(SpanProcessor):
@@ -103,6 +125,7 @@ class RudderStackSpanProcessor(SpanProcessor):
         self._pending: BoundedDict[tuple[int, int], dict[str, Any]] = BoundedDict("tracing.pending")
         # Every product span retains its owner, even if that owner pauses before the span ends.
         self._owners: BoundedDict[tuple[int, int], weakref.ref[Interaction]] = BoundedDict("tracing.owners")
+        self._closed = False
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
         # The OTel SDK calls processors unguarded: nothing here may raise into the app's span start.
@@ -112,13 +135,38 @@ class RudderStackSpanProcessor(SpanProcessor):
                     evicted = self._suppressed.add_silent(_key(span))
                 self._suppressed.report_eviction(evicted)
                 return
+            named = as_string((span.attributes or {}).get(INTERACTION_ID_ATTRIBUTE))  # before tagging
             self._tag(span, parent_context)
             with self._lock:
                 origin = self._owners.get(_key(span))
             self._record_ancestry(span, origin() if origin else current_interaction())
+            if _config.emit_spans:
+                _tree.observe(span, trace.get_current_span(parent_context))
+                self._dedup(span, named)
         except Exception as exc:
             report("internal", "tracing.on_start", exc)
         self._inner.on_start(span, parent_context=parent_context)
+
+    def _dedup(self, span: Span, named: str | None) -> None:
+        """Observe nesting once: the SDK span is the one sent when it can be sent."""
+        if self._closed:  # a shut-down processor exports nothing: it observes no call
+            return
+        interaction = _dedup_interaction(named, current_interaction() or active_interaction())
+        if interaction is None or interaction.ended or span_role(span) != "llm":
+            return
+        owner = sdk_owns_call(interaction)
+        if owner is not None:
+            context = span.get_span_context()
+            # An earlier processor or admission hook already sent a child under this span's IDs: keep it.
+            if _tree.published(span) and (
+                f"{context.trace_id:032x}" != owner.trace_id or f"{context.span_id:016x}" != owner.span_id
+            ):
+                return
+            owner.otel_covered = True  # its completion sheds optional fields rather than dropping
+            cover_otel_call(span)  # shared: every RudderStack processor drops it at its end
+            _tree.cover(span, owner)  # its descendants export under the SDK call
+        else:
+            register_otel_call(span, interaction.id)
 
     def _tag(self, span: Span, parent_context: Context | None) -> None:
         """Identity, conversation and interaction on AI spans; other spans keep theirs for children only."""
@@ -184,27 +232,36 @@ class RudderStackSpanProcessor(SpanProcessor):
 
     def on_end(self, span: ReadableSpan) -> None:
         owner = None
+        dropped = False
         try:
             with self._lock:
                 key = _key(span)
                 if key in self._suppressed:
                     self._suppressed.discard(key)
                     return
+                # Inside an SDK call, or replaced by one: the SDK span is the one sent.
                 pending = self._pending.pop(key, None)
                 if pending and is_ai_span(span):
                     span = _with_attributes(span, pending)
                 # The owner resumes a paused run only when recording accepts the span as new work.
                 origin = self._owners.pop(key, None)
                 owner = origin() if origin is not None else None
+            dropped = end_otel_call(key)
         except Exception as exc:
             report("internal", "tracing.on_end", exc)
         if self._product_events:
             with guard("tracing.product_events"):
                 self._record_ancestry(span, owner)
                 record_span(span, self.exporter.analytics, owner)
+        if dropped or self._closed:
+            return
+        if _config.emit_spans:
+            with guard("tracing.on_end"):
+                self.exporter._deliveries[span] = _tree.delivery(span)
         self._inner.on_end(span)
 
     def shutdown(self) -> None:
+        self._closed = True
         with guard("tracing.shutdown"):
             _classify.wait(_default_wait())  # their events go out with the final flush
         self._inner.shutdown()
@@ -265,7 +322,8 @@ def _ai_context_attributes(interaction: Interaction | None) -> dict[str, Any]:
 _cookie_cache: BoundedDict[int, tuple[weakref.ref[AIContext], CookieIdentity]] = BoundedDict(
     "tracing.cookies"
 )
-_cookie_lock = threading.Lock()
+# Reentrant, and its weakref callback takes no lock: a collection can run app code on the holding thread.
+_cookie_lock = threading.RLock()
 
 
 def _context_cookies(ctx: AIContext) -> CookieIdentity:

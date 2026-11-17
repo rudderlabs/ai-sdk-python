@@ -28,6 +28,8 @@ class _Reservation:
     id: str
     interaction: _core.Interaction
     span: _span.SpanHandle | None = None
+    parent_id: str | None = None
+    """The framework parent of the span that took it: reservations outlive finished spans."""
 
 
 class AgentsIntegrationSpans:
@@ -123,9 +125,36 @@ class AgentsIntegrationSpans:
         )
         if handle is None:
             return
-        handle.span_id = self.span_id(key, interaction)
+        # A model span that took an OTel span's IDs keeps them. A child that started first reserved
+        # another ID: point the reservation, and the children, at the OTel ID, unless a child was
+        # already sent; then keep the reserved ID, under the OTel span, which is exported after all.
+        # Not once a processor dropped the OTel span at its end: the model span then keeps its IDs.
+        if handle.otel_replaced:
+            reserved = self.ids.get(key)
+            if reserved is None:
+                self.ids[key] = _Reservation(handle.span_id, interaction)
+            elif any(
+                child_key[0] == sdk.trace_id
+                and child.parent_id == sdk.span_id
+                and child.span is not None
+                and child.span.ended
+                for child_key, child in self.ids.items()
+            ) and _span.release_otel_call(handle.otel_replacement):
+                handle.parent_span_id, handle.span_id = handle.span_id, reserved.id
+                handle.otel_replaced, handle.otel_replacement = False, None
+            else:
+                for child_key, child in self.spans.items():
+                    if child_key[0] == sdk.trace_id and self.parents.get(child_key) == sdk.span_id:
+                        child.parent_span_id = handle.span_id
+                reserved.id = handle.span_id
+        else:
+            handle.span_id = self.span_id(key, interaction)
         self.ids[key].span = handle
-        if parent_id:
+        self.ids[key].parent_id = parent_id
+        # A model span that took an OTel span's IDs keeps that span's parent too.
+        if handle.otel_replaced:
+            pass
+        elif parent_id:
             handle.parent_span_id = self.span_id((sdk.trace_id, parent_id), interaction)
         elif parent is not None:
             handle.parent_span_id = parent.span_id
@@ -189,7 +218,11 @@ class AgentsIntegrationSpans:
                 }
             )
         handle.set_attributes(attrs)
-        error = get(get(sdk, "error"), "message")
+        # A failed span stays failed even when its error message can't be read.
+        failure = _span._read(lambda: get(sdk, "error"))
+        error = _span._read(lambda: get(failure, "message"))
+        if error is None and failure is not None:
+            error = "error"
         if (
             get(data, "type") == "function"
             and isinstance(output, str)

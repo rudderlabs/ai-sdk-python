@@ -217,6 +217,15 @@ def _string_values(otlp: JsonDict) -> list[JsonDict]:
     return out
 
 
+def truncate_to_minimum(message: JsonDict) -> None:
+    """Shorten every OTLP attribute string (in place) to delivery's floor, keeping every key and field."""
+    for candidate in _string_values(message["properties"]["otlp"]):
+        shortened = _truncate_utf8(candidate["stringValue"], MIN_TRUNCATED_VALUE_BYTES) + TRUNCATION_SUFFIX
+        if _utf8_len(shortened) < _utf8_len(candidate["stringValue"]):
+            candidate["stringValue"] = shortened
+            message["properties"]["truncated"] = True  # as delivery sets it once it shortens a value
+
+
 def truncate_to_fit(message: JsonDict, max_bytes: int) -> bool:
     """Shorten the longest OTLP attribute strings (in place) until ``message`` fits ``max_bytes``.
 

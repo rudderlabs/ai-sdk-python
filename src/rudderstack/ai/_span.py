@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import copy
 import functools
 import importlib
 import secrets
@@ -16,9 +17,10 @@ from enum import Enum
 from types import SimpleNamespace
 from typing import Any, Literal, cast
 
+from . import _span_registry
 from ._call_content import strip_binary
 from ._capture import SpanKinds, resolve_capture
-from ._span_normalized import span_message
+from ._span_normalized import span_delivery_core, span_message
 from ._version import __version__
 
 Operation = Literal["execute_tool", "retrieval", "invoke_agent"]
@@ -36,6 +38,35 @@ _active: contextvars.ContextVar[SpanHandle | None] = contextvars.ContextVar(
 _completing: contextvars.ContextVar[SpanHandle | None] = contextvars.ContextVar(
     "rudderstack_ai_completing_span", default=None
 )
+# What follows is shared by every loaded copy of this package (see _span_registry for the lock's rules).
+_shared = _span_registry.shared()
+# Start order of SDK spans and of the OTel model-call spans a span processor saw, to tell nesting.
+_seq: Any = _shared["seq"]
+
+
+@dataclass(eq=False)
+class OtelCallOwner:
+    """A model-call span a span processor saw start outside any SDK call, shared across processors.
+
+    ``replaced`` and ``ended`` are read and written together under the registry lock: adoption and the
+    end decision exclude each other, and whichever comes first is final.
+    """
+
+    interaction_id: str
+    seq: int
+    replaced: bool = False
+    """An SDK call took its IDs: every RudderStack processor drops it at its end."""
+    ended: bool = False
+    """A RudderStack processor reached its end: what it decided then holds, and nothing adopts it."""
+
+
+# OTel model-call spans a span processor saw start outside any SDK call, by span and by span key (the
+# end hook gets another object). Entries live as long as the span does: none is evicted while in use.
+_otel_calls: Any = _shared["calls"]
+_otel_calls_by_key: dict[tuple[int, int], Any] = _shared["calls_by_key"]
+_otel_calls_lock = _span_registry.lock
+# Inner model-call spans an SDK call covers, by span key, shared by every RudderStack processor.
+_covered_otel_calls: set[tuple[int, int]] = _shared["covered"]
 
 
 class _Kind(Enum):
@@ -123,6 +154,17 @@ class SpanHandle:
     integration_span: SpanHandle | None = None
     finished_ns: int | None = None
     masked_content_keys: set[str] = field(default_factory=set)
+    seq: int = 0
+    """Start order, compared with OTel model-call spans to tell which one is nested."""
+    call: bool = False
+    """A provider wrapper's model call."""
+    otel_replaced: bool = False
+    """This call took an enclosing OTel model-call span's IDs."""
+    otel_replacement: OtelCallOwner | None = None
+    otel_covered: bool = False
+    """This call covers an inner OTel model-call span that every RudderStack processor drops."""
+    delivery_core: dict[str, Any] | None = None
+    """The message core admitted before suppression; an oversized completion sheds around it."""
 
     def set_attributes(self, attributes: dict[str, Any]) -> None:
         """Add attributes while retaining the operation and source chosen at entry."""
@@ -190,17 +232,53 @@ class SpanHandle:
                     _pending_wrappers.pop(self.span_id, None)
 
 
-def _begin(
-    interaction: Any, started_ns: int, *, wrapper: bool, allow_ended_interaction: bool = False
-) -> SpanHandle:
-    from ._core import (
-        AIContext,
-        _config,
-        _cookie_identity,
-        _cookie_user,
-        current_context,
-        tracking_suppressed,
+def _destination(interaction: Any) -> Any:
+    """Identity, analytics client and message context a span started now would be sent with."""
+    from ._core import AIContext, _config, _cookie_identity, _cookie_user, current_context
+
+    scope = current_context() or AIContext()
+    cookie = _cookie_identity(scope.cookies, scope.identity_from_cookies)
+    return SimpleNamespace(
+        identity={
+            "user_id": interaction.user_id
+            if interaction
+            else scope.user_id or _cookie_user(cookie, scope.anonymous_id),
+            "anonymous_id": interaction.anonymous_id
+            if interaction
+            else scope.anonymous_id or cookie.anonymous_id,
+        },
+        analytics=interaction.analytics if interaction else scope.analytics or _config.analytics,
+        track_context=strip_binary(interaction._track_context if interaction else scope.context),
     )
+
+
+def _can_send(handle: SpanHandle) -> bool:
+    """An SDK span can replace or cover an OTel span only with a client and an admitted message core.
+
+    The core (envelope, identity, context, IDs, timing, status, mandatory attributes and summary, as
+    known now) must fit with room for completion; it is kept for shedding at delivery.
+    """
+    if handle.analytics is None:
+        return False
+    if handle.delivery_core is None:
+        error = handle.error or handle.error_type
+        normalized, _ = _normalized(handle, error, error is not None)
+        handle.delivery_core = span_delivery_core(
+            normalized, **_message_options(handle, content_masked=False)
+        )
+    return handle.delivery_core is not None
+
+
+def _begin(
+    interaction: Any,
+    started_ns: int,
+    *,
+    wrapper: bool,
+    allow_ended_interaction: bool = False,
+    owner: Any = None,
+    innermost: bool = False,
+) -> SpanHandle:
+    from ._core import _config, tracking_suppressed
 
     ended_owner = interaction is not None and interaction.ended
     if ended_owner and not wrapper and not allow_ended_interaction:
@@ -212,69 +290,277 @@ def _begin(
         or (wrapper and interaction is None and not ended_owner)
     ):
         return SpanHandle()
-    active = active_parent(interaction)
+    # Wrapper and manual spans: the innermost active SDK span, ambient or framework, is the parent.
+    # A framework root keeps the ambient parent first: the framework's current span may be a sibling.
+    active = _innermost(interaction) if innermost and interaction is not None else active_parent(interaction)
     if active is not None and active.interaction is not interaction:
         active = None
-    parent = active or _otel_parent()
-    if interaction is not None:
-        with interaction._lock:
-            if interaction._sdk_trace_id is None:
-                interaction._sdk_trace_id = parent.trace_id if parent else new_trace_id()
-            trace_id = interaction._sdk_trace_id
+    if owner is not None:
+        # Inside an OTel model-call span: its IDs (first call) or a child of it (later calls).
+        trace_id, parent = owner.trace_id, None
     else:
-        trace_id = parent.trace_id if parent else new_trace_id()
-    if parent and parent.trace_id != trace_id:
-        parent = None
-        active = None
-    scope = current_context() or AIContext()
-    cookie = _cookie_identity(scope.cookies, scope.identity_from_cookies)
-    kinds = interaction.capture.spans if interaction else resolve_capture([_config.capture_content]).spans
+        parent = active or _otel_parent()
+        if interaction is not None:
+            with interaction._lock:
+                if interaction._sdk_trace_id is None:
+                    interaction._sdk_trace_id = parent.trace_id if parent else new_trace_id()
+                trace_id = interaction._sdk_trace_id
+        else:
+            trace_id = parent.trace_id if parent else new_trace_id()
+        if parent and parent.trace_id != trace_id:
+            parent = None
+            active = None
     return SpanHandle(
         trace_id=trace_id,
-        span_id=new_span_id(),
+        span_id=owner.span_id if owner is not None else new_span_id(),
+        seq=next(_seq),
+        otel_replaced=owner is not None and owner.owner is not None,
+        otel_replacement=owner.owner if owner is not None else None,
+        delivery_core=owner.delivery_core if owner is not None else None,
         started_ns=started_ns,
-        parent_span_id=parent.span_id if parent else None,
+        parent_span_id=owner.parent_span_id if owner is not None else parent.span_id if parent else None,
         parent=active,
-        interaction=interaction,
-        identity={
-            "user_id": interaction.user_id
-            if interaction
-            else scope.user_id or _cookie_user(cookie, scope.anonymous_id),
-            "anonymous_id": interaction.anonymous_id
-            if interaction
-            else scope.anonymous_id or cookie.anonymous_id,
-        },
-        analytics=interaction.analytics if interaction else scope.analytics or _config.analytics,
-        track_context=strip_binary(interaction._track_context if interaction else scope.context),
-        capture_content=kinds.messages or kinds.tool_calls,
-        capture_kinds=kinds,
-        interaction_id=interaction.id if interaction else None,
-        conversation_id=interaction.conversation_id if interaction else None,
         attributes={},
+        **_destination_fields(interaction),
     )
+
+
+def _destination_fields(interaction: Any) -> dict[str, Any]:
+    """Where and how a span started now is sent: identity, client, context and content capture."""
+    from ._core import _config
+
+    destination = _destination(interaction)
+    kinds = interaction.capture.spans if interaction else resolve_capture([_config.capture_content]).spans
+    return {
+        "interaction": interaction,
+        "identity": destination.identity,
+        "analytics": destination.analytics,
+        "track_context": destination.track_context,
+        "capture_content": kinds.messages or kinds.tool_calls,
+        "capture_kinds": kinds,
+        "interaction_id": interaction.id if interaction else None,
+        "conversation_id": interaction.conversation_id if interaction else None,
+    }
+
+
+def _admit(
+    interaction: Any, started_ns: int, name: str, attributes: dict[str, Any]
+) -> Callable[[str, str, str | None], dict[str, Any] | None]:
+    """The admitted core of the SDK span about to start under the given trace, span and parent IDs."""
+
+    def admit(trace_id: str, span_id: str, parent_span_id: str | None) -> dict[str, Any] | None:
+        probe = SpanHandle(
+            trace_id=trace_id,
+            span_id=span_id,
+            parent_span_id=parent_span_id,
+            started_ns=started_ns,
+            name=name,
+            attributes=attributes,
+            **_destination_fields(interaction),
+        )
+        return probe.delivery_core if _can_send(probe) else None
+
+    return admit
 
 
 def begin_wrapper(
     interaction: Any, started_ns: int, *, provider: str | None = None, model: str | None = None
 ) -> SpanHandle:
     """Allocate one invocation span before calling the provider."""
-    from ._core import safe_call
+    from ._core import _config, safe_call
 
-    active: SpanHandle | None = safe_call(integration_parent, interaction)
-    if active is not None and active.attributes.get("gen_ai.operation.name") == "chat":
+    # A framework model run owns the call only when it is the innermost active SDK span.
+    newest: SpanHandle | None = safe_call(_innermost, interaction)
+    active = (newest.integration_span or newest) if newest is not None else None
+    if active is not None and _is_integration_chat(active):
         return replace(active, integration_span=active, completion_lock=threading.RLock())
-    handle = safe_call(_begin, interaction, started_ns, wrapper=True) or SpanHandle()
+    name = f"chat {model}" if model else "chat"
+    attributes = {
+        "gen_ai.operation.name": "chat",
+        "rudderstack.span_source": "wrapper",
+        **({"gen_ai.provider.name": provider} if provider else {}),
+        **({"gen_ai.request.model": model} if model else {}),
+    }
+    # The first SDK call takes the enclosing model-call span's IDs; the app's span is never touched.
+    # Spans off: no lookup and no OpenTelemetry import, as on main.
+    owner = (
+        safe_call(otel_call_context, interaction, None, _admit(interaction, started_ns, name, attributes))
+        if _config.emit_spans
+        else None
+    )
+    handle = (
+        safe_call(_begin, interaction, started_ns, wrapper=True, owner=owner, innermost=True) or SpanHandle()
+    )
     if handle.span_id:
-        handle.name = f"chat {model}" if model else "chat"
-        handle.attributes = {
-            "gen_ai.operation.name": "chat",
-            "rudderstack.span_source": "wrapper",
-            **({"gen_ai.provider.name": provider} if provider else {}),
-            **({"gen_ai.request.model": model} if model else {}),
-        }
+        handle.call = True
+        handle.name = name
+        handle.attributes = attributes
+        # Flush also finishes unread streams with adopted IDs.
         with _pending_lock:
             _pending_wrappers[handle.span_id] = handle
     return handle
+
+
+def _innermost(interaction: Any, extra: SpanHandle | None = None) -> SpanHandle | None:
+    """The most recently started of the active SDK spans (ambient, framework or ``extra``)."""
+    found = [h for h in (active_parent(interaction), integration_parent(interaction), extra) if h is not None]
+    return max(found, key=lambda h: h.seq) if found else None
+
+
+def _is_integration_chat(handle: SpanHandle) -> bool:
+    attributes = handle.attributes or {}
+    return (
+        not handle.ended
+        and attributes.get("rudderstack.span_source") == "integration"
+        and attributes.get("gen_ai.operation.name") == "chat"
+    )
+
+
+def _call_ancestor(handle: SpanHandle) -> SpanHandle | None:
+    """The sendable call span a handle is or belongs to, if it is active."""
+    if handle.ended:
+        return None
+    call = handle.integration_span or handle
+    if call.ended:
+        return None
+    return call if (handle.call or _is_integration_chat(call)) and _can_send(call) else None
+
+
+def sdk_owns_call(interaction: Any) -> SpanHandle | None:
+    """The active, sendable SDK call a model-call span starting now belongs to, if any.
+
+    A manual span between does not hide the call. The walk stops at the interaction boundary.
+    """
+    handle = _innermost(interaction)
+    while handle is not None and handle.interaction is interaction:
+        call = _call_ancestor(handle)
+        # Admission hooks can end the call or the interaction.
+        if call is not None and not call.ended and not interaction.ended:
+            return call
+        handle = handle.parent
+    return None
+
+
+def active_interaction() -> Any:
+    """The interaction of the active SDK span, for spans outside the interaction context."""
+    active = _active.get()
+    return active.interaction if active is not None else None
+
+
+def register_otel_call(span: Any, interaction_id: str) -> None:
+    """Observe an OTel model-call span a processor saw start outside any SDK call, once for all processors."""
+    context = span.get_span_context()
+    key = (context.trace_id, context.span_id)
+    with _otel_calls_lock:
+        _span_registry.drain()
+        if span in _otel_calls:
+            return
+        owner = _otel_calls[span] = OtelCallOwner(interaction_id, next(_seq))
+        _otel_calls_by_key[key] = owner
+    # Dropped with the span itself, after every processor's end hook has run.
+    _span_registry.release_with(span, _otel_calls_by_key, key, owner)
+
+
+def cover_otel_call(span: Any) -> None:
+    """Mark an inner model-call span covered by a sendable SDK call: every processor drops it at its end."""
+    context = span.get_span_context()
+    key = (context.trace_id, context.span_id)
+    with _otel_calls_lock:
+        _span_registry.drain()
+        if key in _covered_otel_calls:
+            return
+        _covered_otel_calls.add(key)
+    _span_registry.release_with(span, _covered_otel_calls, key)
+
+
+def end_otel_call(key: tuple[int, int]) -> bool:
+    """A RudderStack processor reached this span's end: whether an SDK span is sent in its place.
+
+    The answer is final and the same for every processor, of every loaded copy. It shares the lock and
+    the span's entry with adoption: a span this lets through is never adopted afterwards.
+    """
+    if not _otel_calls_by_key and not _covered_otel_calls:  # nothing observed (spans off): no lock
+        return False
+    with _otel_calls_lock:
+        _span_registry.drain()
+        owner = _otel_calls_by_key.get(key)
+        if owner is not None:
+            owner.ended = True
+        return key in _covered_otel_calls or (owner is not None and owner.replaced)
+
+
+def release_otel_call(owner: Any) -> bool:
+    """Give an adopted OTel span its IDs back, unless a processor already dropped it at its end."""
+    if owner is None:
+        return True
+    with _otel_calls_lock:
+        if owner.ended:
+            return False
+        owner.replaced = False
+        return True
+
+
+def otel_call_context(
+    interaction: Any,
+    extra: SpanHandle | None = None,
+    admit: Callable[[str, str, str | None], dict[str, Any] | None] | None = None,
+) -> Any:
+    """IDs for an SDK call starting directly inside an observed OTel model-call span of this interaction.
+
+    The first such call takes the span's trace, span and parent IDs and fixes the interaction's SDK
+    trace; later ones are its children. ``None`` when no such span is the innermost active one.
+    """
+    if interaction is None or interaction.ended or admit is None:
+        return None
+    try:
+        current = importlib.import_module("opentelemetry.trace").get_current_span()
+        with _otel_calls_lock:
+            _span_registry.drain()
+            seen = _otel_calls.get(current)
+        if seen is None or seen.interaction_id != interaction.id or seen.ended or not current.is_recording():
+            return None
+        newest = _innermost(interaction, extra)
+        if newest is not None and newest.seq > seen.seq:
+            return None
+        ctx = current.get_span_context()
+        trace_id, span_id = f"{ctx.trace_id:032x}", f"{ctx.span_id:016x}"
+        parent = getattr(current, "parent", None)
+        otel_parent = f"{parent.span_id:016x}" if parent is not None and parent.span_id else None
+        child_id = new_span_id()
+        # The SDK span must be sendable under the IDs it would take, or the OTel span stays. Measured
+        # outside the lock, so the role is re-checked before it is claimed.
+        for _ in range(3):
+            with _otel_calls_lock:
+                first = not seen.replaced
+            ids = (trace_id, span_id, otel_parent) if first else (trace_id, child_id, span_id)
+            core = admit(*ids)
+            # Admission runs capture/redaction hooks, which can end the span or interaction. Never
+            # adopt IDs whose OTel representation may already have been delivered.
+            if core is None or interaction.ended or not current.is_recording():
+                return None
+            with _otel_calls_lock:
+                # is_recording() can be stale: another thread may have ended the span since. The
+                # processors' end decision takes this lock and this entry, so exactly one side wins:
+                # an end that came first exported the span, and this call keeps its own ID.
+                if first and seen.ended:
+                    return None
+                if seen.replaced != first:
+                    seen.replaced = True
+                    break
+        else:
+            return None
+        if not first:
+            return SimpleNamespace(
+                trace_id=trace_id, span_id=child_id, parent_span_id=span_id, owner=None, delivery_core=None
+            )
+        # Fixes the interaction's SDK trace as a child span would, so a pause snapshot carries it.
+        with interaction._lock:
+            interaction._sdk_trace_id = trace_id
+        return SimpleNamespace(
+            trace_id=trace_id, span_id=span_id, parent_span_id=otel_parent, owner=seen, delivery_core=core
+        )
+    except Exception:
+        return None
 
 
 def finish_pending_wrappers() -> None:
@@ -407,11 +693,139 @@ def _finish_wrapper(
 def _send(handle: SpanHandle, error: Any, failed: bool, content_masked: bool) -> None:
     from ._core import note_client
 
-    i = handle.interaction
     analytics = handle.analytics
     if analytics is None:
         return
-    attributes = dict(handle.attributes)
+    suppressed = _suppressed(handle)
+    end = max(handle.started_ns, handle.finished_ns if handle.finished_ns is not None else time.time_ns())
+    try:
+        normalized, end = _normalized(handle, error, failed)
+        message = span_message(
+            normalized,
+            delivery_core=handle.delivery_core if suppressed else None,
+            **_message_options(handle, content_masked),
+        )
+    except Exception:
+        # The OTel span is gone: the call still goes out as its admitted core.
+        if not suppressed:
+            raise
+        message = None
+    if message is None and suppressed:
+        message = _completion_core(handle, failed, end)
+    if message:
+        note_client(analytics)
+        analytics.track(
+            user_id=message.get("userId"),
+            anonymous_id=message.get("anonymousId"),
+            event=message["event"],
+            properties=message["properties"],
+            context=message["context"],
+            message_id=message["messageId"],
+            timestamp=datetime.fromtimestamp(end // 1_000_000 / 1000, UTC),
+        )
+
+
+def _suppressed(handle: SpanHandle) -> bool:
+    """This SDK span covered or replaced an OTel span: it must go out, at least as its admitted core."""
+    return (handle.otel_covered or handle.otel_replaced) and handle.delivery_core is not None
+
+
+def _read(read: Callable[[], Any]) -> Any:
+    """A caller-owned value, or ``None`` when reading it raises: one field never discards the others."""
+    try:
+        return read()
+    except Exception:
+        return None
+
+
+def _completion_attributes(attributes: dict[str, Any]) -> dict[str, Any]:
+    """Each attribute read and made portable on its own; one that raises is left out."""
+    out = {}
+    for key, value in attributes.items():
+        plain = _read(functools.partial(strip_binary, value))
+        if plain is not None:
+            out[key] = plain
+    return out
+
+
+def _decode(value: dict[str, Any]) -> Any:
+    if "arrayValue" in value:
+        return [_decode(v) for v in value["arrayValue"].get("values", [])]
+    if "kvlistValue" in value:
+        return {kv["key"]: _decode(kv["value"]) for kv in value["kvlistValue"].get("values", [])}
+    if "intValue" in value:
+        return int(value["intValue"])
+    return next(iter(value.values()), None)
+
+
+def _admitted_attributes(core: dict[str, Any]) -> dict[str, Any]:
+    """The span attributes admitted with the core: no caller-owned objects or capture hooks."""
+    span = core["properties"]["otlp"]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+    return {a["key"]: _decode(a["value"]) for a in span["attributes"]}
+
+
+def _completion_core(handle: SpanHandle, failed: bool, end: int) -> dict[str, Any]:
+    """The admitted core with the final IDs, timing and status."""
+    from ._span_event import iso
+
+    core = copy.deepcopy(handle.delivery_core)
+    assert core is not None
+    start = handle.started_ns
+    properties = core["properties"]
+    properties.update(
+        {
+            "trace_id": handle.trace_id,
+            "span_id": handle.span_id,
+            "parent_span_id": handle.parent_span_id,
+            "start_time": iso(start),
+            "end_time": iso(end),
+            "duration_ms": (max(0, end - start) // 1000) / 1000,
+            "status_code": "error" if failed else "ok",
+            "truncated": True,
+        }
+    )
+    span = properties["otlp"]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+    span.update(
+        {
+            "traceId": handle.trace_id,
+            "spanId": handle.span_id,
+            "startTimeUnixNano": str(start),
+            "endTimeUnixNano": str(end),
+            "status": {"code": 2 if failed else 1},
+        }
+    )
+    if handle.parent_span_id:
+        span["parentSpanId"] = handle.parent_span_id
+    else:
+        span.pop("parentSpanId", None)
+    core["messageId"] = f"{handle.trace_id}-{handle.span_id}"
+    core["timestamp"] = properties["end_time"]
+    return core
+
+
+def _message_options(handle: SpanHandle, content_masked: bool) -> dict[str, Any]:
+    return {
+        "capture_content": handle.capture_kinds,
+        "content_masked": content_masked,
+        "masked_content_keys": frozenset(handle.masked_content_keys),
+        "identity": handle.identity,
+        "sdk_identity": True,
+        "track_context": handle.track_context,
+    }
+
+
+def _normalized(handle: SpanHandle, error: Any, failed: bool) -> tuple[Any, int]:
+    """The SDK span as a normalized span, and its end time."""
+    i = handle.interaction
+    suppressed = _suppressed(handle)
+    attributes = (
+        {
+            **_admitted_attributes(handle.delivery_core or {}),
+            **_completion_attributes(dict(handle.attributes or {})),
+        }
+        if suppressed
+        else dict(handle.attributes or {})
+    )
     if i:
         attributes["rudderstack.interaction_id"] = handle.interaction_id
         if handle.conversation_id:
@@ -425,7 +839,11 @@ def _send(handle: SpanHandle, error: Any, failed: bool, content_masked: bool) ->
         else:
             attributes.pop(key, None)
     end = max(handle.started_ns, handle.finished_ns if handle.finished_ns is not None else time.time_ns())
-    error_message = str(error) if isinstance(error, BaseException | str) else None
+    error_message = (
+        (_read(lambda: str(error)) if suppressed else str(error))
+        if isinstance(error, BaseException | str)
+        else None
+    )
     error_type = (
         type(error).__name__
         if isinstance(error, BaseException)
@@ -464,26 +882,7 @@ def _send(handle: SpanHandle, error: Any, failed: bool, content_masked: bool) ->
             version=__version__,
         ),
     )
-    message = span_message(
-        normalized,
-        capture_content=handle.capture_kinds,
-        content_masked=content_masked,
-        masked_content_keys=frozenset(handle.masked_content_keys),
-        identity=handle.identity,
-        sdk_identity=True,
-        track_context=handle.track_context,
-    )
-    if message:
-        note_client(analytics)
-        analytics.track(
-            user_id=message.get("userId"),
-            anonymous_id=message.get("anonymousId"),
-            event=message["event"],
-            properties=message["properties"],
-            context=message["context"],
-            message_id=message["messageId"],
-            timestamp=datetime.fromtimestamp(end // 1_000_000 / 1000, UTC),
-        )
+    return normalized, end
 
 
 class _SpanScope:
@@ -499,7 +898,9 @@ class _SpanScope:
         if interaction is None:
             active = safe_call(active_parent)
             interaction = active.interaction if active else None
-        self.handle = safe_call(_begin, interaction, time.time_ns(), wrapper=False) or SpanHandle()
+        self.handle = (
+            safe_call(_begin, interaction, time.time_ns(), wrapper=False, innermost=True) or SpanHandle()
+        )
         self.handle.name = self.name
         self.handle.attributes = {
             "gen_ai.operation.name": self.operation,
@@ -633,16 +1034,31 @@ def begin_integration(
         return None
 
     def begin() -> SpanHandle | None:
+        # A model run inside an OTel model-call span takes its IDs, like a wrapper.
+        started = started_ns if started_ns is not None else time.time_ns()
+        initial = {
+            **{k: v for k, v in (attributes or {}).items() if v is not None},
+            "gen_ai.operation.name": operation,
+            "rudderstack.span_source": "integration",
+        }
+        owner = (
+            otel_call_context(
+                interaction, None if root else parent, _admit(interaction, started, name, initial)
+            )
+            if operation == "chat"
+            else None
+        )
         with activate(None if root else parent or active_parent(interaction)):
             handle = _begin(
                 interaction,
-                started_ns if started_ns is not None else time.time_ns(),
+                started,
                 wrapper=False,
                 allow_ended_interaction=allow_ended_interaction,
+                owner=owner,
             )
         if not handle.span_id:
             return None
-        if parent:
+        if parent and owner is None:
             handle.trace_id, handle.parent_span_id, handle.parent = parent.trace_id, parent.span_id, parent
         handle.name = name
         handle.attributes = {"gen_ai.operation.name": operation, "rudderstack.span_source": "integration"}
