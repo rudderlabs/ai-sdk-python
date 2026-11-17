@@ -35,15 +35,20 @@ VOLATILE = {"interaction_id", "latency_ms", "total_paused_ms"}  # differ between
 SCENARIOS = {s["name"]: s for s in FIXTURE["scenarios"]}
 
 
-@pytest.fixture(autouse=True)
-def _forget_sessions() -> Iterator[None]:
-    """Each test reads its sessions afresh and leaves no session state or paused answer behind."""
-    yield
+def _clear_sessions() -> None:
     claude_managed_agents._paused_turns.clear()
     claude_managed_agents._borrowed_turns.clear()
     claude_managed_agents._seen_events.clear()
     claude_managed_agents._child_threads.clear()
     claude_managed_agents._child_tools.clear()
+
+
+@pytest.fixture(autouse=True)
+def _forget_sessions() -> Iterator[None]:
+    """Each test reads its sessions afresh and leaves no session state or paused answer behind."""
+    _clear_sessions()
+    yield
+    _clear_sessions()
 
 
 class _ShiftedClock:
@@ -117,7 +122,9 @@ def consume(stream: dict[str, Any], options: dict[str, Any]) -> None:
 def run(scenario: dict[str, Any]) -> None:
     opts = scenario.get("options") or {}
     rudderstack.ai.configure(
-        tool_breakdown=opts.get("tool_breakdown") is True, capture_content=opts.get("capture_content") is True
+        tool_breakdown=opts.get("tool_breakdown") is True,
+        capture_content=opts.get("capture_content") is True,
+        **({"limits": {"max_map_entries": opts["max_map_entries"]}} if "max_map_entries" in opts else {}),
     )
     price = FIXTURE["price"]
     register_price(
@@ -1131,27 +1138,15 @@ def _echo_stream() -> list[dict[str, Any]]:
     ]
 
 
-def _assert_echo_resumed(analytics) -> None:
+def _assert_prompt_ended_pause(analytics) -> None:
     rudderstack.ai.flush()
     responses = [e["properties"] for e in analytics.named("ai_response_received")]
-    assert len(analytics.named("ai_user_prompt_created")) == 1
-    assert len({r["interaction_id"] for r in responses}) == 1
-    assert [(r["response_status"], r["tool_call_count"]) for r in responses] == [
-        ("paused", 0),
-        ("success", 1),
-    ]
+    assert len(analytics.named("ai_user_prompt_created")) == 2
+    assert len({r["interaction_id"] for r in responses}) == 2
+    assert [r["response_status"] for r in responses] == ["paused", "cancelled", "success"]
 
 
-def test_resumes_a_paused_answer_when_the_next_stream_starts_with_a_prompt_echo(analytics):
-    first = SCENARIOS["custom_tool_pause_resume"]["streams"][0]["events"]
-    session = {"id": "sesn_echo", "agent": {"model": "claude-haiku-5-5"}}
-    for events in (first, _echo_stream()):
-        for _ in track_session_events(events, session=session):
-            pass
-    _assert_echo_resumed(analytics)
-
-
-def test_resumes_a_paused_answer_on_a_prompt_echo_in_the_async_stream(analytics):
+def test_a_prompt_after_a_pause_ends_the_paused_answer_in_the_async_stream(analytics):
     first = SCENARIOS["custom_tool_pause_resume"]["streams"][0]["events"]
     session = {"id": "sesn_aecho", "agent": {"model": "claude-haiku-5-5"}}
 
@@ -1165,7 +1160,7 @@ def test_resumes_a_paused_answer_on_a_prompt_echo_in_the_async_stream(analytics)
                 pass
 
     asyncio.run(main())
-    _assert_echo_resumed(analytics)
+    _assert_prompt_ended_pause(analytics)
 
 
 def test_knows_a_subagent_thread_from_its_cross_posted_events_alone(analytics):

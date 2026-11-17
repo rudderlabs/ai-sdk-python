@@ -281,19 +281,21 @@ class _SessionTracker:
         at = _time_of(event)
         thread = _str(event.get("session_thread_id"))
         # Agent and thread status events that name a thread are cross-posted from a subagent thread,
-        # so that thread is a child even when its session.thread_created was not read.
+        # so that thread is a child even when its session.thread_created was not read. A thread no
+        # event named so is unknown, not a child: per the Managed Agents docs (multiagent sessions,
+        # "Interrupting with runs open"), "a user.interrupt with no session_thread_id, or naming the
+        # primary thread, stops the agent's turn", and the primary thread's own events name no thread.
         if thread and kind.startswith(("agent.", "session.thread_")):
             _child_threads.add(self._scope + thread)
-        # The app's answer to a subagent's tool, by the tool's ID (answers need not name the thread).
+        # The app's answer to a subagent's tool, by the tool's ID: the docs say to "answer with the
+        # tool_use_id or custom_tool_use_id alone", so answers need not name the thread.
         answered = _str(event.get("custom_tool_use_id")) or _str(event.get("tool_use_id"))
-        if (
-            thread
-            and (
-                kind.startswith("agent.")
-                or (kind.startswith("user.") and self._scope + thread in _child_threads)
-            )
-        ) or (kind.startswith("user.") and answered and self._scope + answered in _child_tools):
-            # Cross-posted from a subagent thread (agent events), or aimed at one: not this thread's work.
+        child = bool(thread) and self._scope + (thread or "") in _child_threads
+        if (thread and (kind.startswith("agent.") or (child and kind.startswith(("user.", "span."))))) or (
+            kind.startswith("user.") and answered and self._scope + answered in _child_tools
+        ):
+            # Cross-posted from a subagent thread (agent events, a known child's requests), or aimed
+            # at one: not this thread's work. An unknown thread's request counts here, once.
             if event_id is not None and kind.startswith("agent.") and kind.endswith("tool_use"):
                 _child_tools.add(self._scope + event_id)
             if self._turn is not None and event_id is not None:
@@ -416,12 +418,17 @@ class _SessionTracker:
         if turn is None:
             running = self._running_at
             start = min(running, at) if running is not None and at is not None else at
+            # Per the Managed Agents docs, "while the session is idle with requires_action, a
+            # user.message returns 400, so answer the calls first": a prompt after a pause means the
+            # paused turn was answered and ended off this stream. Its answer ends; the prompt's is new.
+            if kind in _PROMPT_EVENTS:
+                self._end_paused()
             # A turn that settles earlier work continues it, also when the settling event was sent
             # before this stream opened (the paused turn is then the only trace of it).
-            # A paused session's next stream continues its turn even when it starts with a prompt
-            # echo, as one stream across the pause would.
             continuation = kind in _SETTLE_EVENTS or (
-                self._session_id is not None and self._session_id in _paused_turns
+                kind not in _PROMPT_EVENTS
+                and self._session_id is not None
+                and self._session_id in _paused_turns
             )
             # Whose answer the turn is in is fixed now, wherever its later events are read.
             ambient = self._interaction or current_interaction()
@@ -455,6 +462,33 @@ class _SessionTracker:
             turn.recorded[tool_id] = at
         for tool_id, reason in open_turn.blocking:
             turn.blocking[tool_id] = reason
+
+    def _end_paused(self) -> None:
+        """Ends this session's paused answer, which can no longer continue, through the core's end path.
+
+        The core decides how a tool the pause left waiting counts.
+        """
+        if self._session_id is None:
+            return
+        paused = _paused_turns.pop(self._session_id, None)
+        if paused is None or paused.interaction.ended:
+            return
+        tools = paused.tools
+        interaction = paused.interaction
+
+        def end() -> None:
+            if tools:
+                interaction.record_tool_call(
+                    len(tools),
+                    tool_call_ids=[t.id for t in tools],
+                    tool_names=[t.name for t in tools],
+                    tool_args=[t.args for t in tools],
+                    mcp_servers=[t.mcp_server for t in tools],
+                    agent_name=self._agent_name,
+                )
+            interaction.end(status="cancelled", error_type="cancelled")
+
+        safe_call(end)
 
     def _resume(self, turn: _Turn) -> None:
         """Resumes this session's paused answer now, with the tools it was waiting on."""
