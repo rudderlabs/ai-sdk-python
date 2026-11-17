@@ -20,6 +20,14 @@ def debug_enabled() -> bool:
     return bool(os.environ.get(DEBUG_ENV))
 
 
+def exception_type_name(error_type: type[BaseException]) -> str:
+    """Returns an exception type name even when its metaclass rejects the lookup."""
+    try:
+        return error_type.__name__
+    except Exception:
+        return "Exception"
+
+
 class _Logger(logging.Logger):
     """A logger whose debug level follows ``RUDDERSTACK_AI_DEBUG`` as well as its configured level."""
 
@@ -34,7 +42,7 @@ class _ErrorTypeOnly(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         if record.exc_info and record.exc_info[0] is not None:
-            record.msg = f"{record.getMessage()} ({record.exc_info[0].__name__})"
+            record.msg = f"{record.getMessage()} ({exception_type_name(record.exc_info[0])})"
             record.args = None
             record.exc_info = None
             record.exc_text = None

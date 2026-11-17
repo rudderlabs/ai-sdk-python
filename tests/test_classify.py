@@ -682,10 +682,27 @@ def test_invalid_classifier_warns_once_and_stays_off(analytics, classifier, capl
 
 @pytest.mark.parametrize("error_type", [ValueError, TypeError])
 @pytest.mark.parametrize("app_logging", [True, False], ids=["app-logging", "stderr-fallback"])
+@pytest.mark.parametrize("throwing_metaclass", [False, True], ids=["normal-type", "throwing-metaclass"])
+@pytest.mark.parametrize("debug", [False, True], ids=["debug-off", "debug-on"])
 def test_classifier_configuration_logs_only_exception_type(
-    error_type, app_logging, monkeypatch, caplog, capsys
+    error_type, app_logging, throwing_metaclass, debug, monkeypatch, caplog, capsys
 ):
     from rudderstack.ai import _core, _debug
+
+    expected_type = error_type.__name__
+    if throwing_metaclass:
+
+        class ExceptionMeta(type):
+            def __getattribute__(cls, name):
+                if name == "__name__":
+                    raise RuntimeError("CUSTOMER type-name getter")
+                return super().__getattribute__(name)
+
+        class ValidationError(error_type, metaclass=ExceptionMeta):
+            pass
+
+        error_type = ValidationError
+        expected_type = "Exception"
 
     error = error_type("CUSTOMER message", "CUSTOMER args")
     error.__cause__ = RuntimeError("CUSTOMER cause")
@@ -706,17 +723,20 @@ def test_classifier_configuration_logs_only_exception_type(
         logger, "handlers", [logging.StreamHandler()] if app_logging else [_debug._Fallback()]
     )
     monkeypatch.setattr(logger, "filters", [*logger.filters, Observe()])
-    monkeypatch.setenv("RUDDERSTACK_AI_DEBUG", "1")
+    if debug:
+        monkeypatch.setenv("RUDDERSTACK_AI_DEBUG", "1")
+    else:
+        monkeypatch.delenv("RUDDERSTACK_AI_DEBUG", raising=False)
     try:
         rudderstack.ai.configure(classifier={"classify": labels()})
         assert _core._config.classifier is not None
         rudderstack.ai.configure(classifier={"client": Client(), "model": "m", "intents": INTENTS})
         assert _core._config.classifier is None
         [warning] = caplog.records
-        expected = f"rudderstack.ai: classifier {error_type.__name__}; intent classification is off"
+        expected = f"rudderstack.ai: classifier {expected_type}; intent classification is off"
         assert warning.levelname == "WARNING"
         assert warning.getMessage() == expected
-        assert warning.args == (error_type.__name__,)
+        assert warning.args == (expected_type,)
         assert warning.exc_info is None and warning.exc_text is None
         assert "CUSTOMER" not in repr(vars(warning))
         assert "CUSTOMER" not in caplog.text
