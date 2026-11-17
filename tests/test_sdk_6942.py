@@ -1,4 +1,4 @@
-"""SDK-6942 native container parity; keep safe fields, remove bytes before serializers."""
+"""SDK-6942 native container parity; keep safe fields and remove bytes."""
 
 import json
 from dataclasses import make_dataclass
@@ -49,9 +49,6 @@ def build(v):
             from pydantic import create_model
         cls = create_model("Payload", **dict.fromkeys(fields, (object, ...)))
         result = cls(**fields)
-        if kind == "pydantic_v2":
-            # A model serializer must never get the opportunity to turn binary into text.
-            cls.model_dump = lambda self: {k: str(x) for k, x in vars(self).items()}
     elif kind in ("slots", "dict_slots"):
         base = type("Base", (), {"__slots__": ("raw",)})
         cls = type(

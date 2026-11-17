@@ -12,7 +12,7 @@ import copy
 import json
 import logging
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import fields, is_dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -82,25 +82,51 @@ def _key(value: Any) -> str | None:
     return None
 
 
-def _object_state(value: Any) -> Any:
-    """Read native fields without calling serializers or arbitrary string fallbacks.
+def _binary_exclude(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
+    """Pydantic exclusion tree: drop buffers and unsafe edges before JSON serialization."""
+    if isinstance(value, _BYTES) or id(value) in path or depth >= MAX_DEPTH:
+        return True
+    inner = path | {id(value)}
+    entries: Iterable[tuple[Any, Any]]
+    if isinstance(value, Mapping):
+        entries = value.items()
+    elif isinstance(value, list | tuple):
+        entries = enumerate(value)
+    elif isinstance(value, set | frozenset):
+        # Pydantic cannot exclude individual set elements during JSON serialization.
+        return any(_binary_exclude(v, inner, depth + 1) for v in value)
+    elif is_dataclass(value) and not isinstance(value, type):
+        entries = ((f.name, getattr(value, f.name)) for f in fields(value))
+    elif isinstance(getattr(type(value), "model_fields", None), Mapping) or isinstance(
+        getattr(type(value), "__fields__", None), Mapping
+    ):
+        entries = {**vars(value), **(getattr(value, "__pydantic_extra__", None) or {})}.items()
+    else:
+        return {}
+    return {k: excluded for k, v in entries if (excluded := _binary_exclude(v, inner, depth + 1))}
 
-    Model dumps can encode bytes (including custom Pydantic field serializers), so inspect
-    retained fields instead. Merge inherited slots with __dict__; neither hides the other.
-    """
+
+def _object_state(value: Any) -> Any:
+    """Respect Pydantic's public JSON representation; read native fields of other objects."""
     if callable(value):
         return _DROP
+    if any(
+        cls.__name__ in ("SecretStr", "SecretBytes") and cls.__module__.startswith("pydantic.")
+        for cls in type(value).__mro__
+    ):
+        return "**********" if len(value) else ""
+    if isinstance(getattr(type(value), "model_fields", None), Mapping):
+        return value.model_dump(mode="json", exclude=_binary_exclude(value))
+    if isinstance(getattr(type(value), "__fields__", None), Mapping):
+        # v1 does not apply nested exclusions inside dataclasses. Keep their byte leaves
+        # recognizable to the shared binary stripper instead of encoding them as text.
+        def encode(v: Any) -> Any:
+            return {"type": "Buffer", "data": []} if isinstance(v, _BYTES) else value.__json_encoder__(v)
+
+        return json.loads(value.json(exclude=_binary_exclude(value), encoder=encode))
     if is_dataclass(value) and not isinstance(value, type):
         return {f.name: getattr(value, f.name) for f in fields(value)}
     state = dict(vars(value)) if hasattr(value, "__dict__") else {}
-    # Pydantic v2 extra fields live outside the ordinary field dictionary.
-    extra = getattr(value, "__pydantic_extra__", None)
-    if isinstance(extra, Mapping):
-        state.update(extra)
-    if isinstance(getattr(type(value), "model_fields", None), Mapping) or isinstance(
-        getattr(type(value), "__fields__", None), Mapping
-    ):
-        return state
     slots: set[str] = set()
     for cls in type(value).__mro__:
         declared = getattr(cls, "__slots__", ())
