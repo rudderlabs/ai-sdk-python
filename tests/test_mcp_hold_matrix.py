@@ -153,6 +153,41 @@ def test_response_snapshot_ignores_exotic_values(local_analytics, outcome):
         rmcp._response.reset(token)
 
 
+def test_response_snapshot_failure_failed_write(local_analytics, monkeypatch):
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+    capture = rmcp._ResponseCapture(1, "tools/call", claimed=True)
+    token = rmcp._response.set(capture)
+    try:
+        middleware._send(
+            "mcp_tool_called",
+            None,
+            {"tool_status": "error", "error_type": "api_error", "request_id": "1", "tool_name": "lookup"},
+        )
+        response = types.JSONRPCError(
+            jsonrpc="2.0", id=1, error=types.ErrorData(code=-32603, message="delivered failure")
+        )
+        capture.snapshot(response)
+
+        def fail_snapshot(**kwargs):
+            raise RuntimeError("snapshot failed")
+
+        monkeypatch.setattr(rmcp, "_error_text", fail_snapshot)
+        capture.snapshot(response)
+        assert capture.text == "delivered failure"
+        assert not local_analytics.named("mcp_tool_called")
+        capture.flush(False)
+        events = local_analytics.named("mcp_tool_called")
+        assert len(events) == 1
+        assert "error_message" not in events[0]["properties"]
+    finally:
+        capture.flush()
+        rmcp._response.reset(token)
+
+
 @pytest.mark.parametrize("backend", ["asyncio", "trio"])
 @pytest.mark.parametrize(
     "transport",
