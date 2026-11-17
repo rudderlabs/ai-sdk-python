@@ -23343,6 +23343,18 @@ wheels = [
 ]
 
 [[package]]
+name = "outcome"
+version = "1.3.0.post0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "attrs" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/98/df/77698abfac98571e65ffeb0c1fba8ffd692ab8458d617a0eed7d9a8d38f2/outcome-1.3.0.post0.tar.gz", hash = "sha256:9dcf02e65f2971b80047b377468e72a268e15c0af3cf1238e6ff14f7f91143b8", size = 21060, upload-time = "2023-10-26T04:26:04.361Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/55/8b/5ab7257531a5d830fc8000c476e63c935488d74609b50f9384a643ec0a62/outcome-1.3.0.post0-py2.py3-none-any.whl", hash = "sha256:e771c5ce06d1415e356078d3bdd68523f284b4ce5419828922b6871e65eda82b", size = 10692, upload-time = "2023-10-26T04:26:02.532Z" },
+]
+
+[[package]]
 name = "overrides"
 version = "7.7.0"
 source = { registry = "https://pypi.org/simple" }
@@ -34286,6 +34298,7 @@ crewai = [
     { name = "pyyaml" },
     { name = "rudder-sdk-python" },
     { name = "starlette" },
+    { name = "trio" },
 ]
 dev = [
     { name = "coverage" },
@@ -34306,6 +34319,7 @@ dev = [
     { name = "rudder-sdk-python" },
     { name = "ruff" },
     { name = "starlette" },
+    { name = "trio" },
     { name = "types-jsonschema" },
     { name = "types-protobuf" },
 ]
@@ -34325,6 +34339,7 @@ dspy = [
     { name = "pyyaml" },
     { name = "rudder-sdk-python" },
     { name = "starlette" },
+    { name = "trio" },
 ]
 dspy-tools = [
     { name = "coverage" },
@@ -34341,6 +34356,7 @@ dspy-tools = [
     { name = "pyyaml" },
     { name = "rudder-sdk-python" },
     { name = "starlette" },
+    { name = "trio" },
 ]
 frameworks = [
     { name = "deepagents" },
@@ -34368,6 +34384,7 @@ litellm = [
     { name = "pyyaml" },
     { name = "rudder-sdk-python" },
     { name = "starlette" },
+    { name = "trio" },
 ]
 mcp1 = [
     { name = "coverage" },
@@ -34383,6 +34400,7 @@ mcp1 = [
     { name = "pyyaml" },
     { name = "rudder-sdk-python" },
     { name = "starlette" },
+    { name = "trio" },
 ]
 pydantic-ai = [
     { name = "pydantic-ai-slim" },
@@ -34404,6 +34422,7 @@ test = [
     { name = "pyyaml" },
     { name = "rudder-sdk-python" },
     { name = "starlette" },
+    { name = "trio" },
 ]
 
 [package.metadata]
@@ -34445,6 +34464,7 @@ crewai = [
     { name = "pyyaml", specifier = "==6.0.3" },
     { name = "rudder-sdk-python", specifier = "==2.2.1" },
     { name = "starlette", specifier = "==1.7.0" },
+    { name = "trio", specifier = "==0.35.0" },
 ]
 dev = [
     { name = "coverage", specifier = "==7.16.2" },
@@ -34465,6 +34485,7 @@ dev = [
     { name = "rudder-sdk-python", specifier = "==2.2.1" },
     { name = "ruff", specifier = "==0.16.10" },
     { name = "starlette", specifier = "==1.7.0" },
+    { name = "trio", specifier = "==0.35.0" },
     { name = "types-jsonschema", specifier = "==4.26.0.20261006" },
     { name = "types-protobuf", specifier = "==7.35.1.20260906" },
 ]
@@ -34484,6 +34505,7 @@ dspy = [
     { name = "pyyaml", specifier = "==6.0.3" },
     { name = "rudder-sdk-python", specifier = "==2.2.1" },
     { name = "starlette", specifier = "==1.7.0" },
+    { name = "trio", specifier = "==0.35.0" },
 ]
 dspy-tools = [
     { name = "coverage", specifier = "==7.16.2" },
@@ -34500,6 +34522,7 @@ dspy-tools = [
     { name = "pyyaml", specifier = "==6.0.3" },
     { name = "rudder-sdk-python", specifier = "==2.2.1" },
     { name = "starlette", specifier = "==1.7.0" },
+    { name = "trio", specifier = "==0.35.0" },
 ]
 frameworks = [
     { name = "deepagents", specifier = ">=0.7.0,<0.8" },
@@ -34527,6 +34550,7 @@ litellm = [
     { name = "pyyaml", specifier = "==6.0.3" },
     { name = "rudder-sdk-python", specifier = "==2.2.1" },
     { name = "starlette", specifier = "==1.7.0" },
+    { name = "trio", specifier = "==0.35.0" },
 ]
 mcp1 = [
     { name = "coverage", specifier = "==7.16.2" },
@@ -34542,6 +34566,7 @@ mcp1 = [
     { name = "pyyaml", specifier = "==6.0.3" },
     { name = "rudder-sdk-python", specifier = "==2.2.1" },
     { name = "starlette", specifier = "==1.7.0" },
+    { name = "trio", specifier = "==0.35.0" },
 ]
 pydantic-ai = [{ name = "pydantic-ai-slim", specifier = "==2.68.0" }]
 release = [
@@ -34561,6 +34586,7 @@ test = [
     { name = "pyyaml", specifier = "==6.0.3" },
     { name = "rudder-sdk-python", specifier = "==2.2.1" },
     { name = "starlette", specifier = "==1.7.0" },
+    { name = "trio", specifier = "==0.35.0" },
 ]
 
 [[package]]
@@ -34840,6 +34866,23 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/0d/ea/b2a5bd54b28a324dae8211928b2d730b6547500342c7e6c6dea08bd0a485/tqdm-4.70.1.tar.gz", hash = "sha256:cefd0eca11b2a37a3aee776544d4f4ae913f02688135b5556b8788dfa474afc4", size = 171846, upload-time = "2026-09-11T07:25:16.601Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a7/03/921a3d3c75785aca9ebfbfcabfbc3a1be12e2ab5265deb026d55a5a3f83e/tqdm-4.70.1-py3-none-any.whl", hash = "sha256:c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73", size = 80199, upload-time = "2026-09-11T07:25:14.599Z" },
+]
+
+[[package]]
+name = "trio"
+version = "0.35.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "attrs" },
+    { name = "cffi", marker = "(implementation_name != 'pypy' and os_name == 'nt') or (implementation_name == 'pypy' and extra == 'extra-14-rudderstack-ai-all' and extra == 'extra-14-rudderstack-ai-crewai') or (implementation_name == 'pypy' and extra == 'extra-14-rudderstack-ai-all' and extra == 'group-14-rudderstack-ai-crewai') or (implementation_name == 'pypy' and extra == 'extra-14-rudderstack-ai-all' and extra == 'group-14-rudderstack-ai-mcp1') or (implementation_name == 'pypy' and extra == 'extra-14-rudderstack-ai-all' and extra == 'project-22-example-tracing-openai') or (implementation_name == 'pypy' and extra == 'extra-14-rudderstack-ai-all' and extra == 'project-28-example-tracing-fastapi-chat') or (implementation_name == 'pypy' and extra == 'extra-14-rudderstack-ai-crewai' and extra == 'extra-14-rudderstack-ai-mcp') or (implementation_name == 'pypy' and extra == 'extra-14-rudderstack-ai-crewai' and extra == 'group-14-rudderstack-ai-dev') or (implementation_name == 'pypy' and extra == 'extra-14-rudderstack-ai-crewai' and extra == 'group-14-rudderstack-ai-dspy') or (implementation_name == 'pypy' and extra == 'extra-14-rudderstack-ai-crewai' and extra == 'group-14-rudderstack-ai-pydantic-ai') or (implementation_name == 'pypy' and extra == 'extra-14-rudderstack-ai-crewai' and extra == 'project-18-example-mcp-server') or (implementation_name == 'pypy' and extra == 'extra-14-rudderstack-ai-crewai' and extra == 'project-22-example-tracing-openai') or (implementation_name == 'pypy' and extra == 'extra-14-rudderstack-ai-crewai' and extra == 'project-25-example-openai-agents-mcp') or (implementation_name == 'pypy' and extra == 'extra-14-rudderstack-ai-crewai' and extra == 'project-27-example-mcp-server-lowlevel') or (implementation_name == 'pypy' and extra == 'extra-14-rudderstack-ai-crewai' and extra == 'project-28-example-tracing-fastapi-chat') or (implementation_name == 'pypy' and extra == 'extra-14-rudderstack-ai-crewai' and extra == 'project-35-example-claude-agent-sdk-quickstart') or (implementation_name == 'pypy' and extra == 'extra-14-rudderstack-ai-litellm' and extra == 'project-22-example-tracing-openai') or (implementation_name == 'pypy' and extra == 'extra-14-rudderstack-ai-litellm' and extra == 'project-28-example-tracing-fastapi-chat') or (implementation_name == 'pypy' and extra == 'extra-14-rudderstack-ai-mcp' and extra == 'group-14-rudderstack-ai-crewai') or (implementation_name == 'pypy' and extra == 'extra-14-rudderstack-ai-mcp' and extra == 'group-14-rudderstack-ai-mcp1') or (implementation_name == 'pypy' and extra == 'group-14-rudderstack-ai-crewai' and extra == 'group-14-rudderstack-ai-dev') or (implementation_name == 'pypy' and extra == 'group-14-rudderstack-ai-crewai' and extra == 'group-14-rudderstack-ai-dspy') or (implementation_name == 'pypy' and extra == 'group-14-rudderstack-ai-crewai' and extra == 'group-14-rudderstack-ai-litellm') or (implementation_name == 'pypy' and extra == 'group-14-rudderstack-ai-crewai' and extra == 'group-14-rudderstack-ai-pydantic-ai') or (implementation_name == 'pypy' and extra == 'group-14-rudderstack-ai-crewai' and extra == 'project-18-example-mcp-server') or (implementation_name == 'pypy' and extra == 'group-14-rudderstack-ai-crewai' and extra == 'project-22-example-tracing-openai') or (implementation_name == 'pypy' and extra == 'group-14-rudderstack-ai-crewai' and extra == 'project-25-example-openai-agents-mcp') or (implementation_name == 'pypy' and extra == 'group-14-rudderstack-ai-crewai' and extra == 'project-27-example-mcp-server-lowlevel') or (implementation_name == 'pypy' and extra == 'group-14-rudderstack-ai-crewai' and extra == 'project-28-example-tracing-fastapi-chat') or (implementation_name == 'pypy' and extra == 'group-14-rudderstack-ai-crewai' and extra == 'project-35-example-claude-agent-sdk-quickstart') or (implementation_name == 'pypy' and extra == 'group-14-rudderstack-ai-dspy' and extra == 'group-14-rudderstack-ai-dspy-tools') or (implementation_name == 'pypy' and extra == 'group-14-rudderstack-ai-dspy' and extra == 'group-14-rudderstack-ai-litellm') or (implementation_name == 'pypy' and extra == 'group-14-rudderstack-ai-litellm' and extra == 'project-22-example-tracing-openai') or (implementation_name == 'pypy' and extra == 'group-14-rudderstack-ai-litellm' and extra == 'project-28-example-tracing-fastapi-chat') or (implementation_name == 'pypy' and extra == 'group-14-rudderstack-ai-mcp1' and extra == 'project-18-example-mcp-server') or (implementation_name == 'pypy' and extra == 'group-14-rudderstack-ai-mcp1' and extra == 'project-25-example-openai-agents-mcp') or (implementation_name == 'pypy' and extra == 'group-14-rudderstack-ai-mcp1' and extra == 'project-27-example-mcp-server-lowlevel') or (implementation_name == 'pypy' and extra == 'group-14-rudderstack-ai-mcp1' and extra == 'project-35-example-claude-agent-sdk-quickstart') or (os_name != 'nt' and extra == 'extra-14-rudderstack-ai-all' and extra == 'extra-14-rudderstack-ai-crewai') or (os_name != 'nt' and extra == 'extra-14-rudderstack-ai-all' and extra == 'group-14-rudderstack-ai-crewai') or (os_name != 'nt' and extra == 'extra-14-rudderstack-ai-all' and extra == 'group-14-rudderstack-ai-mcp1') or (os_name != 'nt' and extra == 'extra-14-rudderstack-ai-all' and extra == 'project-22-example-tracing-openai') or (os_name != 'nt' and extra == 'extra-14-rudderstack-ai-all' and extra == 'project-28-example-tracing-fastapi-chat') or (os_name != 'nt' and extra == 'extra-14-rudderstack-ai-crewai' and extra == 'extra-14-rudderstack-ai-mcp') or (os_name != 'nt' and extra == 'extra-14-rudderstack-ai-crewai' and extra == 'group-14-rudderstack-ai-dev') or (os_name != 'nt' and extra == 'extra-14-rudderstack-ai-crewai' and extra == 'group-14-rudderstack-ai-dspy') or (os_name != 'nt' and extra == 'extra-14-rudderstack-ai-crewai' and extra == 'group-14-rudderstack-ai-pydantic-ai') or (os_name != 'nt' and extra == 'extra-14-rudderstack-ai-crewai' and extra == 'project-18-example-mcp-server') or (os_name != 'nt' and extra == 'extra-14-rudderstack-ai-crewai' and extra == 'project-22-example-tracing-openai') or (os_name != 'nt' and extra == 'extra-14-rudderstack-ai-crewai' and extra == 'project-25-example-openai-agents-mcp') or (os_name != 'nt' and extra == 'extra-14-rudderstack-ai-crewai' and extra == 'project-27-example-mcp-server-lowlevel') or (os_name != 'nt' and extra == 'extra-14-rudderstack-ai-crewai' and extra == 'project-28-example-tracing-fastapi-chat') or (os_name != 'nt' and extra == 'extra-14-rudderstack-ai-crewai' and extra == 'project-35-example-claude-agent-sdk-quickstart') or (os_name != 'nt' and extra == 'extra-14-rudderstack-ai-litellm' and extra == 'project-22-example-tracing-openai') or (os_name != 'nt' and extra == 'extra-14-rudderstack-ai-litellm' and extra == 'project-28-example-tracing-fastapi-chat') or (os_name != 'nt' and extra == 'extra-14-rudderstack-ai-mcp' and extra == 'group-14-rudderstack-ai-crewai') or (os_name != 'nt' and extra == 'extra-14-rudderstack-ai-mcp' and extra == 'group-14-rudderstack-ai-mcp1') or (os_name != 'nt' and extra == 'group-14-rudderstack-ai-crewai' and extra == 'group-14-rudderstack-ai-dev') or (os_name != 'nt' and extra == 'group-14-rudderstack-ai-crewai' and extra == 'group-14-rudderstack-ai-dspy') or (os_name != 'nt' and extra == 'group-14-rudderstack-ai-crewai' and extra == 'group-14-rudderstack-ai-litellm') or (os_name != 'nt' and extra == 'group-14-rudderstack-ai-crewai' and extra == 'group-14-rudderstack-ai-pydantic-ai') or (os_name != 'nt' and extra == 'group-14-rudderstack-ai-crewai' and extra == 'project-18-example-mcp-server') or (os_name != 'nt' and extra == 'group-14-rudderstack-ai-crewai' and extra == 'project-22-example-tracing-openai') or (os_name != 'nt' and extra == 'group-14-rudderstack-ai-crewai' and extra == 'project-25-example-openai-agents-mcp') or (os_name != 'nt' and extra == 'group-14-rudderstack-ai-crewai' and extra == 'project-27-example-mcp-server-lowlevel') or (os_name != 'nt' and extra == 'group-14-rudderstack-ai-crewai' and extra == 'project-28-example-tracing-fastapi-chat') or (os_name != 'nt' and extra == 'group-14-rudderstack-ai-crewai' and extra == 'project-35-example-claude-agent-sdk-quickstart') or (os_name != 'nt' and extra == 'group-14-rudderstack-ai-dspy' and extra == 'group-14-rudderstack-ai-dspy-tools') or (os_name != 'nt' and extra == 'group-14-rudderstack-ai-dspy' and extra == 'group-14-rudderstack-ai-litellm') or (os_name != 'nt' and extra == 'group-14-rudderstack-ai-litellm' and extra == 'project-22-example-tracing-openai') or (os_name != 'nt' and extra == 'group-14-rudderstack-ai-litellm' and extra == 'project-28-example-tracing-fastapi-chat') or (os_name != 'nt' and extra == 'group-14-rudderstack-ai-mcp1' and extra == 'project-18-example-mcp-server') or (os_name != 'nt' and extra == 'group-14-rudderstack-ai-mcp1' and extra == 'project-25-example-openai-agents-mcp') or (os_name != 'nt' and extra == 'group-14-rudderstack-ai-mcp1' and extra == 'project-27-example-mcp-server-lowlevel') or (os_name != 'nt' and extra == 'group-14-rudderstack-ai-mcp1' and extra == 'project-35-example-claude-agent-sdk-quickstart')" },
+    { name = "idna" },
+    { name = "outcome" },
+    { name = "sniffio" },
+    { name = "sortedcontainers" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/9c/e2/1db4e79abb730bbf048c1024a622b0e1e895f5b0e18c59f3f6b3e4b296ef/trio-0.35.0.tar.gz", hash = "sha256:7efb295c78a0ecd1235c5759e620b5da564ca80d2efcb0055423588547248b96", size = 609525, upload-time = "2026-10-31T23:36:55.506Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/0a/c6/77f116686de6b1bb4159ef70d476ef75576ad7819d4eeb783f6efb40f380/trio-0.35.0-py3-none-any.whl", hash = "sha256:9a062a029487c1bdbcc1b2543b729a0bde857ce478b1512c84f391f628e0c5c9", size = 513178, upload-time = "2026-10-31T23:36:53.705Z" },
 ]
 
 [[package]]
