@@ -54,3 +54,34 @@ def test_unset_span_preserves_wrapper_failure(analytics, terminal):
     call = analytics.one("ai_llm_response_received")["properties"]
     assert response["error_type"] == call["error_type"] == terminal
     assert response["usage_breakdown"][0]["error_count"] == 1
+
+
+@pytest.mark.parametrize("error", ["api_error", "timeout", "rate_limit", "cancelled"])
+@pytest.mark.parametrize("span_first", [False, True])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_failed_twin_pricing_provenance_survives_json(analytics, monkeypatch, error, span_first, explicit):
+    from test_sdk_6111 import review_pending
+
+    configure(emit_llm_calls=True, credits=lambda _: 7)
+    register_price("gpt-4o", input_per_mtok=1_000_000, output_per_mtok=0)
+    common = {"provider": "openai", "model": "gpt-4o", "started_ns": 100_000_000, "ended_ns": 110_000_000}
+    span = {
+        **common,
+        "from_span": True,
+        "input_tokens": 10,
+        **({"cost_usd": 3, "credits": 5} if explicit else {}),
+    }
+    wrapper = {**common, "error_type": error, "usage_known": False}
+    first, second = (span, wrapper) if span_first else (wrapper, span)
+    interaction = review_pending(monkeypatch, "json", lambda i: i._record(**first))
+    interaction._record(**second)
+    interaction.end()
+    response = analytics.named("ai_response_received")[-1]["properties"]
+    call = analytics.one("ai_llm_response_received")["properties"]
+    assert response["error_type"] == call["error_type"] == error
+    if explicit:
+        assert response["total_cost_usd"] == call["cost_usd"] == 3
+        assert response["total_credits"] == call["credits"] == 5
+    else:
+        assert "total_cost_usd" not in response and "cost_usd" not in call
+        assert "total_credits" not in response and "credits" not in call

@@ -1304,6 +1304,7 @@ class _Call:
     cost_usd: float | None
     finish_reason: str | None
     error_type: str | None
+    cost_explicit: bool = False  # USD supplied by the report, not usage pricing
     raw_model: str | None = None  # deployed ID of the authoritative usage, before event canonicalization
     response_id: str | None = None
     cache_write_1h_tokens: int = 0
@@ -1340,6 +1341,11 @@ class _Call:
 
     def merge_twin(self, later: _Call) -> None:
         """Absorb the same call reported by the other source (a wrapper and a span)."""
+        # Capture provider amounts before authoritative usage replaces estimated twin pricing.
+        adapter = self if later.from_span else later
+        span = later if later.from_span else self
+        explicit_cost = next((c.cost_usd for c in (adapter, span) if c.cost_explicit), None)
+        explicit_credits = next((c.credits for c in (adapter, span) if c.credits_explicit), None)
         self.pricing_revision += 1
         self.matched = True
         self.span_id = self.span_id or later.span_id
@@ -1352,14 +1358,16 @@ class _Call:
         if later.usage_known and ((adapter is later and later.error_type is None) or not self.usage_known):
             self._take_usage(later, later.cost_usd)
         if self.cost_usd is None and self.error_type is None and not self.usage_known:
-            self.cost_usd = later.cost_usd
+            self.cost_usd, self.cost_explicit = later.cost_usd, later.cost_explicit
         # Provider classification may change; missing or less specific finish reasons cannot erase a cap.
         if later.error_type is not None or not later.from_span:
             self.error_type, self.error_count = later.error_type, later.error_count
         if later.finish_reason and self.finish_reason not in {"length", "max_tokens"}:
             self.finish_reason = later.finish_reason
-        if self.error_type == "cancelled":
-            self.cost_usd = self.credits = None
+        if self.error_type is not None:
+            self.cost_usd, self.cost_explicit = explicit_cost, explicit_cost is not None
+            self.credits, self.credits_explicit = explicit_credits, explicit_credits is not None
+            self.server_tool_cost_usd = None
         self.model = self.model or later.model
         self.service_tier = self.service_tier or later.service_tier
         self.requested_model = self.requested_model or later.requested_model
@@ -1378,6 +1386,7 @@ class _Call:
                 setattr(self, name, getattr(later, name))
 
     def _take_usage(self, other: _Call, cost_usd: float | None) -> None:
+        self.cost_explicit = other.cost_explicit
         self.raw_model = other.raw_model or other.model
         self.input_tokens, self.output_tokens = other.input_tokens, other.output_tokens
         self.reasoning_tokens = other.reasoning_tokens
@@ -1505,6 +1514,7 @@ _PENDING_CALL_FIELDS = (
     ("cache_write_tokens", "cache_write_tokens", "i"),
     ("cache_write_1h_tokens", "cache_write_1h_tokens", "i"),
     ("cost_usd", "cost_usd", "pf"),
+    ("cost_explicit", "cost_explicit", "b"),
     ("finish_reason", "finish_reason", "s"),
     ("error_type", "error_type", "s"),
     ("response_id", "response_id", "s"),
@@ -1549,6 +1559,8 @@ _PENDING_TOOL_FIELDS = (
 def _pending_record(value: _Call | _ToolCall, fields: tuple[tuple[str, str, str], ...]) -> dict[str, Any]:
     record = {key: v for key, field, _ in fields if (v := getattr(value, field)) is not None and v != ""}
     if isinstance(value, _Call):
+        if not value.cost_explicit:
+            record.pop("cost_explicit", None)
         record["report_sequence"] = value.report_sequence + 1
         # Epoch milliseconds, the encoding shared with Node.js and Go.
         for key, ns in (("started_at", value.started_ns), ("ended_at", value.ended_ns)):
@@ -2709,9 +2721,9 @@ class Interaction:
         purpose = seen.call_purpose if seen.call_purpose is not None else purpose
         fallback = fallback if isinstance(fallback, bool) else seen.fallback_used
         own_byok = own_byok if isinstance(own_byok, bool) else seen.byok
-        priced = None if seen.error_type == "cancelled" else credits_of(credits)
+        priced = credits_of(credits)
         explicit = priced is not None
-        if priced is None and seen.error_type is not None and seen.error_type != "cancelled":
+        if priced is None and seen.error_type is not None:
             priced = seen.credits
         hook = _config.credits
         metadata = (agent, purpose, fallback, own_byok)
@@ -2926,8 +2938,7 @@ class Interaction:
             error_count = min(
                 _count(call_count if error_count is None and error_type else error_count or 0), call_count
             )
-            if error_type == "cancelled":
-                cost_usd = None  # a cancelled call is never priced
+            cost_explicit = cost_usd is not None
             # Never send a cost the SDK doesn't know: a failed call is priced only by its framework
             # (a warehouse types a column from its first value, and 0 makes it integer).
             if cost_usd is None and error_type is None and usage_known:
@@ -2949,7 +2960,7 @@ class Interaction:
             fallback_used = fallback_used if isinstance(fallback_used, bool) else details.get("fallback_used")
             byok = byok if isinstance(byok, bool) else details.get("byok")
             first_token_ns = first_token_ns if first_token_ns is not None else details.get("first_token_ns")
-            credits = None if error_type == "cancelled" else credits_of(credits)
+            credits = credits_of(credits)
             call = _Call(
                 provider=provider,
                 model=canonical_model(model),
@@ -2964,6 +2975,7 @@ class Interaction:
                 cached_input_tokens=cached_input_tokens,
                 cache_write_tokens=cache_write_tokens,
                 cost_usd=cost_usd,
+                cost_explicit=cost_explicit,
                 finish_reason=finish_reason,
                 error_type=error_type,
                 response_id=response_id,
@@ -4306,6 +4318,10 @@ class Interaction:
                 restored["call_index"] = None  # a positive integer
             if valid_span_source(p.get("span_source")):
                 restored["span_source"] = p["span_source"]
+            if "cost_explicit" not in p:
+                restored["cost_explicit"] = (
+                    restored["cost_usd"] is not None and restored["error_type"] is not None
+                )
             if "credits_explicit" not in p:
                 restored["credits_explicit"] = restored["credits"] is not None
             call = _Call(**restored)
