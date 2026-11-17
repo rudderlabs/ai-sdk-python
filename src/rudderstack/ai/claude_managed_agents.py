@@ -33,7 +33,6 @@ from ._core import (
     start_interaction,
 )
 from ._intercept import tool_result_value
-from ._redact import MAX_CHARS
 from ._tool_results import tool_result_outcome
 
 __all__ = ["atrack_session_events", "track_session_events"]
@@ -195,12 +194,6 @@ class _RequestStart:
 
 
 @dataclass
-class _Provisional:
-    text: str = ""
-    request: bool = True
-
-
-@dataclass
 class _TurnState:
     """All work and decisions that survive a stream boundary. New fields belong here by default."""
 
@@ -210,10 +203,6 @@ class _TurnState:
     starts: BoundedDict[str, _RequestStart] = field(default_factory=_bounded("claude-managed-agents.starts"))
     model_error: str | None = None
     request_text: str | None = None
-    provisional: BoundedDict[str, _Provisional] = field(
-        default_factory=_bounded("claude-managed-agents.provisional")
-    )
-    answer_event_id: str | None = None
     calls: list[_Call] = field(default_factory=list)
     tools: BoundedDict[str, _Tool] = field(default_factory=_bounded("claude-managed-agents.tool-drafts"))
     recorded: BoundedDict[str, int | None] = field(default_factory=_bounded("claude-managed-agents.tools"))
@@ -354,12 +343,9 @@ class _SessionTracker:
             _seen_events.add(self._scope + event_id)
         at = _time_of(event)
         thread = _str(event.get("session_thread_id"))
-        # Agent and thread status events that name a thread are cross-posted from a subagent thread,
-        # so that thread is a child even when its session.thread_created was not read. A thread no
-        # event named so is unknown, not a child: per the Managed Agents docs (multiagent sessions,
-        # "Interrupting with runs open"), "a user.interrupt with no session_thread_id, or naming the
-        # primary thread, stops the agent's turn", and the primary thread's own events name no thread.
-        if thread and kind.startswith(("agent.", "session.thread_")):
+        # Creation and cross-posted agent events identify children. Thread statuses also
+        # name the primary thread, so unknown threads belong to this turn until identified.
+        if thread and (kind.startswith("agent.") or kind == "session.thread_created"):
             _child_threads.add(self._scope + thread)
         # The app's answer to a subagent's tool, by the tool's ID: the docs say to "answer with the
         # tool_use_id or custom_tool_use_id alone", so answers need not name the thread.
@@ -425,8 +411,6 @@ class _SessionTracker:
                 turn.state.starts[event_id] = _RequestStart(at, self._model, self._agent_name)
             turn.state.request_seen = True
             turn.state.model_error = turn.state.request_text = None
-            for provisional in turn.state.provisional.values():
-                provisional.request = False
         elif kind == "span.model_request_end":
             self._call(self._open(kind, at), event, at)
         elif kind == "span.outcome_evaluation_end":
@@ -443,13 +427,10 @@ class _SessionTracker:
             self._push(turn, _with_usage(grader, _obj(event.get("usage")) or {}))
         elif kind == "agent.message":
             turn = self._open(kind, at)
-            preview = turn.state.provisional.pop(event_id, None) if event_id else None
             text = _text_of(event.get("content"))
-            if text or preview is not None:
+            if text:
                 turn.state.answer = text
-                turn.state.answer_event_id = None
-                if text and (preview is None or preview.request):
-                    turn.state.request_text = (turn.state.request_text or "") + text
+                turn.state.request_text = (turn.state.request_text or "") + text
         elif kind in ("agent.tool_use", "agent.mcp_tool_use", "agent.custom_tool_use"):
             self._tool(self._open(kind, at), kind, event, event_id, at)
         elif kind == "agent.tool_result":
@@ -482,7 +463,7 @@ class _SessionTracker:
             self._finish("cancelled", "cancelled", None, at)
 
     def _preview(self, event: dict[str, Any], kind: str) -> None:
-        """Opens primary-thread preview work until its buffered event replaces the text."""
+        """Opens primary-thread preview work without retaining its text."""
         start = _obj(event.get("event")) or {}
         event_id = _str(start.get("id") if kind == "event_start" else event.get("event_id"))
         if not event_id or self._scope + event_id in _seen_events:
@@ -495,9 +476,7 @@ class _SessionTracker:
             if thread:
                 _child_threads.add(self._scope + thread)
                 return
-            turn = self._open(event_kind, _time_of(start or event))
-            if event_kind == "agent.message" and event_id not in turn.state.provisional:
-                turn.state.provisional[event_id] = _Provisional()
+            self._open(event_kind, _time_of(start or event))
             return
         delta = _obj(event.get("delta")) or {}
         content = _obj(delta.get("content")) or {}
@@ -505,16 +484,7 @@ class _SessionTracker:
             return
         if not isinstance(content.get("text"), str):
             return
-        turn = self._open("agent.message", _time_of(event))
-        preview = turn.state.provisional.get(event_id) or _Provisional()
-        turn.state.provisional[event_id] = preview
-        # One extra code point lets the core's normal size rule drop oversized text.
-        preview.text = (preview.text + content["text"])[: MAX_CHARS + 1]
-        turn.state.answer_event_id = event_id
-
-    def _answer(self, turn: _Turn) -> str | None:
-        preview = turn.state.provisional.get(turn.state.answer_event_id or "")
-        return preview.text if preview is not None else turn.state.answer
+        self._open("agent.message", _time_of(event))
 
     def close(self, error: BaseException | None = None) -> None:
         """The stream ended or failed: a turn still open is paused, failed or cancelled."""
@@ -528,17 +498,18 @@ class _SessionTracker:
             turn = self._open("session.status_running", self._running_at)
         if turn is None:
             return
-        if error is not None:
+        if turn.waiting is not None:
+            # Waiting on the app survives every stream end, including failures.
+            self._finish("paused", None, turn.waiting, None, unfinished=True)
+        elif error is not None:
             # Ends as an exception ends an answer: the app's own is app_error, a timeout is timeout.
             status = _core.status_for_exception(error)
-            self._finish(status, _core.answer_error_type_for_exception(error), None, None)
+            self._finish(status, _core.answer_error_type_for_exception(error), None, None, unfinished=True)
         elif turn.state.error_type:
             # A terminal session.error read before the stream ended: the session will not go on.
             self._finish("error", turn.state.error_type, None, None)
-        elif turn.waiting is not None:
-            self._finish("paused", None, turn.waiting, None)
         else:
-            self._finish("cancelled", "cancelled", None, None)
+            self._finish("cancelled", "cancelled", None, None, unfinished=True)
 
     def _has_carried_state(self) -> bool:
         """Whether this stream can continue this session's paused or caller-owned turn."""
@@ -684,19 +655,13 @@ class _SessionTracker:
             agent_name=start.agent_name if start is not None else self._agent_name,
             service_tier=speed if speed in ("fast", "standard") else None,
             error_type=(turn.state.model_error or "api_error") if failed else None,
-            output_text=(
-                (turn.state.request_text or "")
-                + "".join(p.text for p in turn.state.provisional.values() if p.request)
-            )
-            or None,
+            output_text=turn.state.request_text,
             start_at=start.at if start is not None else None,
             end_at=at,
         )
         self._push(turn, _with_usage(call, usage))
         if start_id:
             turn.state.starts.pop(start_id, None)
-        for preview in turn.state.provisional.values():
-            preview.request = False
         turn.state.model_error = turn.state.request_text = None
 
     def _push(self, turn: _Turn, call: _Call) -> None:
@@ -843,13 +808,26 @@ class _SessionTracker:
         ambient = self._interaction or current_interaction()
         return ambient if ambient is not None and not ambient.ended else None, contextvars.copy_context()
 
-    def _finish(self, status: str, error_type: str | None, pause_reason: str | None, at: int | None) -> None:
+    def _finish(
+        self,
+        status: str,
+        error_type: str | None,
+        pause_reason: str | None,
+        at: int | None,
+        unfinished: bool = False,
+    ) -> None:
         turn = self._turn
         self._turn = None
         self._running_at = self._running_owner = self._running_answer = None
         if turn is not None:
             safe_call(
-                self._end, turn, status, error_type, pause_reason, at if at is not None else turn.last_at
+                self._end,
+                turn,
+                status,
+                error_type,
+                pause_reason,
+                at if at is not None else turn.last_at,
+                unfinished,
             )
 
     def _spill_if_full(self, turn: _Turn) -> None:
@@ -1006,7 +984,13 @@ class _SessionTracker:
         return interaction
 
     def _end(
-        self, turn: _Turn, status: str, error_type: str | None, pause_reason: str | None, end_at: int | None
+        self,
+        turn: _Turn,
+        status: str,
+        error_type: str | None,
+        pause_reason: str | None,
+        end_at: int | None,
+        unfinished: bool = False,
     ) -> None:
         # Tools still waiting on the app carry over to the segment that resumes the pause.
         carry: set[str] = set()
@@ -1028,21 +1012,21 @@ class _SessionTracker:
             interaction.record_compaction(turn.state.compactions)
         turn.state.compactions = 0
         if turn.borrowed is not None and interaction is turn.borrowed:
-            interaction._note_answer(self._answer(turn))
+            interaction._note_answer(turn.state.answer)
             interaction.note_outcome(status, error_type, pause_reason)  # type: ignore[arg-type]
             # Every unfinished turn carries whole state, even an interrupt or blocking alone.
             if self._session_id is not None:
-                if status in ("paused", "cancelled"):
+                if unfinished or status in ("paused", "cancelled"):
                     _borrowed_turns[self._session_id] = _OpenBorrowedTurn(interaction, turn.state)
                 else:
                     _borrowed_turns.pop(self._session_id, None)
             return
         if status == "paused":
-            interaction.pause(reason=pause_reason, response_text=self._answer(turn))  # type: ignore[arg-type]
+            interaction.pause(reason=pause_reason, response_text=turn.state.answer)  # type: ignore[arg-type]
             if self._session_id is not None:
                 _paused_turns[self._session_id] = _PausedTurn(interaction, turn.state)
             return
-        interaction.end(status=status, error_type=error_type, response_text=self._answer(turn))  # type: ignore[arg-type]
+        interaction.end(status=status, error_type=error_type, response_text=turn.state.answer)  # type: ignore[arg-type]
 
     def _start(self, options: dict[str, Any]) -> Interaction:
         return start_interaction(

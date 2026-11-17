@@ -1390,7 +1390,7 @@ def test_knows_a_subagent_thread_from_its_cross_posted_events_alone(analytics):
         {"id": "sevt_kid_u", "type": "user.message", "content": [], "processed_at": at},
         {
             "id": "sevt_kid_s",
-            "type": "session.thread_status_running",
+            "type": "agent.thinking",
             "session_thread_id": "sthr_kid",
             "processed_at": at,
         },
@@ -2792,8 +2792,6 @@ def test_covers_every_real_opened_turn_field_with_state_or_the_explicit_stream_l
         "starts",
         "model_error",
         "request_text",
-        "provisional",
-        "answer_event_id",
         "calls",
         "tools",
         "recorded",
@@ -2861,27 +2859,27 @@ def test_full_tool_buffer_flushes_before_oldest_draft_is_lost(analytics):
     }
 
 
-# Names and expectations mirror Node commit 34b9728, through both installed SDK parsers.
+# Names and expectations mirror Node commit 7c9b5ec, through both installed SDK parsers.
 _PREVIEW_CASES = [
     ("fresh_off", "preview-only fresh turn (capture false), buffered control"),
     ("fresh_on", "preview-only fresh turn (capture true), buffered control"),
     ("resume", "previews after a pause resume the answer, buffered control"),
-    ("interrupt", "interrupt after previews retains partial answer and call text, buffered control"),
+    ("interrupt", "interrupt before the buffered message has no answer or call text"),
     (
         "replace_pause",
-        "previews then buffered message replace provisional text without double counting, buffered control",
+        "previews then buffered message record only buffered text without double counting",
     ),
     (
         "replace_stream",
-        "previews and buffered message in one stream replace provisional output, buffered control",
+        "previews and buffered message in one stream record only buffered output",
     ),
-    ("end", "preview-only output survives end, buffered control"),
-    ("error", "preview-only output survives error, buffered control"),
-    ("close", "preview-only output survives close, buffered control"),
+    ("end", "preview-only output is absent on end, buffered control"),
+    ("error", "preview-only output is absent on error, buffered control"),
+    ("close", "preview-only output is absent on close, buffered control"),
     ("thinking", "thinking previews open a turn without answer text, buffered control"),
     ("dedup", "preview IDs do not mark buffered events as read, buffered control"),
-    ("bounds", "carries bounded provisional text through pause and replaces it on resume"),
-    ("redaction", "preview text uses the same capture and redaction rules as buffered text"),
+    ("bounds", "carries preview-opened state through pause without storing preview text"),
+    ("redaction", "only buffered text uses capture and redaction rules"),
 ]
 
 
@@ -2976,14 +2974,16 @@ def test_preview_events(analytics, asynchronous, case):
             assert len(properties("ai_response_received")) == 1
             response = properties("ai_response_received")[0]
             assert response["response_status"] == "cancelled"
-            assert response.get("response_text") == ("partial answer" if case == "fresh_on" else None)
+            assert response.get("response_text") == (
+                "partial answer" if case == "fresh_on" and not preview else None
+            )
         elif case == "resume":
             stream([_whole_event("user.message"), _whole_idle("requires_action")])
             stream(output("resumed"), stop_after=2 if preview else 1)
             responses = properties("ai_response_received")
             assert [r["response_status"] for r in responses] == ["paused", "cancelled"]
             assert responses[1]["interaction_id"] == responses[0]["interaction_id"]
-            assert responses[1]["response_text"] == "resumed"
+            assert responses[1].get("response_text") == (None if preview else "resumed")
             assert len(properties("ai_user_prompt_created")) == 1
         elif case == "interrupt":
             stream(
@@ -2998,34 +2998,39 @@ def test_preview_events(analytics, asynchronous, case):
             )
             response = properties("ai_response_received")[-1]
             assert response["response_status"] == "cancelled"
-            assert response["response_text"] == "partial"
-            assert [p.get("output_text") for p in properties("ai_llm_response_received")] == ["partial"]
+            assert response.get("response_text") == (None if preview else "partial")
+            assert [p.get("output_text") for p in properties("ai_llm_response_received")] == [
+                None if preview else "partial"
+            ]
         elif case in ("replace_pause", "bounds"):
-            value = "partial" if case == "bounds" else "different provisional"
+            value = "partial" if case == "bounds" else "preview-only text"
             stream([*output(value if preview else "complete"), _whole_idle("requires_action")])
             assert len(properties("ai_response_received")) == 1
             carried = claude_managed_agents._paused_turns["previews"].state
             if preview:
-                assert carried.provisional["message"].text == value
+                assert carried.answer is None
+                assert carried.request_text is None
+                assert not hasattr(carried, "provisional")
             stream([_preview_message("complete"), _whole_call(), _whole_idle()])
             assert properties("ai_response_received")[-1]["response_text"] == "complete"
             assert [p.get("output_text") for p in properties("ai_llm_response_received")] == ["complete"]
             if case == "bounds":
-                assert len(carried.provisional) == 0
                 tracker = _whole_tracker()
                 for event_id in ("oldest", "middle", "newest"):
                     tracker.observe(_preview_start(event_id))
                     tracker.observe(_preview_delta("x" * 40_000, event_id))
-                entries = tracker._turn.state.provisional
-                assert list(entries) == ["middle", "newest"]
-                assert len(entries["newest"].text) == 32_001
+                assert not hasattr(tracker._turn.state, "provisional")
+                assert tracker._turn.state.answer is None
+                assert tracker._turn.state.request_text is None
                 tracker.close()
         elif case == "replace_stream":
             tracker = _whole_tracker("previews")
             if preview:
                 tracker.observe(_preview_start())
-                tracker.observe(_preview_delta("different provisional"))
-                assert tracker._turn.state.provisional["message"].text == "different provisional"
+                tracker.observe(_preview_delta("preview-only text"))
+                assert not hasattr(tracker._turn.state, "provisional")
+                assert tracker._turn.state.answer is None
+                assert tracker._turn.state.request_text is None
             tracker.observe(_preview_message("complete"))
             tracker.observe(_whole_call())
             tracker.observe(_whole_idle())
@@ -3050,7 +3055,7 @@ def test_preview_events(analytics, asynchronous, case):
             )
             stream([*output("partial"), *ending])
             response = properties("ai_response_received")[-1]
-            assert response["response_text"] == "partial"
+            assert response.get("response_text") == (None if preview else "partial")
             assert (
                 response["response_status"]
                 == {"end": "success", "error": "error", "close": "cancelled"}[case]
@@ -3085,6 +3090,359 @@ def test_preview_events(analytics, asynchronous, case):
             assert [p.get("output_text") for p in properties("ai_llm_response_received")] == ["complete"]
         elif case == "redaction":
             stream([*output("private"), _whole_call(), _whole_idle()])
-            assert properties("ai_response_received")[-1]["response_text"] == "masked"
-            assert properties("ai_llm_response_received")[0]["output_text"] == "masked"
+            assert properties("ai_response_received")[-1].get("response_text") == (
+                None if preview else "masked"
+            )
+            assert properties("ai_llm_response_received")[0].get("output_text") == (
+                None if preview else "masked"
+            )
             assert "private" not in json.dumps(analytics.events[before:])
+
+
+# Node 437d241 stream endings, including Python's cancellation and SDK exception kinds.
+_STREAM_ENDINGS = [
+    "clean EOF",
+    "CancelledError",
+    "GeneratorExit",
+    "KeyboardInterrupt",
+    "TimeoutError",
+    "APITimeoutError",
+    "APIConnectionError",
+    "APIStatusError",
+    "RuntimeError",
+]
+
+
+def _stream_failure(ending):
+    request = httpx2.Request("GET", "https://api.anthropic.com")
+    if ending == "APITimeoutError":
+        return anthropic.APITimeoutError(request=request)
+    if ending == "APIConnectionError":
+        return anthropic.APIConnectionError(message="stream failed", request=request)
+    if ending == "APIStatusError":
+        return anthropic.APIStatusError(
+            "stream failed", response=httpx2.Response(500, request=request), body=None
+        )
+    return {
+        "CancelledError": asyncio.CancelledError,
+        "GeneratorExit": GeneratorExit,
+        "KeyboardInterrupt": KeyboardInterrupt,
+        "TimeoutError": TimeoutError,
+        "RuntimeError": RuntimeError,
+    }[ending]("stream failed")
+
+
+def _read_stream_ending(events, ending, asynchronous, **options):
+    failure = None if ending == "clean EOF" else _stream_failure(ending)
+
+    def source():
+        yield from events
+        if failure is not None:
+            raise failure
+
+    async def asource():
+        for event in events:
+            yield event
+        if failure is not None:
+            raise failure
+
+    tracked = (
+        atrack_session_events(asource(), **options)
+        if asynchronous
+        else track_session_events(source(), **options)
+    )
+    if failure is None:
+        _drain(tracked, asynchronous)
+    else:
+        with pytest.raises(type(failure)) as caught:
+            _drain(tracked, asynchronous)
+        assert caught.value is failure
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("borrowed", [False, True], ids=["owned", "borrowed"])
+@pytest.mark.parametrize("ending", _STREAM_ENDINGS)
+def test_pauses_a_waiting_answer_across_stream_endings(
+    analytics, monkeypatch, asynchronous, borrowed, ending
+):
+    """pauses a waiting answer across %s (borrowed %s)"""
+    rudderstack.ai.configure(tool_breakdown=True, limits=None)
+    session = {**FIXTURE["session"], "id": f"sesn_wait_{ending}_{borrowed}_{asynchronous}"}
+    first = [
+        {"id": "wait_running", "type": "session.status_running"},
+        {"id": "wait_prompt", "type": "user.message", "content": []},
+        _whole_call(id="wait_call", is_error=False),
+        {"id": "wait_tool", "type": "agent.custom_tool_use", "name": "lookup", "input": {}},
+        {"id": "wait_idle", **_whole_idle("requires_action", ["wait_tool"])},
+    ]
+    second = [
+        {
+            "id": "wait_result",
+            "type": "user.custom_tool_result",
+            "custom_tool_use_id": "wait_tool",
+            "is_error": True,
+        },
+        {"id": "wait_end", **_whole_idle()},
+    ]
+
+    def read():
+        _read_stream_ending(first, ending, asynchronous, session=session)
+        rudderstack.ai.flush()
+
+    def finish():
+        _drain(_wrap(second, asynchronous, session=session), asynchronous)
+
+    if borrowed:
+        with ai_interaction(user_id="u") as caller:
+            hints = []
+            original = caller.note_outcome
+
+            def note(*args):
+                hints.append(args)
+                original(*args)
+
+            monkeypatch.setattr(caller, "note_outcome", note)
+            read()
+            assert hints[-1] == ("paused", None, "deferred_tool")
+            assert not analytics.named("ai_response_received")
+            finish()
+    else:
+        read()
+        response = analytics.one("ai_response_received")["properties"]
+        assert response["response_status"] == "paused"
+        assert response["tool_call_count"] == 0
+        finish()
+    rudderstack.ai.flush()
+    responses = _whole_properties(analytics.events, "ai_response_received")
+    assert [r["response_status"] for r in responses] == (["success"] if borrowed else ["paused", "success"])
+    assert len({r["interaction_id"] for r in responses}) == 1
+    assert sum(r["tool_call_count"] for r in responses) == 1
+    (tool,) = responses[-1]["tool_breakdown"]
+    assert (tool["tool_name"], tool["call_count"], tool["error_count"]) == ("lookup", 1, 1)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("ending", _STREAM_ENDINGS)
+def test_carries_an_unfinished_caller_turn_across_stream_endings_and_replay(analytics, asynchronous, ending):
+    """carries an unfinished caller turn across %s and replay"""
+    rudderstack.ai.configure(tool_breakdown=True, capture_content=True, emit_llm_calls=True, limits=None)
+    first = [
+        {"id": "carry_prompt", "type": "user.message", "content": []},
+        _whole_call(id="carry_call", is_error=False),
+        {"id": "carry_tool", "type": "agent.tool_use", "name": "bash", "input": {}},
+        {"id": "carry_start", "type": "span.model_request_start"},
+        _preview_message("carried output", "carry_text"),
+    ]
+    session = FIXTURE["session"]
+    with ai_interaction(user_id="u"):
+        _read_stream_ending(first, ending, asynchronous, session=session)
+        _drain(
+            _wrap(
+                [
+                    *first,
+                    {
+                        "id": "carry_result",
+                        "type": "agent.tool_result",
+                        "tool_use_id": "carry_tool",
+                        "is_error": True,
+                    },
+                    _whole_event(
+                        "span.model_request_end",
+                        id="carry_call_end",
+                        is_error=False,
+                        model_request_start_id="carry_start",
+                        model_usage={"input_tokens": 5, "output_tokens": 1},
+                    ),
+                    {"id": "carry_end", **_whole_idle()},
+                ],
+                asynchronous,
+                session=session,
+            ),
+            asynchronous,
+        )
+        assert not claude_managed_agents._borrowed_turns
+    rudderstack.ai.flush()
+    response = analytics.one("ai_response_received")["properties"]
+    assert (response["response_status"], response["llm_call_count"], response["tool_call_count"]) == (
+        "success",
+        2,
+        1,
+    )
+    (tool,) = response["tool_breakdown"]
+    assert (tool["tool_name"], tool["call_count"], tool["error_count"]) == ("bash", 1, 1)
+    assert (
+        _whole_properties(analytics.events, "ai_llm_response_received")[-1]["output_text"] == "carried output"
+    )
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+def test_cancels_a_primary_thread_interrupt_after_the_cassette_thread_statuses(analytics, asynchronous):
+    cassette = json.loads((SPEC / "cassettes" / "claude-managed-agents-tools.json").read_text())
+    events = [e["payload"] for i in cassette["interactions"] for e in i["response"].get("events", [])]
+    idle = next(i for i, e in enumerate(events) if e["type"] == "session.thread_status_idle")
+    primary = events[idle]["session_thread_id"]
+    assert events[1]["type"] == "session.thread_status_running"
+    assert events[1]["session_thread_id"] == primary
+    _drain(
+        _wrap(
+            [
+                *events[: idle + 1],
+                {"id": "primary_interrupt", "type": "user.interrupt", "session_thread_id": primary},
+                {"id": "primary_end", **_whole_idle()},
+            ],
+            asynchronous,
+            session=FIXTURE["session"],
+        ),
+        asynchronous,
+    )
+    rudderstack.ai.flush()
+    response = analytics.one("ai_response_received")["properties"]
+    assert (response["response_status"], response["error_type"]) == ("cancelled", "cancelled")
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    ("option", "context", "session_id", "expected"),
+    [
+        ("option", "context", "session", "option"),
+        (None, "context", "session", "context"),
+        (None, None, "session", "session"),
+        (None, None, None, None),
+    ],
+)
+def test_resolves_conversation_ids_in_order(analytics, asynchronous, option, context, session_id, expected):
+    def read():
+        _drain(
+            _wrap(
+                SCENARIOS["two_turns"]["streams"][0]["events"],
+                asynchronous,
+                conversation_id=option,
+                session={"id": session_id} if session_id else None,
+                model=FIXTURE["price"]["model"],
+            ),
+            asynchronous,
+        )
+        rudderstack.ai.flush()
+
+    with ai_context(conversation_id=context):
+        read()
+    ids = [r["conversation_id"] for r in _whole_properties(analytics.events, "ai_response_received")]
+    assert len(ids) == 2
+    assert ids[0] == expected if expected else isinstance(ids[0], str) and bool(ids[0])
+    assert ids[1] == ids[0]
+    if expected is None:
+        read()
+        next_ids = [
+            r["conversation_id"] for r in _whole_properties(analytics.events, "ai_response_received")
+        ][2:]
+        assert len(next_ids) == 2
+        assert next_ids[0] != ids[0]
+        assert next_ids[1] == next_ids[0]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    ("kind", "error_type"),
+    [
+        ("billing_error", "rate_limit"),
+        ("credential_host_unreachable_error", "connection_error"),
+        ("repository_forbidden_error", "auth_error"),
+    ],
+)
+def test_maps_session_errors(analytics, asynchronous, kind, error_type):
+    """maps session %s to %s"""
+    _drain(
+        _wrap(
+            [
+                {"id": "mapping_prompt", "type": "user.message", "content": []},
+                {"id": "mapping_error", "type": "session.error", "error": {"type": kind}},
+                {"id": "mapping_idle", **_whole_idle("retries_exhausted")},
+            ],
+            asynchronous,
+            session=FIXTURE["session"],
+        ),
+        asynchronous,
+    )
+    rudderstack.ai.flush()
+    response = analytics.one("ai_response_received")["properties"]
+    assert (response["response_status"], response["error_type"]) == ("error", error_type)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "fresh",
+        "interrupted",
+        "ended",
+        "errored",
+        "closed",
+        "paused-then-resumed",
+        "caller-interaction",
+        "spill",
+    ],
+)
+def test_never_records_preview_text(analytics, asynchronous, path):
+    rudderstack.ai.configure(
+        capture_content=True,
+        emit_llm_calls=True,
+        **({"limits": {"max_calls_per_interaction": 1}} if path == "spill" else {}),
+    )
+
+    def previews(suffix):
+        unindexed = _preview_delta(f"preview-unindexed-{suffix}", f"message-{suffix}")
+        del unindexed["delta"]["index"]
+        start = _preview_start(f"message-{suffix}")
+        start["event"]["content"] = [{"type": "text", "text": f"preview-start-{suffix}"}]
+        return [
+            start,
+            _preview_delta(f"preview-message-{suffix}", f"message-{suffix}"),
+            unindexed,
+            _preview_start(f"thinking-{suffix}", "agent.thinking"),
+            _preview_delta(f"preview-thinking-{suffix}", f"thinking-{suffix}"),
+        ]
+
+    def run():
+        if path == "paused-then-resumed":
+            _preview_stream(
+                [*previews("paused"), _whole_call(), _whole_idle("requires_action")], asynchronous
+            )
+            _preview_stream([*previews("resumed"), _whole_call(), _whole_idle()], asynchronous)
+            answers = _whole_properties(analytics.events, "ai_response_received")
+            assert [r["response_status"] for r in answers] == ["paused", "success"]
+            assert answers[1]["interaction_id"] == answers[0]["interaction_id"]
+        else:
+            events = [
+                *previews(path),
+                *([_whole_event("user.interrupt")] if path == "interrupted" else []),
+                _whole_call(**({"is_error": True} if path == "interrupted" else {})),
+                *([_whole_idle()] if path in ("ended", "interrupted", "spill") else []),
+                *(
+                    [
+                        _whole_event(
+                            "session.error",
+                            error={
+                                "type": "model_request_failed_error",
+                                "retry_status": {"type": "terminal"},
+                            },
+                        )
+                    ]
+                    if path == "errored"
+                    else []
+                ),
+            ]
+            _preview_stream(events, asynchronous, len(events) if path == "closed" else None)
+
+    if path == "caller-interaction":
+        with ai_interaction(user_id="u"):
+            run()
+    else:
+        run()
+    rudderstack.ai.flush()
+    assert len(analytics.named("ai_user_prompt_created")) == 1
+    assert analytics.named("ai_response_received")
+    assert analytics.named("ai_llm_response_received")
+    assert "preview-" not in json.dumps(analytics.events)
+    for event in analytics.events:
+        assert "response_text" not in event["properties"]
+        assert "output_text" not in event["properties"]
