@@ -345,6 +345,32 @@ async def test_elicitations_are_credited_to_their_own_call(local_analytics):
     assert all(e["elicitation_action"] == "accept" and e["duration_ms"] >= 0 for e in elicited)
 
 
+@pytest.mark.parametrize("list_first", [True, False])
+async def test_resource_names_normalized_once(local_analytics, list_first):
+    template = "memo://" + "a" * 309 + "/{id}"
+    server = FastMCP("resource-normalization")
+
+    @server.resource("config://opaque", name="x" * 255 + "\u0085tail")
+    def opaque_static() -> str:
+        return "static"
+
+    @server.resource(template)
+    def opaque_template(id: str) -> str:
+        return id
+
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with connect(server) as c:
+        if list_first:
+            await c.list_resources()
+            await c.list_resource_templates()
+        await c.read_resource("config://opaque")  # type: ignore[arg-type]
+        await c.read_resource(template.replace("{id}", "42"))  # type: ignore[arg-type]
+    names = [p["resource_name"] for p in props(local_analytics, "mcp_resource_read")]
+    assert len(template) == 321
+    assert names == ["x" * 255 + "\u0085", template[:256]]
+    assert [len(name) for name in names] == [256, 256]
+
+
 async def test_resources_and_prompts(local_analytics):
     server = build_server()
     wrap_mcp_server(server, analytics=local_analytics.client)

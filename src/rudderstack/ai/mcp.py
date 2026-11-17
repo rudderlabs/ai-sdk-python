@@ -178,7 +178,8 @@ _ERROR_TYPES = frozenset(
     }
 )
 _CONTENT_TYPES = ("text", "image", "audio", "resource_link", "resource")
-_TRACEPARENT = re.compile(r"[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}")
+# W3C Trace Context (shared traceparent fixture): only a version after 00 may add fields.
+_TRACEPARENT = re.compile(r"([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}(-.*)?", re.DOTALL)
 _SUBSCRIPTION_ACTIONS = frozenset(
     {"created", "refreshed", "unsubscribed", "revoked", "expired", "callback_failed"}
 )
@@ -233,10 +234,10 @@ def _ms(seconds: float) -> int:
 
 
 def _cap(value: Any, limit: int = ID_MAX_CHARS) -> str | None:
-    """An opaque wire string, length-capped; ``None`` when absent or not a non-empty string."""
+    """An opaque wire string, trimmed of Unicode White_Space and length-capped; ``None`` when blank."""
     if not isinstance(value, str):
         return None
-    value = value.strip()
+    value = value.strip(_WHITE_SPACE)
     return value[:limit] or None
 
 
@@ -366,7 +367,8 @@ class _Identity:
 
     def set_id(self, key: str, raw: Any) -> None:
         """Set an id (capped) and, for user/account/anonymous, the uncapped value state is keyed by."""
-        setattr(self, key, None if raw is None else _cap(str(raw)))
+        cap = LABEL_MAX_CHARS if key in ("auth_method", "country") else ID_MAX_CHARS  # labels, as in Go
+        setattr(self, key, None if raw is None else _cap(str(raw), cap))
         if key in ("user_id", "account_id", "anonymous_id"):
             setattr(self, "state_" + key[:-3], "" if raw is None else str(raw))
 
@@ -420,8 +422,8 @@ def _mapping(value: Any) -> Mapping[str, Any]:
 
 
 def _names(values: Any) -> list[str]:
-    """Names off the wire (scopes): each capped, at most ``LIST_MAX_ITEMS``."""
-    names = [name for value in values if (name := _cap(str(value), LABEL_MAX_CHARS)) is not None]
+    """Scopes: strings only, each trimmed and capped, blanks dropped, at most ``LIST_MAX_ITEMS``."""
+    names = [name for value in values if (name := _cap(value, LABEL_MAX_CHARS)) is not None]
     return names[:LIST_MAX_ITEMS]
 
 
@@ -585,7 +587,7 @@ def _client_from_user_agent(user_agent: str | None) -> ClientInfo | None:
 
 def _raw_id(value: Any) -> str | None:
     """A session or interaction ID as sent: state is keyed by it, never by a capped copy."""
-    return value if isinstance(value, str) and value.strip() else None
+    return value if isinstance(value, str) and value.strip(_WHITE_SPACE) else None
 
 
 def _capability_names(capabilities: Any) -> list[str] | None:
@@ -596,9 +598,15 @@ def _capability_names(capabilities: Any) -> list[str] | None:
 def _trace_id(meta: Mapping[str, Any]) -> str | None:
     traceparent = meta.get(META_TRACEPARENT)
     if isinstance(traceparent, str):
-        match = _TRACEPARENT.fullmatch(traceparent.strip().lower())
-        if match and match[1] != "0" * 32:
-            return match[1]
+        match = _TRACEPARENT.fullmatch(traceparent.strip(_WHITE_SPACE))
+        if (
+            match
+            and match[1] != "ff"
+            and not (match[1] == "00" and match[4] is not None)
+            and match[2].strip("0")
+            and match[3].strip("0")
+        ):
+            return match[2]
     return _cap(meta.get(META_TRACE_ID))
 
 
@@ -824,7 +832,7 @@ class _Listing:
         for template, parsed in self._templates.items():
             try:
                 if parsed is not None and parsed.match(uri) is not None:
-                    return template
+                    return _cap(template)
             except Exception:
                 logger.debug("rudderstack.ai: resource template %s failed to match", template, exc_info=True)
         return None
@@ -2185,7 +2193,8 @@ class _Middleware:
         identity = _Identity(auth_method="none" if auth is None else "oauth")
         if auth is not None:
             identity.set_id("user_id", getattr(auth, "subject", None))
-        if self.identify is not None and auth is not None:
+        # Called without a token too, as for requests (and as Node and Go do).
+        if self.identify is not None:
             try:
                 found = self.identify(auth, None) if self.identify_context else self.identify(auth)
                 if inspect.isawaitable(found):
@@ -2193,13 +2202,14 @@ class _Middleware:
                     if callable(close):
                         close()
                     found = None
+                # Read the result inside the guard too: a throwing getter on it is an identify failure.
+                found = _mapping(found)
+                for key in ("user_id", "anonymous_id", "account_id"):
+                    if key in found:
+                        identity.set_id(key, found[key])
             except Exception as exc:  # sent anonymously
                 report("user_callback", "mcp.identify", exc)
                 return _Identity(auth_method=identity.auth_method)
-            found = _mapping(found)
-            for key in ("user_id", "anonymous_id", "account_id"):
-                if key in found:
-                    identity.set_id(key, found[key])
         return identity
 
     def subscription_changed(

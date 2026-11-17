@@ -1210,6 +1210,33 @@ async def test_elicitation_from_a_prompt(local_analytics, mode):
     assert (used["prompt_name"], used["tool_status"]) == ("confirm_prompt", "success")
 
 
+@pytest.mark.parametrize("mode", ERAS)
+@pytest.mark.parametrize("list_first", [True, False])
+async def test_resource_names_normalized_once(local_analytics, mode, list_first):
+    template = "memo://" + "a" * 309 + "/{id}"
+    server = build_server("resource-normalization")
+
+    @server.resource("config://opaque", name="x" * 255 + "\u0085tail")
+    def opaque_static() -> str:
+        return "static"
+
+    @server.resource(template)
+    def opaque_template(id: str) -> str:
+        return id
+
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    async with client(server, mode) as c:
+        if list_first:
+            await c.list_resources()
+            await c.list_resource_templates()
+        await c.read_resource("config://opaque")
+        await c.read_resource(template.replace("{id}", "42"))
+    names = [p["resource_name"] for p in props(local_analytics, "mcp_resource_read")]
+    assert len(template) == 321
+    assert names == ["x" * 255 + "\u0085", template[:256]]
+    assert [len(name) for name in names] == [256, 256]
+
+
 # --------------------------------------------------------------------------- resources and prompts
 
 
@@ -1628,6 +1655,38 @@ def wait_for(recorder: Any, name: str, count: int) -> None:
         time.sleep(0.01)
 
 
+def test_subscription_identity_comes_from_identify_without_a_token(local_analytics):
+    server = wrap_mcp_server(
+        build_server(),
+        analytics=local_analytics.client,
+        mcp_events=True,
+        identify=lambda auth: {"user_id": "u-1", "account_id": "acme"},
+    )
+    track_mcp_event_subscription(
+        server, action="created", subscription_id="sub_1", event_name="destination.delivery_failed"
+    )
+    event = local_analytics.one("mcp_event_subscription_changed")
+    assert event["userId"] == "u-1" and event["properties"]["account_id"] == "acme"
+
+
+class _RaisingIdentity(dict):
+    def __getitem__(self, key):
+        raise RuntimeError("boom")
+
+
+def test_subscription_survives_an_identify_result_that_raises(local_analytics):
+    server = wrap_mcp_server(
+        build_server(),
+        analytics=local_analytics.client,
+        mcp_events=True,
+        identify=lambda auth: _RaisingIdentity(user_id="u-1"),
+    )
+    track_mcp_event_subscription(
+        server, action="created", subscription_id="sub_1", event_name="destination.delivery_failed"
+    )
+    assert len(local_analytics.named("mcp_event_subscription_changed")) == 1
+
+
 def test_subscription_changes_and_expiry(local_analytics):
     server = wrap_mcp_server(build_server(), analytics=local_analytics.client, mcp_events=True)
     common = {"event_name": "destination.delivery_failed", "account_id": "acme"}
@@ -1835,7 +1894,7 @@ async def test_name_lists_are_capped(local_analytics):
         )
         == rmcp.LIST_MAX_ITEMS
     )
-    assert rmcp._names(["  ", "a" * 80, 7]) == ["a" * 64, "7"]
+    assert rmcp._names(["  ", "a" * 80, 7]) == ["a" * 64]  # strings only, as in Node.js and Go
 
 
 def test_mcp_events_identity_through_identify(local_analytics):
