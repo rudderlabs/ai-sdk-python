@@ -2120,6 +2120,64 @@ def test_keeps_a_requests_state_across_a_reconnect_in_the_callers_interaction(an
     assert (call["error_type"], call["latency_ms"]) == ("rate_limit", 2000)
 
 
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+def test_keeps_a_requests_output_across_a_reconnect_when_its_start_was_not_read(analytics, is_async):
+    rudderstack.ai.configure(emit_llm_calls=True, capture_content=True)
+
+    def at(ms: int) -> str:
+        return datetime.fromtimestamp(1_794_045_600 + ms / 1000, UTC).isoformat()
+
+    first = [
+        {
+            "id": "sevt_rt_u",
+            "type": "user.message",
+            "content": [{"type": "text", "text": "Q"}],
+            "processed_at": at(0),
+        },
+        {
+            "id": "sevt_rt_a",
+            "type": "agent.message",
+            "content": [{"type": "text", "text": "Hi"}],
+            "processed_at": at(100),
+        },
+    ]
+    second = [
+        {
+            "id": "sevt_rt_e",
+            "type": "span.model_request_end",
+            "is_error": False,
+            "model_usage": {"input_tokens": 10, "output_tokens": 2},
+            "processed_at": at(200),
+        },
+        {
+            "id": "sevt_rt_i",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "end_turn"},
+            "processed_at": at(300),
+        },
+    ]
+    session = {"id": f"sesn_reconnect_text_{is_async}", "agent": {"model": "claude-haiku-5-5"}}
+    if is_async:
+
+        async def main() -> None:
+            with ai_interaction(user_id="u") as caller:
+                for events in (first, second):
+                    async for _ in atrack_session_events(_afeed(events), session=session):
+                        pass
+                caller.end(status="success")
+
+        asyncio.run(main())
+    else:
+        with ai_interaction(user_id="u") as caller:
+            for events in (first, second):
+                for _ in track_session_events(events, session=session):
+                    pass
+            caller.end(status="success")
+    rudderstack.ai.flush()
+    outputs = [e["properties"].get("output_text") for e in analytics.named("ai_llm_response_received")]
+    assert outputs == ["Hi"]
+
+
 def test_times_an_outcome_grader_cycle_from_its_start_event(analytics):
     rudderstack.ai.configure(emit_llm_calls=True)
 

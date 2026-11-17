@@ -937,8 +937,11 @@ class _SessionTracker:
         if turn.borrowed is not None and interaction is turn.borrowed:
             interaction._note_answer(turn.answer)
             interaction.note_outcome(status, error_type, pause_reason)  # type: ignore[arg-type]
-            # A reconnect in the same interaction settles the tools still open.
-            if self._session_id is not None and (turn.recorded or turn.starts):
+            # Anything a later stream finishes: open requests, a request's output or error, tools.
+            pending = (
+                turn.recorded or turn.starts or turn.request_text is not None or turn.model_error is not None
+            )
+            if self._session_id is not None and pending:
                 _borrowed_turns[self._session_id] = _OpenBorrowedTurn(
                     interaction=interaction,
                     blocking=list(turn.blocking.items()),
