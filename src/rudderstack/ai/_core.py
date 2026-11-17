@@ -1568,7 +1568,7 @@ def _pending_time_ns(record: Mapping[str, Any], edge: str) -> int:
     at = record.get(f"{edge}_at") if f"{edge}_at" in record else record.get(f"{edge}_ns")
     try:
         if isinstance(at, str):
-            return max(0, round(datetime.fromisoformat(at).timestamp() * 1e9))
+            return max(0, round(datetime.fromisoformat(at.upper()).timestamp() * 1e9))
         if isinstance(at, int | float) and not isinstance(at, bool) and math.isfinite(at) and at >= 0:
             return round(at * 1e6) if f"{edge}_at" in record else int(at)
     except (ValueError, OverflowError):
@@ -1748,27 +1748,77 @@ def _resume_snapshot(resume: Any) -> Mapping[str, Any] | None:
 
 
 def _snapshot_integer(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 9007199254740991
+    return (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and 0 <= value <= 9007199254740991
+        and int(value) == value
+    )
 
 
-def _snapshot_extensions_valid(snapshot: Mapping[str, Any]) -> bool:
-    for key in ("report_count", "successful_call_sequence", "pending_compactions", "call_sequence"):
-        if key in snapshot and not _snapshot_integer(snapshot[key]):
+def _pending_snapshot_valid(
+    value: Any, fields: tuple[tuple[str, str, str], ...], flags: tuple[str, ...]
+) -> bool:
+    """Validate the portable fields with Node's validPending rule before restoring defaults."""
+    if not isinstance(value, list):
+        return False
+    for record in value:
+        if not isinstance(record, Mapping):
             return False
-    for call in snapshot.get("pending_calls", []) if isinstance(snapshot.get("pending_calls"), list) else []:
-        if isinstance(call, Mapping):
-            if "span_source" in call and not valid_span_source(call["span_source"]):
+        p = dict(record)
+        if fields is _PENDING_CALL_FIELDS:
+            if "matched" not in p and "twin_matched" in p:
+                p["matched"] = p["twin_matched"]
+            if "usage_known" not in p and isinstance(p.get("usage_unknown"), bool):
+                p["usage_known"] = not p["usage_unknown"]
+            for edge in ("started", "ended"):
+                key = f"{edge}_at"
+                if key not in p:
+                    ns = p.get(f"{edge}_ns")
+                    if isinstance(ns, int | float) and not isinstance(ns, bool):
+                        p[key] = ns / 1e6
+                elif isinstance(p[key], str):
+                    try:
+                        if not re.fullmatch(
+                            r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})",
+                            p[key],
+                        ):
+                            return False
+                        p[key] = datetime.fromisoformat(p[key].upper()).timestamp() * 1000
+                    except (ValueError, OverflowError):
+                        return False
+            portable_fields = (
+                *(
+                    (key, attr, "pf" if key in ("latency_ms", "time_to_first_token_ms") else kind)
+                    for key, attr, kind in fields
+                ),
+                ("report_sequence", "", "pi"),
+                ("started_at", "", "pf"),
+                ("ended_at", "", "pf"),
+            )
+        else:
+            # span_matched is a Python extension, not a field consumed by Node.
+            portable_fields = tuple(field for field in fields if field[0] != "span_matched")
+        for key, _, kind in portable_fields:
+            if key not in p:
+                continue
+            v = p[key]
+            if kind == "s":
+                valid = isinstance(v, str)
+            elif kind.endswith("b"):
+                valid = isinstance(v, bool)
+            elif kind.endswith("i"):
+                valid = _snapshot_integer(v)
+            else:
+                valid = isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
+            if not valid:
                 return False
-            if "call_event_emitted" in call and not isinstance(call["call_event_emitted"], bool):
-                return False
-    tools = snapshot.get("pending_tools")
-    for tool in tools if isinstance(tools, list) else []:
-        if not isinstance(tool, Mapping):
-            continue  # retain the older pending-record handling
-        if "overflow" in tool and not isinstance(tool["overflow"], bool):
+        if "span_source" in p and not valid_span_source(p["span_source"]):
             return False
-        if "rule_outcome" in tool:
-            outcome = tool["rule_outcome"]
+        if any(key in p and not isinstance(p[key], bool) for key in flags):
+            return False
+        if "rule_outcome" in p:
+            outcome = p["rule_outcome"]
             if (
                 not isinstance(outcome, Mapping)
                 or not isinstance(outcome.get("suppressed"), bool)
@@ -1778,6 +1828,23 @@ def _snapshot_extensions_valid(snapshot: Mapping[str, Any]) -> bool:
             ):
                 return False
     return True
+
+
+def _snapshot_extensions_valid(snapshot: Mapping[str, Any]) -> bool:
+    for key in ("report_count", "successful_call_sequence", "pending_compactions", "call_sequence"):
+        if key in snapshot and not _snapshot_integer(snapshot[key]):
+            return False
+    return (
+        "pending_calls" not in snapshot
+        or _pending_snapshot_valid(
+            snapshot["pending_calls"],
+            _PENDING_CALL_FIELDS,
+            ("last", "last_ok", "history_only", "unpriced", "fees_unknown"),
+        )
+    ) and (
+        "pending_tools" not in snapshot
+        or _pending_snapshot_valid(snapshot["pending_tools"], _PENDING_TOOL_FIELDS, ("overflow",))
+    )
 
 
 def _non_negative(value: Any) -> float:
@@ -4238,9 +4305,7 @@ class Interaction:
             call = _Call(**restored)
             sequence = p.get("report_sequence")
             call.report_sequence = (
-                sequence - 1
-                if isinstance(sequence, int) and not isinstance(sequence, bool) and sequence > 0
-                else self._call_count
+                int(sequence) - 1 if _snapshot_integer(sequence) and sequence > 0 else self._call_count
             )
             if p.get("history_only") is True:
                 if p.get("last") is True:
