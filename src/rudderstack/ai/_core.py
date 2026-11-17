@@ -1025,15 +1025,15 @@ def _emit(
     integration: str | None,
     context: Mapping[str, Any] | None,
     timestamp: datetime | None = None,
-) -> None:
+) -> bool:
     """Send one track call, unless ``sample_rates`` samples it out. Never raises."""
     if analytics is None:
         _warn_emit("no_client", "no RudderStack client (configure(analytics=...)); dropping %s", event)
-        return
+        return True
     note_client(analytics)
     sampled = sample(event, properties, _config.sample_rates)
     if sampled is None:
-        return
+        return True
     if not user_id and not anonymous_id:
         anonymous_id = SYSTEM_ANONYMOUS_ID
     kwargs: dict[str, Any] = {}
@@ -1050,13 +1050,14 @@ def _emit(
         )
     except Exception as exc:
         report("internal", "track", exc)
-        return
+        return False
     # rudder-sdk-python returns (False, msg) when its queue is full and the event is dropped.
     if isinstance(queued, tuple) and queued and queued[0] is False:
         report_sdk("limit_reached", "track", "the RudderStack client's queue is full; events are dropped")
-        return
+        return True
     global _unflushed
     _unflushed = True
+    return True
 
 
 # --------------------------------------------------------------------------- request-scoped context

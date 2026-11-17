@@ -986,7 +986,7 @@ class _ResponseCapture:
 
     request_id: Any
     method: str | None = None
-    pending: list[Callable[[], None]] = field(default_factory=list)
+    pending: list[Callable[[], bool]] = field(default_factory=list)
     props: dict[str, Any] | None = None
     dispatch: Any = None  # the request's dispatch context, when the observer knows it
     writer: Any = None  # the object whose write answers the request, when the observer checks it
@@ -1034,7 +1034,12 @@ class _ResponseCapture:
         response_id = getattr(response, "id", None)
         return type(response_id) is type(self.request_id) and response_id == self.request_id
 
-    def flush(self, response: Any = None) -> None:
+    def flush(
+        self,
+        response: Any = None,
+        *,
+        retry: tuple[asyncio.AbstractEventLoop, contextvars.Context] | None = None,
+    ) -> None:
         with self.lock:
             if self.closed:
                 return
@@ -1065,25 +1070,45 @@ class _ResponseCapture:
             report("internal", "mcp.response", exc)
         finally:
             if pending:
-                self._drain(pending)
+                self._drain(pending, retry)
 
-    def _drain(self, pending: list[Callable[[], None]]) -> None:
+    def _drain(
+        self,
+        pending: list[Callable[[], bool]],
+        retry: tuple[asyncio.AbstractEventLoop, contextvars.Context] | None = None,
+    ) -> None:
         # Reentrant callbacks can enqueue without delaying the worker they wait for.
         error: BaseException | None = None
         while pending:
+            handed_back = False
             try:
-                for emit in pending:
+                for index, emit in enumerate(pending):
                     try:
-                        emit()
+                        sent = emit()
                     except Exception as exc:
                         report("internal", "mcp.response", exc)
+                        sent = False
                     except BaseException as exc:
                         if error is None:
                             error = exc
+                        continue
+                    if sent is False and retry is not None:
+                        # Keep drain ownership so a concurrent flush cannot resend the tail.
+                        handed_back = True
+                        loop, ctx = retry
+                        try:
+                            loop.call_soon_threadsafe(self._drain, pending[index:], context=ctx)
+                        except Exception as exc:
+                            report("internal", "mcp.response", exc)
+                            with self.lock:
+                                self.pending.clear()
+                                self.draining = False
+                        return
             finally:
-                with self.lock:
-                    pending, self.pending = self.pending, []
-                    self.draining = bool(pending)
+                if not handed_back:
+                    with self.lock:
+                        pending, self.pending = self.pending, []
+                        self.draining = bool(pending)
         if error is not None:
             raise error
 
@@ -1098,12 +1123,16 @@ class _ResponseCapture:
             finally:
                 completed.set()
 
+        def fallback() -> None:
+            retry = (loop, ctx.copy()) if loop is not None and not loop.is_closed() else None
+            self.flush(retry=retry)
+
         if loop is not None and loop.is_running() and not loop.is_closed():
             try:
                 loop.call_soon_threadsafe(flush, context=ctx)
             except Exception:
                 # The loop may close between the check and the handoff.
-                ctx.copy().run(self.flush)
+                ctx.copy().run(fallback)
                 return
             while not completed.wait(0.5):
                 with self.lock:
@@ -1113,7 +1142,10 @@ class _ResponseCapture:
                     break
             else:
                 return
-            ctx.copy().run(self.flush)
+            ctx.copy().run(fallback)
+            return
+        if loop is not None:
+            ctx.run(fallback)
             return
         if trio_token is not None:
             callback = functools.partial(ctx.run, flush)
@@ -1871,11 +1903,11 @@ class _Middleware:
         props: dict[str, Any],
         user_id: str | None = None,
         anonymous_id: str | None = None,
-    ) -> None:
+    ) -> bool:
         analytics = self.analytics if self.analytics is not None else _config.analytics
         user = user_id if req is None else req.identity.user_id
         anonymous = anonymous_id if req is None else req.identity.anonymous_id
-        _emit(analytics, event, user, anonymous, props, integration=INTEGRATION, context=None)
+        return _emit(analytics, event, user, anonymous, props, integration=INTEGRATION, context=None)
 
     def _common(self, req: _Request, *, ids: bool = True) -> dict[str, Any]:
         props: dict[str, Any] = {"server_name": self.server_name}
