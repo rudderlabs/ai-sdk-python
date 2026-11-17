@@ -166,7 +166,9 @@ def test_span_wrapper_matching_canonicalizes_both_reports(
         props["total_cost_usd"],
     ) == (1, 10, 5, 0.02)
     assert analytics.one("ai_llm_response_received")["properties"]["model"] == "claude-opus-5"
-    assert seen == [raw, second]
+    # As in Node.js: a twin merged into a wrapper that came first is priced on the wrapper's raw model;
+    # a report priced on its own (span first, or recorded from inside the hook) keeps its model.
+    assert seen == [raw, second if span_first or reentrant else raw]
 
 
 def test_exact_raw_pricing_precedes_canonical_price(analytics, prices):
