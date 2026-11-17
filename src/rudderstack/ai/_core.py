@@ -1976,9 +1976,11 @@ def _admit(interaction_id: str | None = None) -> bool:
     return False
 
 
-def open_interaction(interaction_id: str) -> Interaction | None:
-    """The interaction with this id if it is still open in this process (internal)."""
+def open_interaction(interaction_id: str, *, include_paused: bool = False) -> Interaction | None:
+    """The open owner of this id, optionally including a paused owner (internal)."""
     interaction = _open_interactions.get(interaction_id)
+    if interaction is None and include_paused:
+        interaction = _paused_interactions.get(interaction_id)
     return None if interaction is None or interaction.ended else interaction
 
 
@@ -4418,8 +4420,17 @@ class Interaction:
             if self._paused_at is None or self._ending or self._pausing:
                 return
             self._restart()
-            _open_interactions[self.id] = self
+            self._register_resumed()
+
+    def _register_resumed(self) -> None:
+        """Restore this owner's lookup only if no replacement holds its ID."""
+        paused = _paused_interactions.get(self.id)
+        if paused is self:
             _paused_interactions.pop(self.id, None)
+        elif paused is not None:
+            return
+        # A pinned span or matching ambient context can still record into this older owner.
+        _open_interactions.setdefault(self.id, self)
 
     def _restart(self) -> None:
         """Count the pause so far as paused time; the next segment's clocks start now."""
@@ -4443,8 +4454,7 @@ class Interaction:
             self._paused_ms = max(0.0, self._paused_ms - active_ns / 1e6)
             self._started -= active_ns / 1e9
             self._started_ns -= active_ns
-            _open_interactions[self.id] = self
-            _paused_interactions.pop(self.id, None)
+            self._register_resumed()
 
     def _restore_pending(self, snapshot: Mapping[str, Any]) -> None:
         self._compactions = _count(

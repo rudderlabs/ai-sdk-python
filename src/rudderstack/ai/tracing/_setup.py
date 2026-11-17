@@ -178,7 +178,7 @@ class RudderStackSpanProcessor(SpanProcessor):
             owner = (
                 interaction
                 if named is None or (interaction is not None and named == interaction.id)
-                else open_interaction(named)
+                else open_interaction(named, include_paused=True)
             )
             if owner is not None:
                 with self._lock:

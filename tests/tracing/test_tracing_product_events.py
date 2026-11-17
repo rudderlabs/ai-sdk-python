@@ -899,7 +899,7 @@ def test_framework_tool_failure_precedes_output_and_counts_once(analytics, trace
 @pytest.mark.parametrize("ambient", ["none", "foreign"])
 @pytest.mark.parametrize("processor", ["simple", "batch"])
 @pytest.mark.parametrize("emit_spans", [False, True])
-@pytest.mark.parametrize("owner_state", ["paused", "ended", "open"])
+@pytest.mark.parametrize("owner_state", ["paused", "paused_before_start", "ended", "open"])
 def test_named_span_keeps_its_tenant_when_interaction_id_is_reused(
     analytics: Recorder, make_client: Any, ambient: str, processor: str, emit_spans: bool, owner_state: str
 ) -> None:
@@ -915,6 +915,8 @@ def test_named_span_keeps_its_tenant_when_interaction_id_is_reused(
         conversation_id="conversation-a",
         analytics=tenant_a.client,
     )
+    if owner_state == "paused_before_start":
+        owner.pause()
 
     def start() -> Any:
         assert (rudderstack.ai.current_interaction() is None) == (ambient == "none")
@@ -962,6 +964,146 @@ def test_named_span_keeps_its_tenant_when_interaction_id_is_reused(
             for e in tenant_a.named("ai_response_received")
         )
     assert not span_processor._owners
+
+
+@pytest.mark.parametrize("processor", ["simple", "batch"])
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("first_ambient", ["none", "foreign"])
+@pytest.mark.parametrize("followup_ambient", ["ambient", "detached"])
+@pytest.mark.parametrize("replacement_paused", [False, True])
+def test_resuming_pinned_owner_preserves_replacement_tenants_next_span(
+    analytics: Recorder,
+    make_client: Any,
+    processor: str,
+    emit_spans: bool,
+    first_ambient: str,
+    followup_ambient: str,
+    replacement_paused: bool,
+) -> None:
+    rudderstack.ai.configure(emit_spans=emit_spans, emit_llm_calls=True, capture_content=True)
+    tenant_a, tenant_b = make_client(), make_client()
+    provider = TracerProvider()
+    span_processor = create_span_processor(analytics.client, processor=processor, product_events=True)
+    provider.add_span_processor(span_processor)
+    tracer = provider.get_tracer("replacement-owner")
+    owner = rudderstack.ai.start_interaction(
+        interaction_id="shared", user_id="tenant-a", analytics=tenant_a.client
+    )
+
+    def start(output: str) -> Any:
+        return tracer.start_span(
+            "private model",
+            attributes={
+                **CHAT,
+                "rudderstack.interaction_id": "shared",
+                "gen_ai.completion.0.content": output,
+            },
+        )
+
+    if first_ambient == "foreign":
+        with ai_interaction(user_id="foreign", analytics=analytics.client):
+            pending = start("A_PRIVATE")
+    else:
+        pending = Context().run(start, "A_PRIVATE")
+    owner.pause()
+    with ai_interaction(
+        interaction_id="shared", user_id="tenant-b", analytics=tenant_b.client
+    ) as replacement:
+        if replacement_paused:
+            replacement.pause()
+        pending.end()
+        registered_before_followup = rudderstack.ai._core.open_interaction("shared") or (
+            rudderstack.ai._core._paused_interactions.get("shared")
+        )
+
+        def finish_b() -> None:
+            start("B_PRIVATE").end()
+
+        if followup_ambient == "ambient":
+            finish_b()
+        else:
+            Context().run(finish_b)
+        registered_owner = rudderstack.ai._core.open_interaction("shared")
+    owner.end()
+    assert provider.force_flush()
+    provider.shutdown()
+    assert registered_before_followup is replacement
+    assert registered_owner is replacement
+    assert not span_processor._owners
+    for tenant, own_output, foreign_output in (
+        (tenant_a, "A_PRIVATE", "B_PRIVATE"),
+        (tenant_b, "B_PRIVATE", "A_PRIVATE"),
+    ):
+        assert foreign_output not in json.dumps(tenant.events)
+        assert len(tenant.named("ai_llm_response_received")) == 1
+        assert any(
+            e["properties"].get("response_text") == own_output for e in tenant.named("ai_response_received")
+        )
+
+
+@pytest.mark.parametrize("processor", ["simple", "batch"])
+@pytest.mark.parametrize("owner_paused", [False, True])
+def test_matching_ambient_owner_wins_over_reused_id_lookup(
+    analytics: Recorder, make_client: Any, processor: str, owner_paused: bool
+) -> None:
+    rudderstack.ai.configure(emit_llm_calls=True, capture_content=True)
+    tenant_a, tenant_b = make_client(), make_client()
+    provider = TracerProvider()
+    span_processor = create_span_processor(analytics.client, processor=processor, product_events=True)
+    provider.add_span_processor(span_processor)
+    tracer = provider.get_tracer("ambient-owner")
+    with ai_interaction(interaction_id="shared", user_id="tenant-a", analytics=tenant_a.client) as owner:
+        if owner_paused:
+            owner.pause()
+        replacement = rudderstack.ai.start_interaction(
+            interaction_id="shared", user_id="tenant-b", analytics=tenant_b.client
+        )
+        span(tracer, "private model", {**CHAT, "gen_ai.completion.0.content": "A_PRIVATE"})
+        span(
+            tracer,
+            "explicit private model",
+            {
+                **CHAT,
+                "gen_ai.response.id": "msg_2",
+                "rudderstack.interaction_id": "shared",
+                "gen_ai.completion.0.content": "A_PRIVATE",
+            },
+            start=T0 + 1000 * MS,
+            end=T0 + 1500 * MS,
+        )
+        registered_owner = rudderstack.ai._core.open_interaction("shared")
+        replacement.end()
+    assert provider.force_flush()
+    provider.shutdown()
+    assert registered_owner is replacement
+    assert "A_PRIVATE" not in json.dumps(tenant_b.events)
+    assert tenant_b.named("ai_llm_response_received") == []
+    assert len(tenant_a.named("ai_llm_response_received")) == 2
+    assert not span_processor._owners
+
+
+@pytest.mark.parametrize("replacement_paused", [False, True])
+def test_explicit_resume_preserves_replacement_owner(
+    analytics: Recorder, make_client: Any, replacement_paused: bool
+) -> None:
+    owner = rudderstack.ai.start_interaction(interaction_id="shared", user_id="tenant-a")
+    owner.pause()
+    replacement = rudderstack.ai.start_interaction(
+        interaction_id="shared", user_id="tenant-b", analytics=make_client().client
+    )
+    if replacement_paused:
+        replacement.pause()
+    owner.resume()
+    registered_owner = rudderstack.ai._core.open_interaction("shared") or (
+        rudderstack.ai._core._paused_interactions.get("shared")
+    )
+    owner.end()
+    registered_after_end = rudderstack.ai._core.open_interaction("shared") or (
+        rudderstack.ai._core._paused_interactions.get("shared")
+    )
+    replacement.end()
+    assert registered_owner is replacement
+    assert registered_after_end is replacement
 
 
 @pytest.mark.parametrize("processor", ["simple", "batch"])
