@@ -4580,6 +4580,7 @@ class Interaction:
         """Count the pause so far as paused time; the next segment's clocks start now."""
         if self._paused_at is not None:
             self._last_pause_ms = max(0.0, time.time() - self._paused_at) * 1000
+            self._beyond_pause_ms = 0.0  # a new segment: nothing moved beyond this pause yet
             self._paused_ms += self._last_pause_ms
         self._paused_at = None
         self._started = time.monotonic()
