@@ -176,8 +176,9 @@ class AgentsIntegrationSpans:
             handle.parent_span_id = self.span_id((sdk.trace_id, parent_id), None if joins else interaction)
         elif parent is not None:
             handle.parent_span_id = parent.span_id
-        # A joined span whose framework parent is not seen yet stays in its trace owner's trace.
-        if joins and trace_owner is not None and parent_id and parent is None:
+        # A joined span whose framework parent is not seen yet stays in its trace owner's trace; an
+        # adopted OTel identity takes precedence.
+        if joins and trace_owner is not None and parent_id and parent is None and not handle.otel_replaced:
             with trace_owner._lock:
                 if trace_owner._sdk_trace_id is None:
                     trace_owner._sdk_trace_id = _span.new_trace_id()

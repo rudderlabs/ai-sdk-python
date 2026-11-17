@@ -210,3 +210,89 @@ def test_r5_a_lazily_resolved_older_framework_span_orders_before_the_join_parent
             _span.finish_integration(lazy.get("span"))
     spans = {e["properties"]["span_name"]: e["properties"] for e in analytics.named("ai_otel_span")}
     assert spans["chat m"]["parent_span_id"] == spans["explicit"]["span_id"]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("mode", ["simple", "batch"])
+@pytest.mark.parametrize("fallback", [False, True])
+@pytest.mark.parametrize("kind", ["generation", "response"])
+def test_r7_a_joined_agents_model_whose_parent_starts_late_keeps_its_adopted_ids(
+    analytics: Any, kind: str, fallback: bool, mode: str, failed: bool
+) -> None:
+    from opentelemetry.sdk.trace import TracerProvider
+
+    from rudderstack.ai.openai_agents import RudderStackAgentsTraceProcessor
+    from rudderstack.ai.tracing import create_span_processor
+
+    ai.configure(emit_spans=True)
+    provider = TracerProvider()
+    provider.add_span_processor(create_span_processor(analytics.client, processor=mode))
+    tracer = provider.get_tracer("joined-adoption")
+    processor = RudderStackAgentsTraceProcessor()
+    original = ai.start_interaction(user_id="original")
+    target = ai.start_interaction(user_id="target")
+    trace_id = f"trace-{kind}-{fallback}-{mode}-{failed}"
+
+    def node(span_id: str, parent: str | None, span_kind: str) -> Any:
+        return SimpleNamespace(
+            trace_id=trace_id,
+            span_id=span_id,
+            parent_id=parent,
+            started_at="2026-01-01T00:00:00+00:00",
+            ended_at="2026-01-01T00:00:01+00:00",
+            span_data=SimpleNamespace(type=span_kind, name=span_id, model="m"),
+            error={"message": "model failed"} if failed and span_kind == kind else None,
+        )
+
+    late, model = node("late-parent", None, "function"), node("model", "late-parent", kind)
+    with original.activate():
+        with (
+            ai.join_interaction(target.id),
+            tracer.start_as_current_span(
+                "otel-model", attributes={"gen_ai.operation.name": "chat", "gen_ai.provider.name": "openai"}
+            ) as outer,
+        ):
+            processor.on_span_start(model)  # its parent's start callback has not arrived yet
+            handle = processor._integration_spans.spans[(trace_id, "model")]
+            assert handle.otel_replaced
+            child = tracer.start_span("model tool", attributes={"gen_ai.operation.name": "execute_tool"})
+            child.end()
+            tracer.start_span(
+                "otel-tool",
+                attributes={"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "lookup"},
+            ).end()
+            if fallback:
+                handle.set_attributes({"gen_ai.provider.name": "provider" * 10_000})
+            processor.on_span_end(model)
+        processor.on_span_start(late)
+        processor.on_span_end(late)
+        processor.on_trace_end(SimpleNamespace(trace_id=trace_id))
+    original.end()
+    target.end()
+    assert provider.force_flush()
+    events = analytics.named("ai_otel_span")
+    chat = [e for e in events if (e["properties"].get("gen_ai") or {}).get("operation_name") == "chat"]
+    assert len(chat) == 1
+    message = chat[0]
+    expected_trace = f"{outer.get_span_context().trace_id:032x}"
+    expected_span = f"{outer.get_span_context().span_id:016x}"
+    tool = next(e for e in events if e["properties"]["span_name"] == "otel-tool")
+    assert (tool["properties"]["parent_span_id"], tool["properties"]["trace_id"]) == (
+        message["properties"]["span_id"],
+        message["properties"]["trace_id"],
+    )
+    assert message["properties"]["status_code"] == ("error" if failed else "ok")
+    assert (message["properties"]["trace_id"], message["properties"]["span_id"]) == (
+        expected_trace,
+        expected_span,
+    )
+    assert message["messageId"] == f"{expected_trace}-{expected_span}"
+    sent_child = next(
+        e for e in events if e["properties"]["span_id"] == f"{child.get_span_context().span_id:016x}"
+    )
+    assert (sent_child["properties"]["trace_id"], sent_child["properties"]["parent_span_id"]) == (
+        expected_trace,
+        expected_span,
+    )
+    processor.shutdown()
+    provider.shutdown()
