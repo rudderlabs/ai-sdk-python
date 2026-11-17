@@ -1308,6 +1308,7 @@ class _ResponseWrites:
 
     def sending(self, send: Any, request_ids: list[Any] | None = None) -> Any:
         body = bytearray()
+        settlement_ids = tuple(request_ids or ())
         sse = False
         oversized = False
 
@@ -1326,7 +1327,7 @@ class _ResponseWrites:
                 body.clear()
 
         def settle_request() -> None:
-            for request_id in request_ids or []:
+            for request_id in settlement_ids:
                 self.close_request(request_id)
 
         async def observed(message: Any) -> None:
@@ -1337,6 +1338,7 @@ class _ResponseWrites:
                     for key, value in message.get("headers", [])
                 )
             is_body = message.get("type") == "http.response.body"
+            final = not message.get("more_body", False)
             if is_body and self.pending and not oversized:
                 body.extend(message.get("body", b""))
             try:
@@ -1348,7 +1350,6 @@ class _ResponseWrites:
             if not is_body or not self.pending:
                 body.clear()
                 return
-            final = not message.get("more_body", False)
             if sse or final:
                 consume(not oversized)
             if len(body) > 1 << 20:
@@ -1932,6 +1933,13 @@ class _Middleware:
         capture = _response.get()
         first = held = False
         if capture is not None:
+            # Freeze event values and identity before a response write can yield.
+            user_id = user_id if req is None else req.identity.user_id
+            anonymous_id = anonymous_id if req is None else req.identity.anonymous_id
+            try:
+                props = json.loads(json.dumps(props))
+            except Exception as exc:
+                report("internal", "mcp.response", exc)
             with capture.lock:
                 if (
                     capture.emitting
@@ -1951,7 +1959,7 @@ class _Middleware:
                             contextvars.copy_context().run,
                             self._emit,
                             event,
-                            req,
+                            None,
                             props,
                             user_id,
                             anonymous_id,

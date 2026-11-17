@@ -20,6 +20,7 @@ import json
 import threading
 import time
 import weakref
+from types import SimpleNamespace
 
 import anyio
 import pytest
@@ -135,7 +136,16 @@ def test_response_reuse_snapshot(local_analytics, monkeypatch, backend, transpor
     correlation = contextvars.ContextVar("reuse_context")
     redacted, written = [], []
     server = build("lowlevel", "rpc")
-    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    classified = []
+
+    def classify(name, result):
+        kind = result["structuredContent"]["errorType"]
+        classified.append((name, kind))
+        return kind
+
+    rmcp.wrap_mcp_server(
+        server, analytics=local_analytics.client, capture_content=True, classify_tool_error=classify
+    )
     middleware = (
         importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
     )
@@ -151,12 +161,23 @@ def test_response_reuse_snapshot(local_analytics, monkeypatch, backend, transpor
         else types.JSONRPCResponse(
             jsonrpc="2.0",
             id=1,
-            result={"isError": True, "content": [{"type": "text", "text": "first error"}]},
+            result={
+                "isError": True,
+                "structuredContent": {"errorType": "cancelled"},
+                "content": [{"type": "text", "text": "first error"}],
+            },
         )
     )
 
-    def queue(capture):
+    async def queue(capture):
         capture.claimed, capture.method = True, wire_method
+        if outcome == "isError":
+            req = await middleware._request(
+                SimpleNamespace(method=wire_method, request_id=response.id, params={"arguments": {}})
+            )
+            call = rmcp._ToolCall("lookup", {}, None, {"type": "object"}, None, False)
+            middleware._tool_done(req, call, response.result)
+            return
         middleware._send(
             event,
             None,
@@ -242,7 +263,7 @@ def test_response_reuse_snapshot(local_analytics, monkeypatch, backend, transpor
                 return response
 
             async def serve(request_id, send):
-                queue(rmcp._response.get())
+                await queue(rmcp._response.get())
                 message = await modern._to_jsonrpc_response(request_id, anyio.lowlevel.checkpoint())
                 await send_body(message.model_dump_json(by_alias=True).encode(), send)
 
@@ -259,7 +280,7 @@ def test_response_reuse_snapshot(local_analytics, monkeypatch, backend, transpor
             capture = rmcp._ResponseCapture(request_id, wire_method, writer=writer)
             token = rmcp._response.set(capture)
             try:
-                queue(capture)
+                await queue(capture)
                 if V1:
                     writer.responses[request_id] = capture
                     message = importlib.import_module("mcp.shared.message").SessionMessage(
@@ -275,19 +296,33 @@ def test_response_reuse_snapshot(local_analytics, monkeypatch, backend, transpor
             tasks.start_soon(request, 1)
             with anyio.fail_after(5):
                 await entered.wait()
-                assert not local_analytics.named(event) and not redacted
+                assert len(local_analytics.named(event)) == (1 if outcome == "isError" else 0)
+                assert not redacted
+                if outcome == "isError":
+                    assert classified == [("lookup", "cancelled")]
                 response.id = 2
                 if outcome == "rpc":
                     response.error.message = "second error"
                 else:
                     response.result["content"][0]["text"] = "second error"
+                    response.result["structuredContent"]["errorType"] = "api_error"
                 await request(2)
-                assert len(local_analytics.named(event)) == 1
+                assert len(local_analytics.named(event)) == (2 if outcome == "isError" else 1)
                 gate.set()
         props = {row["properties"]["request_id"]: row["properties"] for row in local_analytics.named(event)}
-        assert props["1"]["error_message"] == "request 1: first error"
+        if outcome == "isError":
+            assert props["1"]["error_type"] == "cancelled"
+            assert "error_message" not in props["1"]
+            assert props["2"]["error_type"] == "api_error"
+            assert classified == [("lookup", "cancelled"), ("lookup", "api_error")]
+        else:
+            assert props["1"]["error_message"] == "request 1: first error"
         assert props["2"]["error_message"] == "request 2: second error"
-        assert redacted == [("request 2", "second error"), ("request 1", "first error")]
+        assert redacted == (
+            [("request 2", "second error")]
+            if outcome == "isError"
+            else [("request 2", "second error"), ("request 1", "first error")]
+        )
         assert [message["id"] for message in written] == [2, 1]
 
     anyio.run(run, backend=backend)
@@ -1194,3 +1229,333 @@ def test_deadline_baseexception_cleans_state(local_analytics, monkeypatch, failu
 
         loop.run_until_complete(cleanup())
         loop.close()
+
+
+@pytest.mark.parametrize("transport", ["stdio_write", "handshake_json"])
+@pytest.mark.parametrize(
+    "field",
+    [
+        "error.code",
+        "error.message",
+        "error.data",
+        "isError",
+        "resultType",
+        "content.text",
+        "content.type",
+        "content.size",
+        "structuredContent",
+        "nextCursor",
+        "structured.nextCursor",
+        "structured.next_cursor",
+        "meta.status",
+        "structured.status",
+        "structured.statusCode",
+        "classifier.input",
+        "classifier.output",
+        "invalid_arguments",
+        "declared.when",
+        "declared.properties",
+        "declared.output",
+        "declared.content",
+        "request.identity",
+        "inputRequests",
+        "inputRequests.key",
+        "inputRequests.method",
+        "requestState",
+        "ASGI.more_body",
+        "ASGI.body",
+        "ASGI.headers",
+    ],
+)
+def test_held_field_snapshot(local_analytics, transport, field):
+    if field.startswith("ASGI.") and transport != "handshake_json":
+        pytest.skip("ASGI framing applies to HTTP")
+    server = build("lowlevel", "rpc")
+    args = {"value": {"valid": False}}
+    output = {"nested": {"value": "first"}}
+    classified, seen = [], []
+    classification = "rate_limit"
+
+    def classify(name, result):
+        classified.append(result.get("structuredContent", {}).get("label"))
+        if field == "classifier.input":
+            return result["structuredContent"]["label"]
+        return classification if field == "classifier.output" else None
+
+    def properties(arguments, value):
+        seen.append((arguments["value"]["valid"], None if value is None else value["label"]))
+        return output
+
+    rmcp.wrap_mcp_server(
+        server,
+        analytics=local_analytics.client,
+        capture_content=True,
+        classify_tool_error=classify,
+        event_rules={
+            "tools": {
+                "lookup": {
+                    "event": "lookup_failed",
+                    "properties": properties,
+                    "when": lambda arguments, value: (
+                        field != "declared.when" or not arguments["value"]["valid"]
+                    ),
+                }
+            }
+        },
+    )
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+
+    async def run():
+        nonlocal classification
+        writes = rmcp._ResponseWrites()
+        entered, gate = anyio.Event(), anyio.Event()
+        messages = []
+
+        async def hold(body):
+            entered.set()
+            await gate.wait()
+
+        class File:
+            async def write(self, text):
+                await hold(text)
+                return len(text)
+
+            async def flush(self):
+                pass
+
+        async def asgi_send(message):
+            if message["type"] == "http.response.start" and field == "ASGI.headers":
+                await anyio.lowlevel.checkpoint()
+                message["headers"][:] = [(b"content-type", b"text/event-stream")]
+            if message["type"] == "http.response.body":
+                messages.append(message)
+                await hold(message["body"])
+
+        class Stream:
+            async def send(self, message):
+                root = getattr(message, "message", message)
+                root = getattr(root, "root", root)
+                body = root.model_dump_json(by_alias=True).encode()
+                if transport == "stdio_write":
+                    file = rmcp._ResponseFile(File(), writes)
+                    await file.write(body.decode() + "\n")
+                    await file.flush()
+                else:
+                    sender = writes.sending(asgi_send)
+                    await sender(
+                        {"type": "http.response.start", "headers": [(b"content-type", b"application/json")]}
+                    )
+                    await sender({"type": "http.response.body", "body": body})
+
+        stream = rmcp._ResponseStream(Stream(), writes)
+        result = {
+            "isError": True,
+            "resultType": "complete",
+            "content": [{"type": "text", "text": "first failure"}],
+            "structuredContent": {"label": "rate_limit"},
+        }
+        if "Cursor" in field:
+            (result if field == "nextCursor" else result["structuredContent"])["nextCursor"] = "first"
+        if field == "structured.next_cursor":
+            result["structuredContent"]["next_cursor"] = "first"
+        if field == "meta.status":
+            result["_meta"] = {"com.rudderstack/http_status": 429}
+        if field in ("structured.status", "structured.statusCode"):
+            result["structuredContent"][field.split(".")[1]] = 429
+        if field == "declared.content":
+            result.pop("structuredContent")
+            result["content"][0]["text"] = '{"label":"rate_limit"}'
+        input_field = field.startswith("inputRequests") or field == "requestState"
+        if input_field:
+            result.update(
+                resultType="input_required",
+                requestState="first-state",
+                inputRequests={"first": {"method": "elicitation/create"}},
+            )
+        response = (
+            types.JSONRPCError(
+                jsonrpc="2.0",
+                id=1,
+                error=types.ErrorData(code=-32602, message="first failure", data={"unused": "first"}),
+            )
+            if field.startswith("error.")
+            else types.JSONRPCResponse(jsonrpc="2.0", id=1, result=result)
+        )
+        req = await middleware._request(
+            SimpleNamespace(method="tools/call", request_id=1, params={"arguments": args})
+        )
+        req.identity.user_id = "first-user"
+        call = rmcp._ToolCall(
+            "lookup",
+            args,
+            None,
+            {"type": "object", "properties": {"value": {"type": "object", "const": {"valid": True}}}},
+            None,
+            False,
+        )
+        expected_size = rmcp._result_size(result)
+
+        async def request():
+            capture = rmcp._ResponseCapture(1, "tools/call", claimed=True)
+            token = rmcp._response.set(capture)
+            try:
+                if field.startswith("error."):
+                    middleware._tool_failed(
+                        req,
+                        call,
+                        Error(types.ErrorData(code=-32602, message="first failure"))
+                        if V1
+                        else Error(code=-32602, message="first failure"),
+                    )
+                else:
+                    middleware._tool_done(req, call, response.result)
+                await stream.send(response)
+            finally:
+                capture.flush()
+                rmcp._response.reset(token)
+
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(request)
+            with anyio.fail_after(5):
+                await entered.wait()
+                assert not local_analytics.named("mcp_tool_called")
+                if field == "ASGI.more_body":
+                    messages[0]["more_body"] = True
+                elif field == "ASGI.body":
+                    messages[0]["body"] = b'{"id":2,"result":{}}'
+                elif input_field:
+                    if field == "inputRequests":
+                        result["inputRequests"] = {}
+                    elif field == "inputRequests.key":
+                        result["inputRequests"]["second"] = result["inputRequests"].pop("first")
+                    elif field == "inputRequests.method":
+                        result["inputRequests"]["first"]["method"] = "changed"
+                    else:
+                        result["requestState"] = "second-state"
+                elif field.startswith("error."):
+                    if field == "error.data":
+                        response.error.data["unused"] = "second"
+                    else:
+                        setattr(
+                            response.error,
+                            field.split(".")[1],
+                            -32603 if field == "error.code" else "second failure",
+                        )
+                elif field == "isError":
+                    result["isError"] = False
+                elif field == "resultType":
+                    result["resultType"] = "input_required"
+                    result["inputRequests"] = {"changed": {"method": "elicitation/create"}}
+                elif field == "content.text":
+                    result["content"][0]["text"] = "second failure"
+                elif field == "content.type":
+                    result["content"][0]["type"] = "image"
+                elif field == "content.size":
+                    result["content"].append({"type": "image", "data": "x" * 200})
+                elif field == "structuredContent":
+                    result["structuredContent"] = {"label": "auth_error"}
+                elif field == "nextCursor":
+                    result.pop("nextCursor")
+                elif field in ("structured.nextCursor", "structured.next_cursor"):
+                    result["structuredContent"].pop(field.split(".")[1])
+                elif field == "meta.status":
+                    result["_meta"]["com.rudderstack/http_status"] = 401
+                elif field in ("structured.status", "structured.statusCode"):
+                    result["structuredContent"][field.split(".")[1]] = 401
+                elif field == "classifier.input":
+                    result["structuredContent"]["label"] = "auth_error"
+                elif field == "classifier.output":
+                    classification = "auth_error"
+                elif field in ("invalid_arguments", "declared.when", "declared.properties"):
+                    args["value"]["valid"] = True
+                elif field == "declared.content":
+                    result["content"][0]["text"] = '{"label":"auth_error"}'
+                elif field == "declared.output":
+                    output["nested"]["value"] = "second"
+                elif field == "request.identity":
+                    req.identity.user_id = "second-user"
+                    req.request_id = "2"
+                gate.set()
+        if input_field:
+            key = middleware._pending_key(req, "lookup", "first", "first-state")
+            assert middleware.state.pending.get(key) is not None
+            assert middleware.state.pending.get(key).request_id == "1"
+            assert not local_analytics.named("mcp_tool_called")
+            return
+        event = local_analytics.named("mcp_tool_called")[0]
+        props = event["properties"]
+        assert props["request_id"] == "1"
+        assert event["userId"] == "first-user"
+        assert props["tool_status"] == "error"
+        assert props["error_message"] == (
+            '{"label":"rate_limit"}' if field == "declared.content" else "first failure"
+        )
+        expected_kind = (
+            "rate_limit" if "status" in field or field.startswith("classifier.") else "invalid_request"
+        )
+        if V1 and field.startswith("error."):
+            expected_kind = "api_error"
+        assert props["error_type"] == expected_kind
+        if not field.startswith("error."):
+            assert props["is_error_result"] is True
+            assert props["result_size_bytes"] == expected_size
+            assert props["result_tokens_estimate"] == expected_size // 4
+            assert props["result_content_types"] == (
+                ["text"] if field == "declared.content" else ["text", "structured"]
+            )
+            assert props["result_paginated"] == ("Cursor" in field or field == "structured.next_cursor")
+            assert props["invalid_arguments"] == ["value"]
+            assert classified == [None if field == "declared.content" else "rate_limit"]
+            assert seen == [(False, "rate_limit")]
+        assert local_analytics.named("lookup_failed")[0]["properties"]["nested"] == {"value": "first"}
+
+    anyio.run(run)
+
+
+async def test_held_http_request_ids_snapshot(local_analytics):
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+    capture = rmcp._ResponseCapture(1, "tools/call", claimed=True)
+    writes = rmcp._ResponseWrites()
+    request_ids = [1]
+    entered, gate = anyio.Event(), anyio.Event()
+
+    async def send(message):
+        if message["type"] == "http.response.body":
+            entered.set()
+            await gate.wait()
+
+    token = rmcp._response.set(capture)
+    try:
+        middleware._send(
+            "mcp_tool_called",
+            None,
+            {"tool_name": "lookup", "request_id": "1", "tool_status": "error", "error_type": "api_error"},
+        )
+        writes.track(capture)
+        sender = writes.sending(send, request_ids)
+
+        async def write():
+            await sender(
+                {"type": "http.response.start", "headers": [(b"content-type", b"text/event-stream")]}
+            )
+            await sender({"type": "http.response.body", "body": b"x" * ((1 << 20) + 1)})
+
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(write)
+            with anyio.fail_after(5):
+                await entered.wait()
+                request_ids[0] = 2
+                gate.set()
+        assert capture.closed
+        props = local_analytics.named("mcp_tool_called")[0]["properties"]
+        assert props["request_id"] == "1"
+        assert "error_message" not in props
+    finally:
+        capture.flush()
+        rmcp._response.reset(token)
