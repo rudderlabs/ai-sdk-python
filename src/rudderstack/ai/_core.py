@@ -4089,10 +4089,10 @@ class Interaction:
                     self._first_token = self._span_response_text = self._answer_text = None
                     self._span_response_source = self._answer_source = None
                     break
-            for call in unfired:
-                visited.add(id(call))  # Calls without a declared rule do not become fired.
-                if not self._structured_pending(call):
-                    self._fire_tool_event(call)
+            for tool_call in unfired:
+                visited.add(id(tool_call))  # Calls without a declared rule do not become fired.
+                if not self._structured_pending(tool_call):
+                    self._fire_tool_event(tool_call)
         self._send(
             "ai_response_received",
             fit_response_properties(self._paused_properties, set(extras) - set(computed)),
@@ -4121,7 +4121,7 @@ class Interaction:
                 continue
             with self._pricing_lock() as notices:
                 call.credits = None
-                if hook and call.error_type is None and call.usage_known:
+                if hook:
                     for attempt in range(3):
                         if self._ended or call.credits_explicit:
                             break
