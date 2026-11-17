@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -677,6 +678,66 @@ def test_invalid_classifier_warns_once_and_stays_off(analytics, classifier, capl
     with ai_interaction(prompt_text="hi"):
         pass
     assert classified(analytics) == []
+
+
+@pytest.mark.parametrize("error_type", [ValueError, TypeError])
+@pytest.mark.parametrize("app_logging", [True, False], ids=["app-logging", "stderr-fallback"])
+def test_classifier_configuration_logs_only_exception_type(
+    error_type, app_logging, monkeypatch, caplog, capsys
+):
+    from rudderstack.ai import _core, _debug
+
+    error = error_type("CUSTOMER message", "CUSTOMER args")
+    error.__cause__ = RuntimeError("CUSTOMER cause")
+
+    class Client:
+        @property
+        def chat(self):
+            raise error
+
+    class Observe(logging.Filter):
+        def filter(self, record):
+            caplog.handler.handle(record)
+            return True
+
+    logger = logging.getLogger("rudderstack.ai")
+    monkeypatch.setattr(logger, "propagate", False)
+    monkeypatch.setattr(
+        logger, "handlers", [logging.StreamHandler()] if app_logging else [_debug._Fallback()]
+    )
+    monkeypatch.setattr(logger, "filters", [*logger.filters, Observe()])
+    monkeypatch.setenv("RUDDERSTACK_AI_DEBUG", "1")
+    try:
+        rudderstack.ai.configure(classifier={"classify": labels()})
+        assert _core._config.classifier is not None
+        rudderstack.ai.configure(classifier={"client": Client(), "model": "m", "intents": INTENTS})
+        assert _core._config.classifier is None
+        [warning] = caplog.records
+        expected = f"rudderstack.ai: classifier {error_type.__name__}; intent classification is off"
+        assert warning.levelname == "WARNING"
+        assert warning.getMessage() == expected
+        assert warning.args == (error_type.__name__,)
+        assert warning.exc_info is None and warning.exc_text is None
+        assert "CUSTOMER" not in repr(vars(warning))
+        assert "CUSTOMER" not in caplog.text
+        stderr = capsys.readouterr().err
+        assert expected in stderr
+        assert "CUSTOMER" not in stderr
+        assert ("[rudderstack-ai]" in stderr) is not app_logging
+    finally:
+        rudderstack.ai.configure(classifier=None)
+
+
+def test_unknown_classifier_keys_do_not_reach_logs(caplog, capsys):
+    try:
+        rudderstack.ai.configure(classifier={"CUSTOMER unknown key": True})
+        [warning] = caplog.records
+        assert warning.getMessage() == "rudderstack.ai: classifier ValueError; intent classification is off"
+        assert "CUSTOMER" not in repr(vars(warning))
+        assert "CUSTOMER" not in caplog.text
+        assert "CUSTOMER" not in capsys.readouterr().err
+    finally:
+        rudderstack.ai.configure(classifier=None)
 
 
 def test_classify_and_a_model_are_exclusive(analytics, caplog):

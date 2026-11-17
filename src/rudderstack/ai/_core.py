@@ -439,7 +439,7 @@ def configure(
             _config.classifier = _classify.classifier_from(classifier)
         except (ValueError, TypeError) as exc:
             _config.classifier = None
-            logger.warning("rudderstack.ai: classifier %s; intent classification is off", exc)
+            logger.warning("rudderstack.ai: classifier %s; intent classification is off", type(exc).__name__)
     if evaluator is not _UNSET:
         _config.evaluator = evaluator
     if server_feedback is not _UNSET:
