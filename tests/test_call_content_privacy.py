@@ -1,12 +1,15 @@
 """Pydantic privacy survives content capture and export through the real analytics client."""
 
 import json
+from base64 import b64encode
 from dataclasses import dataclass
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, ClassVar
 
 import pytest
 
 from rudderstack.ai import configure, start_interaction
+from test_emit_spans import attrs
 
 
 @pytest.mark.parametrize("emit_spans", [False, True])
@@ -124,3 +127,119 @@ def test_pydantic_native_byte_roots(analytics, emit_spans, redact, shape):
     assert strip_binary(value) == safe
     call = analytics.one("ai_llm_response_received")["properties"]["output_tool_calls"][0]
     assert call.get("arguments") == safe
+
+
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("version", [1, 2])
+def test_pydantic_json_encoders_never_encode_native_bytes(analytics, emit_spans, version):
+    from rudderstack.ai import span
+
+    encoded = []
+
+    def encode(value):
+        encoded.append(value)
+        return {"label": value.label, "encoded": value.payload.hex()}
+
+    if version == 1:
+        from pydantic.v1 import BaseModel
+
+        class Payload(BaseModel):
+            data: SimpleNamespace
+
+            class Config:
+                arbitrary_types_allowed = True
+                json_encoders: ClassVar = {SimpleNamespace: encode}
+
+    else:
+        from pydantic import BaseModel, ConfigDict
+        from pydantic.warnings import PydanticDeprecatedSince20
+
+        with pytest.warns(PydanticDeprecatedSince20, match="json_encoders"):
+
+            class Payload(BaseModel):
+                model_config = ConfigDict(
+                    arbitrary_types_allowed=True, json_encoders={SimpleNamespace: encode}
+                )
+                data: SimpleNamespace
+
+    binary = b"CUSTOMER_BINARY_CANARY"
+    value = Payload(data=SimpleNamespace(label="safe", payload=binary))
+    safe = {"data": {"label": "safe"}}
+    messages = [
+        {"role": "assistant", "parts": [{"type": "tool_call", "name": "lookup", "arguments": value}]},
+        {"role": "tool", "parts": [{"type": "tool_call_response", "response": value}]},
+    ]
+    configure(emit_spans=emit_spans, emit_llm_calls=True, capture_content=True, redact=False)
+    i = start_interaction(user_id="u", emit_prompt=False)
+    i.record_call(
+        provider="openai",
+        model="gpt-4o",
+        input_messages=messages,
+        output_tool_calls=[{"name": "lookup", "arguments": value}],
+    )
+    i.end()
+    if emit_spans:
+        with span(name="lookup", operation="execute_tool", attributes={"gen_ai.tool.call.arguments": value}):
+            pass
+        spans = analytics.named("ai_otel_span")
+        assert spans
+        assert attrs(spans[-1])["gen_ai.tool.call.arguments"] == safe
+    call = analytics.one("ai_llm_response_received")["properties"]
+    assert call["input_messages"][0]["parts"][0]["arguments"] == safe
+    assert call["input_messages"][1]["parts"][0]["response"] == safe
+    assert call["output_tool_calls"][0]["arguments"] == safe
+    assert not encoded
+    exported = json.dumps(analytics.events)
+    for canary in (binary.decode(), binary.hex(), b64encode(binary).decode()):
+        assert canary not in exported
+
+
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("shape", ["model", "computed"])
+@pytest.mark.parametrize("encoding", ["hex", "base64"])
+def test_pydantic_app_serializer_text_is_preserved(analytics, emit_spans, shape, encoding):
+    from pydantic import BaseModel, computed_field, field_serializer, model_serializer
+
+    from rudderstack.ai import span
+
+    binary = b"CUSTOMER_BINARY_CANARY"
+
+    def encode(value):
+        return value.hex() if encoding == "hex" else b64encode(value).decode()
+
+    class Model(BaseModel):
+        payload: bytes = binary
+        label: str = "safe"
+
+        @model_serializer
+        def serialize(self):
+            return {"label": self.label, "encoded": encode(self.payload)}
+
+    class Computed(BaseModel):
+        label: str = "safe"
+
+        @computed_field
+        @property
+        def payload(self) -> bytes:
+            return binary
+
+        @field_serializer("payload")
+        def serialize(self, value):
+            return encode(value)
+
+    value = Model() if shape == "model" else Computed()
+    safe = {"label": "safe", "encoded" if shape == "model" else "payload": encode(binary)}
+    configure(emit_spans=emit_spans, emit_llm_calls=True, capture_content=True, redact=False)
+    i = start_interaction(user_id="u", emit_prompt=False)
+    i.record_call(
+        provider="openai", model="gpt-4o", output_tool_calls=[{"name": "lookup", "arguments": value}]
+    )
+    i.end()
+    if emit_spans:
+        with span(name="lookup", operation="execute_tool", attributes={"gen_ai.tool.call.arguments": value}):
+            pass
+        spans = analytics.named("ai_otel_span")
+        assert spans
+        assert attrs(spans[-1])["gen_ai.tool.call.arguments"] == safe
+    call = analytics.one("ai_llm_response_received")["properties"]
+    assert call["output_tool_calls"][0]["arguments"] == safe

@@ -118,12 +118,9 @@ def _object_state(value: Any) -> Any:
     if isinstance(getattr(type(value), "model_fields", None), Mapping):
         return value.model_dump(mode="python", exclude=_binary_exclude(value))
     if isinstance(getattr(type(value), "__fields__", None), Mapping):
-        # v1 does not apply nested exclusions inside dataclasses. Keep their byte leaves
-        # recognizable to the shared binary stripper instead of encoding them as text.
-        def encode(v: Any) -> Any:
-            return {"type": "Buffer", "data": []} if isinstance(v, _BYTES) else value.__json_encoder__(v)
-
-        return json.loads(value.json(exclude=_binary_exclude(value), encoder=encode))
+        # Python mode preserves native byte leaves for the shared binary stripper without
+        # invoking json_encoders on objects whose native fields may contain bytes.
+        return value.dict(exclude=_binary_exclude(value))
     if is_dataclass(value) and not isinstance(value, type):
         return {f.name: getattr(value, f.name) for f in fields(value)}
     state = dict(vars(value)) if hasattr(value, "__dict__") else {}
