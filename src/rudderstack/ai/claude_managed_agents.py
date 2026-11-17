@@ -8,7 +8,6 @@ and passes them through unchanged. Only the session's primary thread is on that 
 from __future__ import annotations
 
 import contextvars
-import copy
 import inspect
 import math
 import re
@@ -351,6 +350,8 @@ class _SessionTracker:
         elif kind in ("session.status_running", "session.status_rescheduled"):
             if self._turn is not None:
                 self._turn.waiting = None
+                if at is not None:
+                    self._turn.last_at = at  # the turn runs at least to this event, even if it is the last
             elif self._running_owner is None:
                 self._running(at)
         elif kind in _TURN_EVENTS:
@@ -417,7 +418,10 @@ class _SessionTracker:
             # paused session, belongs to a turn.
             if self._turn is None and self._running_owner is not None:
                 self._open(kind, at)
-            self._error(self._turn or self._ending(kind, at), event)
+            errored = self._turn or self._ending(kind, at)
+            if errored is not None and at is not None:
+                errored.last_at = at
+            self._error(errored, event)
         elif kind == "session.status_idle":
             self._idle(event, at)
         elif kind == "session.status_terminated":
@@ -951,9 +955,8 @@ class _SessionTracker:
     def _start(self, options: dict[str, Any]) -> Interaction:
         return start_interaction(
             analytics=self._analytics,
-            integration=INTEGRATION,
             conversation_id=self._conversation(),
-            **options,
+            **{"integration": INTEGRATION, **options},  # a caller's own integration wins
         )
 
     def _conversation(self) -> str:
@@ -966,6 +969,29 @@ class _SessionTracker:
                 or str(uuid.uuid4())
             )
         return self._conversation_id
+
+
+_LIVE = frozenset({"interaction", "analytics", "session"})  # the caller's own objects, not settings
+
+
+def _plain_copy(value: Any, seen: dict[int, Any]) -> Any:
+    """Copies plain data (mappings, lists, sets); anything else is kept, as deepcopy would fail on it."""
+    if id(value) in seen:
+        return seen[id(value)]
+    if isinstance(value, Mapping):
+        mapping: dict[Any, Any] = {}
+        seen[id(value)] = mapping
+        for key, item in value.items():
+            mapping[key] = _plain_copy(item, seen)
+        return mapping
+    if isinstance(value, list):
+        items: list[Any] = []
+        seen[id(value)] = items
+        items.extend(_plain_copy(item, seen) for item in value)
+        return items
+    if isinstance(value, set):
+        return set(value)
+    return value
 
 
 def _tracker(
@@ -982,8 +1008,7 @@ def _tracker(
     conversation_id = interaction_kwargs.pop("conversation_id", None)
     # The options as given now: the caller changing a mapping later does not change a turn.
     interaction_kwargs = {
-        key: copy.deepcopy(value) if isinstance(value, Mapping | list | set) else value
-        for key, value in interaction_kwargs.items()
+        key: value if key in _LIVE else _plain_copy(value, {}) for key, value in interaction_kwargs.items()
     }
     # Options that fail to read (a throwing getter) leave the events untracked.
     tracker: _SessionTracker | None = safe_call(

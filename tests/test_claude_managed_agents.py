@@ -11,8 +11,9 @@ import threading
 import time
 from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import anthropic
@@ -1052,6 +1053,88 @@ def test_keeps_the_options_nested_objects_as_they_were_when_the_stream_was_wrapp
     assert analytics.named("ai_user_prompt_created")[0]["properties"]["attachment_types"] == ["image"]
     response = analytics.named("ai_response_received")[0]["properties"]
     assert "prompt_text" not in response and "response_text" not in response
+
+
+def _drain(tracked: Any, is_async: bool) -> None:
+    if is_async:
+
+        async def drain() -> None:
+            async for _ in tracked:
+                pass
+
+        asyncio.run(drain())
+    else:
+        for _ in tracked:
+            pass
+
+
+def _wrap(events: list[dict[str, Any]], is_async: bool, **options: Any) -> Any:
+    if is_async:
+        return atrack_session_events(_afeed(events), **options)
+    return track_session_events(events, **options)
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    ("option", "value"),
+    [
+        ("cookies", MappingProxyType({"rl_anonymous_id": "%22cookie%22"})),
+        ("context", MappingProxyType({"plan": MappingProxyType({"tier": "pro"})})),
+        ("capture_content", MappingProxyType({"default": False})),
+    ],
+    ids=["cookies", "context", "capture_content"],
+)
+def test_accepts_immutable_option_mappings(analytics, is_async, option, value):
+    rudderstack.ai.configure(identity_from_cookies=True)
+    events = SCENARIOS["text_turn_capture"]["streams"][0]["events"]
+    session = {"id": f"sesn_immutable_{option}_{is_async}_{id(value)}"}
+    _drain(_wrap(events, is_async, session=session, **{option: value}), is_async)
+    rudderstack.ai.flush()
+    assert len(analytics.named("ai_response_received")) == 1
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("integration", ["claude-managed-agents", "custom-adapter"])
+def test_keeps_a_given_integration_option(analytics, is_async, integration):
+    events = SCENARIOS["text_turn_capture"]["streams"][0]["events"]
+    session = {"id": f"sesn_integration_{integration}_{is_async}"}
+    _drain(_wrap(events, is_async, session=session, integration=integration), is_async)
+    rudderstack.ai.flush()
+    responses = analytics.named("ai_response_received")
+    assert len(responses) == 1
+    assert responses[0]["context"]["wrapperLibrary"]["integration"] == integration
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    ("last", "fields"),
+    [
+        ("session.status_running", {}),
+        ("session.status_rescheduled", {}),
+        (
+            "session.error",
+            {"error": {"type": "unknown_error", "message": "x", "retry_status": {"type": "terminal"}}},
+        ),
+    ],
+)
+def test_keeps_server_latency_up_to_a_last_event(analytics, is_async, last, fields):
+    def at(ms: int) -> str:
+        return (
+            (datetime(2026, 11, 16, 10, tzinfo=UTC) + timedelta(milliseconds=ms))
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z")
+        )
+
+    events = [
+        {"id": "sevt_last_r", "type": "session.status_running", "processed_at": at(0)},
+        {"id": "sevt_last_u", "type": "user.message", "content": [], "processed_at": at(0)},
+        {"id": "sevt_last_s", "type": "span.model_request_start", "processed_at": at(1000)},
+        {"id": "sevt_last_x", "type": last, **fields, "processed_at": at(3000)},
+    ]
+    _drain(_wrap(events, is_async, session={"id": f"sesn_last_{last}_{is_async}"}), is_async)
+    rudderstack.ai.flush()
+    # Real time spent reading adds a little to the 3000 ms the events span.
+    assert 3000 <= analytics.named("ai_response_received")[0]["properties"]["latency_ms"] < 3500
 
 
 _LATE_USER = {"id": "sevt_late_u", "type": "user.message", "content": []}
