@@ -254,6 +254,8 @@ class _SessionTracker:
         self._scope = f"{self._session_id or f'stream:{uuid.uuid4()}'}\x00"
         self._turn: _Turn | None = None
         self._running_at: int | None = None  # the latest session.status_running outside a turn
+        # Who owns the turn that running event starts, fixed when it is read (see _owner).
+        self._running_owner: tuple[Interaction | None, contextvars.Context] | None = None
         self._last_error: str | None = None
         self._observing = False  # an event is being read: a close asked for meanwhile waits for it
         self._close_after: tuple[BaseException | None] | None = None
@@ -312,6 +314,8 @@ class _SessionTracker:
                 self._turn.waiting = None
             else:
                 self._running_at = at
+                # The turn starts here: it belongs to where this event is read, not a later event.
+                self._running_owner = self._owner()
         elif kind in _PROMPT_EVENTS:
             turn = self._open(kind, at)
             if not turn.prompted:
@@ -433,16 +437,15 @@ class _SessionTracker:
                 and self._session_id is not None
                 and self._session_id in _paused_turns
             )
-            # Whose answer the turn is in is fixed now, wherever its later events are read.
-            ambient = self._interaction or current_interaction()
-            borrowed = ambient if ambient is not None and not ambient.ended else None
+            # Whose answer the turn is in is fixed when it starts, wherever its later events are read.
+            borrowed, context = self._running_owner or self._owner()
             turn = self._turn = _Turn(
                 start_at=start,
                 continuation=continuation,
                 borrowed=borrowed,
-                context=contextvars.copy_context(),
+                context=context,
             )
-            self._running_at = None
+            self._running_at = self._running_owner = None
             if borrowed is not None:
                 self._adopt_borrowed(turn)
             elif continuation:
@@ -653,10 +656,15 @@ class _SessionTracker:
         else:
             self._finish("success", None, None, at)
 
+    def _owner(self) -> tuple[Interaction | None, contextvars.Context]:
+        """The caller's interaction and the context where an event is read now."""
+        ambient = self._interaction or current_interaction()
+        return (ambient if ambient is not None and not ambient.ended else None), contextvars.copy_context()
+
     def _finish(self, status: str, error_type: str | None, pause_reason: str | None, at: int | None) -> None:
         turn = self._turn
         self._turn = None
-        self._running_at = None
+        self._running_at = self._running_owner = None
         if turn is not None:
             safe_call(
                 self._end, turn, status, error_type, pause_reason, at if at is not None else turn.last_at

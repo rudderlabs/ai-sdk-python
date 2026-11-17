@@ -1297,3 +1297,40 @@ def test_opens_no_second_answer_when_the_caller_ends_its_interaction_mid_turn(an
     rudderstack.ai.flush()
     (response,) = analytics.named("ai_response_received")
     assert response["properties"]["llm_call_count"] == 0
+
+
+def test_keeps_a_turn_in_the_ai_context_its_running_event_was_read_in(analytics, make_client):
+    client_a, client_b = make_client(), make_client()
+    events = SCENARIOS["text_turn_capture"]["streams"][0]["events"]
+    assert events[0]["type"] == "session.status_running"
+    tracked = track_session_events(events, session={"id": "sesn_running_owner"})
+    with ai_context(user_id="a", analytics=client_a.client):
+        next(tracked)
+    with ai_context(user_id="b", analytics=client_b.client):
+        for _ in tracked:
+            pass
+    rudderstack.ai.flush()
+    assert client_a.names() == ["ai_user_prompt_created", "ai_response_received"]
+    assert client_b.events == []
+
+
+def test_async_keeps_a_turn_in_the_ai_context_its_running_event_was_read_in(analytics, make_client):
+    client_a, client_b = make_client(), make_client()
+    events = SCENARIOS["text_turn_capture"]["streams"][0]["events"]
+
+    async def feed() -> AsyncIterator[dict[str, Any]]:
+        for event in events:
+            yield event
+
+    async def main() -> None:
+        tracked = atrack_session_events(feed(), session={"id": "sesn_running_owner_async"})
+        with ai_context(user_id="a", analytics=client_a.client):
+            await anext(tracked)
+        with ai_context(user_id="b", analytics=client_b.client):
+            async for _ in tracked:
+                pass
+
+    asyncio.run(main())
+    rudderstack.ai.flush()
+    assert client_a.names() == ["ai_user_prompt_created", "ai_response_received"]
+    assert client_b.events == []
