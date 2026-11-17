@@ -84,6 +84,7 @@ Matching uses active context nesting, never times or model names. Limits:
 - When RudderStack processors replace an OTel model span, the SDK span is the one kept; if the SDK's own client fails to deliver, that span is lost, as the call's product events are.
 - If an earlier processor or admission hook already sent a child under an OTel model’s original IDs before RudderStack observed that parent, keep the original OTel parent as well as the SDK span. Buffered children still resolve to the SDK owner at export.
 - Instrumentations that never make their span current cannot be matched.
+- With two copies of the package loaded in one process, coverage and replacement work only when the copy making the SDK call also has a RudderStack processor registered; another copy's processor doesn't see that copy's active calls.
 - An OpenAI Agents generation or response whose start callback arrives after a child reserved its ID repoints that reservation and unsent children only if no child was sent. If any child was already sent, it keeps the reserved ID, clears the replacement mark and sends normally; the OTel span also exports, preserving both trees.
 - The bare `RudderStackSpanExporter` has no start hook; use the processor.
 - A span is classified when it starts: model-call attributes added later cannot enable adoption. A recording unsampled span observed at start is eligible.
