@@ -6,21 +6,25 @@ import logging
 from typing import Any
 
 from ._capture import SpanKinds
-from ._span_event import (
-    default_resolve_identity,
-    message_size,
-    summary_properties,
-    truncate_to_fit,
-    truncate_to_minimum,
-)
+from ._span_budget import SPAN_COMPLETION_RESERVE_BYTES, mandatory_span_core, shed_span_attributes
+from ._span_event import default_resolve_identity, message_size, summary_properties, truncate_to_fit
 from ._span_otlp import encode_span
 from ._version import __version__
 
 
-def span_message(span: Any, *, max_event_bytes: int = 32_000, **options: Any) -> dict[str, Any] | None:
-    """One normalized span through the shared encoding, masking and size policy."""
+def span_message(
+    span: Any, *, max_event_bytes: int = 32_000, delivery_core: dict[str, Any] | None = None, **options: Any
+) -> dict[str, Any] | None:
+    """One normalized span through the shared encoding, masking and size policy.
+
+    With ``delivery_core`` (an SDK span that replaced or covered an OTel span), an oversized message
+    sheds optional fields instead of being dropped.
+    """
     message = _build_message(span, **options)
     if not truncate_to_fit(message, max_event_bytes):
+        if delivery_core is not None:
+            shed_span_attributes(message, delivery_core, max_event_bytes)
+            return message
         logging.getLogger("rudderstack.ai.tracing").warning(
             "span %s (%s) exceeds max_event_bytes=%d after truncation; dropped",
             message["properties"]["span_id"],
@@ -31,14 +35,13 @@ def span_message(span: Any, *, max_event_bytes: int = 32_000, **options: Any) ->
     return message
 
 
-def span_message_fits(span: Any, *, max_event_bytes: int = 32_000, **options: Any) -> bool:
-    """Whether delivery can send ``span``: its whole message, attribute values at the truncation floor."""
+def span_delivery_core(span: Any, *, max_event_bytes: int = 32_000, **options: Any) -> dict[str, Any] | None:
+    """The mandatory core of ``span``'s message, if it fits with room for completion; else ``None``."""
     try:
-        message = _build_message(span, **options)
-        truncate_to_minimum(message)
-        return message_size(message) <= max_event_bytes
+        core = mandatory_span_core(_build_message(span, **options))
     except Exception:
-        return False
+        return None
+    return core if message_size(core) + SPAN_COMPLETION_RESERVE_BYTES <= max_event_bytes else None
 
 
 def _build_message(

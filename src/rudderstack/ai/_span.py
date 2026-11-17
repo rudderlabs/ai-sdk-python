@@ -20,7 +20,7 @@ from typing import Any, Literal, cast
 
 from ._call_content import strip_binary
 from ._capture import SpanKinds, resolve_capture
-from ._span_normalized import span_message, span_message_fits
+from ._span_normalized import span_delivery_core, span_message
 from ._version import __version__
 
 Operation = Literal["execute_tool", "retrieval", "invoke_agent"]
@@ -153,6 +153,10 @@ class SpanHandle:
     otel_replaced: bool = False
     """This call took an enclosing OTel model-call span's IDs."""
     otel_replacement: OtelCallOwner | None = None
+    otel_covered: bool = False
+    """This call covers an inner OTel model-call span that every RudderStack processor drops."""
+    delivery_core: dict[str, Any] | None = None
+    """The message core admitted before suppression; an oversized completion sheds around it."""
 
     def set_attributes(self, attributes: dict[str, Any]) -> None:
         """Add attributes while retaining the operation and source chosen at entry."""
@@ -241,16 +245,20 @@ def _destination(interaction: Any) -> Any:
 
 
 def _can_send(handle: SpanHandle) -> bool:
-    """An SDK span can replace or cover an OTel span only with a client and a message delivery can send.
+    """An SDK span can replace or cover an OTel span only with a client and an admitted message core.
 
-    Measures its whole message as known now (envelope, IDs, times, status, summary, context), with every
-    attribute value at the truncation floor.
+    The core (envelope, identity, context, IDs, timing, status, mandatory attributes and summary, as
+    known now) must fit with room for completion; it is kept for shedding at delivery.
     """
     if handle.analytics is None:
         return False
-    error = handle.error or handle.error_type
-    normalized, _ = _normalized(handle, error, error is not None)
-    return span_message_fits(normalized, **_message_options(handle, content_masked=False))
+    if handle.delivery_core is None:
+        error = handle.error or handle.error_type
+        normalized, _ = _normalized(handle, error, error is not None)
+        handle.delivery_core = span_delivery_core(
+            normalized, **_message_options(handle, content_masked=False)
+        )
+    return handle.delivery_core is not None
 
 
 def _begin(
@@ -300,6 +308,7 @@ def _begin(
         seq=next(_seq),
         otel_replaced=owner is not None and owner.owner is not None,
         otel_replacement=owner.owner if owner is not None else None,
+        delivery_core=owner.delivery_core if owner is not None else None,
         started_ns=started_ns,
         parent_span_id=owner.parent_span_id if owner is not None else parent.span_id if parent else None,
         parent=active,
@@ -326,12 +335,12 @@ def _destination_fields(interaction: Any) -> dict[str, Any]:
     }
 
 
-def _fits(
+def _admit(
     interaction: Any, started_ns: int, name: str, attributes: dict[str, Any]
-) -> Callable[[str, str, str | None], bool]:
-    """Whether the SDK span about to start could be sent under the given trace, span and parent IDs."""
+) -> Callable[[str, str, str | None], dict[str, Any] | None]:
+    """The admitted core of the SDK span about to start under the given trace, span and parent IDs."""
 
-    def fits(trace_id: str, span_id: str, parent_span_id: str | None) -> bool:
+    def admit(trace_id: str, span_id: str, parent_span_id: str | None) -> dict[str, Any] | None:
         probe = SpanHandle(
             trace_id=trace_id,
             span_id=span_id,
@@ -341,9 +350,9 @@ def _fits(
             attributes=attributes,
             **_destination_fields(interaction),
         )
-        return _can_send(probe)
+        return probe.delivery_core if _can_send(probe) else None
 
-    return fits
+    return admit
 
 
 def begin_wrapper(
@@ -367,7 +376,7 @@ def begin_wrapper(
     # The first SDK call takes the enclosing model-call span's IDs; the app's span is never touched.
     # Spans off: no lookup and no OpenTelemetry import, as on main.
     owner = (
-        safe_call(otel_call_context, interaction, None, _fits(interaction, started_ns, name, attributes))
+        safe_call(otel_call_context, interaction, None, _admit(interaction, started_ns, name, attributes))
         if _config.emit_spans
         else None
     )
@@ -409,17 +418,18 @@ def _call_ancestor(handle: SpanHandle) -> SpanHandle | None:
     return call if (handle.call or _is_integration_chat(call)) and _can_send(call) else None
 
 
-def sdk_owns_call(interaction: Any) -> bool:
-    """Whether a model-call span starting now has an active, sendable SDK call ancestor.
+def sdk_owns_call(interaction: Any) -> SpanHandle | None:
+    """The active, sendable SDK call a model-call span starting now belongs to, if any.
 
     A manual span between does not hide the call. The walk stops at the interaction boundary.
     """
     handle = _innermost(interaction)
     while handle is not None and handle.interaction is interaction:
-        if _call_ancestor(handle) is not None:
-            return True
+        call = _call_ancestor(handle)
+        if call is not None:
+            return call
         handle = handle.parent
-    return False
+    return None
 
 
 def active_interaction() -> Any:
@@ -483,14 +493,14 @@ def otel_call_replaced(key: tuple[int, int]) -> bool:
 def otel_call_context(
     interaction: Any,
     extra: SpanHandle | None = None,
-    fits: Callable[[str, str, str | None], bool] | None = None,
+    admit: Callable[[str, str, str | None], dict[str, Any] | None] | None = None,
 ) -> Any:
     """IDs for an SDK call starting directly inside an observed OTel model-call span of this interaction.
 
     The first such call takes the span's trace, span and parent IDs and fixes the interaction's SDK
     trace; later ones are its children. ``None`` when no such span is the innermost active one.
     """
-    if interaction is None or interaction.ended or fits is None:
+    if interaction is None or interaction.ended or admit is None:
         return None
     try:
         current = importlib.import_module("opentelemetry.trace").get_current_span()
@@ -512,7 +522,8 @@ def otel_call_context(
             with _otel_calls_lock:
                 first = not seen.replaced
             ids = (trace_id, span_id, otel_parent) if first else (trace_id, child_id, span_id)
-            if not fits(*ids):
+            core = admit(*ids)
+            if core is None:
                 return None
             with _otel_calls_lock:
                 if seen.replaced != first:
@@ -521,11 +532,15 @@ def otel_call_context(
         else:
             return None
         if not first:
-            return SimpleNamespace(trace_id=trace_id, span_id=child_id, parent_span_id=span_id, owner=None)
+            return SimpleNamespace(
+                trace_id=trace_id, span_id=child_id, parent_span_id=span_id, owner=None, delivery_core=None
+            )
         # Fixes the interaction's SDK trace as a child span would, so a pause snapshot carries it.
         with interaction._lock:
             interaction._sdk_trace_id = trace_id
-        return SimpleNamespace(trace_id=trace_id, span_id=span_id, parent_span_id=otel_parent, owner=seen)
+        return SimpleNamespace(
+            trace_id=trace_id, span_id=span_id, parent_span_id=otel_parent, owner=seen, delivery_core=core
+        )
     except Exception:
         return None
 
@@ -664,7 +679,8 @@ def _send(handle: SpanHandle, error: Any, failed: bool, content_masked: bool) ->
     if analytics is None:
         return
     normalized, end = _normalized(handle, error, failed)
-    message = span_message(normalized, **_message_options(handle, content_masked))
+    core = handle.delivery_core if handle.otel_replaced or handle.otel_covered else None
+    message = span_message(normalized, delivery_core=core, **_message_options(handle, content_masked))
     if message:
         note_client(analytics)
         analytics.track(
@@ -906,7 +922,7 @@ def begin_integration(
         }
         owner = (
             otel_call_context(
-                interaction, None if root else parent, _fits(interaction, started, name, initial)
+                interaction, None if root else parent, _admit(interaction, started, name, initial)
             )
             if operation == "chat"
             else None

@@ -139,7 +139,9 @@ class RudderStackSpanProcessor(SpanProcessor):
         interaction = current_interaction() or active_interaction()
         if interaction is None or interaction.ended or span_role(span) != "llm":
             return
-        if sdk_owns_call(interaction):
+        owner = sdk_owns_call(interaction)
+        if owner is not None:
+            owner.otel_covered = True  # its completion sheds optional fields rather than dropping
             cover_otel_call(span)  # shared: every RudderStack processor drops it at its end
         else:
             register_otel_call(span, interaction.id)
