@@ -471,6 +471,9 @@ def flush(timeout: float | None = None) -> bool:
     try:
         seconds = _seconds(timeout, CLIENT_FLUSH_TIMEOUT)
         deadline = time.monotonic() + seconds
+        from .mcp import _drain_held_captures
+
+        _drain_held_captures()
         _mark_flushed()
         from ._span import finish_pending_wrappers
 
@@ -492,6 +495,9 @@ async def aflush(timeout: float | None = None) -> bool:  # noqa: ASYNC109 - same
     try:
         seconds = _seconds(timeout, CLIENT_FLUSH_TIMEOUT)
         deadline = time.monotonic() + seconds
+        from .mcp import _drain_held_captures
+
+        _drain_held_captures()
         _mark_flushed()
         from ._span import finish_pending_wrappers
 
@@ -1025,15 +1031,15 @@ def _emit(
     integration: str | None,
     context: Mapping[str, Any] | None,
     timestamp: datetime | None = None,
-) -> bool:
+) -> None:
     """Send one track call, unless ``sample_rates`` samples it out. Never raises."""
     if analytics is None:
         _warn_emit("no_client", "no RudderStack client (configure(analytics=...)); dropping %s", event)
-        return True
+        return
     note_client(analytics)
     sampled = sample(event, properties, _config.sample_rates)
     if sampled is None:
-        return True
+        return
     if not user_id and not anonymous_id:
         anonymous_id = SYSTEM_ANONYMOUS_ID
     kwargs: dict[str, Any] = {}
@@ -1050,14 +1056,13 @@ def _emit(
         )
     except Exception as exc:
         report("internal", "track", exc)
-        return False
+        return
     # rudder-sdk-python returns (False, msg) when its queue is full and the event is dropped.
     if isinstance(queued, tuple) and queued and queued[0] is False:
         report_sdk("limit_reached", "track", "the RudderStack client's queue is full; events are dropped")
-        return True
+        return
     global _unflushed
     _unflushed = True
-    return True
 
 
 # --------------------------------------------------------------------------- request-scoped context

@@ -13,7 +13,6 @@ import json
 import logging
 import threading
 import warnings
-import weakref
 from pathlib import Path
 
 import anyio
@@ -1650,8 +1649,7 @@ async def test_sse_close_releases(local_analytics, json_response, method, params
     assert response.status_code == 200
 
 
-@pytest.mark.parametrize("scheduler", ["constructor", "start"])
-async def test_hold_scheduler_failure_emits_event(local_analytics, monkeypatch, scheduler):
+async def test_hold_scheduler_failure_emits_event(local_analytics, monkeypatch):
     server = build("lowlevel", "rpc")
     rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
     middleware = (
@@ -1659,12 +1657,9 @@ async def test_hold_scheduler_failure_emits_event(local_analytics, monkeypatch, 
     )
 
     def unavailable(*args, **kwargs):
-        raise RuntimeError("timer unavailable")
+        raise RuntimeError("task unavailable")
 
-    if scheduler == "constructor":
-        monkeypatch.setattr(threading, "Timer", unavailable)
-    else:
-        monkeypatch.setattr(threading.Timer, "start", unavailable)
+    monkeypatch.setattr(asyncio.get_running_loop(), "create_task", unavailable)
     capture = rmcp._ResponseCapture(1, "tools/call", claimed=True)
     token = rmcp._response.set(capture)
     try:
@@ -1675,6 +1670,7 @@ async def test_hold_scheduler_failure_emits_event(local_analytics, monkeypatch, 
         )
         assert len(local_analytics.named("mcp_tool_called")) == 1
     finally:
+        monkeypatch.undo()
         capture.flush()
         rmcp._response.reset(token)
 
@@ -1701,7 +1697,7 @@ async def test_timeout_preserves_event_order_across_threads(local_analytics, mon
     token = rmcp._response.set(capture)
     try:
         middleware._send("mcp_tool_called", None, {"tool_status": "error", "error_type": "api_error"})
-        flushing = threading.Thread(target=capture.flush)
+        flushing = threading.Thread(target=capture.settle)
         flushing.start()
         assert entered.wait(2)
 
@@ -1869,80 +1865,6 @@ async def test_hold_timeout_uses_request_loop(local_analytics, monkeypatch, adap
     assert count == 1
 
 
-@V2
-@pytest.mark.parametrize("scheduler", ["asyncio", "thread"])
-@pytest.mark.parametrize("method", ["tools/call", "resources/read", "prompts/get"])
-async def test_retry_cancels_predecessor_timer(local_analytics, monkeypatch, method, scheduler):
-    if scheduler == "thread":
-        from types import SimpleNamespace
-
-        def no_loop():
-            raise RuntimeError("no loop")
-
-        monkeypatch.setattr(rmcp, "asyncio", SimpleNamespace(get_running_loop=no_loop), raising=False)
-    timers = []
-    actual = threading.Timer
-
-    def record(*args, **kwargs):
-        timer = actual(*args, **kwargs)
-        timers.append(timer)
-        return timer
-
-    monkeypatch.setattr(rmcp.threading, "Timer", record)
-    attempts = []
-
-    async def fail(*args):
-        attempts.append(None)
-        raise Error(code=types.INTERNAL_ERROR, message=f"Attempt {len(attempts)}")
-
-    async def retry(ctx, call_next):
-        if ctx.method != method:
-            return await call_next(ctx)
-        try:
-            return await call_next(ctx)
-        except Error:
-            return await call_next(ctx)
-
-    hooks = {
-        "tools/call": "on_call_tool",
-        "resources/read": "on_read_resource",
-        "prompts/get": "on_get_prompt",
-    }
-    server = Server("retry-timers", **{hooks[method]: fail})
-    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
-    outer_middleware(server, retry)
-    try:
-        async with connect(server, "legacy") as client:
-            with contextlib.suppress(Error):
-                if method == "tools/call":
-                    await client.call_tool("lookup", {})
-                if method == "resources/read":
-                    await client.read_resource("db://x")
-                if method == "prompts/get":
-                    await client.get_prompt("summary")
-        await anyio.sleep(0.02)
-        alive = sum(t.is_alive() for t in timers)
-        print(
-            "RETRY_TIMERS",
-            method,
-            "started",
-            len(timers),
-            "alive after response",
-            alive,
-            "attempts",
-            len(attempts),
-        )
-        assert len(attempts) == 2
-        assert alive == 0
-        assert len(timers) == 2
-        assert all(timer.finished.is_set() for timer in timers)
-    finally:
-        for timer in timers:
-            timer.cancel()
-        for timer in timers:
-            timer.join(1)
-
-
 @pytest.mark.parametrize(("closed_id", "other_id"), [(1, "1"), (1, True), (True, 1), ("2", 2)])
 def test_request_close_preserves_id_type(closed_id, other_id):
     writes = rmcp._ResponseWrites()
@@ -2102,350 +2024,6 @@ def test_capture_callbacks_release_lock(settle):
         capture.flush()
 
 
-@pytest.mark.parametrize("loop_state", ["stopped", "closed", "handoff_failure", "handoff_stopped"])
-@pytest.mark.parametrize("adapter", ["lowlevel", "highlevel"])
-@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
-def test_hold_timeout_survives_request_loop(
-    local_analytics, monkeypatch, loop_state, adapter, method, params, event
-):
-    monkeypatch.setattr(rmcp, "_RESPONSE_TIMEOUT", 0.03)
-    server = build(adapter, "rpc" if adapter == "lowlevel" else "error")
-    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
-    low = server if adapter == "lowlevel" else getattr(server, "_mcp_server" if V1 else "_lowlevel_server")
-    middleware = (
-        importlib.import_module("rudderstack.ai._mcp_v1").installed(low) if V1 else rmcp._installed(low)
-    )
-    loop = asyncio.new_event_loop()
-    delivered = threading.Event()
-    emitted = []
-    emit_threads = []
-
-    def emit(name, *args):
-        emitted.append(name)
-        emit_threads.append(threading.current_thread())
-        delivered.set()
-
-    monkeypatch.setattr(middleware, "_emit", emit)
-    capture = rmcp._ResponseCapture(1, method, claimed=True)
-    writes = rmcp._ResponseWrites()
-    writes.track(capture)
-
-    async def start():
-        token = rmcp._response.set(capture)
-        try:
-            middleware._send(event, None, {"tool_status": "error", "error_type": "api_error"})
-        finally:
-            rmcp._response.reset(token)
-
-    try:
-        loop.run_until_complete(start())
-        timer = capture.timer
-        if loop_state == "closed":
-            loop.close()
-        elif loop_state == "handoff_stopped":
-
-            def stop_before_flush():
-                assert not delivered.wait(0.1)
-                loop.stop()
-
-            loop.call_soon(stop_before_flush)
-            loop.run_forever()
-            assert delivered.wait(1)
-            loop.run_until_complete(asyncio.sleep(0))
-        elif loop_state == "handoff_failure":
-            monkeypatch.setattr(loop, "is_running", lambda: True)
-
-            def unavailable(*args):
-                raise RuntimeError("loop stopped during handoff")
-
-            monkeypatch.setattr(loop, "call_soon_threadsafe", unavailable)
-        assert delivered.wait(0.5)
-        assert emitted == [event]
-        if loop_state == "stopped":
-            assert emit_threads == [timer]
-        assert capture.closed
-        assert not writes.pending
-        assert capture.timer is None
-        if isinstance(timer, threading.Timer):
-            timer.join(1)
-            assert not timer.is_alive()
-    finally:
-        capture.flush()
-        if loop_state == "handoff_failure":
-            monkeypatch.setattr(loop, "is_running", lambda: False)
-        if not loop.is_closed():
-            loop.close()
-
-
-@pytest.mark.parametrize("recovery", ["another_loop", "thread", "close"])
-@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
-def test_closed_loop_after_handback_releases_queue(
-    local_analytics, monkeypatch, recovery, method, params, event
-):
-    monkeypatch.setattr(rmcp, "_RESPONSE_TIMEOUT", 0.03)
-    correlation = contextvars.ContextVar("handback_correlation")
-    loop = asyncio.new_event_loop()
-    handed_back = threading.Event()
-    attempts, sent, errors = [], [], []
-    rudderstack.ai.configure(on_error=lambda exc, info: errors.append(info))
-
-    class Client:
-        def track(self, **kwargs):
-            name = kwargs["event"]
-            attempts.append((name, correlation.get()))
-            if name == event:
-                asyncio.get_running_loop()
-            sent.append(name)
-            return local_analytics.client.track(**kwargs)
-
-    server = build("lowlevel", "rpc")
-    rmcp.wrap_mcp_server(server, analytics=Client(), capture_content=True, mcp_events=True)
-    middleware = (
-        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
-    )
-    capture = rmcp._ResponseCapture(1, method, claimed=True)
-    contexts = []
-    schedule = loop.call_soon_threadsafe
-
-    def handback(*args, **kwargs):
-        result = schedule(*args, **kwargs)
-        handed_back.set()
-        return result
-
-    monkeypatch.setattr(loop, "call_soon_threadsafe", handback)
-
-    async def start():
-        context_token = correlation.set("request-tenant")
-        token = rmcp._response.set(capture)
-        try:
-            middleware._send(
-                event,
-                None,
-                {
-                    "tool_status": "error",
-                    "error_type": "api_error",
-                    "request_id": "1",
-                    "tool_name": "lookup",
-                    "resource_name": "item",
-                    "prompt_name": "greet",
-                },
-            )
-            middleware._send("lookup_failed", None, {})
-            contexts.append(contextvars.copy_context())
-        finally:
-            rmcp._response.reset(token)
-            correlation.reset(context_token)
-
-    try:
-        loop.run_until_complete(start())
-        timer = capture.timer
-        assert handed_back.wait(1)
-        assert not capture.draining
-        assert len(capture.pending) == 2
-        assert timer.is_alive()
-        loop.close()
-
-        def later():
-            middleware._send("later_event", None, {})
-
-        if recovery == "another_loop":
-
-            async def emit_later():
-                later()
-
-            contexts[0].run(asyncio.run, emit_later())
-        elif recovery == "thread":
-            worker = threading.Thread(target=lambda: contexts[0].run(later))
-            worker.start()
-            worker.join(1)
-            assert not worker.is_alive()
-        timer.join(1)
-        assert not timer.is_alive()
-        assert sent == (
-            [event, "lookup_failed", "later_event"]
-            if recovery == "another_loop"
-            else ["lookup_failed", "later_event"]
-            if recovery == "thread"
-            else ["lookup_failed"]
-        )
-        assert [name for name, _ in attempts].count(event) == 2
-        assert all(tenant == "request-tenant" for _, tenant in attempts)
-        assert errors
-        assert capture.closed and not capture.pending and not capture.draining
-    finally:
-        if not loop.is_closed():
-            loop.close()
-        capture.flush()
-
-
-@pytest.mark.parametrize("sent_before_failure", [0, 1])
-@pytest.mark.parametrize("later_worker", [False, True])
-@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
-def test_stopped_loop_retries_failed_tail_in_order(
-    local_analytics, monkeypatch, sent_before_failure, later_worker, method, params, event
-):
-    monkeypatch.setattr(rmcp, "_RESPONSE_TIMEOUT", 0.03)
-    correlation = contextvars.ContextVar("restart_correlation")
-    loop = asyncio.new_event_loop()
-    attempts, sent = [], []
-
-    class Client:
-        def track(self, **kwargs):
-            name = kwargs["event"]
-            attempts.append(name)
-            if not (sent_before_failure and name == event):
-                assert asyncio.get_running_loop() is loop
-            sent.append((name, threading.current_thread(), correlation.get()))
-            return local_analytics.client.track(**kwargs)
-
-    server = build("lowlevel", "rpc")
-    rmcp.wrap_mcp_server(server, analytics=Client(), capture_content=True)
-    middleware = (
-        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
-    )
-    capture = rmcp._ResponseCapture(1, method, claimed=True)
-    contexts = []
-
-    async def start():
-        context_token = correlation.set("request-tenant")
-        token = rmcp._response.set(capture)
-        try:
-            middleware._send(
-                event,
-                None,
-                {
-                    "tool_status": "error",
-                    "error_type": "api_error",
-                    "request_id": "1",
-                    "tool_name": "lookup",
-                    "resource_name": "item",
-                    "prompt_name": "greet",
-                },
-            )
-            middleware._send("lookup_failed", None, {})
-            middleware._send("later_event", None, {})
-            contexts.append(contextvars.copy_context())
-        finally:
-            rmcp._response.reset(token)
-            correlation.reset(context_token)
-
-    try:
-        loop.run_until_complete(start())
-        timer = capture.timer
-        timer.join(0.1)
-        assert timer.is_alive()
-        assert attempts == [event, "lookup_failed"][: sent_before_failure + 1]
-        if later_worker:
-            worker = threading.Thread(
-                target=lambda: contexts[0].run(middleware._send, "worker_event", None, {})
-            )
-            worker.start()
-            worker.join(1)
-            assert not worker.is_alive()
-            assert [name for name, _, _ in sent] == [event][:sent_before_failure]
-            assert len(capture.pending) == 4 - sent_before_failure
-        capture.flush()
-        loop.run_until_complete(asyncio.sleep(0))
-        loop.run_until_complete(asyncio.sleep(0))
-        timer.join(1)
-        assert not timer.is_alive()
-        expected = [event, "lookup_failed", "later_event"] + (["worker_event"] if later_worker else [])
-        assert [name for name, _, _ in sent] == expected
-        assert (
-            attempts
-            == [event, "lookup_failed"][: sent_before_failure + 1]
-            + (
-                [event, "lookup_failed"][sent_before_failure : sent_before_failure + 1]
-                if later_worker
-                else []
-            )
-            + expected[sent_before_failure:]
-        )
-        assert all(tenant == "request-tenant" for _, _, tenant in sent)
-        assert all(thread is threading.current_thread() for _, thread, _ in sent[sent_before_failure:])
-        if sent_before_failure:
-            assert sent[0][1] is timer
-        assert capture.closed and not capture.pending and not capture.draining
-    finally:
-        capture.flush()
-        loop.close()
-
-
-@pytest.mark.parametrize("close", ["after_timeout", "before_timeout", "during_handoff"])
-@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
-def test_stopped_loop_without_restart_drops_on_close(
-    local_analytics, monkeypatch, close, method, params, event
-):
-    monkeypatch.setattr(rmcp, "_RESPONSE_TIMEOUT", 0.03)
-    loop = asyncio.new_event_loop()
-    attempts, errors = [], []
-    rudderstack.ai.configure(on_error=lambda exc, info: errors.append(info))
-
-    class Payload:
-        pass
-
-    payload = Payload()
-    retained = weakref.ref(payload)
-
-    class Client:
-        def track(self, **kwargs):
-            attempts.append(kwargs["event"])
-            asyncio.get_running_loop()
-            return local_analytics.client.track(**kwargs)
-
-    server = build("lowlevel", "rpc")
-    rmcp.wrap_mcp_server(server, analytics=Client(), capture_content=True)
-    middleware = (
-        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
-    )
-    capture = rmcp._ResponseCapture(1, method, claimed=True)
-    writes = rmcp._ResponseWrites()
-    writes.track(capture)
-
-    async def start(held_payload):
-        token = rmcp._response.set(capture)
-        try:
-            middleware._send(event, None, {"tool_status": "error", "error_type": "api_error"})
-            middleware._send("lookup_failed", None, {"payload": held_payload})
-        finally:
-            rmcp._response.reset(token)
-
-    try:
-        loop.run_until_complete(start(payload))
-        del payload
-        timer = capture.timer
-        if close == "before_timeout":
-            loop.close()
-        elif close == "during_handoff":
-
-            def unavailable(*args, **kwargs):
-                loop.close()
-                raise RuntimeError("loop closed during handoff")
-
-            monkeypatch.setattr(loop, "call_soon_threadsafe", unavailable)
-        timer.join(0.1)
-        if close == "after_timeout":
-            assert timer.is_alive()
-            assert retained() is not None
-            loop.close()
-        timer.join(1)
-        assert not timer.is_alive()
-        assert attempts == (
-            [event, "lookup_failed"] if close == "before_timeout" else [event, event, "lookup_failed"]
-        )
-        assert errors
-        assert not local_analytics.events
-        assert capture.closed and not capture.pending and not writes.pending
-        if not loop.is_closed():
-            assert retained() is not None
-            loop.close()
-        assert retained() is None
-    finally:
-        capture.flush()
-        if not loop.is_closed():
-            loop.close()
-
-
 @pytest.mark.parametrize("outcome", ["sent", "sampled", "no_client", "queue_full", "raised"])
 def test_emit_reports_only_track_failure(local_analytics, monkeypatch, outcome):
     from rudderstack.ai import _core
@@ -2472,7 +2050,7 @@ def test_emit_reports_only_track_failure(local_analytics, monkeypatch, outcome):
         integration="mcp",
         context=None,
     )
-    assert result is (outcome != "raised")
+    assert result is None
     assert calls == ([] if outcome in {"sampled", "no_client"} else ["test_event"])
 
 
@@ -2503,77 +2081,17 @@ def test_cancelled_emission_releases_drainer(local_analytics, settle, failure):
         finish = functools.partial(capture.claim, 1, dispatch) if settle == "retry" else capture.flush
         with pytest.raises(failure):
             finish()
-        assert not capture.draining
+        assert not capture.emitting
         if settle == "retry":
             capture.flush()
         sender = rmcp.wrap_mcp_event_sender(server, lambda delivery: {"http_status": 200})
         sender({"subscription_id": "sub", "event_id": "event", "event_name": "changed", "user_id": "u"})
         assert calls == ["queued_before_emit", "queued_during_emit", "mcp_event_delivered"]
         assert not capture.pending
-        assert not capture.draining
+        assert not capture.emitting
     finally:
         capture.flush()
         rmcp._response.reset(token)
-
-
-@pytest.mark.parametrize("backend", ["asyncio", "trio"])
-@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
-def test_busy_request_loop_keeps_timeout_on_loop(
-    local_analytics, monkeypatch, backend, method, params, event
-):
-    if backend == "trio":
-        trio = pytest.importorskip("trio")
-    monkeypatch.setattr(rmcp, "_RESPONSE_TIMEOUT", 0.01)
-    correlation = contextvars.ContextVar("busy_request_correlation")
-    observed = []
-
-    class Client:
-        def track(self, **kwargs):
-            if backend == "trio":
-                trio.lowlevel.current_trio_token()
-            else:
-                asyncio.get_running_loop()
-            observed.append((threading.get_ident(), correlation.get()))
-            local_analytics.client.track(**kwargs)
-
-    server = build("lowlevel", "rpc")
-    rmcp.wrap_mcp_server(server, analytics=Client(), capture_content=True)
-    middleware = (
-        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
-    )
-    capture = rmcp._ResponseCapture(1, method, claimed=True)
-
-    async def run():
-        context_token = correlation.set("request-tenant")
-        token = rmcp._response.set(capture)
-        try:
-            middleware._send(
-                event,
-                None,
-                {
-                    "tool_status": "error",
-                    "error_type": "api_error",
-                    "request_id": "1",
-                    "tool_name": "lookup",
-                    "resource_name": "item",
-                    "prompt_name": "greet",
-                },
-            )
-            timer = capture.timer
-            # Keep the request loop busy beyond the former fallback grace.
-            threading.Event().wait(1.2)
-            assert not observed
-            await anyio.sleep(0.05)
-            assert observed == [(threading.get_ident(), "request-tenant")]
-            assert len(local_analytics.named(event)) == 1
-            timer.join(1)
-            assert not timer.is_alive()
-        finally:
-            capture.flush()
-            rmcp._response.reset(token)
-            correlation.reset(context_token)
-
-    anyio.run(run, backend=backend)
 
 
 @pytest.mark.parametrize("failure", [asyncio.CancelledError, KeyboardInterrupt])
@@ -2609,7 +2127,7 @@ def test_cancelled_redactor_releases_drainer(local_analytics, failure, method, p
         )
         with pytest.raises(failure):
             capture.flush(response)
-        assert not capture.draining
+        assert not capture.emitting
         assert not capture.pending
         assert len(local_analytics.named(event)) == 1
         assert len(local_analytics.named("queued_during_redaction")) == 1
@@ -2620,90 +2138,6 @@ def test_cancelled_redactor_releases_drainer(local_analytics, failure, method, p
     finally:
         capture.flush()
         rmcp._response.reset(token)
-
-
-@pytest.mark.parametrize(
-    "path", ["running", "stopped", "handoff_stopped", "handoff_failure", "no_loop", "trio"]
-)
-def test_hold_timeout_preserves_request_context(local_analytics, monkeypatch, path):
-    if path == "trio":
-        pytest.importorskip("trio")
-    monkeypatch.setattr(rmcp, "_RESPONSE_TIMEOUT", 0.03)
-    correlation = contextvars.ContextVar("timeout_correlation")
-    observed = []
-    delivered = threading.Event()
-
-    class Client:
-        def track(self, **kwargs):
-            observed.append(correlation.get())
-            local_analytics.client.track(**kwargs)
-            delivered.set()
-
-    server = build("lowlevel", "rpc")
-    rmcp.wrap_mcp_server(server, analytics=Client(), capture_content=True)
-    middleware = (
-        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
-    )
-    capture = rmcp._ResponseCapture(1, "tools/call", claimed=True)
-    loop = asyncio.new_event_loop()
-
-    async def start():
-        context_token = correlation.set("request-tenant")
-        token = rmcp._response.set(capture)
-        try:
-            middleware._send(
-                "mcp_tool_called",
-                None,
-                {"tool_status": "error", "error_type": "api_error", "request_id": "1", "tool_name": "lookup"},
-            )
-        finally:
-            rmcp._response.reset(token)
-            correlation.reset(context_token)
-
-    try:
-        if path in {"no_loop", "trio"}:
-            if path == "no_loop":
-
-                def no_loop():
-                    raise RuntimeError("no running event loop")
-
-                monkeypatch.setattr(rmcp.asyncio, "get_running_loop", no_loop)
-                loop.run_until_complete(start())
-            else:
-                anyio.run(start, backend="trio")
-        else:
-            loop.run_until_complete(start())
-        timer = capture.timer
-        if path == "running":
-            loop.run_until_complete(asyncio.sleep(0.1))
-        elif path == "handoff_stopped":
-
-            def stop_before_flush():
-                assert not delivered.wait(0.1)
-                loop.stop()
-
-            loop.call_soon(stop_before_flush)
-            loop.run_forever()
-            assert delivered.wait(1)
-            loop.run_until_complete(asyncio.sleep(0))
-        elif path == "handoff_failure":
-            monkeypatch.setattr(loop, "is_running", lambda: True)
-
-            def unavailable(*args, **kwargs):
-                raise RuntimeError("loop closed during handoff")
-
-            monkeypatch.setattr(loop, "call_soon_threadsafe", unavailable)
-        assert delivered.wait(2)
-        assert observed == ["request-tenant"]
-        assert len(local_analytics.named("mcp_tool_called")) == 1
-        assert capture.closed
-        timer.join(1)
-        assert not timer.is_alive()
-    finally:
-        capture.flush()
-        if path == "handoff_failure":
-            monkeypatch.setattr(loop, "is_running", lambda: False)
-        loop.close()
 
 
 @pytest.mark.parametrize(("method", "params", "event"), REQUESTS)

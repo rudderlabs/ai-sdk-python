@@ -21,6 +21,7 @@ The ``mcp`` package is imported lazily: this module imports without it.
 from __future__ import annotations
 
 import asyncio
+import atexit
 import contextlib
 import contextvars
 import functools
@@ -34,6 +35,7 @@ import threading
 import time
 import unicodedata
 import uuid
+import weakref
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -980,116 +982,201 @@ _RESPONSE_TIMEOUT = 10.0
 _HELD_EVENTS = frozenset({"mcp_tool_called", "mcp_resource_read", "mcp_prompt_used"})
 
 
-@dataclass
-class _ResponseDrain:
-    callback: Callable[[], None] | None = None
-
-    def __call__(self) -> None:
-        callback = self.callback
-        if callback is not None:
-            callback()
+_hold_tasks: set[asyncio.Task[None]] = set()
+_held_captures: weakref.WeakSet[_ResponseHolder] = weakref.WeakSet()
+_held_lock = threading.Lock()
 
 
-# R1: Send each held event exactly once, in order; late settlement never resends.
-# R2: Report send failures without raising into the app.
-# R3: Stopped-loop deadline/hand-back drains retain heads failing because the loop is not running, and tails.
-# Retry on the next drain; other failures, including running-loop deadline failures, drop/report as base does.
-# R4: Drop failed sends only after the owning loop closes, or without an owning loop.
-# R5: At the deadline prefer the running request loop/token; otherwise drain on the timer.
-# R6: Release timers, captures and queued events after the queue empties or the loop closes.
-# Queued hand-backs must not retain an emptied capture on a stopped loop.
-# R7: Run redactors and analytics in each held event's captured request context.
-# R8: Keep the first BaseException, finish cleanup/hand-back, then re-raise in that drainer.
-@dataclass
+@dataclass(eq=False)
+class _ResponseHolder:
+    capture: _ResponseCapture | None
+    loop: asyncio.AbstractEventLoop | None = None
+    trio_token: Any = None
+    done: Any = None
+
+    def settle(self, response: Any = None) -> None:
+        capture = self.capture
+        if capture is not None:
+            capture.settle(response)
+
+    async def wait(self, deadline: float) -> None:
+        try:
+            if self.loop is not None:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self.done.wait(), max(0, deadline - time.monotonic()))
+            else:
+                trio = importlib.import_module("trio")
+                with trio.move_on_after(max(0, deadline - time.monotonic())):
+                    await self.done.wait()
+        finally:
+            self.settle()
+
+
+def _drain_held_captures() -> None:
+    error: BaseException | None = None
+    with _held_lock:
+        holders = list(_held_captures)
+    for holder in holders:
+        try:
+            holder.settle()
+        except BaseException as exc:
+            if error is None:
+                error = exc
+    if error is not None:
+        raise error
+
+
+atexit.register(_drain_held_captures)
+
+
+@dataclass(eq=False)
 class _ResponseCapture:
-    """A request's failure event and those after it, held until its response write or request end."""
+    """Hold a failure and subsequent events until the final write or request-loop deadline."""
 
     request_id: Any
     method: str | None = None
-    pending: list[Callable[[], bool]] = field(default_factory=list)
+    pending: list[Callable[[], None]] = field(default_factory=list)
     props: dict[str, Any] | None = None
-    dispatch: Any = None  # the request's dispatch context, when the observer knows it
-    writer: Any = None  # the object whose write answers the request, when the observer checks it
-    response: Any = None  # the final response, held until it is written
+    dispatch: Any = None
+    writer: Any = None
+    response: Any = None
     claimed: bool = False
     closed: bool = False
     deferred: bool = False
     release: Callable[[], None] | None = None
-    timer: threading.Timer | None = None
-    draining: bool = False
+    emitting: bool = False
     lock: Any = field(default_factory=threading.RLock, repr=False)
     allows: Callable[[], bool] | None = None
-    """The live ``error_message`` flag, read again when the final response arrives."""
-    retry: tuple[asyncio.AbstractEventLoop, contextvars.Context] | None = None
     context: contextvars.Context | None = None
-    handback: _ResponseDrain = field(default_factory=_ResponseDrain, repr=False)
+    holder: _ResponseHolder | None = None
 
     def claim(self, request_id: Any, dispatch: Any) -> bool:
-        """Bind to the middleware run for this request; a nested in-process request never matches."""
-        pending = []
-        timer = None
         with self.lock:
             if self.closed or type(request_id) is not type(self.request_id) or request_id != self.request_id:
                 return False
             if self.dispatch is not None and dispatch is not self.dispatch:
                 return False
-            if self.claimed:
-                if self.dispatch is None:
-                    return False  # cannot tell a retry from a nested request with the same id
-                # Only the last attempt can contribute response text.
-                timer, self.timer = self.timer, None
-                self.props = self.allows = self.context = None
-                self.response = None
-                if not self.draining:
-                    pending, self.pending = self.pending, []
-                    self.draining = bool(pending)
+            if self.claimed and self.dispatch is None:
+                return False
+            previous = self.claimed
+            writer, owner = self.writer, self.dispatch
             self.claimed = True
-        if timer is not None:
-            timer.cancel()
-        if pending:
-            self._drain(pending)
+        if previous:
+            self.settle()
+            with self.lock:
+                self.closed = False
+                self.writer, self.dispatch = writer, owner
         return True
 
     def matches(self, response: Any) -> bool:
-        """``response`` is this request's JSON-RPC result or error (ids compared by type and value)."""
         if type(response).__name__ not in {"JSONRPCResponse", "JSONRPCError"}:
             return False
         response_id = getattr(response, "id", None)
         return type(response_id) is type(self.request_id) and response_id == self.request_id
 
-    def flush(
-        self,
-        response: Any = None,
-        *,
-        retry: tuple[asyncio.AbstractEventLoop, contextvars.Context] | None = None,
-    ) -> None:
+    def start_hold(self) -> None:
+        with self.lock:
+            if self.closed:
+                return
+            ctx = self.context.copy() if self.context is not None else contextvars.copy_context()
+            ctx.run(_response.set, None)  # Suspended tasks must not retain settled captures.
+            holder = _ResponseHolder(self)
+            self.holder = holder
+            with _held_lock:
+                _held_captures.add(holder)
+        deadline = time.monotonic() + _RESPONSE_TIMEOUT
+        try:
+            holder.loop = asyncio.get_running_loop()
+        except RuntimeError:
+            with contextlib.suppress(ImportError, RuntimeError):
+                trio = importlib.import_module("trio")
+                holder.trio_token = trio.lowlevel.current_trio_token()
+            if holder.trio_token is not None:
+                holder.done = trio.Event()
+                trio.lowlevel.spawn_system_task(holder.wait, deadline, context=ctx)
+        else:
+            holder.done = asyncio.Event()
+            coroutine = holder.wait(deadline)
+            try:
+                task = holder.loop.create_task(coroutine, context=ctx)
+            except BaseException:
+                coroutine.close()
+                raise
+            _hold_tasks.add(task)
+            task.add_done_callback(_hold_tasks.discard, context=contextvars.Context())
+
+    def flush(self, response: Any = None) -> None:
+        with self.lock:
+            holder = self.holder
+            ctx = self.context.copy() if self.context is not None else contextvars.copy_context()
+        ctx.run(_response.set, None)
+        if holder is not None:
+            if holder.loop is not None:
+                try:
+                    current = asyncio.get_running_loop()
+                except RuntimeError:
+                    current = None
+                if current is not holder.loop and not holder.loop.is_closed():
+                    try:
+                        holder.loop.call_soon_threadsafe(holder.settle, response, context=ctx)
+                        return
+                    except RuntimeError:
+                        if not holder.loop.is_closed():
+                            raise
+            elif holder.trio_token is not None:
+                trio = importlib.import_module("trio")
+                try:
+                    current_token = trio.lowlevel.current_trio_token()
+                except RuntimeError:
+                    current_token = None
+                if current_token is not holder.trio_token:
+                    try:
+                        holder.trio_token.run_sync_soon(functools.partial(ctx.run, holder.settle, response))
+                        return
+                    except trio.RunFinishedError:
+                        pass
+        self.settle(response)
+
+    def settle(self, response: Any = None) -> None:
         with self.lock:
             if self.closed:
                 return
             self.closed = True
             release, self.release = self.release, None
-            timer, self.timer = self.timer, None
-            self.response = None
+            holder, self.holder = self.holder, None
+            if holder is not None:
+                holder.capture = None
+                with _held_lock:
+                    _held_captures.discard(holder)
             props, allows, method = self.props, self.allows, self.method
             ctx, self.context = self.context, None
-            self.props = self.allows = self.dispatch = self.writer = None
-            pending = []
-            if not self.draining:
-                pending, self.pending = self.pending, []
-                self.draining = bool(pending)
+            self.props = self.allows = self.dispatch = self.writer = self.response = None
+            pending, self.pending = self.pending, []
+            self.emitting = bool(pending)
         error: BaseException | None = None
         try:
-            if timer is not None:
-                timer.cancel()
+            if holder is not None and holder.done is not None:
+                if holder.loop is not None:
+                    if not holder.loop.is_closed():
+                        with contextlib.suppress(RuntimeError):
+                            holder.loop.call_soon_threadsafe(holder.done.set, context=contextvars.Context())
+                else:
+                    trio = importlib.import_module("trio")
+                    with contextlib.suppress(trio.RunFinishedError):
+                        holder.trio_token.run_sync_soon(holder.done.set)
             if release is not None:
                 release()
-            if props is not None and response is not None and (allows is None or allows()):
-                result = _mapping(_wire(getattr(response, "result", None)))
-                redact = functools.partial(
-                    _error_message,
-                    error=_wire(getattr(response, "error", None)),
-                    result=result if method == "tools/call" and result.get("isError") is True else None,
-                )
+            if props is not None and response is not None:
+
+                def redact() -> str | None:
+                    if allows is not None and not allows():
+                        return None
+                    result = _mapping(_wire(getattr(response, "result", None)))
+                    return _error_message(
+                        error=_wire(getattr(response, "error", None)),
+                        result=result if method == "tools/call" and result.get("isError") is True else None,
+                    )
+
                 message = ctx.copy().run(redact) if ctx is not None else redact()
                 if message is not None:
                     props["error_message"] = message
@@ -1098,145 +1185,20 @@ class _ResponseCapture:
         except BaseException as exc:
             error = exc
         finally:
-            if pending:
-                try:
-                    self._drain(pending, retry)
-                except BaseException as exc:
-                    if error is None:
-                        error = exc
-        if error is not None:
-            raise error
-
-    def _drain_queued(self) -> None:
-        with self.lock:
-            if self.draining:
-                return
-            pending, self.pending = self.pending, []
-            self.draining = bool(pending)
-        if pending:
-            self._drain(pending)
-
-    def _drain(
-        self,
-        pending: list[Callable[[], bool]],
-        retry: tuple[asyncio.AbstractEventLoop, contextvars.Context] | None = None,
-    ) -> None:
-        # Reentrant callbacks can enqueue without delaying the worker they wait for.
-        with self.lock:
-            self.retry = retry or self.retry
-            retry = self.retry
-        error: BaseException | None = None
-        while pending:
-            handed_back = False
-            try:
-                for index, emit in enumerate(pending):
+            while pending:
+                for emit in pending:
                     try:
-                        sent = emit()
+                        emit()
                     except Exception as exc:
                         report("internal", "mcp.response", exc)
-                        sent = False
                     except BaseException as exc:
                         if error is None:
                             error = exc
-                        continue
-                    if sent is False and retry is not None and not retry[0].is_closed():
-                        # Release ownership before crossing the loop boundary.
-                        handed_back = True
-                        loop, ctx = retry
-                        with self.lock:
-                            self.pending[:0] = pending[index:]
-                            self.draining = False
-                            handback = self.handback
-                            handback.callback = functools.partial(ctx.run, self._drain_queued)
-                        try:
-                            loop.call_soon_threadsafe(handback, context=contextvars.Context())
-                        except Exception as exc:
-                            report("internal", "mcp.response", exc)
-                            if loop.is_closed():
-                                self._drain_queued()
-                        pending = []
-                        break
-            finally:
-                if not handed_back:
-                    with self.lock:
-                        pending, self.pending = self.pending, []
-                        self.draining = bool(pending)
-                        if not pending:
-                            self.retry = None
-                            self.handback.callback = None
+                with self.lock:
+                    pending, self.pending = self.pending, []
+                    self.emitting = bool(pending)
         if error is not None:
             raise error
-
-    def _timeout(
-        self, loop: asyncio.AbstractEventLoop | None, ctx: contextvars.Context, trio_token: Any = None
-    ) -> None:
-        completed = threading.Event()
-
-        def flush() -> None:
-            try:
-                self.flush()
-            finally:
-                completed.set()
-
-        def fallback() -> None:
-            retry = (loop, ctx.copy()) if loop is not None and not loop.is_closed() else None
-            error: BaseException | None = None
-            try:
-                self.flush(retry=retry)
-            except BaseException as exc:
-                error = exc
-            if loop is not None:
-                while True:
-                    with self.lock:
-                        if not self.pending and not self.draining:
-                            break
-                    if loop.is_closed():
-                        try:
-                            self._drain_queued()
-                        except BaseException as exc:
-                            if error is None:
-                                error = exc
-                        break
-                    completed.clear()
-                    completed.wait(0.5)
-            if error is not None:
-                raise error
-
-        if loop is not None and loop.is_running() and not loop.is_closed():
-            try:
-                loop.call_soon_threadsafe(flush, context=ctx)
-            except Exception:
-                # The loop may close between the check and the handoff.
-                ctx.copy().run(fallback)
-                return
-            while not completed.wait(0.5):
-                with self.lock:
-                    if self.closed:
-                        return
-                if loop.is_closed() or not loop.is_running():
-                    break
-            else:
-                return
-            ctx.copy().run(fallback)
-            return
-        if loop is not None:
-            ctx.run(fallback)
-            return
-        if trio_token is not None:
-            callback = functools.partial(ctx.run, flush)
-            while True:
-                try:
-                    # Re-enqueueing detects a finished run without growing its queue.
-                    trio_token.run_sync_soon(callback, idempotent=True)
-                except importlib.import_module("trio").RunFinishedError:
-                    ctx.copy().run(self.flush)
-                    return
-                if completed.wait(0.5):
-                    return
-                with self.lock:
-                    if self.closed:
-                        return
-        ctx.run(self.flush)
 
 
 # Set per request by the response observers (_mcp_v1, _mcp_v2); the middleware runs in the same task.
@@ -1918,12 +1880,11 @@ class _Middleware:
         anonymous_id: str | None = None,
     ) -> None:
         capture = _response.get()
-        schedule_error = None
-        held = False
+        first = held = False
         if capture is not None:
             with capture.lock:
                 if (
-                    capture.draining
+                    capture.emitting
                     or capture.pending
                     or (
                         capture.claimed
@@ -1934,7 +1895,7 @@ class _Middleware:
                         and props.get("error_type") != "cancelled"
                     )
                 ):
-                    first = not capture.pending and not capture.draining
+                    first = not capture.pending and not capture.emitting
                     capture.pending.append(
                         functools.partial(
                             contextvars.copy_context().run,
@@ -1952,32 +1913,13 @@ class _Middleware:
                         capture.context = contextvars.copy_context()
                         capture.method = capture.method or (req.method if req is not None else None)
                         capture.allows = self._error_message_allowed
-                        try:
-                            try:
-                                loop = asyncio.get_running_loop()
-                            except RuntimeError:
-                                loop = None
-                            trio_token = None
-                            if loop is None:
-                                with contextlib.suppress(ImportError, RuntimeError):
-                                    trio_token = importlib.import_module("trio").lowlevel.current_trio_token()
-                            # The deadline must survive a stopped or closed request loop.
-                            timer = threading.Timer(
-                                _RESPONSE_TIMEOUT,
-                                capture._timeout,
-                                args=(loop, contextvars.copy_context(), trio_token),
-                            )
-                            timer.daemon = True
-                            capture.timer = timer
-                            timer.start()
-                        except Exception as exc:
-                            schedule_error = exc
-            if schedule_error is not None:
-                report("internal", "mcp.response", schedule_error)
-                capture.flush()
+            if first:
+                try:
+                    capture.start_hold()
+                except Exception as exc:
+                    report("internal", "mcp.response", exc)
+                    capture.settle()
             if held:
-                if capture.closed:
-                    capture._drain_queued()
                 return
         self._emit(event, req, props, user_id, anonymous_id)
 
@@ -1988,11 +1930,11 @@ class _Middleware:
         props: dict[str, Any],
         user_id: str | None = None,
         anonymous_id: str | None = None,
-    ) -> bool:
+    ) -> None:
         analytics = self.analytics if self.analytics is not None else _config.analytics
         user = user_id if req is None else req.identity.user_id
         anonymous = anonymous_id if req is None else req.identity.anonymous_id
-        return _emit(analytics, event, user, anonymous, props, integration=INTEGRATION, context=None)
+        _emit(analytics, event, user, anonymous, props, integration=INTEGRATION, context=None)
 
     def _common(self, req: _Request, *, ids: bool = True) -> dict[str, Any]:
         props: dict[str, Any] = {"server_name": self.server_name}

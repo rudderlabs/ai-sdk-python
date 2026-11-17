@@ -1,14 +1,12 @@
-"""SDK-6938 hand-back state table (handback-state-table.md), using real wrapped requests.
-R1: send E1/E2/E3 exactly once in order, including late settlement. R2: report failed
-sends without app exceptions. R3: stopped-loop deadline and hand-back drains retain
-heads that fail because the loop is not running, and their tails, until the next drain.
-Other failures, including running-loop deadline failures, drop and report as base does.
-R4: drop failed sends only after close or without an owning loop.
-R5: the deadline prefers the live request loop/token; otherwise the timer drains.
-R6: release timers, captures and queues after drain/close; queued hand-backs must not
-retain an emptied capture on a stopped loop.
-R7: redactors and analytics use the request context. R8: keep the first BaseException,
-finish cleanup and hand-back, then re-raise it only in that drainer.
+"""SDK-6938 hold design, exercised through wrapped requests.
+1. Failed captured requests await final write or 10 s on their asyncio/Trio loop;
+   cancellation emits E1, then queued E2/E3, without error_message.
+2. A weak registry drains at flush/shutdown/exit when the loop never runs again;
+   without a loop, only write settlement or registry drain emits.
+3. One idempotent settlement detaches under a short lock; app code runs outside it
+   in the captured request context, preserving order and BaseException propagation.
+4. A cleared holder allows immediate collection even with a suspended task.
+5. Typed ids, per-write settlement, real writes, stream close, and capture-off stay unchanged.
 """
 
 from __future__ import annotations
@@ -19,8 +17,8 @@ import contextvars
 import gc
 import importlib
 import threading
+import time
 import weakref
-from dataclasses import dataclass
 
 import anyio
 import pytest
@@ -29,165 +27,105 @@ import rudderstack.ai
 from rudderstack.ai import mcp as rmcp
 from test_mcp_error_message import REQUESTS, V1, Error, build, connect, types
 
-
-@dataclass(frozen=True)
-class Case:
-    state: str
-    emitter: str
-    client: str
-    timing: str
-    after: str
-    request: int = 0
-    transition: str = "normal"
-
-    @property
-    def id(self):
-        return (
-            f"{self.state}-{self.emitter}-{self.client}-{self.timing}"
-            f"-{REQUESTS[self.request][0]}-{self.transition}"
-        )
-
-
-# Explicit outcome rows: expand only meaningful emitter/timing combinations.
-# 'held' is observable until close; 'drop' requires reported failed attempts.
-# W emits E3 after the deadline when L is unavailable, exercising a second drainer.
-# A worker with its own loop can send E3 even when E1/E2 were dropped at close.
-ROWS = [
-    ("running", "pre", ("loop",), "loop", "loop"),
-    ("running", "at", ("loop", "timer", "worker", "worker_loop"), "loop", "loop"),
-    ("running", "post", ("loop", "timer", "worker", "worker_loop"), "loop", "loop"),
-    ("stopped_never_restarted", "at", ("timer", "worker", "worker_loop"), "timer", "held"),
-    ("stopped_then_restarted", "at", ("loop", "timer", "worker", "worker_loop"), "timer", "loop"),
-    ("stopped_then_closed", "at", ("timer", "worker", "worker_loop"), "timer", "drop"),
-    ("closed_before_deadline", "at", ("timer", "worker", "worker_loop"), "timer", "drop"),
-    ("no_loop", "pre", ("worker", "worker_loop"), "caller", "drop"),
-    ("no_loop", "at", ("timer", "worker", "worker_loop"), "timer", "drop"),
-    ("no_loop", "post", ("timer", "worker", "worker_loop"), "timer", "drop"),
-    ("trio", "pre", ("loop",), "loop", "loop"),
-    ("trio", "at", ("loop", "timer", "worker", "worker_loop"), "loop", "loop"),
-    ("trio", "post", ("loop", "timer", "worker", "worker_loop"), "loop", "loop"),
-    ("trio_closed", "at", ("timer", "worker", "worker_loop"), "timer", "drop"),
+STATES = [
+    "write",
+    "worker_write",
+    "failed_write",
+    "deadline",
+    "deadline_transient",
+    "busy",
+    "cancel",
+    "asyncio_run_end",
+    "stop_restart",
+    "stopped_flush",
+    "stopped_write_flush",
+    "stopped_shutdown",
+    "stopped_exit",
+    "closed_drain",
+    "no_loop_write",
+    "no_loop_drain",
+    "trio_write",
+    "trio_deadline",
+    "trio_end",
 ]
-CASES = []
-for state, timing, emitters, default, bound in ROWS:
-    for emitter in emitters:
-        for client in ("D", "B"):
-            outcome = default if client == "D" else bound
-            if state.startswith("stopped") and emitter == "worker_loop" and client == "B":
-                outcome = "worker_loop"
-            if state == "no_loop" and timing == "pre" and emitter == "worker_loop":
-                outcome = "caller"
-            if (
-                state in ("closed_before_deadline", "trio_closed", "no_loop")
-                and timing != "pre"
-                and emitter == "worker_loop"
-                and client == "B"
-            ):
-                outcome = "tail_worker_loop"
-            CASES.append(Case(state, emitter, client, timing, outcome))
-# Cheap parity cells use real resource/prompt handlers, with no fictitious E2.
-for request in (1, 2):
-    for state, timing, emitter, client, outcome in [
-        ("running", "pre", "loop", "D", "loop"),
-        ("running", "at", "timer", "B", "loop"),
-        ("stopped_then_restarted", "at", "worker", "B", "loop"),
-        ("stopped_never_restarted", "at", "worker_loop", "B", "worker_loop"),
-        ("stopped_then_restarted", "at", "worker_loop", "B", "worker_loop"),
-        ("stopped_then_closed", "at", "worker_loop", "B", "worker_loop"),
-        ("closed_before_deadline", "at", "timer", "B", "drop"),
-        ("no_loop", "pre", "worker", "D", "caller"),
-        ("trio", "at", "timer", "B", "loop"),
-    ]:
-        CASES.append(Case(state, emitter, client, timing, outcome, request))
-# Transition rows belong to the same parametrized test, not separate smoke tests.
-for transition in ("handoff_close", "handoff_worker_restart", "busy_many", "analytics_base", "redactor_base"):
-    CASES.append(Case("running", "loop", "B", "at", "loop", transition=transition))
-
-CASES.append(Case("trio", "loop", "B", "at", "loop", transition="busy_many"))
-for request in range(3):
-    CASES.append(Case("running", "loop", "B", "at", "loop", request, "deadline_transient"))
 
 
-@pytest.mark.parametrize("redactor_context", [False, True], ids=["default", "request_context"])
-@pytest.mark.parametrize("case", CASES, ids=lambda case: case.id)
-def test_hold_matrix(local_analytics, monkeypatch, case, redactor_context):
-    trio = pytest.importorskip("trio") if case.state.startswith("trio") else None
-    method, params, event = REQUESTS[case.request]
-    correlation = contextvars.ContextVar("matrix_event_context", default="outside")
-    sent, attempts, errors, captures, contexts, timers = [], [], [], [], [], []
-    gate, timeout_done, handed_back = threading.Event(), threading.Event(), threading.Event()
-    retry_queued = threading.Event()
-    capture_order = []
+def worker(call, own_loop=False):
+    errors = []
+
+    async def invoke():
+        call()
+
+    def run():
+        try:
+            asyncio.run(invoke()) if own_loop else call()
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    thread.join(3)
+    assert not thread.is_alive()
+    assert not errors, errors
+
+
+@pytest.mark.parametrize("state", STATES)
+@pytest.mark.parametrize("request_index", range(3), ids=[r[0] for r in REQUESTS])
+@pytest.mark.parametrize("bound", [False, True], ids=["plain_client", "loop_client"])
+@pytest.mark.parametrize("redact_context", [False, True], ids=["default", "request_redaction"])
+@pytest.mark.parametrize("later_thread", [False, True], ids=["E3_loop", "E3_worker"])
+def test_hold_matrix(local_analytics, monkeypatch, state, request_index, bound, redact_context, later_thread):
+    trio = importlib.import_module("trio") if state.startswith("trio") else None
+    method, params, event = REQUESTS[request_index]
+    correlation = contextvars.ContextVar("hold_context", default="outside")
+    captures, responses, sent, attempts, errors, redacted = [], {}, [], [], [], []
     armed = False
-    original_flush = rmcp._ResponseCapture.flush
-    original_timer = threading.Timer
-    responses = {}
     loop = asyncio.new_event_loop()
-    main_thread = threading.current_thread()
-    workers = []
-    settled = False
-    redacted_in = []
-    worker_drained_first = case.state.startswith("stopped") and case.after == "worker_loop"
+    request_thread = threading.current_thread()
+    monkeypatch.setattr(rmcp, "_RESPONSE_TIMEOUT", 0.03)
+    original_wait = rmcp._ResponseHolder.wait
 
-    def context_redact(text):
-        redacted_in.append(correlation.get())
-        return "[request]" if correlation.get() == event else text
+    async def wait(holder, deadline):
+        try:
+            while not armed:
+                await anyio.lowlevel.checkpoint()
+            await original_wait(holder, time.monotonic() + 0.03)
+        finally:
+            holder.settle()
 
-    rudderstack.ai.configure(on_error=lambda exc, info: errors.append(type(exc)))
-    monkeypatch.setattr(rmcp, "_RESPONSE_TIMEOUT", 0.01)
+    monkeypatch.setattr(rmcp._ResponseHolder, "wait", wait)
+    original_flush = rmcp._ResponseCapture.flush
 
-    class Deadline(original_timer):
-        def __init__(self, interval, function, args=(), kwargs=None):
-            def fire():
-                assert gate.wait(2)
-                if not self.finished.is_set():
-                    try:
-                        function(*args, **(kwargs or {}))
-                    finally:
-                        timeout_done.set()
-
-            super().__init__(interval, fire)
-            timers.append(self)
-
-    monkeypatch.setattr(threading, "Timer", Deadline)
-
-    def flush(capture, response=None, **kwargs):
-        # Delay only the transport's settlement, not request execution or the timer.
+    def delayed_write(capture, response=None):
         if not armed:
             if response is not None:
                 responses[id(capture)] = response
-            return None
-        return original_flush(capture, response, **kwargs)
+            return
+        original_flush(capture, response)
 
-    monkeypatch.setattr(rmcp._ResponseCapture, "flush", flush)
+    monkeypatch.setattr(rmcp._ResponseCapture, "flush", delayed_write)
+    rudderstack.ai.configure(on_error=lambda exc, info: errors.append(type(exc)))
 
     class Client:
         def track(self, **kwargs):
             name = kwargs["event"]
-            if name not in (event, "lookup_failed", "later_event"):
-                return local_analytics.client.track(**kwargs)
-            attempts.append((name, threading.current_thread(), correlation.get()))
-            if case.client == "B":
-                if trio is not None and threading.current_thread() is main_thread:
-                    trio.lowlevel.current_trio_token()
-                else:
-                    asyncio.get_running_loop()
-            if case.transition == "analytics_base" and name == event:
-                raise KeyboardInterrupt("analytics interrupted")
-            if case.transition == "deadline_transient" and name == event and len(attempts) == 1:
-                raise RuntimeError("transient client error")
-            capture_order.append(id(rmcp._response.get()))
-            sent.append(
-                (
-                    name,
-                    threading.current_thread(),
-                    correlation.get(),
-                    settled,
-                    kwargs["properties"].get("error_message"),
-                )
-            )
+            if name in (event, "lookup_failed", "later_event"):
+                attempts.append((name, correlation.get()))
+                if state == "deadline_transient" and name == event:
+                    raise RuntimeError("transient")
+                if bound:
+                    if trio is not None:
+                        trio.lowlevel.current_trio_token()
+                    else:
+                        asyncio.get_running_loop()
+                sent.append((name, correlation.get(), threading.current_thread(), kwargs["properties"]))
             return local_analytics.client.track(**kwargs)
 
+    def redact(text):
+        redacted.append(correlation.get())
+        return "request text" if redact_context else text
+
+    rudderstack.ai.configure(redact=redact)
     server = build("lowlevel", "rpc")
     rmcp.wrap_mcp_server(
         server, analytics=Client(), capture_content=True, event_rules={"tools": {"lookup": "lookup_failed"}}
@@ -197,37 +135,14 @@ def test_hold_matrix(local_analytics, monkeypatch, case, redactor_context):
     )
     original_send = middleware._send
 
-    def worker(function, own_loop=False):
-        ctx = contextvars.copy_context()
-        failures = []
-
-        async def run():
-            function()
-
-        def invoke():
-            try:
-                ctx.run(asyncio.run, run()) if own_loop else ctx.run(function)
-            except BaseException as exc:
-                failures.append(exc)
-
-        thread = threading.Thread(target=invoke, name="matrix-worker-loop" if own_loop else "matrix-worker")
-        workers.append(thread)
-        thread.start()
-        thread.join(2)
-        assert not thread.is_alive()
-        assert not failures, failures  # R2: nothing escapes into the worker app.
-        return thread
-
     def send(name, *args, **kwargs):
         token = correlation.set(name)
         try:
             if name == event:
-                capture = rmcp._response.get()
-                assert capture is not None
-                captures.append(capture)
-                contexts.append(contextvars.copy_context())
-            if case.state == "no_loop" and not armed:
-                worker(lambda: original_send(name, *args, **kwargs))
+                captures.append(rmcp._response.get())
+            if state.startswith("no_loop"):
+                ctx = contextvars.copy_context()
+                worker(lambda: ctx.run(original_send, name, *args, **kwargs))
             else:
                 original_send(name, *args, **kwargs)
         finally:
@@ -236,290 +151,141 @@ def test_hold_matrix(local_analytics, monkeypatch, case, redactor_context):
     monkeypatch.setattr(middleware, "_send", send)
 
     def later():
-        token = rmcp._response.set(captures[-1])
+        token = rmcp._response.set(captures[0])
         try:
             middleware._send("later_event", None, {})
         finally:
             rmcp._response.reset(token)
 
-    def emit_later():
-        if case.emitter.startswith("worker"):
-            worker(later, case.emitter == "worker_loop")
-        else:
-            later()
-
-    async def request():
+    async def start():
+        nonlocal armed
         async with connect(server, "legacy") as client:
             with contextlib.suppress(Error):
                 await getattr(client, method)(**params)
-
-    async def start():
-        nonlocal armed, settled
-        count = 12 if case.transition == "busy_many" else 1
-        async with anyio.create_task_group() as tasks:
-            for _ in range(count):
-                tasks.start_soon(request)
-        assert len(captures) == count
-        assert not sent
-        late_worker = (
-            case.state.startswith("stopped")
-            or (case.state in ("closed_before_deadline", "trio_closed", "no_loop") and case.timing != "pre")
-        ) and case.emitter.startswith("worker")
-        if not late_worker:
-            emit_later()
-        if redactor_context:
-            rudderstack.ai.configure(redact=context_redact)
+        assert len(captures) == 1 and not sent
+        if later_thread:
+            worker(later)
+        else:
+            later()
         armed = True
-        if case.timing == "pre" or case.transition.endswith("_base"):
-            settled = True
-            if case.transition == "redactor_base":
-
-                def redact(text):
-                    later()
-                    raise KeyboardInterrupt("redactor interrupted")
-
-                rudderstack.ai.configure(redact=redact)
-
-            def settle():
-                captures[0].flush(responses[id(captures[0])])
-
-            if case.transition.endswith("_base"):
-                with pytest.raises(KeyboardInterrupt):
-                    settle()
-                assert not captures[0].pending and not captures[0].draining
-                rudderstack.ai.configure(redact=True)
-            elif case.state == "no_loop":
-                worker(settle, case.emitter == "worker_loop")
-            else:
-                settle()
-            gate.set()
-        elif case.state in ("running", "trio") and case.transition not in (
-            "handoff_close",
-            "handoff_worker_restart",
-        ):
-            gate.set()
-            if case.transition == "busy_many":
-                # Beyond the fallback polling interval: R5 must still wait for L.
-                threading.Event().wait(0.65)
+        if state in ("write", "trio_write", "failed_write"):
+            captures[0].flush(None if state == "failed_write" else responses[id(captures[0])])
+        elif state == "worker_write":
+            worker(lambda: captures[0].flush(responses[id(captures[0])]))
+            await anyio.sleep(0.01)
+        elif state in ("deadline", "deadline_transient", "busy", "trio_deadline"):
+            if state == "busy":
+                time.sleep(0.08)  # noqa: ASYNC251 - exercise a busy request loop
                 assert not sent
-                assert all(timer.is_alive() for timer in timers)
-            await anyio.sleep(0.04)
-            assert len(sent) == count * (2 if case.request == 0 else 1) + 1 - (
-                case.transition == "deadline_transient"
-            )
-            if case.timing == "post":
-                before = list(sent)
-                settled = True
-                captures[0].flush(responses[id(captures[0])])
-                assert sent == before
+            await anyio.sleep(0.08)
+        elif state == "cancel":
+            for task in list(rmcp._hold_tasks):
+                if task.get_loop() is loop:
+                    task.cancel()
+            await anyio.lowlevel.checkpoint()
 
-    schedule = loop.call_soon_threadsafe
+    async def cancel_tasks():
+        tasks = [task for task in asyncio.all_tasks(loop) if task is not asyncio.current_task()]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
-    def handback(*args, **kwargs):
-        result = schedule(*args, **kwargs)
-        handed_back.set()
-        if captures and captures[0].closed:
-            retry_queued.set()
-        return result
-
-    monkeypatch.setattr(loop, "call_soon_threadsafe", handback)
-    capture_refs = []
+    ref = None
     try:
         if trio is not None:
             anyio.run(start, backend="trio")
+        elif state == "asyncio_run_end":
+            asyncio.run(start())
         else:
             loop.run_until_complete(start())
         capture = captures[0]
-        capture_refs = [weakref.ref(held) for held in captures]
-        if not gate.is_set():
-            if case.state == "closed_before_deadline":
-                loop.close()
-            if case.transition.startswith("handoff_"):
-
-                def block():
-                    gate.set()
-                    assert handed_back.wait(1)
-                    loop.stop()
-
-                loop.call_soon(block)
-                loop.run_forever()
+        ref = weakref.ref(capture)
+        if state.startswith("stop") or state == "closed_drain":
+            time.sleep(0.06)
+            assert not sent and capture.pending
+            if state == "stop_restart":
+                loop.run_until_complete(asyncio.sleep(0.03))
             else:
-                gate.set()
-            if case.client == "B" and (
-                case.state.startswith("stopped") or case.transition.startswith("handoff_")
-            ):
-                assert handed_back.wait(1)
-                if case.transition.startswith("handoff_"):
-                    assert retry_queued.wait(1)
-                assert not sent
-                assert len(capture.pending) == (2 if case.request == 0 else 1) + (
-                    0 if case.emitter.startswith("worker") else 1
-                )
-                assert not capture.draining
-            else:
-                assert timeout_done.wait(1)
-            if (
-                case.state.startswith("stopped")
-                or case.state in ("closed_before_deadline", "trio_closed", "no_loop")
-            ) and case.emitter.startswith("worker"):
-                emit_later()
-                if case.state.startswith("stopped") and case.client == "B" and case.emitter == "worker":
-                    assert not sent  # R3: W may not drop the failed head or overtake it.
-                    assert len(capture.pending) == (3 if case.request == 0 else 2)
-            if (case.state == "stopped_then_restarted" and not worker_drained_first) or (
-                case.transition == "handoff_worker_restart"
-            ):
-                if case.transition == "handoff_worker_restart":
-                    worker(capture._drain_queued)
-                    assert not sent and len(capture.pending) == 3
-                loop.run_until_complete(asyncio.sleep(0.01))
-            if (
-                case.state in ("stopped_then_closed", "stopped_never_restarted")
-                or case.transition == "handoff_close"
-            ):
-                if case.state == "stopped_never_restarted" and case.after == "held":
-                    assert capture.pending and timers[0].is_alive()
-                if not worker_drained_first:
+                if state == "closed_drain":
                     loop.close()
-            for timer in timers:
-                timer.join(1)
-                assert not timer.is_alive()
-        if case.timing == "post":
-            before = list(sent)
-            settled = True
-            capture.flush(responses[id(capture)])
-            assert sent == before
-        expected = [event] + (["lookup_failed"] if case.request == 0 else []) + ["later_event"]
-        if case.after == "tail_worker_loop":
-            expected = ["later_event"]
-        elif case.transition in ("analytics_base", "deadline_transient"):
-            expected.remove(event)
-        elif case.transition == "redactor_base":
-            expected.append("later_event")
-        elif case.transition == "handoff_close" or case.after in ("held", "drop"):
-            expected = []
-        if case.transition == "busy_many":
-            for held in captures:
-                names = [
-                    entry[0] for entry, owner in zip(sent, capture_order, strict=True) if owner == id(held)
-                ]
-                assert names == [event, "lookup_failed"] + (["later_event"] if held is captures[-1] else [])
-        else:
-            assert [item[0] for item in sent] == expected  # R1
-        if redactor_context and case.timing == "pre":
-            assert redacted_in == [event]
-            if sent:
-                assert sent[0][4] == "[request]"
-        assert all(name == ctx for name, _, ctx, _, _ in sent)
-        assert all(name == ctx for name, _, ctx in attempts)
-        if case.transition == "deadline_transient":
-            assert [name for name, _, _ in attempts] == [event, *expected]
-            assert errors == [RuntimeError]
-        if not expected and case.transition != "busy_many":
-            assert [name for name, _, _ in attempts][
-                -len([event] + (["lookup_failed"] if case.request == 0 else []) + ["later_event"]) :
-            ] == [event] + (["lookup_failed"] if case.request == 0 else []) + ["later_event"]
-        if expected and not case.transition.endswith("_base"):
-            if case.after == "loop":
-                assert all(thread is main_thread for _, thread, *_ in sent)
-            elif case.after == "timer":
-                prefix = (
-                    (2 if case.request == 0 else 1)
-                    if case.emitter.startswith("worker") and case.state not in ("running", "trio")
-                    else len(sent)
-                )
-                assert all(thread in timers for _, thread, *_ in sent[:prefix])
-                if prefix < len(sent):
-                    assert sent[-1][1] in workers
-            elif case.after in ("worker_loop", "tail_worker_loop"):
-                assert all(thread.name == "matrix-worker-loop" for _, thread, *_ in sent)
-            elif case.after == "caller":
-                assert all(thread in workers for _, thread, *_ in sent)
-            assert all(was_settled == (case.timing == "pre") for _, _, _, was_settled, _ in sent)
-            assert bool(sent[0][4]) == (case.timing == "pre")
-        if case.client == "B" and (
-            case.after in ("held", "drop", "worker_loop", "tail_worker_loop")
-            or case.state.startswith("stopped")
-        ):
-            assert errors
-        for timer in timers:
-            timer.join(1)
-            assert not timer.is_alive()
-        for item in captures:
-            assert item.closed and not item.pending and not item.draining
-            assert (
-                item.timer
-                is item.release
-                is item.props
-                is item.response
-                is item.writer
-                is item.context
-                is None
-                and getattr(item, "retry", None) is None
-            )
-        if worker_drained_first:
-            assert not loop.is_running() and not loop.is_closed()
-            contexts.clear()
-            captures.clear()
-            responses.clear()
-            sent.clear()
-            attempts.clear()
-            capture = item = held = timer = None
-            timers.clear()
-            gc.collect()
-            assert all(ref() is None for ref in capture_refs)
-            if case.state == "stopped_then_restarted":
-                before = list(sent)
-                loop.run_until_complete(asyncio.sleep(0.01))
-                assert sent == before
-    finally:
-        armed = True
-        gate.set()
-        if not loop.is_closed():
-            loop.close()
-        for item in captures:
-            original_flush(item)
-        for timer in timers:
-            timer.join(1)
-        contexts.clear()
+                if state == "stopped_write_flush":
+                    worker(lambda: capture.flush(responses[id(capture)]))
+                if state in ("stopped_flush", "stopped_write_flush"):
+                    rudderstack.ai.flush()
+                elif state == "stopped_shutdown":
+                    rudderstack.ai.shutdown()
+                else:
+                    rmcp._drain_held_captures()
+        elif state.startswith("no_loop"):
+            assert not sent
+            if state == "no_loop_write":
+                worker(lambda: capture.flush(responses[id(capture)]), own_loop=bound)
+            else:
+                rmcp._drain_held_captures()
+        dropped = bound and state in (
+            "stopped_flush",
+            "stopped_write_flush",
+            "stopped_shutdown",
+            "stopped_exit",
+            "closed_drain",
+            "no_loop_drain",
+        )
+        expected = [event] + (["lookup_failed"] if request_index == 0 else []) + ["later_event"]
+        assert [row[0] for row in attempts] == expected
+        assert all(name == ctx for name, ctx in attempts)
+        assert [row[0] for row in sent] == (
+            [] if dropped else expected[1:] if state == "deadline_transient" else expected
+        )
+        assert bool(errors) == (dropped or state == "deadline_transient")
+        if sent:
+            written = state in ("write", "worker_write", "trio_write", "no_loop_write")
+            assert ("error_message" in sent[0][3]) == written
+            if written:
+                assert redacted == [event]
+                if redact_context:
+                    assert sent[0][3]["error_message"] == "request text"
+            if not state.startswith("no_loop"):
+                assert all(row[2] is request_thread for row in sent)
+        before = list(attempts)
+        capture.flush(responses.get(id(capture)))
+        rmcp._drain_held_captures()
+        assert attempts == before
+        assert capture.closed and not capture.pending and not capture.emitting
+        assert (
+            capture.holder is capture.context is capture.props is capture.writer is capture.response is None
+        )
         captures.clear()
         responses.clear()
-    capture = item = held = None
-    timers.clear()
-    sent.clear()
-    attempts.clear()
-    before = timer = None
-    gc.collect()
-    assert all(
-        ref() is None for ref in capture_refs
-    )  # R6: callbacks/contexts/timers must not retain the capture.
+        capture = None
+        gc.collect()
+        assert ref() is None  # Includes settlement while the loop remains stopped.
+    finally:
+        armed = True
+        rmcp._drain_held_captures()
+        if not loop.is_closed():
+            loop.run_until_complete(cancel_tasks())
+            loop.close()
 
 
-@pytest.mark.parametrize("request_index", range(3), ids=[row[0] for row in REQUESTS])
+@pytest.mark.parametrize("request_index", range(3), ids=[r[0] for r in REQUESTS])
 @pytest.mark.parametrize("source", ["analytics", "redactor", "redactor_then_analytics"])
 @pytest.mark.parametrize("failure", [asyncio.CancelledError, KeyboardInterrupt])
-@pytest.mark.parametrize("later_failure", [False, True], ids=["sent", "handback"])
-def test_baseexception_in_drain(local_analytics, monkeypatch, request_index, source, failure, later_failure):
+@pytest.mark.parametrize("later_failure", [False, True], ids=["tail_sent", "tail_dropped"])
+def test_baseexception_in_settle(local_analytics, request_index, source, failure, later_failure):
     method, _, event = REQUESTS[request_index]
-    loop = asyncio.new_event_loop()
-    caught, sent, attempts = [], [], []
-    drainer = threading.current_thread()
     correlation = contextvars.ContextVar("base_context", default=None)
-    monkeypatch.setattr(rmcp, "_RESPONSE_TIMEOUT", 60)
+    sent, attempts = [], []
     first = failure("first")
 
     class Client:
         def track(self, **kwargs):
-            name = kwargs["event"]
             assert correlation.get() == "request"
+            name = kwargs["event"]
             attempts.append(name)
-            if name == event:
-                if source == "analytics":
-                    raise first
-                if source == "redactor_then_analytics":
-                    raise failure("second")
-            if name == "later_event" and later_failure and not loop.is_running():
-                raise RuntimeError("needs request loop")
+            if name == event and source != "redactor":
+                raise first if source == "analytics" else failure("second")
+            if name == "later_event" and later_failure:
+                raise RuntimeError("transient")
             sent.append(name)
             return local_analytics.client.track(**kwargs)
 
@@ -533,68 +299,46 @@ def test_baseexception_in_drain(local_analytics, monkeypatch, request_index, sou
     middleware = (
         importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
     )
-    capture = rmcp._ResponseCapture(
-        1,
-        {"call_tool": "tools/call", "read_resource": "resources/read", "get_prompt": "prompts/get"}[method],
-        claimed=True,
-    )
-
-    async def queue():
-        token = rmcp._response.set(capture)
-        context_token = correlation.set("request")
-        try:
-            middleware._send(
-                event,
-                None,
-                {
-                    "tool_status": "error",
-                    "error_type": "api_error",
-                    "request_id": "1",
-                    {
-                        "mcp_tool_called": "tool_name",
-                        "mcp_resource_read": "resource_name",
-                        "mcp_prompt_used": "prompt_name",
-                    }[event]: "lookup",
-                },
-            )
-            if request_index == 0:
-                middleware._send("lookup_failed", None, {})
-            middleware._send("later_event", None, {})
-        finally:
-            correlation.reset(context_token)
-            rmcp._response.reset(token)
-
+    capture = rmcp._ResponseCapture(1, method, claimed=True)
+    token = rmcp._response.set(capture)
+    context_token = correlation.set("request")
     try:
-        loop.run_until_complete(queue())
-        timer = capture.timer
-        response = types.JSONRPCError(jsonrpc="2.0", id=1, error=types.ErrorData(code=0, message="failure"))
-        try:
-            capture.flush(response, retry=(loop, contextvars.copy_context()))
-        except BaseException as exc:
-            caught.append((exc, threading.current_thread()))
-        assert caught == [(first, drainer)]
-        if later_failure:
-            assert len(capture.pending) == 1 and not capture.draining
-        loop.run_until_complete(asyncio.sleep(0))
-        expected = (
-            ([event] if source == "redactor" else [])
-            + (["lookup_failed"] if request_index == 0 else [])
-            + ["later_event"]
+        middleware._send(
+            event,
+            None,
+            {
+                "tool_status": "error",
+                "error_type": "api_error",
+                "request_id": "1",
+                {
+                    "mcp_tool_called": "tool_name",
+                    "mcp_resource_read": "resource_name",
+                    "mcp_prompt_used": "prompt_name",
+                }[event]: "lookup",
+            },
         )
-        assert sent == expected
-        assert attempts.count(event) == 1
-        assert attempts.count("later_event") == (2 if later_failure else 1)
-        assert capture.closed and not capture.pending and not capture.draining
-        assert capture.retry is capture.timer is capture.props is capture.release is None
-        timer.join(1)
-        assert not timer.is_alive()
+        if request_index == 0:
+            middleware._send("lookup_failed", None, {})
+        middleware._send("later_event", None, {})
     finally:
-        loop.close()
-        capture.flush()
+        correlation.reset(context_token)
+        rmcp._response.reset(token)
+    response = types.JSONRPCError(jsonrpc="2.0", id=1, error=types.ErrorData(code=0, message="failure"))
+    with pytest.raises(failure) as caught:
+        capture.settle(response)
+    assert caught.value is first
+    expected = ([event] if source == "redactor" else []) + (["lookup_failed"] if request_index == 0 else [])
+    if not later_failure:
+        expected.append("later_event")
+    assert sent == expected
+    assert attempts.count(event) == attempts.count("later_event") == 1
+    assert capture.closed and not capture.pending and not capture.emitting and capture.holder is None
+    capture.settle(response)
+    assert sent == expected
 
 
-@pytest.mark.parametrize("request_index", range(3), ids=[row[0] for row in REQUESTS])
-async def test_pre_deadline_transient_drop_inherited(local_analytics, request_index):
+@pytest.mark.parametrize("request_index", range(3), ids=[r[0] for r in REQUESTS])
+async def test_transient_drop_inherited(local_analytics, request_index):
     method, params, event = REQUESTS[request_index]
     attempts = []
 
@@ -617,21 +361,214 @@ async def test_pre_deadline_transient_drop_inherited(local_analytics, request_in
     assert len(local_analytics.named("lookup_failed")) == (1 if request_index == 0 else 0)
 
 
-@pytest.mark.parametrize("failure", [asyncio.CancelledError, KeyboardInterrupt])
-@pytest.mark.parametrize("after", ["restart", "close"])
-def test_baseexception_deadline_cleanup(local_analytics, monkeypatch, failure, after):
-    monkeypatch.setattr(rmcp, "_RESPONSE_TIMEOUT", 60)
+@pytest.mark.parametrize("request_index", range(3), ids=[r[0] for r in REQUESTS])
+async def test_capture_off_never_holds(local_analytics, monkeypatch, request_index):
+    method, params, event = REQUESTS[request_index]
+
+    def unexpected(capture):
+        pytest.fail("capture off started a hold")
+
+    monkeypatch.setattr(rmcp._ResponseCapture, "start_hold", unexpected)
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=False)
+    async with connect(server, "legacy") as client:
+        with contextlib.suppress(Error):
+            await getattr(client, method)(**params)
+    assert len(local_analytics.named(event)) == 1
+    assert "error_message" not in local_analytics.named(event)[0]["properties"]
+
+
+@pytest.mark.parametrize("drain", ["registry", "aflush"])
+def test_never_started_task_releases_capture(local_analytics, drain):
     loop = asyncio.new_event_loop()
-    caught, sent = [], []
-    handed_back = threading.Event()
-    first = failure("first")
+    capture = rmcp._ResponseCapture(1, "tools/call", claimed=True)
+    ref = weakref.ref(capture)
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+
+    def queue_and_stop():
+        token = rmcp._response.set(capture)
+        try:
+            middleware._send(
+                "mcp_tool_called",
+                None,
+                {
+                    "tool_status": "error",
+                    "error_type": "api_error",
+                    "tool_name": "lookup",
+                    "request_id": "1",
+                },
+            )
+            middleware._send("later_event", None, {})
+        finally:
+            rmcp._response.reset(token)
+        loop.stop()
+
+    loop.call_soon(queue_and_stop)
+    loop.run_forever()
+    assert not local_analytics.named("mcp_tool_called")
+    task = next(t for t in rmcp._hold_tasks if t.get_loop() is loop)
+    assert task.get_coro().cr_await is None
+    if drain == "aflush":
+        asyncio.run(rudderstack.ai.aflush())
+    else:
+        rmcp._drain_held_captures()
+    assert len(local_analytics.named("mcp_tool_called")) == 1
+    assert len(local_analytics.named("later_event")) == 1
+    capture = None
+    gc.collect()
+    assert ref() is None
+
+    async def finish():
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    loop.run_until_complete(finish())
+    loop.close()
+
+
+def test_process_exit_drains_closed_loop():
+    import subprocess
+    import sys
+
+    script = """
+import asyncio
+import contextvars
+import importlib
+from rudderstack.ai import mcp as rmcp
+from importlib.metadata import version
+V1 = version("mcp").startswith("1.")
+correlation = contextvars.ContextVar('exit_context', default='outside')
+class Client:
+    def track(self, **kwargs):
+        print(kwargs['event'], correlation.get(), 'error_message' in kwargs['properties'])
+server = importlib.import_module('mcp.server.lowlevel').Server('exit')
+rmcp.wrap_mcp_server(server, analytics=Client(), capture_content=True)
+middleware = (
+    importlib.import_module('rudderstack.ai._mcp_v1').installed(server) if V1 else rmcp._installed(server)
+)
+capture = rmcp._ResponseCapture(1, 'tools/call', claimed=True)
+async def queue():
+    correlation.set('request')
+    token = rmcp._response.set(capture)
+    try:
+        middleware._send('mcp_tool_called', None, {'tool_status': 'error', 'error_type': 'api_error'})
+        middleware._send('E2', None, {})
+        middleware._send('E3', None, {})
+    finally:
+        rmcp._response.reset(token)
+loop = asyncio.new_event_loop()
+loop.run_until_complete(queue())
+loop.close()
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "mcp_tool_called request False",
+        "E2 request False",
+        "E3 request False",
+    ]
+
+
+@pytest.mark.parametrize("backend", ["asyncio", "trio"])
+@pytest.mark.parametrize("request_index", range(3), ids=[r[0] for r in REQUESTS])
+@pytest.mark.parametrize("redact_context", [False, True])
+def test_busy_many_captures(local_analytics, monkeypatch, backend, request_index, redact_context):
+    method, params, event = REQUESTS[request_index]
+    correlation = contextvars.ContextVar("many_context")
+    sent, captures = [], []
+    armed = False
+    original_wait = rmcp._ResponseHolder.wait
+
+    async def wait(holder, deadline):
+        try:
+            while not armed:
+                await anyio.lowlevel.checkpoint()
+            await original_wait(holder, time.monotonic() + 0.03)
+        finally:
+            holder.settle()
+
+    monkeypatch.setattr(rmcp._ResponseHolder, "wait", wait)
+    monkeypatch.setattr(rmcp._ResponseCapture, "flush", lambda *args, **kwargs: None)
 
     class Client:
         def track(self, **kwargs):
+            if kwargs["event"] in (event, "lookup_failed", "E3"):
+                if backend == "trio":
+                    importlib.import_module("trio").lowlevel.current_trio_token()
+                else:
+                    asyncio.get_running_loop()
+                sent.append((correlation.get(), kwargs["event"]))
+            return local_analytics.client.track(**kwargs)
+
+    def redact(text):
+        pytest.fail("deadline must not redact response text")
+
+    if redact_context:
+        rudderstack.ai.configure(redact=redact)
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(
+        server, analytics=Client(), capture_content=True, event_rules={"tools": {"lookup": "lookup_failed"}}
+    )
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+    original_send = middleware._send
+
+    def send(name, *args, **kwargs):
+        if name == event:
+            captures.append(weakref.ref(rmcp._response.get()))
+        original_send(name, *args, **kwargs)
+
+    monkeypatch.setattr(middleware, "_send", send)
+
+    async def request(index):
+        correlation.set(index)
+        async with connect(server, "legacy") as client:
+            with contextlib.suppress(Error):
+                await getattr(client, method)(**params)
+
+    async def run():
+        nonlocal armed
+        async with anyio.create_task_group() as tasks:
+            for index in range(12):
+                tasks.start_soon(request, index)
+        assert len(captures) == 12 and not sent
+        for ref in captures:
+            capture = ref()
+            ctx = capture.context.copy()
+            ctx.run(original_send, "E3", None, {})
+        capture = ctx = None
+        armed = True
+        await anyio.sleep(0.01)
+        threading.Event().wait(0.65)
+        assert not sent
+        await anyio.sleep(0.08)
+        for index in range(12):
+            assert [name for owner, name in sent if owner == index] == (
+                [event] + (["lookup_failed"] if request_index == 0 else []) + ["E3"]
+            )
+        gc.collect()
+        assert all(ref() is None for ref in captures)
+
+    anyio.run(run, backend=backend)
+
+
+@pytest.mark.parametrize("failure", [asyncio.CancelledError, KeyboardInterrupt])
+def test_deadline_baseexception_cleans_state(local_analytics, monkeypatch, failure):
+    monkeypatch.setattr(rmcp, "_RESPONSE_TIMEOUT", 0.01)
+    first = failure("analytics interrupted")
+    sent = []
+    correlation = contextvars.ContextVar("deadline_context")
+
+    class Client:
+        def track(self, **kwargs):
+            assert correlation.get() == "request"
             if kwargs["event"] == "mcp_tool_called":
                 raise first
-            if not loop.is_running():
-                raise RuntimeError("needs request loop")
             sent.append(kwargs["event"])
             return local_analytics.client.track(**kwargs)
 
@@ -641,48 +578,37 @@ def test_baseexception_deadline_cleanup(local_analytics, monkeypatch, failure, a
         importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
     )
     capture = rmcp._ResponseCapture(1, "tools/call", claimed=True)
+    loop = asyncio.new_event_loop()
 
     async def queue():
+        correlation.set("request")
         token = rmcp._response.set(capture)
         try:
             middleware._send("mcp_tool_called", None, {"tool_status": "error", "error_type": "api_error"})
-            middleware._send("later_event", None, {})
+            middleware._send("E2", None, {})
+            middleware._send("E3", None, {})
         finally:
             rmcp._response.reset(token)
 
-    schedule = loop.call_soon_threadsafe
-
-    def handback(*args, **kwargs):
-        result = schedule(*args, **kwargs)
-        handed_back.set()
-        return result
-
-    monkeypatch.setattr(loop, "call_soon_threadsafe", handback)
-
-    def deadline():
-        try:
-            capture._timeout(loop, contextvars.copy_context())
-        except BaseException as exc:
-            caught.append((exc, threading.current_thread()))
-
-    thread = threading.Thread(target=deadline)
     try:
         loop.run_until_complete(queue())
-        timer = capture.timer
-        thread.start()
-        assert handed_back.wait(1)
-        if after == "restart":
-            loop.run_until_complete(asyncio.sleep(0))
-        else:
-            loop.close()
-        thread.join(2)
-        timer.join(1)
-        assert not thread.is_alive() and not timer.is_alive()
-        assert caught == [(first, thread)]
-        assert sent == (["later_event"] if after == "restart" else [])
-        assert not capture.pending and not capture.draining and capture.retry is None
+        task = next(t for t in rmcp._hold_tasks if t.get_loop() is loop)
+        with contextlib.suppress(failure):
+            loop.run_until_complete(asyncio.sleep(0.05))
+        with pytest.raises(failure) as caught:
+            task.result()
+        assert caught.value is first
+        assert sent == ["E2", "E3"]
+        assert capture.closed and not capture.pending and not capture.emitting and capture.holder is None
+        capture.settle()
+        assert sent == ["E2", "E3"]
     finally:
-        if not loop.is_closed():
-            loop.close()
-        capture._drain_queued()
-        thread.join(2)
+
+        async def cleanup():
+            tasks = [t for t in asyncio.all_tasks(loop) if t is not asyncio.current_task()]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        loop.run_until_complete(cleanup())
+        loop.close()

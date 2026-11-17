@@ -92,7 +92,7 @@ Wrapping a server again replaces its options and keeps its state. Tracking never
 
 ## Error messages: observing the final response
 
-With content capture, failed request events and later events of the same request wait for the final response write. A failed write or flush, close, request end without a response, or no write completion within 10 seconds releases them without `error_message`. A late completion cannot add it. The SDK observes the HTTP body or SSE frame and stdio write/flush, in addition to the response streams; in-memory connections use stream acceptance. Responses and write errors are unchanged.
+With content capture, failed request events and later events of the same request wait until the final response write succeeds or fails, or for 10 seconds on the request's own event loop. Only a successful write adds `error_message`. Cancellation or request-stream close releases the events without it. If the loop never runs again, flush, shutdown, or process exit releases them without `error_message`. An analytics client that only works on a running event loop can't send events released this way, or after its loop has closed: they are reported and dropped. A late completion adds nothing. The SDK observes HTTP bodies and SSE frames, stdio write/flush, and response streams; in-memory connections use stream acceptance. Responses and write errors are unchanged.
 
 ## Events
 
