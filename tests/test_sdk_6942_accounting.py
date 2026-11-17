@@ -20,9 +20,10 @@ CALL = {
 }
 
 
+@pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
 @pytest.mark.parametrize("threaded", [False, True])
 @pytest.mark.parametrize("same_credits", [False, True])
-def test_blocked_repeat_preserves_authoritative_twin(analytics, threaded, same_credits):
+def test_blocked_repeat_preserves_authoritative_twin(analytics, monkeypatch, mode, threaded, same_credits):
     entered = threading.Event()
     release = threading.Event()
     nested = False
@@ -39,8 +40,7 @@ def test_blocked_repeat_preserves_authoritative_twin(analytics, threaded, same_c
         return 10 if same_credits and c.input_tokens == 100 else c.input_tokens
 
     configure(credits=hook, emit_llm_calls=True)
-    i = start_interaction(user_id="u", emit_prompt=False)
-    i.record_span_call(**CALL)
+    i = review_pending(monkeypatch, mode, lambda target: target.record_span_call(**CALL))
     if threaded:
         thread = threading.Thread(target=lambda: i.record_span_call(**CALL, agent_name="planner"))
         thread.start()
@@ -164,7 +164,8 @@ def test_credit_callback_is_immutable(analytics):
     assert p["total_cost_usd"] == 0.01 and p["total_reasoning_tokens"] == 2
 
 
-def test_pricing_revision_rejects_stale_equal_credits(analytics):
+@pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
+def test_pricing_revision_rejects_stale_equal_credits(analytics, monkeypatch, mode):
     nested = False
 
     def hook(c):
@@ -176,8 +177,7 @@ def test_pricing_revision_rejects_stale_equal_credits(analytics):
         return 5
 
     configure(emit_llm_calls=True, credits=hook)
-    i = start_interaction(user_id="u", emit_prompt=False)
-    i.record_span_call(**CALL)
+    i = review_pending(monkeypatch, mode, lambda target: target.record_span_call(**CALL))
     i.record_span_call(**CALL, agent_name="planner")
     i.end()
     p = analytics.named("ai_response_received")[-1]["properties"]
