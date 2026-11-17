@@ -20,6 +20,7 @@ The ``mcp`` package is imported lazily: this module imports without it.
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import functools
 import hashlib
@@ -539,6 +540,12 @@ def _client_label(value: Any) -> str | None:
     return " ".join(cleaned.split())[:LABEL_MAX_CHARS] or None
 
 
+def _client_result(found: Any) -> dict[str, Any]:
+    """A client callback's name and version, read at once: a raising getter drops the whole result."""
+    value = _mapping(found)
+    return {"name": value.get("name"), "version": value.get("version")}
+
+
 def _has_client_label(info: Mapping[str, Any]) -> bool:
     return any(_client_label(info.get(key)) for key in ("name", "version"))
 
@@ -551,7 +558,13 @@ _USER_AGENT_CLIENTS = {
     "openai-mcp": "openai-mcp",
     "codex_cli_rs": "codex-mcp-client",
     "opencode": "opencode",
+    "claude-user": "Anthropic/ClaudeAI",
+    "codex-mcp-client": "codex-mcp-client",
+    "copilot-cli": "copilot-cli",
+    "devin-mcp-client": "rmcp",
 }
+# Products whose User-Agent version is their own, not the clientInfo version of the name they map to.
+_USER_AGENT_VERSIONLESS = frozenset({"devin-mcp-client"})
 _USER_AGENT_VERSION = re.compile(r"^[0-9][0-9A-Za-z.+-]{0,31}$")
 
 
@@ -565,7 +578,9 @@ def _client_from_user_agent(user_agent: str | None) -> ClientInfo | None:
     name = _USER_AGENT_CLIENTS.get(key)
     if name is None:
         return {"name": "other"}
-    return {"name": name, "version": version} if _USER_AGENT_VERSION.fullmatch(version) else {"name": name}
+    if key in _USER_AGENT_VERSIONLESS or not _USER_AGENT_VERSION.fullmatch(version):
+        return {"name": name}
+    return {"name": name, "version": version}
 
 
 def _raw_id(value: Any) -> str | None:
@@ -1271,8 +1286,9 @@ class _Middleware:
                 title = _client_label(info.get("title"))
         if not _has_client_label(info) and self.resolve_client is not None:
             try:
-                info = _mapping(self.resolve_client(ctx))
-            except Exception as exc:
+                info = _client_result(self.resolve_client(ctx))
+            # A synchronous callback can raise CancelledError only from another, cancelled future.
+            except (Exception, asyncio.CancelledError) as exc:
                 report("user_callback", "mcp.resolve_client", exc)
         raw_interaction = meta.get(META_INTERACTION_ID)
         interaction_id = _cap(raw_interaction)
@@ -1291,8 +1307,9 @@ class _Middleware:
                         remembered = True
         if not _has_client_label(info) and self.client_info_fallback is not None:
             try:
-                info = _mapping(self.client_info_fallback(ctx))
-            except Exception as exc:
+                info = _client_result(self.client_info_fallback(ctx))
+            # A synchronous callback can raise CancelledError only from another, cancelled future.
+            except (Exception, asyncio.CancelledError) as exc:
                 report("user_callback", "mcp.client_info_fallback", exc)
         if not _has_client_label(info):
             ua_client = _client_from_user_agent(_header(request, "user-agent", raw=True))

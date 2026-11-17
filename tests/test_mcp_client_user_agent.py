@@ -1,6 +1,7 @@
 """Shared User-Agent fixture and HTTP fallback parity on both MCP SDK lines."""
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,7 +28,9 @@ def test_client_from_user_agent(case):
 
 def test_products_match_shared_fixture():
     assert FIXTURE["products"] == rmcp._USER_AGENT_CLIENTS
+    assert set(FIXTURE["versionless_products"]) == rmcp._USER_AGENT_VERSIONLESS
     assert rmcp._USER_AGENT_VERSION.pattern == FIXTURE["version_pattern"]
+    assert rmcp._USER_AGENT_VERSION.flags == re.UNICODE  # no flags beyond the str default
 
 
 @pytest.mark.parametrize(
@@ -392,3 +395,37 @@ async def test_non_http_request_stays_unnamed(local_analytics):
 
     await installed(build(local_analytics))(ctx, handled)
     assert "client_name" not in local_analytics.one("mcp_tool_called")["properties"]
+
+
+class _Raising(dict):
+    """A client callback result whose getter raises for one key."""
+
+    def __init__(self, key, **values):
+        super().__init__(values)
+        self.key = key
+
+    def get(self, key, default=None):
+        if key == self.key:
+            raise RuntimeError("boom")
+        return super().get(key, default)
+
+
+@pytest.mark.parametrize("option", ["resolve_client", "client_info_fallback"])
+@pytest.mark.parametrize("result", [_Raising("name"), _Raising("version", name="app-client")])
+async def test_raising_callback_result_falls_through_to_user_agent(local_analytics, option, result):
+    props = await call(local_analytics, "Cursor/1.7.4", **{option: lambda ctx: result})
+    assert (props["client_name"], props["client_version"]) == ("Cursor", "1.7.4")
+
+
+def _cancelled():
+    import asyncio
+
+    future = asyncio.get_running_loop().create_future()
+    future.cancel()
+    return future.result()
+
+
+@pytest.mark.parametrize("option", ["resolve_client", "client_info_fallback"])
+async def test_callback_raising_cancelled_error_falls_through(local_analytics, option):
+    props = await call(local_analytics, "Cursor/1.7.4", **{option: lambda ctx: _cancelled()})
+    assert (props["client_name"], props["client_version"]) == ("Cursor", "1.7.4")
