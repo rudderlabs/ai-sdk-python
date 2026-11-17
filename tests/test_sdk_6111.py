@@ -1145,3 +1145,56 @@ def test_review137_filtered_reports_keep_primary_order(analytics, monkeypatch, m
     assert response["llm_call_count"] == 2
     assert response["total_input_tokens"] == 20
     assert sum(p["llm_call_count"] for p in segments(analytics)) == 2
+
+
+@pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
+@pytest.mark.parametrize("span_first", [True, False])
+@pytest.mark.parametrize("field", ["agent_name", "call_purpose", "fallback_used", "byok"])
+@pytest.mark.parametrize("threaded", [False, True])
+def test_review137_twin_pricing_retains_newer_enrichment(
+    analytics, monkeypatch, mode, span_first, field, threaded
+):
+    value = True if field in ("fallback_used", "byok") else "answer"
+    inject = False
+    first = {
+        **CALL,
+        **WINDOW,
+        "response_id": "review137",
+        "from_span": span_first,
+        "input_tokens": 10 if span_first else 100,
+    }
+    later = {
+        **first,
+        "from_span": not span_first,
+        "input_tokens": 100 if span_first else 10,
+        "call_count": 1 if span_first else 2,
+    }
+
+    def credits(c):
+        nonlocal inject
+        if inject:
+            inject = False
+            if threaded:
+                thread = threading.Thread(target=lambda: i._record(**first, **{field: value}))
+                thread.start()
+                thread.join(timeout=5)
+                assert not thread.is_alive()
+            else:
+                i._record(**first, **{field: value})
+        return 20 if getattr(c, field) == value else 10
+
+    configure(emit_llm_calls=True, credits=credits)
+    i = review_pending(monkeypatch, mode, lambda i: i._record(**first))
+    inject = True
+    i._record(**later)
+    assert not inject
+    i.end()
+    response = segments(analytics)[-1]
+    assert response["total_input_tokens"] == 100
+    assert response["llm_call_count"] == (1 if span_first else 2)
+    assert response["total_credits"] == 20
+    call = analytics.named("ai_llm_response_received")[-1]["properties"]
+    if span_first:
+        assert call["credits"] == 20
+        assert call[field] == value
+    assert sum(p.get("total_credits", 0) for p in segments(analytics)) == 20

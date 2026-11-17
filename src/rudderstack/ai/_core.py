@@ -2807,6 +2807,8 @@ class Interaction:
                 and (not from_span or not duplicate.usage_known)
             )
             explicit_source = duplicate is not None and duplicate.credits_explicit and not replaces_twin
+            pricing_twin = duplicate
+            pricing_revision = duplicate.pricing_revision if duplicate is not None else None
             credits_hook = _config.credits
             if (
                 credits is None
@@ -2895,6 +2897,15 @@ class Interaction:
                                 if (seen.provider or "", seen.response_id) == key and seen.agent_name is None:
                                     seen.agent_name = agent_name
                         return False
+            # A nested or concurrent repeat priced newer metadata while the twin hook ran.
+            if (
+                duplicate is not None
+                and duplicate is pricing_twin
+                and duplicate.pricing_revision != pricing_revision
+                and not call.credits_explicit
+            ):
+                credits = duplicate.credits
+                call.credits_explicit = duplicate.credits_explicit
             call.credits = credits
             if credit_source is not call and not explicit_source:
                 credit_source.credits = credits
