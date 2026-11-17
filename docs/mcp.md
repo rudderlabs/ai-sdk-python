@@ -90,6 +90,10 @@ Wrapping a server again replaces its options and keeps its state. Tracking never
 | `rudderstack.ai.mcp.wrap_mcp_event_sender(server, sender)` | Experimental: wraps a webhook sender to record `mcp_event_delivered`. |
 | `rudderstack.ai.openai_agents.rudderstack_mcp_tool_meta(resolver=None)` | Agent side: the `_meta` that joins the server's events to the answer ([below](#joining-the-calling-agent)). |
 
+## Error messages: observing the final response
+
+With content capture, failed request events and later events of the same request wait for the final response write. A failed write or flush, close, request end without a response, or no write completion within 10 seconds releases them without `error_message`. A late completion cannot add it. The SDK observes the HTTP body or SSE frame and stdio write/flush, in addition to the response streams; in-memory connections use stream acceptance. Responses and write errors are unchanged.
+
 ## Events
 
 Tool, prompt and argument names are emitted only when the server's own registry lists them (otherwise `unknown`; argument names are sorted by code point, with unlisted and duplicate names collapsed), `protocol_version` only as `YYYY-MM-DD` and client capabilities only from the MCP set (else `unknown`). `request_id` is an integer or whole-number float up to 9007199254740991 as a decimal string, any non-empty string `sha256:` plus the first 16 hex characters of its SHA-256, and anything else (empty, null, boolean, fraction, out of range) `unknown`; a declared-event callback's `request_id`, `argument_keys`, `invalid_arguments`, `tool_name` and client labels are replaced or cleaned the same way, under their snake_case names. Client name, title and version have Unicode control characters removed, whitespace collapsed and trimmed, and are capped at 64 code points (empty values are omitted; a title alone is kept). Call counters, client-seen windows, remembered and session clients and pending `input_required` continuations (dropped after an hour) are keyed by server, raw account, raw user and raw session or interaction ID, so one caller never inherits another's.

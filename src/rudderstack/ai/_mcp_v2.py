@@ -82,7 +82,8 @@ def _install_stream() -> None:
         try:
             return await handle(self, *args, **kwargs)
         finally:
-            capture.flush()  # no-op once the response write flushed it
+            if not capture.deferred:
+                capture.flush()
             _response.reset(token)
 
     @functools.wraps(write)
@@ -96,7 +97,8 @@ def _install_stream() -> None:
         except BaseException:
             capture.flush()
             raise
-        capture.flush(message)
+        if not capture.deferred:
+            capture.flush(message)
         return out
 
     setattr(observed_request, _PATCHED, True)

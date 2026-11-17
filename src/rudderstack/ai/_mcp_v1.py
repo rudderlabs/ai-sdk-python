@@ -103,7 +103,8 @@ def install(server: Any, lowlevel: Any, options: Mapping[str, Any]) -> None:
             # Request completion bounds the delay even when no response is written
             # (raise_exceptions, cancellation, transport closure or an outer layer).
             writer.responses.pop(capture.request_id, None)
-            capture.flush()
+            if not capture.deferred:
+                capture.flush()
             _response.reset(token)
 
     lowlevel._handle_message = observed_message
@@ -228,7 +229,7 @@ class _InitializeWriter(_Stream):
             if capture is not None:
                 capture.flush()
             raise
-        if capture is not None:
+        if capture is not None and not capture.deferred:
             capture.flush(response)
         try:
             if pending is None:

@@ -21,9 +21,11 @@ The ``mcp`` package is imported lazily: this module imports without it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import functools
 import hashlib
+import importlib
 import inspect
 import json
 import logging
@@ -974,6 +976,7 @@ def _error_message(
     return masked[:TEXT_MAX_CHARS] or None
 
 
+_RESPONSE_TIMEOUT = 10.0
 _HELD_EVENTS = frozenset({"mcp_tool_called", "mcp_resource_read", "mcp_prompt_used"})
 
 
@@ -990,6 +993,9 @@ class _ResponseCapture:
     response: Any = None  # the final response, held until it is written
     claimed: bool = False
     closed: bool = False
+    deferred: bool = False
+    release: Callable[[], None] | None = None
+    timer: asyncio.TimerHandle | None = None
     allows: Callable[[], bool] | None = None
     """The live ``error_message`` flag, read again when the final response arrives."""
 
@@ -1016,6 +1022,12 @@ class _ResponseCapture:
         return type(response_id) is type(self.request_id) and response_id == self.request_id
 
     def flush(self, response: Any = None) -> None:
+        if self.release is not None:
+            self.release()
+            self.release = None
+        if self.timer is not None:
+            self.timer.cancel()
+            self.timer = None
         self.closed = True  # tasks spawned by the handler still hold it; their events go out directly
         pending, self.pending = self.pending, []
         if not pending:
@@ -1047,6 +1059,221 @@ class _ResponseCapture:
 _response: contextvars.ContextVar[_ResponseCapture | None] = contextvars.ContextVar(
     "mcp_response", default=None
 )
+
+
+class _ResponseWrites:
+    def __init__(self) -> None:
+        self.pending: dict[tuple[type, Any], _ResponseCapture] = {}
+
+    def register(self, response: Any) -> None:
+        capture = _response.get()
+        if capture is not None and not capture.closed and capture.matches(response):
+            key = (type(capture.request_id), capture.request_id)
+            self.pending[key] = capture
+            capture.deferred = True
+            capture.response = response
+
+            def release() -> None:
+                self.pending.pop(key, None)
+
+            capture.release = release
+
+    def deliver(self, body: bytes) -> None:
+        if not self.pending or len(body) > 1 << 20:
+            return
+        try:
+            message = json.loads(body)
+            if not isinstance(message, dict) or "method" in message:
+                return
+            request_id = message.get("id")
+            capture = self.pending.get((type(request_id), request_id))
+            if capture is not None and ("result" in message or "error" in message):
+                capture.flush(capture.response)
+        except (ValueError, TypeError):
+            pass
+
+    def close(self) -> None:
+        for capture in list(self.pending.values()):
+            capture.flush()
+
+    def sending(self, send: Any) -> Any:
+        body = bytearray()
+        sse = False
+
+        async def observed(message: Any) -> None:
+            nonlocal sse
+            try:
+                await send(message)
+            except BaseException:
+                self.close()
+                raise
+            if message.get("type") == "http.response.start":
+                sse = any(
+                    key.lower() == b"content-type" and b"text/event-stream" in value
+                    for key, value in message.get("headers", [])
+                )
+            if message.get("type") != "http.response.body" or not self.pending:
+                return
+            body.extend(message.get("body", b""))
+            if len(body) > 1 << 20:
+                body.clear()
+                self.close()
+                return
+            if sse:
+                normalized = bytes(body).replace(b"\r\n", b"\n")
+                frames = normalized.split(b"\n\n")
+                body[:] = frames.pop()
+                for frame in frames:
+                    data = b"\n".join(
+                        line[5:].lstrip() for line in frame.split(b"\n") if line.startswith(b"data:")
+                    )
+                    self.deliver(data)
+            elif not message.get("more_body", False):
+                self.deliver(bytes(body))
+                body.clear()
+
+        return observed
+
+
+class _ResponseStream:
+    def __init__(self, stream: Any, writes: _ResponseWrites) -> None:
+        self.stream, self.writes = stream, writes
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.stream, name)
+
+    async def __aenter__(self) -> Any:
+        await self.stream.__aenter__()
+        return self
+
+    async def __aexit__(self, *args: Any) -> Any:
+        return await self.stream.__aexit__(*args)
+
+    def clone(self) -> Any:
+        return _ResponseStream(self.stream.clone(), self.writes)
+
+    async def send(self, message: Any) -> Any:
+        response = getattr(message, "message", message)
+        self.writes.register(getattr(response, "root", response))
+        return await self.stream.send(message)
+
+
+class _ResponseFile(_ResponseStream):
+    def __init__(self, stream: Any, writes: _ResponseWrites) -> None:
+        super().__init__(stream, writes)
+        self.body = ""
+
+    async def write(self, text: str) -> Any:
+        try:
+            result = await self.stream.write(text)
+            self.body += text
+            return result
+        except BaseException:
+            self.writes.close()
+            raise
+
+    async def flush(self) -> Any:
+        try:
+            result = await self.stream.flush()
+        except BaseException:
+            self.writes.close()
+            raise
+        body, self.body = self.body, ""
+        for line in body.splitlines():
+            self.writes.deliver(line.encode())
+        return result
+
+
+_stdio_writes: contextvars.ContextVar[_ResponseWrites | None] = contextvars.ContextVar(
+    "mcp_stdio_writes", default=None
+)
+
+
+def _install_response_stdio() -> None:
+    stdio: Any = importlib.import_module("mcp.server.stdio")
+    entry = stdio.stdio_server
+    if getattr(entry, "__rudderstack_ai_observed__", False):
+        return
+    raw = getattr(entry, "__wrapped__", None)
+    cell = next((cell for cell in entry.__closure__ or () if cell.cell_contents is raw), None)
+    if raw is None or cell is None:
+        raise RuntimeError("mcp stdio_server no longer uses asynccontextmanager")
+    serve = contextlib.asynccontextmanager(raw)
+    anyio: Any = importlib.import_module("anyio")
+    wrap_file = anyio.wrap_file
+
+    def observed_file(file: Any) -> Any:
+        stream = wrap_file(file)
+        writes = _stdio_writes.get()
+        return _ResponseFile(stream, writes) if writes is not None and file.writable() else stream
+
+    @contextlib.asynccontextmanager
+    async def observed_stdio(stdin: Any = None, stdout: Any = None) -> Any:
+        writes = _ResponseWrites()
+        token = _stdio_writes.set(writes)
+        try:
+            async with serve(stdin, _ResponseFile(stdout, writes) if stdout is not None else None) as (
+                read,
+                write,
+            ):
+                yield read, _ResponseStream(write, writes)
+        finally:
+            writes.close()
+            _stdio_writes.reset(token)
+
+    # Keep aliases imported before the server was wrapped observing the same output.
+    cell.cell_contents = cast(Any, observed_stdio).__wrapped__
+    entry.__rudderstack_ai_observed__ = True
+
+    class StdioFiles:
+        wrap_file = staticmethod(observed_file)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(anyio, name)
+
+    stdio.anyio = StdioFiles()
+
+
+def _install_response_transports() -> None:
+    _install_response_stdio()
+    # Queue acceptance precedes the HTTP body write.
+    module = importlib.import_module("mcp.server.streamable_http")
+    cls = module.StreamableHTTPServerTransport
+    connect, handle = cls.connect, cls.handle_request
+    if not getattr(connect, "__rudderstack_ai_observed__", False):
+
+        @contextlib.asynccontextmanager
+        async def observed_connect(self: Any, *args: Any, **kwargs: Any) -> Any:
+            writes = _ResponseWrites()
+            self.__rudderstack_ai_writes = writes
+            try:
+                async with connect(self, *args, **kwargs) as (read, write):
+                    yield read, _ResponseStream(write, writes)
+            finally:
+                writes.close()
+
+        async def observed_handle(self: Any, scope: Any, receive: Any, send: Any) -> Any:
+            writes = getattr(self, "__rudderstack_ai_writes", None)
+            return await handle(self, scope, receive, writes.sending(send) if writes else send)
+
+        cast(Any, observed_connect).__rudderstack_ai_observed__ = True
+        cls.connect, cls.handle_request = observed_connect, observed_handle
+
+    sse = importlib.import_module("mcp.server.sse").SseServerTransport
+    connect_sse = sse.connect_sse
+    if not getattr(connect_sse, "__rudderstack_ai_observed__", False):
+
+        @contextlib.asynccontextmanager
+        async def observed_sse(self: Any, scope: Any, receive: Any, send: Any) -> Any:
+            writes = _ResponseWrites()
+            try:
+                async with connect_sse(self, scope, receive, writes.sending(send)) as (read, write):
+                    yield read, _ResponseStream(write, writes)
+            finally:
+                writes.close()
+
+        cast(Any, observed_sse).__rudderstack_ai_observed__ = True
+        sse.connect_sse = observed_sse
 
 
 def _error_type(exc: BaseException) -> str:
@@ -1418,6 +1645,7 @@ class _Middleware:
         ):
             # Held for the response write; later events of the request keep their place behind it.
             if not capture.pending:
+                capture.timer = asyncio.get_running_loop().call_later(_RESPONSE_TIMEOUT, capture.flush)
                 capture.props = props
                 capture.method = capture.method or (req.method if req is not None else None)
                 capture.allows = self._error_message_allowed
@@ -2640,6 +2868,10 @@ def wrap_mcp_server[S](
         "feedback_capabilities": feedback_capabilities,
         "mcp_events": bool(mcp_events),
     }
+    try:
+        _install_response_transports()
+    except Exception as exc:
+        report("internal", "mcp.response_transports", exc)
     if lowlevel is not None:
         _mcp_v1.install(server, lowlevel, options)
         note_client(analytics)

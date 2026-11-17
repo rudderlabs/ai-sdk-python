@@ -37,8 +37,46 @@ def observed(mode):
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case["name"])
-def test_error_message_fixture(local_analytics, case):
-    assert rmcp._error_message(result=case.get("result"), error=case.get("error")) == case["expected"]
+async def test_error_message_fixture(local_analytics, case):
+    if not case.get("write"):
+        assert rmcp._error_message(result=case.get("result"), error=case.get("error")) == case.get("expected")
+        return
+    rmcp.wrap_mcp_server(build("lowlevel", "rpc"), analytics=local_analytics.client)
+    props, emitted = {}, []
+    capture = rmcp._ResponseCapture(1, "tools/call", [lambda: emitted.append(props.copy())], props)
+
+    class Stream:
+        async def send(self, message):
+            if case["write"] == "fails":
+                raise anyio.BrokenResourceError
+
+    response = (
+        types.JSONRPCError(jsonrpc="2.0", id=1, error=types.ErrorData(**case["error"]))
+        if "error" in case
+        else types.JSONRPCResponse(jsonrpc="2.0", id=1, result=case["result"])
+    )
+    if V1:
+        from rudderstack.ai import _mcp_v1
+
+        server = build("lowlevel", "rpc")
+        writer = _mcp_v1._InitializeWriter(Stream(), _mcp_v1._InitializeReader(Stream(), server), server)
+        writer.responses[1] = capture
+        message = importlib.import_module("mcp.shared.message").SessionMessage(types.JSONRPCMessage(response))
+        with contextlib.suppress(anyio.BrokenResourceError):
+            await writer.send(message)
+    else:
+        from mcp.shared.jsonrpc_dispatcher import JSONRPCDispatcher
+
+        dispatcher = type("Dispatcher", (), {"_write_stream": Stream()})()
+        capture.writer = dispatcher
+        token = rmcp._response.set(capture)
+        try:
+            with contextlib.suppress(anyio.BrokenResourceError):
+                await JSONRPCDispatcher._write(dispatcher, response)
+        finally:
+            rmcp._response.reset(token)
+    assert len(emitted) == 1
+    assert emitted[0].get("error_message") == case.get("expected")
 
 
 @pytest.mark.parametrize(
@@ -1125,3 +1163,222 @@ async def test_error_message_follows_a_rewrap_before_the_response(analytics):
     props = analytics.one("mcp_tool_called")["properties"]
     assert props["tool_status"] == "error"
     assert "error_message" not in props
+
+
+@pytest.mark.parametrize("method", ["tools/call", "resources/read", "prompts/get"])
+async def test_unresolved_write_times_out_without_message(local_analytics, monkeypatch, method):
+    monkeypatch.setattr(rmcp, "_RESPONSE_TIMEOUT", 0.01, raising=False)
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+    emitted = []
+    monkeypatch.setattr(
+        middleware, "_emit", lambda event, req, props, *args: emitted.append((event, props.copy()))
+    )
+    capture = rmcp._ResponseCapture(1, method, claimed=True)
+    token = rmcp._response.set(capture)
+    try:
+        event = {
+            "tools/call": "mcp_tool_called",
+            "resources/read": "mcp_resource_read",
+            "prompts/get": "mcp_prompt_used",
+        }[method]
+        middleware._send(event, None, {"tool_status": "error", "error_type": "api_error"})
+        middleware._send("lookup_failed", None, {})
+        assert not emitted
+        await anyio.sleep(0.03)
+        assert [name for name, _ in emitted] == [event, "lookup_failed"]
+        assert "error_message" not in emitted[0][1]
+        capture.flush(
+            types.JSONRPCError(jsonrpc="2.0", id=1, error=types.ErrorData(code=0, message="Late text"))
+        )
+        assert len(emitted) == 2
+    finally:
+        capture.flush()
+        rmcp._response.reset(token)
+
+
+@pytest.mark.parametrize("stateless", [False, True], ids=["stateful", "stateless"])
+@pytest.mark.parametrize("failed_write", [True, False], ids=["fails", "succeeds"])
+@pytest.mark.parametrize("json_response", [True, False], ids=["json", "sse"])
+@pytest.mark.parametrize("modern", [False, True], ids=["stream", "modern"])
+async def test_http_final_body_write_failure(local_analytics, json_response, modern, failed_write, stateless):
+    if V1 and modern:
+        pytest.skip("modern HTTP requires MCP 2.x")
+    import httpx
+
+    serve_http = importlib.import_module("test_mcp_v1" if V1 else "mcp_support").serve_http
+
+    server = build("highlevel", "error")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    if V1:
+        server.settings.json_response = json_response
+        server.settings.stateless_http = stateless
+        app = server.streamable_http_app()
+    else:
+        app = server.streamable_http_app(json_response=json_response, stateless_http=stateless)
+
+    async def failing_app(scope, receive, send):
+        async def failing_send(message):
+            if (
+                failed_write
+                and message["type"] == "http.response.body"
+                and TEXT.encode() in message.get("body", b"")
+            ):
+                raise anyio.BrokenResourceError
+            await send(message)
+
+        await app(scope, receive, failing_send)
+
+    with serve_http(failing_app) as url:
+        async with httpx.AsyncClient(base_url=url) as client:
+            headers = {"Accept": "application/json, text/event-stream"}
+            if not modern:
+                initialized = await client.post(
+                    "/mcp",
+                    headers=headers,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 0,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-11-25",
+                            "capabilities": {},
+                            "clientInfo": {"name": "test", "version": "1"},
+                        },
+                    },
+                )
+                session = initialized.headers.get("mcp-session-id")
+                if session:
+                    headers["mcp-session-id"] = session
+                headers["mcp-protocol-version"] = "2025-11-25"
+                await client.post(
+                    "/mcp", headers=headers, json={"jsonrpc": "2.0", "method": "notifications/initialized"}
+                )
+            else:
+                headers.update(
+                    {"mcp-protocol-version": "2026-07-28", "mcp-method": "tools/call", "mcp-name": "lookup"}
+                )
+            try:
+                response = await client.post(
+                    "/mcp",
+                    headers=headers,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "lookup",
+                            "arguments": {},
+                            **(
+                                {
+                                    "_meta": {
+                                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                                        "io.modelcontextprotocol/clientCapabilities": {},
+                                    }
+                                }
+                                if modern
+                                else {}
+                            ),
+                        },
+                    },
+                )
+                assert response.status_code == 200
+            except (httpx.HTTPError, anyio.BrokenResourceError):
+                pass
+            await anyio.sleep(0.1)
+    if failed_write:
+        assert "error_message" not in properties(local_analytics)
+    else:
+        assert "Warehouse timed out for [email]" in properties(local_analytics)["error_message"]
+
+
+@pytest.mark.parametrize("failure", ["write", "flush"])
+async def test_stdio_final_write_failure(local_analytics, failure):
+    import mcp.server.stdio as stdio
+
+    serve_stdio = stdio.stdio_server
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client)
+    assert anyio.wrap_file.__name__ == "wrap_file"
+    gate = anyio.Event()
+    emitted, props = [], {}
+    capture = rmcp._ResponseCapture(1, "tools/call", [lambda: emitted.append(props.copy())], props)
+    response = types.JSONRPCError(
+        jsonrpc="2.0", id=1, error=types.ErrorData(code=0, message="Never delivered")
+    )
+
+    class Input:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            await anyio.sleep_forever()
+
+    class Output:
+        async def write(self, text):
+            if failure == "write":
+                await gate.wait()
+                raise anyio.BrokenResourceError
+            return len(text)
+
+        async def flush(self):
+            await gate.wait()
+            raise anyio.BrokenResourceError
+
+    with contextlib.suppress(BaseExceptionGroup):
+        async with serve_stdio(stdin=Input(), stdout=Output()) as (_, stream):
+            if V1:
+                from rudderstack.ai import _mcp_v1
+
+                writer = _mcp_v1._InitializeWriter(stream, _mcp_v1._InitializeReader(Input(), server), server)
+                writer.responses[1] = capture
+                message = importlib.import_module("mcp.shared.message").SessionMessage(
+                    types.JSONRPCMessage(response)
+                )
+                token = rmcp._response.set(capture)
+                try:
+                    await writer.send(message)
+                finally:
+                    rmcp._response.reset(token)
+            else:
+                from mcp.shared.jsonrpc_dispatcher import JSONRPCDispatcher
+
+                dispatcher = type("Dispatcher", (), {"_write_stream": stream})()
+                capture.writer = dispatcher
+                token = rmcp._response.set(capture)
+                try:
+                    await JSONRPCDispatcher._write(dispatcher, response)
+                finally:
+                    rmcp._response.reset(token)
+            held = not emitted
+            gate.set()
+    assert held, "event emitted after queue acceptance, before stdout completes"
+    assert emitted == [{}]
+
+
+async def test_legacy_sse_final_write_failure(local_analytics):
+    server = build("highlevel", "error")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    app = server.sse_app()
+    serve_http = importlib.import_module("test_mcp_v1" if V1 else "mcp_support").serve_http
+
+    async def failing_app(scope, receive, send):
+        async def failing_send(message):
+            if message["type"] == "http.response.body" and TEXT.encode() in message.get("body", b""):
+                raise anyio.BrokenResourceError
+            await send(message)
+
+        await app(scope, receive, failing_send)
+
+    from mcp.client.session import ClientSession
+    from mcp.client.sse import sse_client
+
+    with serve_http(failing_app) as url, contextlib.suppress(BaseExceptionGroup):
+        async with sse_client(f"{url}/sse") as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            with anyio.move_on_after(0.3):
+                await client.call_tool("lookup", {})
+    assert "error_message" not in properties(local_analytics)
