@@ -4329,6 +4329,8 @@ class Interaction:
             if "credits_explicit" not in p:
                 restored["credits_explicit"] = restored["credits"] is not None
             call = _Call(**restored)
+            if call.error_type and not call.credits_explicit:
+                call.credits = None
             sequence = p.get("report_sequence")
             call.report_sequence = (
                 int(sequence) - 1

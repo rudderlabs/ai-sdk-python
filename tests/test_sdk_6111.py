@@ -789,7 +789,7 @@ def test_r1_cancelled_repeats_cannot_acquire_explicit_credits(analytics, monkeyp
 @pytest.mark.parametrize("error", ["timeout", "api_error", "rate_limit", "content_filter"])
 @pytest.mark.parametrize("field", ["agent_name", "call_purpose", "fallback_used", "byok"])
 @pytest.mark.parametrize("explicit", [None, True, False])
-def test_r2_legacy_failed_pending_calls_keep_credits(analytics, error, field, explicit):
+def test_r2_legacy_failed_pending_calls_keep_explicit_credits(analytics, error, field, explicit):
     fixture = json.loads(
         (Path(__file__).parents[1] / "spec/fixtures/pause-pending-usage-v0.1.json").read_text()
     )["legacy_failed_credits"]
@@ -807,8 +807,14 @@ def test_r2_legacy_failed_pending_calls_keep_credits(analytics, error, field, ex
     )
     interaction.end()
     response = segments(analytics)[-1]
-    assert {key: response.get(key) for key in fixture["expected"]} == fixture["expected"]
-    assert analytics.named("ai_llm_response_received")[0]["properties"]["credits"] == 7
+    expected = dict(fixture["expected"])
+    if explicit is False:
+        expected.pop("total_credits")
+        assert "total_credits" not in response
+        assert "credits" not in analytics.named("ai_llm_response_received")[0]["properties"]
+    else:
+        assert analytics.named("ai_llm_response_received")[0]["properties"]["credits"] == 7
+    assert {key: response.get(key) for key in expected} == expected
 
 
 def review_pending(monkeypatch, mode, record):
