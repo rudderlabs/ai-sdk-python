@@ -832,7 +832,7 @@ class _Listing:
         for template, parsed in self._templates.items():
             try:
                 if parsed is not None and parsed.match(uri) is not None:
-                    return template
+                    return _cap(template)
             except Exception:
                 logger.debug("rudderstack.ai: resource template %s failed to match", template, exc_info=True)
         return None
@@ -2193,7 +2193,8 @@ class _Middleware:
         identity = _Identity(auth_method="none" if auth is None else "oauth")
         if auth is not None:
             identity.set_id("user_id", getattr(auth, "subject", None))
-        if self.identify is not None and auth is not None:
+        # Called without a token too, as for requests (and as Node and Go do).
+        if self.identify is not None:
             try:
                 found = self.identify(auth, None) if self.identify_context else self.identify(auth)
                 if inspect.isawaitable(found):
