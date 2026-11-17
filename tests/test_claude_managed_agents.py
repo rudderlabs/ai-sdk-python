@@ -2390,6 +2390,247 @@ def test_ignores_a_resume_snapshot_each_turn_is_its_own_answer(analytics, is_asy
     assert len({*ids, snapshot["interaction_id"]}) == 3
 
 
+_BLOCKING_OPTIONS = {
+    "user_id": "u",
+    "session": {"id": "blocking-regression"},
+    "model": "claude-haiku-5-5",
+}
+
+
+def _blocking_idle(ids: list[str]) -> dict[str, Any]:
+    return {"type": "session.status_idle", "stop_reason": {"type": "requires_action", "event_ids": ids}}
+
+
+def _blocking_reply(kind: str, tool_id: str, event_id: str | None = None) -> dict[str, Any]:
+    if kind == "confirmation":
+        return {
+            "type": "user.tool_confirmation",
+            "id": event_id or f"reply-{tool_id}",
+            "tool_use_id": tool_id,
+            "result": "allow",
+        }
+    return {
+        "type": "user.custom_tool_result",
+        "id": event_id or f"reply-{tool_id}",
+        "custom_tool_use_id": tool_id,
+        "content": [{"type": "text", "text": "done"}],
+    }
+
+
+def _blocking_opening(kinds: list[str]) -> list[dict[str, Any]]:
+    return [
+        {"type": "user.message", "id": "prompt"},
+        {
+            "type": "span.model_request_end",
+            "id": "model",
+            "model_usage": {"input_tokens": 10, "output_tokens": 2},
+        },
+        *[
+            {
+                "type": "agent.tool_use" if kind == "confirmation" else "agent.custom_tool_use",
+                "id": f"tool-{i}",
+                "name": f"tool_{i}",
+                "evaluated_permission": "ask",
+            }
+            for i, kind in enumerate(kinds)
+        ],
+        _blocking_idle([f"tool-{i}" for i in range(len(kinds))]),
+    ]
+
+
+async def _blocking_stream(events: list[dict[str, Any]], end: str = "clean") -> None:
+    failure = RuntimeError("stream disconnected")
+
+    async def source() -> AsyncIterator[dict[str, Any]]:
+        for event in events:
+            yield event
+        if end == "failed":
+            raise failure
+
+    async def read() -> None:
+        async with contextlib.aclosing(atrack_session_events(source(), **_BLOCKING_OPTIONS)) as tracked:
+            count = 0
+            async for _ in tracked:
+                count += 1
+                if end == "closed" and count == len(events):
+                    break
+
+    if end == "failed":
+        with pytest.raises(RuntimeError, match="stream disconnected") as caught:
+            await read()
+        assert caught.value is failure
+    else:
+        await read()
+
+
+def _blocking_carried(owner: str) -> Any:
+    turns = (
+        claude_managed_agents._paused_turns if owner == "adapter" else claude_managed_agents._borrowed_turns
+    )
+    return turns.get(_BLOCKING_OPTIONS["session"]["id"])
+
+
+def _blocking_tracker() -> Any:
+    return claude_managed_agents._SessionTracker(
+        session=_BLOCKING_OPTIONS["session"],
+        model=_BLOCKING_OPTIONS["model"],
+        agent_name=None,
+        analytics=None,
+        interaction=None,
+        conversation_id=None,
+        options={"user_id": _BLOCKING_OPTIONS["user_id"]},
+    )
+
+
+def _blocking_counted_once(analytics: Any, count: int = 2) -> None:
+    rudderstack.ai.flush()
+    responses = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert len({r["interaction_id"] for r in responses}) == 1
+    assert all(r["response_status"] in ("paused", "success") for r in responses)
+    assert responses[-1]["response_status"] == "success"
+    for key, expected in {
+        "tool_call_count": count,
+        "llm_call_count": 1,
+        "total_input_tokens": 10,
+        "total_output_tokens": 2,
+    }.items():
+        assert sum(r.get(key, 0) for r in responses) == expected, key
+    assert len(analytics.named("ai_user_prompt_created")) == 1
+
+
+@pytest.mark.parametrize("owner", ["adapter", "interaction"])
+@pytest.mark.parametrize("kind", ["confirmation", "custom", "mixed"])
+@pytest.mark.parametrize("order", ["forward", "reverse"])
+@pytest.mark.parametrize("end", ["clean", "closed", "failed"])
+async def test_blocking_split_replies(analytics, owner, kind, order, end):
+    rudderstack.ai.configure(tool_breakdown=True, limits=None)
+    kinds = ["confirmation", "custom"] if kind == "mixed" else [kind, kind]
+    first, second = (0, 1) if order == "forward" else (1, 0)
+    with ai_interaction(user_id="u") if owner == "interaction" else contextlib.nullcontext():
+        initial = [*_blocking_opening(kinds), _blocking_reply(kinds[first], f"tool-{first}")]
+        await _blocking_stream(initial, end)
+        # The remaining call keeps the turn waiting, including for caller-owned answers.
+        carried = _blocking_carried(owner)
+        if owner == "adapter":
+            assert analytics.named("ai_response_received")[-1]["properties"]["response_status"] == "paused"
+        assert carried is not None
+        assert carried.state.outstanding == {f"tool-{second}"}
+        assert carried.state.waiting == ("deferred_tool" if kind == "custom" else "approval")
+        # Replayed history must not record tools, replies or model usage a second time.
+        await _blocking_stream(
+            [
+                *initial,
+                _blocking_reply(kinds[second], f"tool-{second}"),
+                {"type": "session.status_running"},
+                {"type": "session.status_idle", "stop_reason": {"type": "end_turn"}},
+            ]
+        )
+    _blocking_counted_once(analytics)
+
+
+@pytest.mark.parametrize("owner", ["adapter", "interaction"])
+@pytest.mark.parametrize("extra", ["duplicate", "unrelated", "second idle", "empty reconnect"])
+async def test_blocking_outstanding_replies(analytics, owner, extra):
+    rudderstack.ai.configure(tool_breakdown=True, limits=None)
+    with ai_interaction(user_id="u") if owner == "interaction" else contextlib.nullcontext():
+        initial = [*_blocking_opening(["custom", "custom"]), _blocking_reply("custom", "tool-0")]
+        if extra == "duplicate":
+            initial.append(_blocking_reply("custom", "tool-0", "duplicate"))
+        if extra == "unrelated":
+            initial.append(_blocking_reply("custom", "unknown"))
+        # A later idle naming only the new call must retain the older outstanding call.
+        if extra == "second idle":
+            initial.append(_blocking_idle(["tool-2"]))
+        await _blocking_stream(initial)
+        if extra == "empty reconnect":
+            await _blocking_stream([_blocking_reply("custom", "unknown")])
+        carried = _blocking_carried(owner)
+        assert carried is not None
+        assert carried.state.waiting == "deferred_tool"
+        if extra == "second idle":
+            await _blocking_stream([_blocking_reply("custom", "tool-1")])
+            still_waiting = _blocking_carried(owner)
+            assert still_waiting is not None
+            assert still_waiting.state.waiting == "deferred_tool"
+        await _blocking_stream(
+            [
+                _blocking_reply("custom", "tool-2" if extra == "second idle" else "tool-1"),
+                {"type": "session.status_idle", "stop_reason": {"type": "end_turn"}},
+            ]
+        )
+    _blocking_counted_once(analytics)
+
+
+@pytest.mark.parametrize("owner", ["adapter", "interaction"])
+@pytest.mark.parametrize("kind", ["confirmation", "custom"])
+async def test_blocking_child_replies(analytics, owner, kind):
+    rudderstack.ai.configure(tool_breakdown=True, limits=None)
+    with ai_interaction(user_id="u") if owner == "interaction" else contextlib.nullcontext():
+        initial = _blocking_opening([kind, "custom"])
+        initial[2]["session_thread_id"] = "child"
+        await _blocking_stream([*initial, _blocking_reply(kind, "tool-0")])
+        carried = _blocking_carried(owner)
+        assert carried is not None
+        assert carried.state.outstanding == {"tool-1"}
+        await _blocking_stream(
+            [
+                _blocking_reply("custom", "tool-1"),
+                {"type": "session.status_idle", "stop_reason": {"type": "end_turn"}},
+            ]
+        )
+    _blocking_counted_once(analytics, 1)
+
+
+@pytest.mark.parametrize("kind", ["confirmation", "custom", "mixed"])
+def test_blocking_all_replies_clear_waiting_without_running(analytics, kind):
+    rudderstack.ai.configure(limits=None)
+    kinds = ["confirmation", "custom"] if kind == "mixed" else [kind, kind]
+    tracker = _blocking_tracker()
+    for event in _blocking_opening(kinds):
+        tracker.observe(event)
+    tracker.observe(_blocking_reply(kinds[1], "tool-1"))
+    assert tracker._turn is not None
+    assert tracker._turn.state.waiting == ("deferred_tool" if kind == "custom" else "approval")
+    tracker.observe(_blocking_reply(kinds[0], "tool-0"))
+    assert tracker._turn.state.waiting is None
+    assert tracker._turn.state.outstanding == set()
+    tracker.close()
+    assert analytics.one("ai_response_received")["properties"]["response_status"] == "cancelled"
+    assert len(claude_managed_agents._paused_turns) == 0
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "session.status_running",
+        "session.status_rescheduled",
+        "agent.thinking",
+        "span.model_request_start",
+        "event_start",
+    ],
+)
+async def test_blocking_resumed_work_clears_wait_on_reconnect(analytics, kind):
+    rudderstack.ai.configure(limits=None)
+    await _blocking_stream([*_blocking_opening(["custom", "custom"]), _blocking_reply("custom", "tool-0")])
+    assert analytics.one("ai_response_received")["properties"]["response_status"] == "paused"
+    tracker = _blocking_tracker()
+    tracker.observe(
+        {"type": kind, "event": {"id": "preview", "type": "agent.message"}}
+        if kind == "event_start"
+        else {"type": kind}
+    )
+    # A running status may defer opening until the next event.
+    if tracker._turn is None:
+        tracker.observe(_blocking_reply("custom", "unknown"))
+    assert tracker._turn is not None
+    assert tracker._turn.state.waiting is None
+    assert tracker._turn.state.outstanding == set()
+    tracker.close()
+    responses = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert [r["response_status"] for r in responses] == ["paused", "cancelled"]
+    assert len({r["interaction_id"] for r in responses}) == 1
+
+
 def _whole_event(kind: str, **extra: Any) -> dict[str, Any]:
     return {"type": kind, **extra}
 
@@ -2795,6 +3036,8 @@ def test_covers_every_real_opened_turn_field_with_state_or_the_explicit_stream_l
         "calls",
         "tools",
         "recorded",
+        "waiting",
+        "outstanding",
         "blocking",
         "answer",
         "interrupted",
