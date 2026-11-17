@@ -156,7 +156,7 @@ class SpanHandle:
     pending_completion: Callable[[], None] | None = None
     completion_lock: Any = field(default_factory=threading.RLock, repr=False, compare=False)
     completion_depth: int = 0
-    completion_idle: threading.Event = field(default_factory=_idle_event, repr=False, compare=False)
+    _completion_idle: threading.Event | None = field(default=None, repr=False, compare=False)
     sending: bool = False
     integration_span: SpanHandle | None = None
     finished_ns: int | None = None
@@ -172,6 +172,14 @@ class SpanHandle:
     """This call covers an inner OTel model-call span that every RudderStack processor drops."""
     delivery_core: dict[str, Any] | None = None
     """The message core admitted before suppression; an oversized completion sheds around it."""
+
+    @property
+    def completion_idle(self) -> threading.Event:
+        """Allocate completion coordination when used; disabled spans never need it."""
+        with self.completion_lock:
+            if self._completion_idle is None:
+                self._completion_idle = _idle_event()
+            return self._completion_idle
 
     def set_attributes(self, attributes: dict[str, Any]) -> None:
         """Add attributes while retaining the operation and source chosen at entry."""
@@ -388,7 +396,7 @@ def begin_wrapper(
             active,
             integration_span=active,
             completion_lock=threading.RLock(),
-            completion_idle=_idle_event(),
+            _completion_idle=None,
             completion_depth=0,
         )
     name = f"chat {model}" if model else "chat"
@@ -628,7 +636,7 @@ def wrapper_details(details: dict[str, Any] | None, *, completion: bool = False)
 @contextlib.contextmanager
 def completion_scope(handle: SpanHandle | None) -> Any:
     """Mark active completion so flush cannot cancel it; callbacks run without a lock."""
-    if handle is None:
+    if handle is None or not handle.span_id:
         yield
         return
     with handle.completion_lock:
