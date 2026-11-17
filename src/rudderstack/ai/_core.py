@@ -2912,6 +2912,7 @@ class Interaction:
                     return None
 
                 segment_calls = self._calls
+                priced_target = duplicate
                 credits = price(credit_source, call_count)
                 if self.ended and not (from_span and self.accepts_span_calls):
                     return False
@@ -2963,7 +2964,11 @@ class Interaction:
                             (seen for seen in self._calls if (seen.provider or "", seen.response_id) == key),
                             None,
                         )
-                        if retained is not None and not retained.credits_explicit:
+                        if (
+                            retained is not None
+                            and retained is priced_target
+                            and not retained.credits_explicit
+                        ):
                             retained.credits = credits
                         if agent_name:
                             for seen in self._calls:
