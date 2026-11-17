@@ -1,11 +1,12 @@
 """SDK-6938 hand-back state table (handback-state-table.md), using real wrapped requests.
 R1: send E1/E2/E3 exactly once in order, including late settlement. R2: report failed
-sends without app exceptions. R3: deadline and hand-back drains retain the failed head
-and tail while the loop is open, retrying on restart or another drain.
-Ordinary pre-deadline failures drop as base does.
+sends without app exceptions. R3: stopped-loop deadline and hand-back drains retain
+heads that fail because the loop is not running, and their tails, until the next drain.
+Other failures, including running-loop deadline failures, drop and report as base does.
 R4: drop failed sends only after close or without an owning loop.
 R5: the deadline prefers the live request loop/token; otherwise the timer drains.
-R6: release timers, captures and queues after drain/close.
+R6: release timers, captures and queues after drain/close; queued hand-backs must not
+retain an emptied capture on a stopped loop.
 R7: redactors and analytics use the request context. R8: keep the first BaseException,
 finish cleanup and hand-back, then re-raise it only in that drainer.
 """
@@ -90,6 +91,9 @@ for request in (1, 2):
         ("running", "pre", "loop", "D", "loop"),
         ("running", "at", "timer", "B", "loop"),
         ("stopped_then_restarted", "at", "worker", "B", "loop"),
+        ("stopped_never_restarted", "at", "worker_loop", "B", "worker_loop"),
+        ("stopped_then_restarted", "at", "worker_loop", "B", "worker_loop"),
+        ("stopped_then_closed", "at", "worker_loop", "B", "worker_loop"),
         ("closed_before_deadline", "at", "timer", "B", "drop"),
         ("no_loop", "pre", "worker", "D", "caller"),
         ("trio", "at", "timer", "B", "loop"),
@@ -100,6 +104,8 @@ for transition in ("handoff_close", "handoff_worker_restart", "busy_many", "anal
     CASES.append(Case("running", "loop", "B", "at", "loop", transition=transition))
 
 CASES.append(Case("trio", "loop", "B", "at", "loop", transition="busy_many"))
+for request in range(3):
+    CASES.append(Case("running", "loop", "B", "at", "loop", request, "deadline_transient"))
 
 
 @pytest.mark.parametrize("redactor_context", [False, True], ids=["default", "request_context"])
@@ -121,6 +127,7 @@ def test_hold_matrix(local_analytics, monkeypatch, case, redactor_context):
     workers = []
     settled = False
     redacted_in = []
+    worker_drained_first = case.state.startswith("stopped") and case.after == "worker_loop"
 
     def context_redact(text):
         redacted_in.append(correlation.get())
@@ -167,6 +174,8 @@ def test_hold_matrix(local_analytics, monkeypatch, case, redactor_context):
                     asyncio.get_running_loop()
             if case.transition == "analytics_base" and name == event:
                 raise KeyboardInterrupt("analytics interrupted")
+            if case.transition == "deadline_transient" and name == event and len(attempts) == 1:
+                raise RuntimeError("transient client error")
             capture_order.append(id(rmcp._response.get()))
             sent.append(
                 (
@@ -295,7 +304,9 @@ def test_hold_matrix(local_analytics, monkeypatch, case, redactor_context):
                 assert not sent
                 assert all(timer.is_alive() for timer in timers)
             await anyio.sleep(0.04)
-            assert len(sent) == count * (2 if case.request == 0 else 1) + 1
+            assert len(sent) == count * (2 if case.request == 0 else 1) + 1 - (
+                case.transition == "deadline_transient"
+            )
             if case.timing == "post":
                 before = list(sent)
                 settled = True
@@ -355,7 +366,9 @@ def test_hold_matrix(local_analytics, monkeypatch, case, redactor_context):
                 if case.state.startswith("stopped") and case.client == "B" and case.emitter == "worker":
                     assert not sent  # R3: W may not drop the failed head or overtake it.
                     assert len(capture.pending) == (3 if case.request == 0 else 2)
-            if case.state == "stopped_then_restarted" or case.transition == "handoff_worker_restart":
+            if (case.state == "stopped_then_restarted" and not worker_drained_first) or (
+                case.transition == "handoff_worker_restart"
+            ):
                 if case.transition == "handoff_worker_restart":
                     worker(capture._drain_queued)
                     assert not sent and len(capture.pending) == 3
@@ -366,7 +379,8 @@ def test_hold_matrix(local_analytics, monkeypatch, case, redactor_context):
             ):
                 if case.state == "stopped_never_restarted" and case.after == "held":
                     assert capture.pending and timers[0].is_alive()
-                loop.close()
+                if not worker_drained_first:
+                    loop.close()
             for timer in timers:
                 timer.join(1)
                 assert not timer.is_alive()
@@ -378,7 +392,7 @@ def test_hold_matrix(local_analytics, monkeypatch, case, redactor_context):
         expected = [event] + (["lookup_failed"] if case.request == 0 else []) + ["later_event"]
         if case.after == "tail_worker_loop":
             expected = ["later_event"]
-        elif case.transition == "analytics_base":
+        elif case.transition in ("analytics_base", "deadline_transient"):
             expected.remove(event)
         elif case.transition == "redactor_base":
             expected.append("later_event")
@@ -398,6 +412,9 @@ def test_hold_matrix(local_analytics, monkeypatch, case, redactor_context):
                 assert sent[0][4] == "[request]"
         assert all(name == ctx for name, _, ctx, _, _ in sent)
         assert all(name == ctx for name, _, ctx in attempts)
+        if case.transition == "deadline_transient":
+            assert [name for name, _, _ in attempts] == [event, *expected]
+            assert errors == [RuntimeError]
         if not expected and case.transition != "busy_many":
             assert [name for name, _, _ in attempts][
                 -len([event] + (["lookup_failed"] if case.request == 0 else []) + ["later_event"]) :
@@ -440,6 +457,21 @@ def test_hold_matrix(local_analytics, monkeypatch, case, redactor_context):
                 is None
                 and getattr(item, "retry", None) is None
             )
+        if worker_drained_first:
+            assert not loop.is_running() and not loop.is_closed()
+            contexts.clear()
+            captures.clear()
+            responses.clear()
+            sent.clear()
+            attempts.clear()
+            capture = item = held = timer = None
+            timers.clear()
+            gc.collect()
+            assert all(ref() is None for ref in capture_refs)
+            if case.state == "stopped_then_restarted":
+                before = list(sent)
+                loop.run_until_complete(asyncio.sleep(0.01))
+                assert sent == before
     finally:
         armed = True
         gate.set()

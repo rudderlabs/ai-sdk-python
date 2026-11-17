@@ -980,13 +980,24 @@ _RESPONSE_TIMEOUT = 10.0
 _HELD_EVENTS = frozenset({"mcp_tool_called", "mcp_resource_read", "mcp_prompt_used"})
 
 
+@dataclass
+class _ResponseDrain:
+    callback: Callable[[], None] | None = None
+
+    def __call__(self) -> None:
+        callback = self.callback
+        if callback is not None:
+            callback()
+
+
 # R1: Send each held event exactly once, in order; late settlement never resends.
 # R2: Report send failures without raising into the app.
-# R3: Deadline/hand-back drains retain failed heads and tails while the loop is open; retry on the next drain.
-# Ordinary pre-deadline failures are dropped and reported, as base does.
+# R3: Stopped-loop deadline/hand-back drains retain heads failing because the loop is not running, and tails.
+# Retry on the next drain; other failures, including running-loop deadline failures, drop/report as base does.
 # R4: Drop failed sends only after the owning loop closes, or without an owning loop.
 # R5: At the deadline prefer the running request loop/token; otherwise drain on the timer.
 # R6: Release timers, captures and queued events after the queue empties or the loop closes.
+# Queued hand-backs must not retain an emptied capture on a stopped loop.
 # R7: Run redactors and analytics in each held event's captured request context.
 # R8: Keep the first BaseException, finish cleanup/hand-back, then re-raise in that drainer.
 @dataclass
@@ -1011,6 +1022,7 @@ class _ResponseCapture:
     """The live ``error_message`` flag, read again when the final response arrives."""
     retry: tuple[asyncio.AbstractEventLoop, contextvars.Context] | None = None
     context: contextvars.Context | None = None
+    handback: _ResponseDrain = field(default_factory=_ResponseDrain, repr=False)
 
     def claim(self, request_id: Any, dispatch: Any) -> bool:
         """Bind to the middleware run for this request; a nested in-process request never matches."""
@@ -1134,8 +1146,10 @@ class _ResponseCapture:
                         with self.lock:
                             self.pending[:0] = pending[index:]
                             self.draining = False
+                            handback = self.handback
+                            handback.callback = functools.partial(ctx.run, self._drain_queued)
                         try:
-                            loop.call_soon_threadsafe(self._drain_queued, context=ctx)
+                            loop.call_soon_threadsafe(handback, context=contextvars.Context())
                         except Exception as exc:
                             report("internal", "mcp.response", exc)
                             if loop.is_closed():
@@ -1149,6 +1163,7 @@ class _ResponseCapture:
                         self.draining = bool(pending)
                         if not pending:
                             self.retry = None
+                            self.handback.callback = None
         if error is not None:
             raise error
 
