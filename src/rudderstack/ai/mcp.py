@@ -1102,9 +1102,18 @@ class _ResponseCapture:
             if self.closed:
                 return
             try:
-                result = _mapping(_wire(getattr(response, "result", None)))
+                result = _mapping(getattr(response, "result", None))
+                error = getattr(response, "error", None)
                 self.text = _error_text(
-                    error=_wire(getattr(response, "error", None)),
+                    error=(
+                        {
+                            "message": error.get("message")
+                            if isinstance(error, Mapping)
+                            else getattr(error, "message", None)
+                        }
+                        if error is not None
+                        else None
+                    ),
                     result=result if self.method == "tools/call" and result.get("isError") is True else None,
                 )
             except Exception as exc:

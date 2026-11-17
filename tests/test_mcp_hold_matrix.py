@@ -56,6 +56,70 @@ STATES = [
 ]
 
 
+@pytest.mark.parametrize("outcome", ["rpc", "isError"])
+def test_response_snapshot_ignores_exotic_values(local_analytics, outcome):
+    class Exotic:
+        def __copy__(self):
+            raise RuntimeError("copy")
+
+        def __deepcopy__(self, memo):
+            raise RuntimeError("deepcopy")
+
+        def __str__(self):
+            raise RuntimeError("str")
+
+        def __repr__(self):
+            raise RuntimeError("repr")
+
+    response = (
+        types.JSONRPCError(
+            jsonrpc="2.0",
+            id=1,
+            error=types.ErrorData(code=-32603, message="delivered failure", data=Exotic()),
+        )
+        if outcome == "rpc"
+        else types.JSONRPCResponse(
+            jsonrpc="2.0",
+            id=1,
+            result={
+                "isError": True,
+                "content": [
+                    {"type": "text", "text": "delivered failure"},
+                    {"type": "image", "data": Exotic()},
+                ],
+            },
+        )
+    )
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+    capture = rmcp._ResponseCapture(1, "tools/call", claimed=True)
+    token = rmcp._response.set(capture)
+    try:
+        middleware._send(
+            "mcp_tool_called",
+            None,
+            {
+                "tool_status": "error",
+                "error_type": "api_error",
+                "request_id": "1",
+                "tool_name": "lookup",
+            },
+        )
+        capture.snapshot(response)
+        assert not local_analytics.named("mcp_tool_called")
+        capture.flush(True)
+        assert len(local_analytics.named("mcp_tool_called")) == 1
+        assert (
+            local_analytics.named("mcp_tool_called")[0]["properties"]["error_message"] == "delivered failure"
+        )
+    finally:
+        capture.flush()
+        rmcp._response.reset(token)
+
+
 @pytest.mark.parametrize("backend", ["asyncio", "trio"])
 @pytest.mark.parametrize(
     "transport",
