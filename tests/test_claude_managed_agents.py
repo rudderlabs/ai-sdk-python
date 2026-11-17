@@ -744,6 +744,68 @@ def test_opens_a_turn_for_an_ending_event_right_after_running(analytics, ending)
     assert len(analytics.named("ai_response_received")) == 1
 
 
+_RUNNING_ONLY = {"id": "e_run", "type": "session.status_running", "processed_at": "2026-11-16T10:00:01.000Z"}
+
+
+def test_ends_the_turn_of_a_running_session_whose_stream_stops_before_any_other_event(analytics):
+    for _ in track_session_events([_RUNNING_ONLY], session={"id": "sesn_only_eof"}):
+        pass
+
+    def failing() -> Iterator[dict[str, Any]]:
+        yield {**_RUNNING_ONLY, "id": "e_run2"}
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        for _ in track_session_events(failing(), session={"id": "sesn_only_fail"}):
+            pass
+    rudderstack.ai.flush()
+    assert [
+        (e["properties"]["response_status"], e["properties"]["error_type"])
+        for e in analytics.named("ai_response_received")
+    ] == [("cancelled", "cancelled"), ("error", "app_error")]
+
+
+def test_async_ends_the_turn_of_a_running_session_whose_stream_stops_before_any_other_event(analytics):
+    async def eof() -> AsyncIterator[dict[str, Any]]:
+        yield _RUNNING_ONLY
+
+    async def failing() -> AsyncIterator[dict[str, Any]]:
+        yield {**_RUNNING_ONLY, "id": "e_run2"}
+        raise RuntimeError("boom")
+
+    async def main() -> None:
+        async for _ in atrack_session_events(eof(), session={"id": "sesn_aonly_eof"}):
+            pass
+        with pytest.raises(RuntimeError, match="boom"):
+            async for _ in atrack_session_events(failing(), session={"id": "sesn_aonly_fail"}):
+                pass
+
+    asyncio.run(main())
+    rudderstack.ai.flush()
+    assert [
+        (e["properties"]["response_status"], e["properties"]["error_type"])
+        for e in analytics.named("ai_response_received")
+    ] == [("cancelled", "cancelled"), ("error", "app_error")]
+
+
+@pytest.mark.parametrize("how", ["pause", "end"])
+def test_keeps_primary_model_when_the_caller_stops_right_after_a_grader_cycle(analytics, how):
+    events = SCENARIOS["grader_then_failed_call"]["streams"][0]["events"]
+    before_idle = [e for e in events if e["type"] != "session.status_idle"]
+    with ai_interaction(user_id="u") as caller:
+        for _ in track_session_events(
+            before_idle, session={**FIXTURE["session"], "id": f"sesn_grader_{how}"}
+        ):
+            pass
+        if how == "pause":
+            caller.pause()
+        else:
+            caller.end(status="success")
+    rudderstack.ai.flush()
+    (response,) = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert response["primary_model"] == "claude-haiku-5-5"
+
+
 def test_gives_a_spilled_denial_its_wait_and_a_refused_tool_none(analytics):
     rudderstack.ai.configure(tool_breakdown=True, limits={"max_calls_per_interaction": 1})
     first, second = SCENARIOS["denied_after_wait"]["streams"]

@@ -385,6 +385,9 @@ class _SessionTracker:
                 self._close_after = (error,)
             return
         turn = self._turn
+        # A running session whose stream stopped before any other event still had a turn.
+        if turn is None and self._running_at is not None:
+            turn = self._open("session.status_running", self._running_at)
         if turn is None:
             return
         if error is not None:
@@ -547,6 +550,9 @@ class _SessionTracker:
             turn.tools.clear()
             return True
         safe_call(self._flush, turn, self._clock(at), False, frozenset())
+        # The caller may pause or end its answer before the turn ends: correct it now.
+        if turn.has_grader and turn.last_model:
+            safe_call(turn.borrowed.set_primary_model, turn.last_model, "anthropic")
         return True
 
     def _tool(
