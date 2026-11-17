@@ -8,15 +8,15 @@ that parent: the model span is then not covered. The app's spans are never chang
 from __future__ import annotations
 
 import copy
-import threading
-import weakref
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
 
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import SpanContext
 
-from .._bounded import BoundedDict
+from .. import _span_registry
+from .._bounded import _evicted, limits
 
 Key = tuple[int, int]
 
@@ -40,12 +40,15 @@ class Delivery:
     raw_sent: bool = False
 
 
-_lock = threading.Lock()
+# Shared by every loaded copy of this package (see _span_registry for the lock's rules).
+_shared = _span_registry.shared()
+_lock = _span_registry.lock
 # By live span (start hooks) and by span key (end hooks get another object); kept while the span lives.
-_nodes: weakref.WeakKeyDictionary[Any, OtelSpanNode] = weakref.WeakKeyDictionary()
-_nodes_by_key: dict[Key, OtelSpanNode] = {}
-# Spans an earlier processor ended inside their own start hook, before a RudderStack processor saw them start.
-_awaiting_start: BoundedDict[Key, list[Delivery]] = BoundedDict("tracing.awaitingStart")
+_nodes: Any = _shared["nodes"]
+_nodes_by_key: dict[Key, Any] = _shared["nodes_by_key"]
+# Spans an earlier processor ended inside their own start hook, before a RudderStack processor saw them
+# start. Capped at limits.max_map_entries: the check and the insert are one step under the lock.
+_awaiting_start: OrderedDict[Key, list[Any]] = _shared["awaiting_start"]
 
 
 def _key(span: Any) -> Key:
@@ -53,32 +56,30 @@ def _key(span: Any) -> Key:
     return (context.trace_id, context.span_id)
 
 
-def _node(span: Any) -> OtelSpanNode:
+def _node(span: Any, key: Key) -> Any:
     node = _nodes.get(span)
     if node is None:
         node = _nodes[span] = OtelSpanNode()
-        key = _key(span)
         _nodes_by_key[key] = node
-        weakref.finalize(span, _forget, key, node)
+        _span_registry.release_with(span, _nodes_by_key, key, node)
     return node
-
-
-def _forget(key: Key, node: OtelSpanNode) -> None:
-    with _lock:
-        if _nodes_by_key.get(key) is node:
-            del _nodes_by_key[key]
 
 
 def observe(span: Any, parent: Any) -> None:
     """Record ``span``'s effective app parent: the span active in its start context, when it is the parent."""
     expected = getattr(span, "parent", None)
+    key = _key(span)
+    parent_key = None
+    if parent is not None and expected is not None:
+        context = parent.get_span_context()
+        if context.span_id == expected.span_id and context.trace_id == expected.trace_id:
+            parent_key = (context.trace_id, context.span_id)
     with _lock:
-        node = _node(span)
-        if parent is not None and expected is not None:
-            context = parent.get_span_context()
-            if context.span_id == expected.span_id and context.trace_id == expected.trace_id:
-                node.parent = _node(parent)
-        for delivery in _awaiting_start.pop(_key(span), None) or ():
+        _span_registry.drain()
+        node = _node(span, key)
+        if parent_key is not None:
+            node.parent = _node(parent, parent_key)
+        for delivery in _awaiting_start.pop(key, None) or ():
             delivery.node = node
             if delivery.raw_sent and node.parent is not None:
                 node.parent.published = True
@@ -86,8 +87,10 @@ def observe(span: Any, parent: Any) -> None:
 
 def cover(span: Any, owner: Any) -> None:
     """``span`` is covered by the SDK call ``owner``: its descendants export under that call."""
+    key = _key(span)
     with _lock:
-        _node(span).owner = owner
+        _span_registry.drain()
+        _node(span, key).owner = owner
 
 
 def published(span: Any) -> bool:
@@ -100,18 +103,23 @@ def published(span: Any) -> bool:
 def delivery(span: ReadableSpan) -> Delivery:
     """What an exporter needs to send ``span``, resolved at export (a batch exports later)."""
     key = _key(span)
+    cap = limits().max_map_entries
+    evicted = False
     with _lock:
+        _span_registry.drain()
         node = _nodes_by_key.get(key)
         result = Delivery(node)
         if node is None:
             waiting = _awaiting_start.get(key)
             if waiting is None:
-                evicted = _awaiting_start.set_silent(key, [result])
+                _awaiting_start[key] = [result]
+                while len(_awaiting_start) > cap:
+                    _awaiting_start.popitem(last=False)
+                    evicted = True
             else:
                 waiting.append(result)
-                evicted = None
-    if node is None:
-        _awaiting_start.report_eviction(evicted)
+    if evicted:  # reported outside the lock: on_error is the app's callback
+        _evicted("tracing.awaitingStart", cap)
     return result
 
 

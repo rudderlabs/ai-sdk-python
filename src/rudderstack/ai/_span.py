@@ -7,11 +7,9 @@ import contextvars
 import copy
 import functools
 import importlib
-import itertools
 import secrets
 import threading
 import time
-import weakref
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -19,6 +17,7 @@ from enum import Enum
 from types import SimpleNamespace
 from typing import Any, Literal, cast
 
+from . import _span_registry
 from ._call_content import strip_binary
 from ._capture import SpanKinds, resolve_capture
 from ._span_normalized import span_delivery_core, span_message
@@ -39,27 +38,35 @@ _active: contextvars.ContextVar[SpanHandle | None] = contextvars.ContextVar(
 _completing: contextvars.ContextVar[SpanHandle | None] = contextvars.ContextVar(
     "rudderstack_ai_completing_span", default=None
 )
+# What follows is shared by every loaded copy of this package (see _span_registry for the lock's rules).
+_shared = _span_registry.shared()
 # Start order of SDK spans and of the OTel model-call spans a span processor saw, to tell nesting.
-_seq = itertools.count(1)
+_seq: Any = _shared["seq"]
 
 
 @dataclass(eq=False)
 class OtelCallOwner:
-    """A model-call span a span processor saw start outside any SDK call, shared across processors."""
+    """A model-call span a span processor saw start outside any SDK call, shared across processors.
+
+    ``replaced`` and ``ended`` are read and written together under the registry lock: adoption and the
+    end decision exclude each other, and whichever comes first is final.
+    """
 
     interaction_id: str
     seq: int
     replaced: bool = False
     """An SDK call took its IDs: every RudderStack processor drops it at its end."""
+    ended: bool = False
+    """A RudderStack processor reached its end: what it decided then holds, and nothing adopts it."""
 
 
 # OTel model-call spans a span processor saw start outside any SDK call, by span and by span key (the
 # end hook gets another object). Entries live as long as the span does: none is evicted while in use.
-_otel_calls: weakref.WeakKeyDictionary[Any, OtelCallOwner] = weakref.WeakKeyDictionary()
-_otel_calls_by_key: dict[tuple[int, int], OtelCallOwner] = {}
-_otel_calls_lock = threading.Lock()
+_otel_calls: Any = _shared["calls"]
+_otel_calls_by_key: dict[tuple[int, int], Any] = _shared["calls_by_key"]
+_otel_calls_lock = _span_registry.lock
 # Inner model-call spans an SDK call covers, by span key, shared by every RudderStack processor.
-_covered_otel_calls: set[tuple[int, int]] = set()
+_covered_otel_calls: set[tuple[int, int]] = _shared["covered"]
 
 
 class _Kind(Enum):
@@ -445,18 +452,13 @@ def register_otel_call(span: Any, interaction_id: str) -> None:
     context = span.get_span_context()
     key = (context.trace_id, context.span_id)
     with _otel_calls_lock:
+        _span_registry.drain()
         if span in _otel_calls:
             return
         owner = _otel_calls[span] = OtelCallOwner(interaction_id, next(_seq))
         _otel_calls_by_key[key] = owner
     # Dropped with the span itself, after every processor's end hook has run.
-    weakref.finalize(span, _forget_otel_call, key, owner)
-
-
-def _forget_otel_call(key: tuple[int, int], owner: OtelCallOwner) -> None:
-    with _otel_calls_lock:
-        if _otel_calls_by_key.get(key) is owner:
-            del _otel_calls_by_key[key]
+    _span_registry.release_with(span, _otel_calls_by_key, key, owner)
 
 
 def cover_otel_call(span: Any) -> None:
@@ -464,32 +466,38 @@ def cover_otel_call(span: Any) -> None:
     context = span.get_span_context()
     key = (context.trace_id, context.span_id)
     with _otel_calls_lock:
+        _span_registry.drain()
         if key in _covered_otel_calls:
             return
         _covered_otel_calls.add(key)
-    weakref.finalize(span, _uncover_otel_call, key)
+    _span_registry.release_with(span, _covered_otel_calls, key)
 
 
-def _uncover_otel_call(key: tuple[int, int]) -> None:
-    with _otel_calls_lock:
-        _covered_otel_calls.discard(key)
+def end_otel_call(key: tuple[int, int]) -> bool:
+    """A RudderStack processor reached this span's end: whether an SDK span is sent in its place.
 
-
-def otel_call_covered(key: tuple[int, int]) -> bool:
-    """Whether any processor saw this span start inside an SDK call."""
-    if not _covered_otel_calls:
+    The answer is final and the same for every processor, of every loaded copy. It shares the lock and
+    the span's entry with adoption: a span this lets through is never adopted afterwards.
+    """
+    if not _otel_calls_by_key and not _covered_otel_calls:  # nothing observed (spans off): no lock
         return False
     with _otel_calls_lock:
-        return key in _covered_otel_calls
-
-
-def otel_call_replaced(key: tuple[int, int]) -> bool:
-    """Whether an SDK call took this OTel span's IDs: every RudderStack processor then drops it."""
-    if not _otel_calls_by_key:  # nothing observed (spans off): no lock on the end path
-        return False
-    with _otel_calls_lock:
+        _span_registry.drain()
         owner = _otel_calls_by_key.get(key)
-        return owner is not None and owner.replaced
+        if owner is not None:
+            owner.ended = True
+        return key in _covered_otel_calls or (owner is not None and owner.replaced)
+
+
+def release_otel_call(owner: Any) -> bool:
+    """Give an adopted OTel span its IDs back, unless a processor already dropped it at its end."""
+    if owner is None:
+        return True
+    with _otel_calls_lock:
+        if owner.ended:
+            return False
+        owner.replaced = False
+        return True
 
 
 def otel_call_context(
@@ -507,8 +515,9 @@ def otel_call_context(
     try:
         current = importlib.import_module("opentelemetry.trace").get_current_span()
         with _otel_calls_lock:
+            _span_registry.drain()
             seen = _otel_calls.get(current)
-        if seen is None or seen.interaction_id != interaction.id or not current.is_recording():
+        if seen is None or seen.interaction_id != interaction.id or seen.ended or not current.is_recording():
             return None
         newest = _innermost(interaction, extra)
         if newest is not None and newest.seq > seen.seq:
@@ -530,6 +539,11 @@ def otel_call_context(
             if core is None or interaction.ended or not current.is_recording():
                 return None
             with _otel_calls_lock:
+                # is_recording() can be stale: another thread may have ended the span since. The
+                # processors' end decision takes this lock and this entry, so exactly one side wins:
+                # an end that came first exported the span, and this call keeps its own ID.
+                if first and seen.ended:
+                    return None
                 if seen.replaced != first:
                     seen.replaced = True
                     break

@@ -33,8 +33,7 @@ from .._mcp_meta import TRACE_LINKED
 from .._span import (
     active_interaction,
     cover_otel_call,
-    otel_call_covered,
-    otel_call_replaced,
+    end_otel_call,
     register_otel_call,
     sdk_owns_call,
 )
@@ -247,7 +246,7 @@ class RudderStackSpanProcessor(SpanProcessor):
                 # The owner resumes a paused run only when recording accepts the span as new work.
                 origin = self._owners.pop(key, None)
                 owner = origin() if origin is not None else None
-            dropped = otel_call_covered(key) or otel_call_replaced(key)
+            dropped = end_otel_call(key)
         except Exception as exc:
             report("internal", "tracing.on_end", exc)
         if self._product_events:
@@ -323,7 +322,8 @@ def _ai_context_attributes(interaction: Interaction | None) -> dict[str, Any]:
 _cookie_cache: BoundedDict[int, tuple[weakref.ref[AIContext], CookieIdentity]] = BoundedDict(
     "tracing.cookies"
 )
-_cookie_lock = threading.Lock()
+# Reentrant, and its weakref callback takes no lock: a collection can run app code on the holding thread.
+_cookie_lock = threading.RLock()
 
 
 def _context_cookies(ctx: AIContext) -> CookieIdentity:

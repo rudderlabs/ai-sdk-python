@@ -128,6 +128,7 @@ class AgentsIntegrationSpans:
         # A model span that took an OTel span's IDs keeps them. A child that started first reserved
         # another ID: point the reservation, and the children, at the OTel ID, unless a child was
         # already sent; then keep the reserved ID, under the OTel span, which is exported after all.
+        # Not once a processor dropped the OTel span at its end: the model span then keeps its IDs.
         if handle.otel_replaced:
             reserved = self.ids.get(key)
             if reserved is None:
@@ -138,10 +139,8 @@ class AgentsIntegrationSpans:
                 and child.span is not None
                 and child.span.ended
                 for child_key, child in self.ids.items()
-            ):
+            ) and _span.release_otel_call(handle.otel_replacement):
                 handle.parent_span_id, handle.span_id = handle.span_id, reserved.id
-                if handle.otel_replacement is not None:
-                    handle.otel_replacement.replaced = False
                 handle.otel_replaced, handle.otel_replacement = False, None
             else:
                 for child_key, child in self.spans.items():

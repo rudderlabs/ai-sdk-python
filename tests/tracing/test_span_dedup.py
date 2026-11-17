@@ -864,6 +864,8 @@ def test_the_replaced_mark_is_released_with_the_span(analytics: Any) -> None:
     setup.apm.clear()
     del outer
     gc.collect()
+    # The finalizer only queues the release (it takes no lock); the next operation applies it.
+    assert not _span.end_otel_call((0, 0))
     assert not _span._otel_calls_by_key
 
 
