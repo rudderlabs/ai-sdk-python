@@ -89,6 +89,14 @@ class _JoinScope:
                     "join_interaction: parent_span_id must be 16 lowercase hex characters, "
                     "not all zero; ignored",
                 )
+        # Parent resolvers and warning handlers can pause or end the target while it resolves.
+        if not _joinable(interaction) or open_interaction(interaction.id) is not interaction:
+            _warn(
+                "join:unknown",
+                "join_interaction: no open interaction has this ID in this process; "
+                "the block runs in the current context",
+            )
+            return None
         return interaction, parent
 
     def __enter__(self) -> Interaction | None:

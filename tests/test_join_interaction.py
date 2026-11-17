@@ -451,3 +451,55 @@ def test_an_otel_model_span_inside_a_joined_parent_can_be_replaced(analytics: An
         else:
             assert len(emitted) == 1
     provider.shutdown()
+
+
+# Python's arguments are plain values (no getters): the parent resolver and a warning handler can still
+# pause or end the target while the join resolves.
+@pytest.mark.parametrize("source", ["warning", "resolver"])
+@pytest.mark.parametrize("action", ["pause", "end"])
+def test_rechecks_the_joined_interaction_after_callbacks_that_can_close_it(
+    analytics: Any, caplog: Any, action: str, source: str
+) -> None:
+    from rudderstack.ai import _span
+
+    ai.configure(emit_spans=True)
+    target = ai.start_interaction(user_id="target")
+    calls: list[int] = []
+
+    def invalidate() -> None:
+        if not calls:
+            calls.append(1)
+            getattr(target, action)()
+
+    def resolver() -> None:
+        invalidate()
+
+    class Handler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            if source == "warning" and record.levelno == logging.WARNING:
+                invalidate()
+
+    handler = Handler()
+    logging.getLogger("rudderstack.ai").addHandler(handler)
+    _join._warned.clear()
+    if source == "resolver":
+        _span._integration_resolvers.add(resolver)
+    try:
+        with caplog.at_level(logging.WARNING, "rudderstack.ai"):
+            with ai.ai_interaction(user_id="outer"):
+                with ai.join_interaction(
+                    target.id, parent_span_id="bad" if source == "warning" else "1234567890abcdef"
+                ):
+                    call("m")
+        answers = analytics.named("ai_response_received")
+        assert [e["properties"]["llm_call_count"] for e in answers if e.get("userId") == "outer"] == [1]
+        assert sum(e["properties"]["llm_call_count"] for e in answers if e.get("userId") == "target") == 0
+        assert "no open interaction has this ID" in caplog.text
+        if action == "pause":
+            assert target.paused
+    finally:
+        _span._integration_resolvers.discard(resolver)
+        logging.getLogger("rudderstack.ai").removeHandler(handler)
+        if target.paused:
+            target.resume()
+        target.end()
