@@ -426,7 +426,8 @@ def sdk_owns_call(interaction: Any) -> SpanHandle | None:
     handle = _innermost(interaction)
     while handle is not None and handle.interaction is interaction:
         call = _call_ancestor(handle)
-        if call is not None:
+        # Admission hooks can end the call or the interaction.
+        if call is not None and not call.ended and not interaction.ended:
             return call
         handle = handle.parent
     return None
@@ -523,7 +524,9 @@ def otel_call_context(
                 first = not seen.replaced
             ids = (trace_id, span_id, otel_parent) if first else (trace_id, child_id, span_id)
             core = admit(*ids)
-            if core is None:
+            # Admission runs capture/redaction hooks, which can end the span or interaction. Never
+            # adopt IDs whose OTel representation may already have been delivered.
+            if core is None or interaction.ended or not current.is_recording():
                 return None
             with _otel_calls_lock:
                 if seen.replaced != first:
