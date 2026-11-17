@@ -57,6 +57,7 @@ def test_pause_segments(analytics, monkeypatch, case):
         emit_llm_calls=config.get("emit_llm_calls", False),
         emit_spans=config.get("emit_spans", False),
         capture_content=config.get("capture_content", False),
+        tool_breakdown=config.get("tool_breakdown", False),
         **(
             {"limits": {"max_calls_per_interaction": config["max_calls_per_interaction"]}}
             if "max_calls_per_interaction" in config
