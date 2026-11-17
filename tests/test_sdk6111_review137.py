@@ -66,3 +66,61 @@ def test_inner_authoritative_twin(mode):
     assert published["input_tokens"] == 1000
     assert published["credits"] == 2000
     assert priced[-1] == (1000, True, True)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_capture_enrichment_prices_published_basis(mode):
+    recorder = Recorder()
+    call = {**WINDOW, "response_id": "r"}
+    armed = False
+
+    def redact(text):
+        nonlocal armed
+        if armed and text == "older":
+            armed = False
+            interaction.record_span_call(**call, input_tokens=10, byok=True, fallback_used=True)
+        return text
+
+    configure(
+        analytics=recorder,
+        emit_llm_calls=True,
+        capture_content=True,
+        redact=redact,
+        credits=lambda basis: basis.input_tokens * (2 if basis.byok else 1),
+    )
+    interaction = pending(
+        recorder,
+        mode,
+        lambda target: target.record_span_call(**call, input_tokens=10, byok=False, fallback_used=False),
+    )
+    armed = True
+    interaction.record_call(**call, input_tokens=1000, output_text="older")
+    interaction.end()
+    published = recorder.named("ai_llm_response_received")[-1]
+    assert published["byok"] is True
+    assert published["fallback_used"] is True
+    assert published["input_tokens"] == 1000
+    assert published["credits"] == 2000
+    assert recorder.named("ai_response_received")[-1]["total_credits"] == 2000
+
+
+@pytest.mark.parametrize("alias", ["error_type", "pause_reason"])
+def test_bad_used_outcome_alias_preserves_identity_and_pending_call(alias):
+    class Trap(dict):
+        def get(self, key, *args):
+            if key == alias:
+                raise RuntimeError("BAD_ALIAS")
+            return super().get(key, *args)
+
+    recorder = Recorder()
+    configure(analytics=recorder, emit_llm_calls=True, credits=None)
+    original = pending(
+        recorder, "in-process", lambda target: target.record_span_call(**WINDOW, input_tokens=31)
+    )
+    snapshot = original._snapshot()
+    snapshot["paused_at"] = 1
+    snapshot["outcome_hint"] = Trap(status="success", calls=1)
+    restored = start_interaction(resume=snapshot)
+    restored.end()
+    assert restored.id == original.id
+    assert recorder.named("ai_response_received")[-1]["total_input_tokens"] == 31
