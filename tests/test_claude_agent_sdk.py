@@ -1941,7 +1941,7 @@ async def test_consumer_exception_after_assistant_is_error(analytics, entry_poin
 
     properties = analytics.one("ai_response_received")["properties"]
     assert (properties["response_status"], properties["error_type"]) == (
-        ("error", "api_error") if ending == "athrow" else ("cancelled", "cancelled")
+        ("error", "app_error") if ending == "athrow" else ("cancelled", "cancelled")
     )
     assert observations == [None]
 
