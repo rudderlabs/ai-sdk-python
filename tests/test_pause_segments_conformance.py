@@ -1,6 +1,7 @@
 """Shared fixture: which segment counts usage recorded while pause or end delivers events."""
 
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -17,13 +18,21 @@ FIXTURE = json.loads(
 @pytest.mark.parametrize("case", FIXTURE["cases"], ids=lambda case: case["name"])
 def test_pause_segments(analytics, monkeypatch, case):
     config = case["config"]
+    if "sdks" in case and "python" not in case["sdks"]:
+        pytest.skip("not applicable to Python")
     rules = config.get("event_rules")
     redactors = []
     errors = []
+    error_reasons = []
+    pricing_entered, pricing_release = threading.Event(), threading.Event()
+    pricing_block = False
     attempts = 0
 
     def credits(call):
         nonlocal attempts
+        if pricing_block:
+            pricing_entered.set()
+            assert pricing_release.wait(1)
         pricing = config["credits"]
         steps = pricing["on_hook"]
         invocation = attempts
@@ -44,7 +53,7 @@ def test_pause_segments(analytics, monkeypatch, case):
     configure(
         redact=redact,
         credits=credits if "credits" in config else None,
-        on_error=lambda _error, info: errors.append(info["kind"]),
+        on_error=lambda _error, info: (errors.append(info["kind"]), error_reasons.append(info.get("reason"))),
         emit_llm_calls=config.get("emit_llm_calls", False),
         capture_content=config.get("capture_content", False),
         **(
@@ -75,7 +84,7 @@ def test_pause_segments(analytics, monkeypatch, case):
         return interaction
 
     def run(steps):
-        nonlocal current
+        nonlocal current, pricing_block
         for step in steps:
             op = step["op"]
             if op == "record_call":
@@ -106,6 +115,25 @@ def test_pause_segments(analytics, monkeypatch, case):
                     current.record_span_call(**fields, output_text=step.get("output_text"))
                 else:
                     current._record(**fields, output_text=step.get("output_text"))
+            elif op == "pricing_wait":
+                pricing_block = True
+                current._pause_pricing_wait_s = config["pricing_wait_ms"] / 1000
+                worker = threading.Thread(
+                    target=current.record_call,
+                    kwargs={
+                        "provider": step["provider"],
+                        "model": step["model"],
+                        "input_tokens": step["input_tokens"],
+                    },
+                )
+                worker.start()
+                assert pricing_entered.wait(1)
+                assert current.pause() is None
+                assert not current.paused
+                pricing_release.set()
+                worker.join(1)
+                assert not worker.is_alive()
+                pricing_block = False
             elif op == "record_tool_call":
                 for call in step["calls"]:
                     current.record_tool_call(
@@ -125,7 +153,10 @@ def test_pause_segments(analytics, monkeypatch, case):
                 redactors.append(step)
             elif op == "pause":
                 snapshot = current.pause()
-                if step.get("json"):
+                if step.get("refused"):
+                    assert snapshot is None
+                    assert not current.paused
+                if step.get("json") and snapshot is not None:
                     current = watch(start_interaction(resume=json.loads(json.dumps(snapshot))))
             elif op == "resume":
                 current.resume()
@@ -143,6 +174,8 @@ def test_pause_segments(analytics, monkeypatch, case):
         "call_events"
     ]
     assert errors == expected.get("errors", [])
+    if "error_reasons" in expected:
+        assert error_reasons == expected["error_reasons"]
     if "call_credits" in expected:
         assert [
             e["properties"].get("credits") for e in analytics.named("ai_llm_response_received")

@@ -1210,7 +1210,7 @@ def test_pause_preserves_server_fields_and_pending_credits(analytics, monkeypatc
 
 
 @pytest.mark.parametrize("threaded", [False, True])
-def test_review_credit_hook_pause_resumes_accepted_call(analytics, threaded):
+def test_review_credit_hook_pause_refused_keeps_accepted_call(analytics, threaded):
     def credits(call):
         if threaded:
             thread = threading.Thread(target=interaction.pause)
@@ -1223,9 +1223,10 @@ def test_review_credit_hook_pause_resumes_accepted_call(analytics, threaded):
 
     configure(credits=credits)
     with ai_interaction(user_id="u") as interaction:
+        interaction._pause_pricing_wait_s = 0.01
         assert interaction.record_call(provider="openai", model="m", input_tokens=5)
         assert not interaction.paused
-    assert [p["properties"]["llm_call_count"] for p in analytics.named("ai_response_received")] == [0, 1]
+    assert [p["properties"]["llm_call_count"] for p in analytics.named("ai_response_received")] == [1]
     assert last(analytics)["total_credits"] == 2
 
 

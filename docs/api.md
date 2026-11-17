@@ -125,6 +125,8 @@ Context-window overflow maps to the open `error_type` value `context_limit`.
 
 Since v0.4. `interaction.pause(reason="approval")` emits a paused segment and returns a JSON-ready snapshot. `interaction.resume()` continues in process; model/tool calls recorded while paused also resume it. `end(status="paused", pause_reason="approval")` remains resumable and returns the emitted properties. Final ends are idempotent.
 
+`pause()` called from the same interaction's SDK callback on the same thread and asyncio task returns `None` and reports `pause_refused` with `reason: in_callback` to `on_error` (one warning without it). Credits/retries, analytics track, redactors, content getters/serializers, and event rules are covered. The interaction is unchanged and credits are kept; pause never raises. `on_error`, application/task code, and callbacks for other interactions may pause normally. Another thread waits on a condition for pricing, including retries/capture, for an internal 5 s bound; expiry refuses with `reason: pricing_in_flight`, leaving late credits in the open segment. Hooks are synchronous and there is no async pause API: an event-loop thread that would wait refuses immediately with `pricing_in_flight` so other tasks can progress.
+
 Persist the snapshot with the job state and pass `resume=` to `ai_task`, `ai_interaction` or `start_interaction` after a worker restart:
 
 ```python

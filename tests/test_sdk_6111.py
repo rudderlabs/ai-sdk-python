@@ -125,13 +125,13 @@ def test_p3_credits_hook_that_pauses_while_a_timed_twin_merges_keeps_wrapper_usa
     interaction = start_interaction(user_id="u", emit_prompt=False)
     assert report(interaction, span=True, usage_known=False, response_id=response_id)
     accepted = report(interaction, input_tokens=100, response_id=response_id)
-    assert len(pauses) == 1 and pauses[0] is not None
+    assert len(pauses) == 1 and pauses[0] is None
     assert accepted
     assert not interaction.paused
     interaction.end()
     sent = segments(analytics)
-    assert [p["response_status"] for p in sent] == ["paused", "success"]
-    assert [p["total_input_tokens"] for p in sent] == [0, 100]
+    assert [p["response_status"] for p in sent] == ["success"]
+    assert [p["total_input_tokens"] for p in sent] == [100]
     assert sum(p.get("total_credits", 0) for p in sent) == 7
     calls = [e["properties"] for e in analytics.named("ai_llm_response_received")]
     assert sum(c["input_tokens"] for c in calls) == 100
@@ -353,6 +353,7 @@ def test_f3_credits_hook_that_pauses_prices_the_report_it_leaves_as_a_new_call_b
     analytics, order, pauser
 ):
     hook_calls = []
+    errors = []
 
     def credits(call):
         hook_calls.append(call.call_count)
@@ -366,25 +367,23 @@ def test_f3_credits_hook_that_pauses_prices_the_report_it_leaves_as_a_new_call_b
                 thread.join()
         return call.call_count
 
-    configure(emit_llm_calls=True, credits=credits)
+    configure(emit_llm_calls=True, credits=credits, on_error=lambda _e, info: errors.append(info))
     interaction = start_interaction(user_id="u", emit_prompt=False)
+    interaction._pause_pricing_wait_s = 0.01
     # One aggregate of three calls with unknown usage, and its twin for one call with usage.
     aggregate = {"span": True, "model": "gpt-4o-2024-08-06", "usage_known": False, "call_count": 3}
     wrapper = {"model": "gpt-4o", "input_tokens": 10}
     for call in [aggregate, wrapper] if order == "span first" else [wrapper, aggregate]:
-        assert report(interaction, **call)
+        report(interaction, **call)
     interaction.end()
     sent = segments(analytics)
-    assert [p["response_status"] for p in sent] == ["paused", "success"]
-    # The pause closed the twin's segment, so the later report is a call of its own count.
-    assert [p["llm_call_count"] for p in sent] == ([3, 1] if order == "span first" else [1, 3])
-    # Only the wrapper's one call has usage to price: never the aggregate's count.
-    assert [p.get("total_credits") for p in sent] == ([None, 1] if order == "span first" else [1, None])
-    calls = [e["properties"] for e in analytics.named("ai_llm_response_received")]
-    assert [(c["input_tokens"], c.get("credits")) for c in calls] == (
-        [(0, None), (10, 1)] if order == "span first" else [(10, 1), (0, None)]
-    )
-    assert hook_calls == ([3, 1] if order == "span first" else [1, 3])
+    assert len(sent) == 1
+    assert sent[0]["llm_call_count"] == 3
+    assert sent[0]["total_credits"] == 3
+    assert sent[0]["total_input_tokens"] == 10
+    assert hook_calls == ([3] if order == "span first" else [1, 3])
+    assert errors[0]["kind"] == "pause_refused"
+    assert errors[0]["reason"] == ("in_callback" if pauser == "hook" else "pricing_in_flight")
 
 
 @pytest.mark.parametrize("span", [False, True], ids=["wrapper", "span"])
@@ -727,7 +726,7 @@ def test_gc_restores_pause_reason_from_selection_metadata(analytics, form):
     }
 
 
-def test_ga_enriching_repeat_prices_larger_reported_count_without_replacing_usage(analytics):
+def test_ga_enriching_repeat_prices_retained_count_and_usage(analytics):
     priced = []
 
     def credits(call):
@@ -739,9 +738,9 @@ def test_ga_enriching_repeat_prices_larger_reported_count_without_replacing_usag
     interaction._record(**CALL, response_id="resp_1")
     interaction._record(**{**CALL, "input_tokens": 999}, response_id="resp_1", call_count=3, byok=False)
     interaction.end()
-    assert priced == [(10, 1), (10, 3)]
+    assert priced == [(10, 1), (10, 1)]
     last = segments(analytics)[-1]
-    assert (last["llm_call_count"], last["total_input_tokens"], last["total_credits"]) == (1, 10, 3)
+    assert (last["llm_call_count"], last["total_input_tokens"], last["total_credits"]) == (1, 10, 1)
 
 
 @pytest.mark.parametrize("field", ["agent_name", "call_purpose", "fallback_used", "byok"])
@@ -1379,7 +1378,7 @@ def test_aggregate_twin_retains_wrapper_flags(analytics, monkeypatch, mode, fiel
 @pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
 @pytest.mark.parametrize("response_id", ["detached", None])
 @pytest.mark.parametrize("own_flags", [None, False])
-def test_detached_call_publishes_own_metadata(analytics, monkeypatch, mode, response_id, own_flags):
+def test_refused_pause_keeps_merged_metadata(analytics, monkeypatch, mode, response_id, own_flags):
     armed = False
 
     def hook(c):
@@ -1412,10 +1411,10 @@ def test_detached_call_publishes_own_metadata(analytics, monkeypatch, mode, resp
     i.end()
     event = analytics.named("ai_llm_response_received")[-1]["properties"]
     assert event["input_tokens"] == 100
-    assert event["credits"] == 7
-    assert event["call_purpose"] == "new-purpose"
-    assert event.get("byok") is own_flags
-    assert event.get("fallback_used") is own_flags
+    assert event["credits"] == 2
+    assert event["call_purpose"] == "old-purpose"
+    assert event.get("byok") is True
+    assert event.get("fallback_used") is True
     assert sum(p["total_input_tokens"] for p in segments(analytics)) == 100
 
 
