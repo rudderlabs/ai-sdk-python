@@ -223,6 +223,8 @@ class _InitializeWriter(_Stream):
             if isinstance(response, (types.JSONRPCResponse, types.JSONRPCError))
             else None
         )
+        if capture is not None:
+            capture.snapshot(response)
         try:
             await self.stream.send(message)
         except BaseException:
@@ -230,7 +232,7 @@ class _InitializeWriter(_Stream):
                 capture.flush()
             raise
         if capture is not None and not capture.deferred:
-            capture.flush(response)
+            capture.flush(True)
         try:
             if pending is None:
                 return

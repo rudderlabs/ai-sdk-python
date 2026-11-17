@@ -947,10 +947,10 @@ def _paginated(result: Mapping[str, Any]) -> bool:
     return any(structured.get(key) for key in ("nextCursor", "next_cursor"))
 
 
-def _error_message(
+def _error_text(
     *, result: Mapping[str, Any] | None = None, error: Mapping[str, Any] | None = None
 ) -> str | None:
-    """Failed-request text per mcp-error-message-v0.1.json: mask fully, withhold, then cap."""
+    """Copy the response's failure text before its write."""
     if error is not None:
         text = error.get("message")
     else:
@@ -966,7 +966,19 @@ def _error_message(
             if isinstance(content, list)
             else None
         )
-    if not isinstance(text, str):
+    return text if isinstance(text, str) else None
+
+
+def _error_message(
+    *,
+    result: Mapping[str, Any] | None = None,
+    error: Mapping[str, Any] | None = None,
+    text: str | None = None,
+) -> str | None:
+    """Failed-request text per mcp-error-message-v0.1.json: mask fully, withhold, then cap."""
+    if text is None:
+        text = _error_text(result=result, error=error)
+    if text is None:
         return None
     # This source uses JavaScript trim(), rather than the Unicode White_Space context labels use.
     trimmed = text.strip(_WHITE_SPACE.replace("\u0085", "") + "\ufeff")
@@ -995,10 +1007,10 @@ class _ResponseHolder:
     done: Any = None
     task: asyncio.Task[None] | None = None
 
-    def settle(self, response: Any = None) -> None:
+    def settle(self, successful: bool = False) -> None:
         capture = self.capture
         if capture is not None:
-            capture.settle(response)
+            capture.settle(successful)
 
     async def wait(self, deadline: float) -> None:
         try:
@@ -1020,6 +1032,14 @@ def _drain_held_captures(*, orphaned_only: bool = False) -> None:
     for holder in holders:
         if orphaned_only and holder.loop is not None and not holder.loop.is_closed():
             continue
+        if orphaned_only and holder.trio_token is not None:
+            trio = importlib.import_module("trio")
+            try:
+                holder.trio_token.run_sync_soon(lambda: None)
+            except trio.RunFinishedError:
+                pass
+            else:
+                continue
         try:
             holder.settle()
         except BaseException as exc:
@@ -1042,7 +1062,7 @@ class _ResponseCapture:
     props: dict[str, Any] | None = None
     dispatch: Any = None
     writer: Any = None
-    response: Any = None
+    text: str | None = None
     claimed: bool = False
     closed: bool = False
     deferred: bool = False
@@ -1076,6 +1096,19 @@ class _ResponseCapture:
             return False
         response_id = getattr(response, "id", None)
         return type(response_id) is type(self.request_id) and response_id == self.request_id
+
+    def snapshot(self, response: Any) -> None:
+        with self.lock:
+            if self.closed:
+                return
+            try:
+                result = _mapping(_wire(getattr(response, "result", None)))
+                self.text = _error_text(
+                    error=_wire(getattr(response, "error", None)),
+                    result=result if self.method == "tools/call" and result.get("isError") is True else None,
+                )
+            except Exception as exc:
+                report("internal", "mcp.response", exc)
 
     def start_hold(self) -> None:
         with self.lock:
@@ -1111,7 +1144,7 @@ class _ResponseCapture:
                     _hold_tasks.add(task)
             task.add_done_callback(_hold_tasks.discard, context=contextvars.Context())
 
-    def flush(self, response: Any = None) -> None:
+    def flush(self, successful: bool = False) -> None:
         with self.lock:
             holder = self.holder
             ctx = self.context.copy() if self.context is not None else contextvars.copy_context()
@@ -1124,7 +1157,7 @@ class _ResponseCapture:
                     current = None
                 if current is not holder.loop and not holder.loop.is_closed():
                     try:
-                        holder.loop.call_soon_threadsafe(holder.settle, response, context=ctx)
+                        holder.loop.call_soon_threadsafe(holder.settle, successful, context=ctx)
                         return
                     except RuntimeError:
                         if not holder.loop.is_closed():
@@ -1137,13 +1170,13 @@ class _ResponseCapture:
                     current_token = None
                 if current_token is not holder.trio_token:
                     try:
-                        holder.trio_token.run_sync_soon(functools.partial(ctx.run, holder.settle, response))
+                        holder.trio_token.run_sync_soon(functools.partial(ctx.run, holder.settle, successful))
                         return
                     except trio.RunFinishedError:
                         pass
-        self.settle(response)
+        self.settle(successful)
 
-    def settle(self, response: Any = None) -> None:
+    def settle(self, successful: bool = False) -> None:
         with self.lock:
             if self.closed:
                 return
@@ -1157,9 +1190,9 @@ class _ResponseCapture:
                     if holder.task is not None:
                         _hold_tasks.discard(holder.task)
                         holder.task = None
-            props, allows, method = self.props, self.allows, self.method
+            props, allows, text = self.props, self.allows, self.text
             ctx, self.context = self.context, None
-            self.props = self.allows = self.dispatch = self.writer = self.response = None
+            self.props = self.allows = self.dispatch = self.writer = self.text = None
             pending, self.pending = self.pending, []
             self.emitting = bool(pending)
         error: BaseException | None = None
@@ -1175,16 +1208,12 @@ class _ResponseCapture:
                         holder.trio_token.run_sync_soon(holder.done.set)
             if release is not None:
                 release()
-            if props is not None and response is not None:
+            if props is not None and successful and text is not None:
 
                 def redact() -> str | None:
                     if allows is not None and not allows():
                         return None
-                    result = _mapping(_wire(getattr(response, "result", None)))
-                    return _error_message(
-                        error=_wire(getattr(response, "error", None)),
-                        result=result if method == "tools/call" and result.get("isError") is True else None,
-                    )
+                    return _error_message(text=text)
 
                 message = ctx.copy().run(redact) if ctx is not None else redact()
                 if message is not None:
@@ -1243,7 +1272,7 @@ class _ResponseWrites:
                         return
                     self.track(capture)
                     capture.deferred = True
-                    capture.response = response
+                    capture.snapshot(response)
 
     def close_request(self, request_id: Any) -> None:
         capture = self.pending.get((type(request_id), request_id))
@@ -1260,7 +1289,7 @@ class _ResponseWrites:
             request_id = message.get("id")
             capture = self.pending.get((type(request_id), request_id))
             if capture is not None and ("result" in message or "error" in message):
-                capture.flush(capture.response if successful and len(body) <= 1 << 20 else None)
+                capture.flush(successful and len(body) <= 1 << 20)
         except (ValueError, TypeError):
             pass
 

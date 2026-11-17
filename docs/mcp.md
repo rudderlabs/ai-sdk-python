@@ -93,6 +93,7 @@ Wrapping a server again replaces its options and keeps its state. Tracking never
 ## Error messages: observing the final response
 
 With content capture, failed request events and later events of the same request wait until the final response write succeeds or fails, or for 10 seconds on the request's own event loop. Only a successful write adds `error_message`. Cancellation or request-stream close releases the events without it. If the loop is closed or the hold was created without a loop, flush releases them without `error_message`; shutdown and process exit release all remaining holds. An analytics client that only works on a running event loop can't send events released this way, or after its loop has closed: they are reported and dropped. A late completion adds nothing. The SDK observes HTTP bodies and SSE frames, stdio write/flush, and response streams; in-memory connections use stream acceptance. Responses and write errors are unchanged.
+The same limit applies to analytics clients bound to a Trio run when events are drained from a worker thread or after the run finishes.
 
 With content capture's `error_message` policy on, a failed request's event waits for its response write. On serverless platforms, call `rudderstack.ai.flush()` after the ASGI adapter has returned the response (for example, after Mangum's handler returns), not inside the tool or request handler:
 

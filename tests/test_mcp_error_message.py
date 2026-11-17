@@ -1195,9 +1195,7 @@ async def test_unresolved_write_times_out_without_message(local_analytics, monke
         await anyio.sleep(0.03)
         assert [name for name, _ in emitted] == [event, "lookup_failed"]
         assert "error_message" not in emitted[0][1]
-        capture.flush(
-            types.JSONRPCError(jsonrpc="2.0", id=1, error=types.ErrorData(code=0, message="Late text"))
-        )
+        capture.flush(True)
         assert len(emitted) == 2
     finally:
         capture.flush()
@@ -1478,7 +1476,7 @@ async def test_response_file_flush_releases_capture(method, oversized):
     await file.write(response.model_dump_json() + "\n")
     await file.flush()
     assert not writes.pending
-    assert capture.response is None
+    assert capture.text is None
     assert capture.closed
 
 
@@ -2125,8 +2123,9 @@ def test_cancelled_redactor_releases_drainer(local_analytics, failure, method, p
         response = types.JSONRPCError(
             jsonrpc="2.0", id=1, error=types.ErrorData(code=-32603, message="backend unavailable")
         )
+        capture.snapshot(response)
         with pytest.raises(failure):
-            capture.flush(response)
+            capture.flush(True)
         assert not capture.emitting
         assert not capture.pending
         assert len(local_analytics.named(event)) == 1

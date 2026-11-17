@@ -56,6 +56,306 @@ STATES = [
 ]
 
 
+@pytest.mark.parametrize("backend", ["asyncio", "trio"])
+@pytest.mark.parametrize(
+    "transport",
+    ["stream", "stdio_write", "stdio_flush", "handshake_json", "handshake_sse", "legacy_sse"]
+    + ([] if V1 else ["modern_json", "modern_sse"]),
+)
+@pytest.mark.parametrize(("request_index", "outcome"), [(0, "rpc"), (1, "rpc"), (2, "rpc"), (0, "isError")])
+def test_response_reuse_snapshot(local_analytics, monkeypatch, backend, transport, request_index, outcome):
+    method, _, event = REQUESTS[request_index]
+    wire_method = {"call_tool": "tools/call", "read_resource": "resources/read", "get_prompt": "prompts/get"}[
+        method
+    ]
+    correlation = contextvars.ContextVar("reuse_context")
+    redacted, written = [], []
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+
+    def redact(text):
+        redacted.append((correlation.get(), text))
+        return f"{correlation.get()}: {text}"
+
+    rudderstack.ai.configure(redact=redact)
+    response = (
+        types.JSONRPCError(jsonrpc="2.0", id=1, error=types.ErrorData(code=0, message="first error"))
+        if outcome == "rpc"
+        else types.JSONRPCResponse(
+            jsonrpc="2.0",
+            id=1,
+            result={"isError": True, "content": [{"type": "text", "text": "first error"}]},
+        )
+    )
+
+    def queue(capture):
+        capture.claimed, capture.method = True, wire_method
+        middleware._send(
+            event,
+            None,
+            {
+                "tool_status": "error",
+                "error_type": "api_error",
+                "request_id": str(response.id),
+                {"call_tool": "tool_name", "read_resource": "resource_name", "get_prompt": "prompt_name"}[
+                    method
+                ]: "lookup",
+            },
+        )
+
+    async def run():
+        entered, gate = anyio.Event(), anyio.Event()
+        writes = rmcp._ResponseWrites()
+
+        async def hold(body):
+            message = json.loads(body)
+            if message["id"] == 1:
+                entered.set()
+                await gate.wait()
+            written.append(message)
+
+        async def asgi_send(message):
+            if message["type"] == "http.response.body":
+                body = message["body"]
+                await hold(body[6:-2] if "sse" in transport else body)
+
+        class File:
+            async def write(self, text):
+                if transport == "stdio_write":
+                    await hold(text)
+                self.text = text
+                return len(text)
+
+            async def flush(self):
+                if transport == "stdio_flush":
+                    await hold(self.text)
+
+        async def send_body(body, sender):
+            sse = "sse" in transport
+            await sender(
+                {
+                    "type": "http.response.start",
+                    "headers": [(b"content-type", b"text/event-stream" if sse else b"application/json")],
+                }
+            )
+            await sender({"type": "http.response.body", "body": b"data: " + body + b"\n\n" if sse else body})
+
+        class Stream:
+            async def send(self, message):
+                root = getattr(message, "message", message)
+                root = getattr(root, "root", root)
+                body = root.model_dump_json(by_alias=True).encode()
+                if transport.startswith("stdio"):
+                    file = rmcp._ResponseFile(File(), writes)
+                    await file.write(body.decode() + "\n")
+                    await file.flush()
+                elif transport == "stream":
+                    await hold(body)
+                else:
+                    await send_body(body, writes.sending(asgi_send))
+
+        stream = Stream() if transport == "stream" else rmcp._ResponseStream(Stream(), writes)
+        if V1:
+            from rudderstack.ai import _mcp_v1
+
+            writer = _mcp_v1._InitializeWriter(stream, _mcp_v1._InitializeReader(stream, server), server)
+        else:
+            from mcp.shared.jsonrpc_dispatcher import JSONRPCDispatcher
+
+            writer = type("Dispatcher", (), {"_write_stream": stream})()
+
+        if transport.startswith("modern"):
+            from rudderstack.ai import _mcp_v2
+
+            modern = importlib.import_module("mcp.server._streamable_http_modern")
+            manager = importlib.import_module("mcp.server.streamable_http_manager")
+
+            async def respond(request_id, coro):
+                await coro
+                return response
+
+            async def serve(request_id, send):
+                queue(rmcp._response.get())
+                message = await modern._to_jsonrpc_response(request_id, anyio.lowlevel.checkpoint())
+                await send_body(message.model_dump_json(by_alias=True).encode(), send)
+
+            monkeypatch.setattr(modern, "_to_jsonrpc_response", respond)
+            monkeypatch.setattr(modern, "handle_modern_request", serve)
+            monkeypatch.setattr(manager, "handle_modern_request", serve)
+            _mcp_v2._install_modern()
+
+        async def request(request_id):
+            correlation.set(f"request {request_id}")
+            if transport.startswith("modern"):
+                await manager.handle_modern_request(request_id, asgi_send)
+                return
+            capture = rmcp._ResponseCapture(request_id, wire_method, writer=writer)
+            token = rmcp._response.set(capture)
+            try:
+                queue(capture)
+                if V1:
+                    writer.responses[request_id] = capture
+                    message = importlib.import_module("mcp.shared.message").SessionMessage(
+                        types.JSONRPCMessage(response)
+                    )
+                    await writer.send(message)
+                else:
+                    await JSONRPCDispatcher._write(writer, response)
+            finally:
+                rmcp._response.reset(token)
+
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(request, 1)
+            with anyio.fail_after(5):
+                await entered.wait()
+                assert not local_analytics.named(event) and not redacted
+                response.id = 2
+                if outcome == "rpc":
+                    response.error.message = "second error"
+                else:
+                    response.result["content"][0]["text"] = "second error"
+                await request(2)
+                assert len(local_analytics.named(event)) == 1
+                gate.set()
+        props = {row["properties"]["request_id"]: row["properties"] for row in local_analytics.named(event)}
+        assert props["1"]["error_message"] == "request 1: first error"
+        assert props["2"]["error_message"] == "request 2: second error"
+        assert redacted == [("request 2", "second error"), ("request 1", "first error")]
+        assert [message["id"] for message in written] == [2, 1]
+
+    anyio.run(run, backend=backend)
+
+
+@pytest.mark.parametrize("operation", ["flush", "aflush", "worker_flush"])
+@pytest.mark.parametrize("adapter", ["lowlevel", "highlevel"])
+@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
+def test_trio_running_write_flush(analytics, operation, adapter, method, params, event):
+    from mcp.server.stdio import stdio_server
+
+    server = build(adapter, "rpc" if adapter == "lowlevel" else "error")
+    rmcp.wrap_mcp_server(server, capture_content=True)
+    low = server if adapter == "lowlevel" else getattr(server, "_mcp_server" if V1 else "_lowlevel_server")
+    input_send, input_read = anyio.create_memory_object_stream(10)
+    output_send, output_read = anyio.create_memory_object_stream(10)
+    entered, gate = anyio.Event(), anyio.Event()
+    written = []
+
+    class Input:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return await input_read.receive()
+
+    class Output:
+        async def write(self, text):
+            message = json.loads(text)
+            if message.get("id") == 1:
+                entered.set()
+                await gate.wait()
+                written.append(message)
+            await output_send.send(message)
+            return len(text)
+
+        async def flush(self):
+            pass
+
+    async def serve():
+        async with stdio_server(stdin=Input(), stdout=Output()) as streams:
+            await low.run(*streams, low.create_initialization_options())
+
+    async def run():
+        async with anyio.create_task_group() as group:
+            group.start_soon(serve)
+            with anyio.fail_after(5):
+                await input_send.send(
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 0,
+                            "method": "initialize",
+                            "params": {
+                                "protocolVersion": "2025-11-25",
+                                "capabilities": {},
+                                "clientInfo": {"name": "test", "version": "1"},
+                            },
+                        }
+                    )
+                    + "\n"
+                )
+                await output_read.receive()
+                await input_send.send(
+                    json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
+                )
+                await input_send.send(
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": {
+                                "call_tool": "tools/call",
+                                "read_resource": "resources/read",
+                                "get_prompt": "prompts/get",
+                            }[method],
+                            "params": params,
+                        }
+                    )
+                    + "\n"
+                )
+                await entered.wait()
+                assert not analytics.named(event)
+                if operation == "aflush":
+                    await rudderstack.ai.aflush()
+                elif operation == "worker_flush":
+                    await anyio.to_thread.run_sync(rudderstack.ai.flush)
+                else:
+                    rudderstack.ai.flush()
+                assert not written and not analytics.named(event)
+                gate.set()
+                await output_read.receive()
+                await anyio.sleep(0.02)
+                assert len(written) == 1
+                assert len(analytics.named(event)) == 1
+                assert analytics.one(event)["properties"]["error_message"]
+                rudderstack.ai.flush()
+                assert len(analytics.named(event)) == 1
+            group.cancel_scope.cancel()
+
+    anyio.run(run, backend="trio")
+
+
+@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
+def test_trio_finished_run_flush(analytics, monkeypatch, method, params, event):
+    trio = importlib.import_module("trio")
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, capture_content=True)
+    captures = []
+
+    def abandoned_wait(async_fn, *args, **kwargs):
+        captures.append(async_fn.__self__.capture)  # Leave a hold after its run finishes.
+
+    monkeypatch.setattr(trio.lowlevel, "spawn_system_task", abandoned_wait)
+    monkeypatch.setattr(rmcp._ResponseCapture, "flush", lambda *args, **kwargs: None)
+
+    async def run():
+        async with connect(server, "legacy") as client:
+            with contextlib.suppress(Error):
+                await getattr(client, method)(**params)
+        assert len(captures) == 1 and not analytics.named(event)
+
+    anyio.run(run, backend="trio")
+    assert captures[0].pending
+    rudderstack.ai.flush()
+    assert captures[0].closed and not captures[0].pending
+    assert len(analytics.named(event)) == 1
+    assert "error_message" not in analytics.one(event)["properties"]
+    rudderstack.ai.flush()
+    assert len(analytics.named(event)) == 1
+
+
 def worker(call, own_loop=False):
     errors = []
 
@@ -102,12 +402,12 @@ def test_hold_matrix(local_analytics, monkeypatch, state, request_index, bound, 
     monkeypatch.setattr(rmcp._ResponseHolder, "wait", wait)
     original_flush = rmcp._ResponseCapture.flush
 
-    def delayed_write(capture, response=None):
+    def delayed_write(capture, successful=False):
         if not armed:
-            if response is not None:
-                responses[id(capture)] = response
+            if successful:
+                responses[id(capture)] = successful
             return
-        original_flush(capture, response)
+        original_flush(capture, successful)
 
     monkeypatch.setattr(rmcp._ResponseCapture, "flush", delayed_write)
     rudderstack.ai.configure(on_error=lambda exc, info: errors.append(type(exc)))
@@ -175,7 +475,7 @@ def test_hold_matrix(local_analytics, monkeypatch, state, request_index, bound, 
             later()
         armed = True
         if state in ("write", "trio_write", "failed_write"):
-            captures[0].flush(None if state == "failed_write" else responses[id(captures[0])])
+            captures[0].flush(False if state == "failed_write" else responses[id(captures[0])])
         elif state.startswith("running_"):
             if state == "running_aflush":
                 await rudderstack.ai.aflush()
@@ -276,13 +576,11 @@ def test_hold_matrix(local_analytics, monkeypatch, state, request_index, bound, 
             if not state.startswith("no_loop"):
                 assert all(row[2] is request_thread for row in sent)
         before = list(attempts)
-        capture.flush(responses.get(id(capture)))
+        capture.flush(responses.get(id(capture), False))
         rmcp._drain_held_captures()
         assert attempts == before
         assert capture.closed and not capture.pending and not capture.emitting
-        assert (
-            capture.holder is capture.context is capture.props is capture.writer is capture.response is None
-        )
+        assert capture.holder is capture.context is capture.props is capture.writer is capture.text is None
         captures.clear()
         responses.clear()
         capture = None
@@ -353,8 +651,9 @@ def test_baseexception_in_settle(local_analytics, request_index, source, failure
         correlation.reset(context_token)
         rmcp._response.reset(token)
     response = types.JSONRPCError(jsonrpc="2.0", id=1, error=types.ErrorData(code=0, message="failure"))
+    capture.snapshot(response)
     with pytest.raises(failure) as caught:
-        capture.settle(response)
+        capture.settle(True)
     assert caught.value is first
     expected = ([event] if source == "redactor" else []) + (["lookup_failed"] if request_index == 0 else [])
     if not later_failure:
@@ -362,7 +661,7 @@ def test_baseexception_in_settle(local_analytics, request_index, source, failure
     assert sent == expected
     assert attempts.count(event) == attempts.count("later_event") == 1
     assert capture.closed and not capture.pending and not capture.emitting and capture.holder is None
-    capture.settle(response)
+    capture.settle(True)
     assert sent == expected
 
 
