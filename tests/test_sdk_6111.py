@@ -31,6 +31,29 @@ def segments(analytics):
     return [e["properties"] for e in analytics.named("ai_response_received")]
 
 
+def test_credits_reentry_shares_per_call_retry_budget(analytics):
+    armed = False
+    attempts = 0
+    call = dict(provider="openai", model="gpt-4o", response_id="budget", input_tokens=10, **WINDOW)
+
+    def hook(c):
+        nonlocal attempts
+        if armed:
+            attempts += 1
+            if attempts < 6:
+                i._record(**call, from_span=True, byok=not c.byok)
+        return c.input_tokens * (2 if c.byok else 1)
+
+    configure(emit_llm_calls=True, credits=hook)
+    i = start_interaction(user_id="u")
+    i._record(**call, from_span=True)
+    armed = True
+    i._record(**{**call, "input_tokens": 100})
+    i.end()
+    assert attempts == 3
+    assert "total_credits" not in segments(analytics)[-1]
+
+
 @pytest.mark.parametrize("kind", ["wrapper", "span"])
 def test_p2_call_recorded_by_synchronous_track_callback_during_paused_call_delivery_keeps_usage_and_event(
     analytics, monkeypatch, kind
@@ -1198,3 +1221,139 @@ def test_review137_twin_pricing_retains_newer_enrichment(
         assert call["credits"] == 20
         assert call[field] == value
     assert sum(p.get("total_credits", 0) for p in segments(analytics)) == 20
+
+
+@pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
+def test_blocked_authoritative_pricing(analytics, monkeypatch, mode):
+    import threading
+
+    entered, release = threading.Event(), threading.Event()
+    call = {
+        "provider": "openai",
+        "model": "gpt-4o",
+        "response_id": "r",
+        "input_tokens": 10,
+        "started_ns": 100_000_000,
+        "ended_ns": 110_000_000,
+    }
+
+    def hook(c):
+        if c.input_tokens == 100 and c.agent_name is None:
+            entered.set()
+            assert release.wait(3)
+        return c.input_tokens * (2 if c.agent_name == "planner" else 1)
+
+    configure(emit_llm_calls=True, credits=hook)
+    i = review_pending(monkeypatch, mode, lambda target: target.record_span_call(**call))
+    worker = threading.Thread(target=lambda: i.record_call(**{**call, "input_tokens": 100}))
+    worker.start()
+    assert entered.wait(3)
+    try:
+        i.record_span_call(**call, agent_name="planner")
+    finally:
+        release.set()
+        worker.join(3)
+    assert not worker.is_alive()
+    i.end()
+    p = analytics.named("ai_response_received")[-1]["properties"]
+    print("BLOCKED", mode, p)
+    assert p["total_input_tokens"] == 100
+    assert p["total_credits"] == 200
+
+
+@pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
+@pytest.mark.parametrize("span_first", [True, False])
+@pytest.mark.parametrize("shared", [True, False])
+@pytest.mark.parametrize("field", ["agent_name", "call_purpose", "fallback_used", "byok"])
+def test_final_pricing_basis(analytics, monkeypatch, mode, span_first, shared, field):
+    inject = False
+    enriched = "planner" if field in ("agent_name", "call_purpose") else True
+    first = dict(
+        provider="openai", model="gpt-4o", response_id="r", input_tokens=10 if span_first else 100, **WINDOW
+    )
+
+    def hook(c):
+        nonlocal inject
+        if inject:
+            inject = False
+            i._record(**first, from_span=span_first, **{field: enriched})
+        return c.input_tokens * c.call_count * (2 if getattr(c, field) == enriched else 1)
+
+    configure(emit_llm_calls=True, credits=hook)
+    i = review_pending(monkeypatch, mode, lambda target: target._record(**first, from_span=span_first))
+    inject = True
+    i._record(
+        **{**first, "response_id": "r" if shared else None, "input_tokens": 100 if span_first else 10},
+        from_span=not span_first,
+        call_count=2,
+    )
+    i.end()
+    p = segments(analytics)[-1]
+    assert p["total_input_tokens"] == 100
+    assert p["llm_call_count"] == 2
+    assert p["total_credits"] == 400
+
+
+def test_final_pricing_retries_bounded(analytics):
+    armed = False
+    attempts = 0
+
+    def hook(c):
+        nonlocal attempts
+        if armed and c.input_tokens == 100:
+            attempts += 1
+            i._record(
+                provider="openai",
+                model="gpt-4o",
+                response_id="unstable",
+                input_tokens=10,
+                from_span=True,
+                byok=not c.byok,
+                **WINDOW,
+            )
+        return c.input_tokens * (2 if c.byok else 1)
+
+    configure(emit_llm_calls=True, credits=hook)
+    i = start_interaction(user_id="u")
+    i._record(
+        provider="openai", model="gpt-4o", response_id="unstable", input_tokens=10, from_span=True, **WINDOW
+    )
+    armed = True
+    i._record(provider="openai", model="gpt-4o", response_id="unstable", input_tokens=100, **WINDOW)
+    i.end()
+    assert attempts == 3
+    assert "total_credits" not in segments(analytics)[-1]
+    assert "credits" not in analytics.named("ai_llm_response_received")[-1]["properties"]
+
+
+@pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
+@pytest.mark.parametrize("field", ["agent_name", "call_purpose", "fallback_used", "byok"])
+def test_repeat_pricing_after_concurrent_authoritative_replacement(analytics, monkeypatch, mode, field):
+    import threading
+
+    entered, release = threading.Event(), threading.Event()
+    enriched = "planner" if field in ("agent_name", "call_purpose") else True
+
+    def hook(c):
+        if c.input_tokens == 10 and getattr(c, field) == enriched:
+            entered.set()
+            assert release.wait(3)
+        return c.input_tokens * c.call_count * (2 if getattr(c, field) == enriched else 1)
+
+    configure(emit_llm_calls=True, credits=hook)
+    call = dict(provider="openai", model="gpt-4o", response_id="replacement", input_tokens=10, **WINDOW)
+    i = review_pending(monkeypatch, mode, lambda target: target._record(**call, from_span=True))
+    worker = threading.Thread(target=lambda: i._record(**call, from_span=True, **{field: enriched}))
+    worker.start()
+    assert entered.wait(3)
+    try:
+        i._record(**{**call, "input_tokens": 100, "model": "gpt-4o-2024-08-06"}, call_count=2)
+    finally:
+        release.set()
+        worker.join(3)
+    assert not worker.is_alive()
+    i.end()
+    p = segments(analytics)[-1]
+    assert p["total_input_tokens"] == 100
+    assert p["llm_call_count"] == 2
+    assert p["total_credits"] == 400

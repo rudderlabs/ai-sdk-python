@@ -109,6 +109,8 @@ successful call has no credit price; cancelled calls contribute no credits.
 `track_limit_reached("credits", feature="support_bot", user_id="u")` sends an app usage limit.
 Provider rate limits remain `error_type="rate_limit"`.
 
+If a call's usage or pricing metadata changes while its credits hook runs, the SDK retries with the current final basis, up to three attempts. Continued changes leave that call without credits and report a `user_callback` failure for `credits`.
+
 Provider wrappers accept `call_purpose`, `fallback_used`, and `byok`; manual `record_call` accepts
 them too. Usage is grouped by call purpose as well as agent, provider, model, and service tier.
 Observed call boundaries produce per-call `latency_ms` and streamed `time_to_first_token_ms`.

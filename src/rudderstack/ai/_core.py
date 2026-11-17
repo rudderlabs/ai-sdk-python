@@ -1305,6 +1305,7 @@ class _Call:
     answer_filtered: bool = False
     call_event_pending: bool = False
     pricing_revision: int = 0
+    pricing_active: bool = False
     report_sequence: int = -1
     credits: float | None = None
     credits_explicit: bool = False  # credits came from the report, not the hook: a twin never replaces them
@@ -2523,60 +2524,79 @@ class Interaction:
         hook = _config.credits
         metadata = (agent, purpose, fallback, own_byok)
         seen.pricing_revision += 1
-        revision = seen.pricing_revision
-        prior_credits = seen.credits
         # Nested repeats must see this enrichment and price the combined metadata.
         seen.agent_name, seen.call_purpose, seen.fallback_used, seen.byok = metadata
         if (
             priced is None
             and not seen.credits_explicit
+            and not seen.pricing_active
             and hook
             and seen.error_type is None
             and seen.usage_known
         ):
-            basis = CreditCall(
-                provider=seen.provider,
-                model=seen.raw_model or seen.model,
-                input_tokens=seen.input_tokens,
-                output_tokens=seen.output_tokens,
-                reasoning_tokens=seen.reasoning_tokens,
-                cached_input_tokens=seen.cached_input_tokens,
-                cache_write_tokens=seen.cache_write_tokens,
-                service_tier=seen.service_tier,
-                cost_usd=seen.cost_usd,
-                call_count=max(seen.call_count, _count(call_count), 1),
-                agent_name=agent,
-                call_purpose=purpose,
-                fallback_used=fallback,
-                byok=own_byok,
-            )
-            self._lock.release()
-            try:
-                raw = hook(basis)
-                priced = credits_of(raw)
-                if raw is not None and priced is None:
-                    raise ValueError("credits hook must return a finite nonnegative amount or None")
-            except Exception as exc:
-                report("user_callback", "credits", exc)
-            finally:
-                self._lock.acquire()
+            for _attempt in range(3):
+                current = replace(seen)
+                if current.error_type is not None or not current.usage_known:
+                    priced = None
+                    break
+                if current.credits_explicit:
+                    return
+                revision = seen.pricing_revision
+                basis = CreditCall(
+                    provider=current.provider,
+                    model=current.raw_model or current.model,
+                    input_tokens=current.input_tokens,
+                    output_tokens=current.output_tokens,
+                    reasoning_tokens=current.reasoning_tokens,
+                    cached_input_tokens=current.cached_input_tokens,
+                    cache_write_tokens=current.cache_write_tokens,
+                    service_tier=current.service_tier,
+                    cost_usd=current.cost_usd,
+                    call_count=max(current.call_count, _count(call_count), 1),
+                    agent_name=current.agent_name,
+                    call_purpose=current.call_purpose,
+                    fallback_used=current.fallback_used,
+                    byok=current.byok,
+                )
+                seen.pricing_active = True
+                self._lock.release()
+                try:
+                    raw = hook(basis)
+                    priced = credits_of(raw)
+                    if raw is not None and priced is None:
+                        raise ValueError("credits hook must return a finite nonnegative amount or None")
+                except Exception as exc:
+                    report("user_callback", "credits", exc)
+                finally:
+                    self._lock.acquire()
+                    seen.pricing_active = False
+                if revision == seen.pricing_revision:
+                    break
+            else:
+                priced = None
+                self._lock.release()
+                try:
+                    self._lock.release()
+                    try:
+                        report(
+                            "user_callback",
+                            "credits",
+                            RuntimeError("pricing basis changed during three credits attempts"),
+                        )
+                    finally:
+                        self._lock.acquire()
+                finally:
+                    self._lock.acquire()
         # A hook can close the segment. Its tombstone still deduplicates this repeat.
         if self._ended or not any(call is seen for call in self._calls):
             return
-        if (
-            seen.pricing_revision != revision
-            or (
-                seen.agent_name,
-                seen.call_purpose,
-                seen.fallback_used,
-                seen.byok,
-            )
-            != metadata
-            or seen.credits != prior_credits
-        ):
-            return  # newer enrichment has already priced the combined metadata
         if not seen.credits_explicit:
             seen.credits, seen.credits_explicit = priced, explicit
+        self._lock.release()
+        try:
+            self._emit_pending_calls(ready_only=True)
+        finally:
+            self._lock.acquire()
 
     def _record(
         self,
@@ -2672,7 +2692,9 @@ class Interaction:
                     for seen in self._calls:
                         if (seen.provider or "", seen.response_id) == key:
                             if seen.from_span != from_span and not seen.matched:
-                                seen.agent_name = seen.agent_name or agent_name
+                                if seen.agent_name is None and agent_name is not None:
+                                    seen.agent_name = agent_name
+                                    seen.pricing_revision += 1
                                 duplicate = seen
                             else:
                                 self._enrich_repeat(
@@ -2808,8 +2830,6 @@ class Interaction:
                 and (not from_span or not duplicate.usage_known)
             )
             explicit_source = duplicate is not None and duplicate.credits_explicit and not replaces_twin
-            pricing_twin = duplicate
-            pricing_revision = duplicate.pricing_revision if duplicate is not None else None
             credits_hook = _config.credits
             if (
                 credits is None
@@ -2817,43 +2837,60 @@ class Interaction:
                 and error_type is None
                 and (usage_known or credit_source is not call)
                 and not explicit_source
+                and not (duplicate is not None and duplicate.pricing_active)
             ):
 
                 def price(source: _Call, count: int) -> float | None:
-                    """Run the hook without the lock; it is held again on return."""
-                    self._lock.release()
-                    try:
-                        raw_credits = credits_hook(
-                            CreditCall(
-                                provider=source.provider,
-                                model=source.raw_model or source.model,
-                                input_tokens=source.input_tokens,
-                                output_tokens=source.output_tokens,
-                                reasoning_tokens=source.reasoning_tokens,
-                                cached_input_tokens=source.cached_input_tokens,
-                                cache_write_tokens=source.cache_write_tokens,
-                                service_tier=source.service_tier,
-                                cost_usd=source.cost_usd,
-                                call_count=count,
-                                agent_name=source.agent_name if source.agent_name is not None else agent_name,
-                                call_purpose=source.call_purpose
-                                if source.call_purpose is not None
-                                else call_purpose,
-                                fallback_used=source.fallback_used
-                                if source.fallback_used is not None
-                                else fallback_used,
-                                byok=source.byok if source.byok is not None else byok,
-                            )
+                    """Retry a changed pricing version, taking each snapshot under the lock."""
+                    for _attempt in range(3):
+                        version = duplicate.pricing_revision if duplicate is not None else None
+                        current = source
+                        if duplicate is not None and any(seen is duplicate for seen in self._calls):
+                            current = replace(duplicate)
+                            current.merge_twin(call)
+                        if current.error_type is not None or not current.usage_known:
+                            return None
+                        basis = CreditCall(
+                            provider=current.provider,
+                            model=current.raw_model or current.model,
+                            input_tokens=current.input_tokens,
+                            output_tokens=current.output_tokens,
+                            reasoning_tokens=current.reasoning_tokens,
+                            cached_input_tokens=current.cached_input_tokens,
+                            cache_write_tokens=current.cache_write_tokens,
+                            service_tier=current.service_tier,
+                            cost_usd=current.cost_usd,
+                            call_count=current.call_count,
+                            agent_name=current.agent_name,
+                            call_purpose=current.call_purpose,
+                            fallback_used=current.fallback_used,
+                            byok=current.byok,
                         )
-                        priced = credits_of(raw_credits)
-                        if raw_credits is not None and priced is None:
-                            raise ValueError("credits hook must return a finite nonnegative amount or None")
-                        return priced
-                    except Exception as exc:
-                        report("user_callback", "credits", exc)
-                        return None
-                    finally:
-                        self._lock.acquire()
+                        if duplicate is not None:
+                            duplicate.pricing_active = True
+                        self._lock.release()
+                        try:
+                            raw = credits_hook(basis)
+                            priced = credits_of(raw)
+                            if raw is not None and priced is None:
+                                raise ValueError(
+                                    "credits hook must return a finite nonnegative amount or None"
+                                )
+                        except Exception as exc:
+                            report("user_callback", "credits", exc)
+                            return None
+                        finally:
+                            self._lock.acquire()
+                            if duplicate is not None:
+                                duplicate.pricing_active = False
+                        if duplicate is None or version == duplicate.pricing_revision:
+                            return priced
+                    report(
+                        "user_callback",
+                        "credits",
+                        RuntimeError("pricing basis changed during three credits attempts"),
+                    )
+                    return None
 
                 segment_calls = self._calls
                 credits = price(credit_source, call_count)
@@ -2898,15 +2935,6 @@ class Interaction:
                                 if (seen.provider or "", seen.response_id) == key and seen.agent_name is None:
                                     seen.agent_name = agent_name
                         return False
-            # A nested or concurrent repeat priced newer metadata while the twin hook ran.
-            if (
-                duplicate is not None
-                and duplicate is pricing_twin
-                and duplicate.pricing_revision != pricing_revision
-                and not call.credits_explicit
-            ):
-                credits = duplicate.credits
-                call.credits_explicit = duplicate.credits_explicit
             call.credits = credits
             if credit_source is not call and not explicit_source:
                 credit_source.credits = credits
@@ -3132,6 +3160,8 @@ class Interaction:
                         return
                     key = next(iter(self._pending_overflow))
                     call = self._pending_overflow.pop(key)
+                if ready_only and call.pricing_active:
+                    return
                 if (
                     ready_only
                     and not call.matched
