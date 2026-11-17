@@ -734,7 +734,7 @@ def test_r13_a_late_run_follows_a_json_restored_continuation_that_ended_or_pause
 
 
 @pytest.mark.parametrize("emit_spans", [False, True])
-@pytest.mark.parametrize("scope", ["ai_interaction", "ai_task"])
+@pytest.mark.parametrize("scope", ["ai_interaction", "ai_task", "activate"])
 @pytest.mark.parametrize("config", ["inherited", "passed"])
 @pytest.mark.parametrize("kind", ["chat", "stream", "chain", "tool", "retriever", "wrapped-chat"])
 def test_r14_an_explicit_child_inside_a_live_run_owns_its_framework_runs(
@@ -754,11 +754,15 @@ def test_r14_an_explicit_child_inside_a_live_run_owns_its_framework_runs(
             ai.ai_interaction(user_id="child", capture_content=False)
             if scope == "ai_interaction"
             else ai.ai_task("sub-agent", capture_content=False)
+            if scope == "ai_task"
+            else ai.start_interaction(user_id="child", capture_content=False).activate()
         )
         with child_scope:
             children.append(ai.current_interaction())
             # LangChain hands the tool's run to code it calls: this run is its parent either way.
             _framework_work(kind, {} if config == "inherited" else kept["config"])
+        if scope == "activate":
+            children[-1].end()
         return "delegated"
 
     kept: dict[str, Any] = {}

@@ -140,8 +140,9 @@ def join_interaction(interaction_id: str, *, parent_span_id: str | None = None) 
     Use it with ``with`` or ``async with`` where context variables are not copied: a bare thread, a
     callback library, an in-process job queue. Wrapper calls, :func:`span` and integrations inside
     the block report into the joined interaction, which wins over the current one; the block gets
-    it (or ``None``) and runs in its own context (identity, account, agent version, variant,
-    conversation, session), never the caller's. A framework run started in the block counts for
+    it (or ``None``) and runs in its own context (identity, analytics client, an adapter's included,
+    account, agent version, variant, conversation, session, also one read from its own cookies or
+    request), never the caller's. A framework run started in the block counts for
     the joined interaction even when its parent run belongs to another one, and keeps its span parent;
     an interaction activated inside the block (a nested ``ai_interaction``, ``ai_task`` or
     ``activate()``) owns the framework runs started in it instead, under its own capture policy.

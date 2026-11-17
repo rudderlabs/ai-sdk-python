@@ -503,3 +503,116 @@ def test_rechecks_the_joined_interaction_after_callbacks_that_can_close_it(
         if target.paused:
             target.resume()
         target.end()
+
+
+# ------------------------------------------- the joined run's resolved client and session (#123)
+
+OWNER_PRIVATE = "owner-private-input"
+SESSION = 1700000000000
+SESSION_COOKIE = 'rl_session={"id":1700000000000}'
+
+
+def _joined_work(interaction_id: str) -> None:
+    """What code in a join does for the run: helpers, a standalone span, a child with content and a span."""
+    ai.track_action("accepted", interaction_id=interaction_id)
+    ai.track_score(
+        interaction_id=interaction_id, evaluation_name="helpful", evaluator="human", score_value=1.0
+    )
+    ai.track_classification(interaction_id=interaction_id, intent="billing", outcome="resolved")
+    with ai.span(name="joined-step", operation="retrieval"):
+        pass
+    with ai.ai_interaction(capture_content=True, prompt_text=OWNER_PRIVATE):
+        call("m")
+        with ai.span(name="child-step", operation="retrieval"):
+            pass
+
+
+def _adopt(interaction: Any, handler: Any) -> None:
+    """A framework run of the interaction: the handler's client is adopted (documented resolution)."""
+    from langchain_core.runnables import RunnableLambda
+
+    with interaction.activate():
+        RunnableLambda(lambda value: value).invoke("hello", {"callbacks": [handler]})
+
+
+JOINED_EVENTS = {"ai_user_action", "ai_interaction_scored", "ai_interaction_classified"}
+
+
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("phase", ["open", "resumed", "restored"])
+def test_a_join_uses_the_runs_adopted_client_never_the_callers(
+    analytics: Any, make_client: Any, phase: str, emit_spans: bool
+) -> None:
+    from rudderstack.ai.langchain import RudderStackCallbackHandler
+
+    ai.configure(emit_spans=emit_spans, emit_llm_calls=True)
+    owner = make_client()
+    handler = RudderStackCallbackHandler(analytics=owner.client)
+    target = ai.start_interaction(user_id="owner-user", account_id="owner-tenant", conversation_id="c")
+    _adopt(target, handler)
+    if phase == "resumed":
+        target.pause()
+        target.resume()
+    elif phase == "restored":
+        target = ai.start_interaction(resume=json.loads(json.dumps(target.pause())))
+        _adopt(target, handler)  # the restored run adopts the handler's client again
+    assert target.analytics is owner.client
+    # The caller's own client, set in its context and globally.
+    with ai.ai_context(user_id="other-user", account_id="other-tenant", analytics=analytics.client):
+        with ai.join_interaction(target.id):
+            _joined_work(target.id)
+    target.end()
+    assert analytics.events == []  # nothing of the owner's (identity, tenant, content) to another client
+    assert {e["event"] for e in owner.events} >= JOINED_EVENTS
+    assert all(len(owner.named(name)) == 1 for name in JOINED_EVENTS)
+    assert sum(e["properties"]["llm_call_count"] for e in owner.named("ai_response_received")) == 1
+    assert OWNER_PRIVATE in str(owner.named("ai_user_prompt_created"))
+    if emit_spans:
+        assert {e["properties"]["span_name"] for e in owner.named("ai_otel_span")} >= {
+            "joined-step",
+            "child-step",
+        }
+    assert all(e.get("userId") == "owner-user" for e in owner.events)
+
+
+class _HeadersRequest:
+    """A Starlette-, Flask- or Werkzeug-like request: only ``.headers``."""
+
+    def __init__(self, cookie: str) -> None:
+        self.headers = {"cookie": cookie}
+
+
+SESSION_SOURCES: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
+    # name: (ai_context kwargs, start_interaction kwargs)
+    "cookie_mapping": ({}, {"cookies": {"rl_session": json.dumps({"id": SESSION})}}),
+    "cookie_header": ({}, {"cookies": SESSION_COOKIE + "; other=1"}),
+    "asgi_request": ({}, {"request": {"type": "http", "headers": [(b"cookie", SESSION_COOKIE.encode())]}}),
+    "wsgi_environ": ({}, {"request": {"HTTP_COOKIE": SESSION_COOKIE}}),
+    "headers_request": ({}, {"request": _HeadersRequest(SESSION_COOKIE)}),
+    "context_cookies": ({"cookies": {"rl_session": json.dumps({"id": SESSION})}}, {}),
+    "context_request": ({"request": {"type": "http", "headers": [(b"cookie", SESSION_COOKIE.encode())]}}, {}),
+    "session_id": ({}, {"context": {"sessionId": SESSION}}),
+}
+
+
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("phase", ["open", "resumed"])
+@pytest.mark.parametrize("source", list(SESSION_SOURCES))
+def test_joined_work_and_spans_carry_the_runs_resolved_session(
+    analytics: Any, source: str, phase: str, emit_spans: bool
+) -> None:
+    ai.configure(emit_spans=emit_spans, emit_llm_calls=True)
+    scope, own = SESSION_SOURCES[source]
+    with ai.ai_context(**scope):
+        target = ai.start_interaction(user_id="owner", conversation_id="conversation", **own)
+    if phase == "resumed":
+        target.pause()
+        target.resume()
+    with ai.join_interaction(target.id):
+        _joined_work(target.id)
+    target.end()
+    names = {e["event"] for e in analytics.events}
+    assert names >= JOINED_EVENTS | {"ai_user_prompt_created", "ai_response_received"}
+    assert not emit_spans or "ai_otel_span" in names
+    missing = [e["event"] for e in analytics.events if (e.get("context") or {}).get("sessionId") != SESSION]
+    assert missing == []

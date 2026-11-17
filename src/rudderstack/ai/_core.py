@@ -1272,6 +1272,12 @@ _interaction_var: contextvars.ContextVar[Interaction | None] = contextvars.Conte
 _join_var: contextvars.ContextVar[tuple[Interaction, Interaction | None] | None] = contextvars.ContextVar(
     "rudderstack_ai_join", default=None
 )
+# The innermost interaction made current by activation (activate(), ai_interaction, ai_task, bind), never
+# by join_interaction. A tracked framework run activates its own; one activated inside it owns the work
+# started there, under its own capture policy.
+_activated_var: contextvars.ContextVar[Interaction | None] = contextvars.ContextVar(
+    "rudderstack_ai_activated", default=None
+)
 
 
 @contextlib.contextmanager
@@ -2593,9 +2599,14 @@ class Interaction:
             self.anonymous_id,
             props,
             integration=self.integration,
-            context=_with_session(self._track_context, self.session_id),
+            context=self._message_context,
             timestamp=timestamp,
         )
+
+    @property
+    def _message_context(self) -> Mapping[str, Any] | None:
+        """The message ``context`` of every event of this run: its own, with the cookie session."""
+        return _with_session(self._track_context, self.session_id)
 
     def _base_properties(self) -> dict[str, Any]:
         props: dict[str, Any] = {
@@ -4365,8 +4376,10 @@ class Interaction:
             anonymous_id=self.anonymous_id,
             conversation_id=self.conversation_id,
             feature=self.feature,
-            analytics=self._analytics or (base.analytics if base else None),
-            context=self._track_context,
+            # Its resolved client, an adapter's included (like Node's runJoined); none leaves the global one.
+            analytics=self._analytics or self._adapter_analytics,
+            # With the session read from its own cookies or request, as its own events carry it.
+            context=self._message_context,
             account_id=self.account_id,
             agent_version=self.agent_version,
             variant=self.variant,
@@ -4378,9 +4391,11 @@ class Interaction:
     def activate(self) -> Iterator[Interaction]:
         """Make this the current interaction for code inside the block."""
         token = _interaction_var.set(self)
+        activated = _activated_var.set(self)
         try:
             yield self
         finally:
+            _activated_var.reset(activated)
             _interaction_var.reset(token)
 
     @overload
@@ -4413,11 +4428,13 @@ class Interaction:
             iterator = iter(stream)
             while True:
                 token = _interaction_var.set(self)
+                activated = _activated_var.set(self)
                 try:
                     item = next(iterator)
                 except StopIteration:
                     break
                 finally:
+                    _activated_var.reset(activated)
                     _interaction_var.reset(token)
                 yield item
         except GeneratorExit:
@@ -4448,11 +4465,13 @@ class Interaction:
             iterator = aiter(stream)
             while True:
                 token = _interaction_var.set(self)
+                activated = _activated_var.set(self)
                 try:
                     item = await anext(iterator)
                 except StopAsyncIteration:
                     break
                 finally:
+                    _activated_var.reset(activated)
                     _interaction_var.reset(token)
                 yield item
         except GeneratorExit:
@@ -6012,9 +6031,11 @@ def _inside(run: _TaskRun) -> Iterator[None]:
     """Make a run current for code inside the block."""
     ctx_token = _ctx_var.set(run.body)
     token = _interaction_var.set(run.interaction)
+    activated = _activated_var.set(run.interaction)
     try:
         yield
     finally:
+        _activated_var.reset(activated)
         _interaction_var.reset(token)
         _ctx_var.reset(ctx_token)
 

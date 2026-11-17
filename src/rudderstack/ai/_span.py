@@ -274,8 +274,9 @@ def _destination(interaction: Any) -> Any:
             else scope.anonymous_id or cookie.anonymous_id,
         },
         analytics=interaction.analytics if interaction else scope.analytics or _config.analytics,
+        # An interaction's spans carry its session like its other events.
         track_context=_capture_context(
-            interaction, interaction._track_context if interaction else scope.context
+            interaction, interaction._message_context if interaction else scope.context
         ),
     )
 

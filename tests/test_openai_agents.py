@@ -1097,3 +1097,201 @@ async def test_tool_output_is_bounded_and_decoded_once(
     assert event.get("error_type") == ("api_error" if failed else None)
     entry = analytics.one("ai_response_received")["properties"]["tool_breakdown"][0]
     assert entry["error_count"] == int(failed)
+
+
+# ------------------------------------------------- an interaction activated inside a tracked run (#123)
+
+PRIVATE_CHILD_INPUT = "private-subagent-request"
+
+
+async def _run_sub_agent(server: Any, *, streamed: bool, use_responses: bool) -> None:
+    """A nested, untracked run of a sub-agent through the real OpenAI provider (mock endpoint)."""
+    from agents import Runner
+
+    agent = Agent(name="private-child", model="gpt-test")
+    config = provider_config(server, use_responses=use_responses)
+    if streamed:
+        result = Runner.run_streamed(agent, PRIVATE_CHILD_INPUT, run_config=config)
+        async for _event in result.stream_events():
+            pass
+    else:
+        await Runner.run(agent, PRIVATE_CHILD_INPUT, run_config=config)
+
+
+def _child_scope(scope: str, capture: Any, made: dict[str, Any], **options: Any) -> Any:
+    """Enter the child as the app would: activate(), ai_interaction or ai_task; ``made`` gets it."""
+    import contextlib
+
+    import rudderstack.ai as ai
+
+    @contextlib.contextmanager
+    def enter() -> Any:
+        if scope == "activate":
+            made["child"] = ai.start_interaction(user_id="child", capture_content=capture, **options)
+            with made["child"].activate():
+                yield
+        elif scope == "ai_interaction":
+            with ai.ai_interaction(user_id="child", capture_content=capture, **options) as made["child"]:
+                yield
+        else:
+            with ai.ai_task("delegate", capture_content=capture, **options) as made["child"]:
+                yield
+
+    return enter()
+
+
+async def _delegating_run(
+    server: Any,
+    outer: Any,
+    *,
+    scope: str,
+    capture: Any,
+    target: Any = None,
+    streamed: bool = False,
+    use_responses: bool = True,
+    **options: Any,
+) -> Any:
+    """A tracked outer run whose function tool runs a sub-agent inside a child scope (and a join)."""
+    import contextlib
+
+    import rudderstack.ai as ai
+
+    made: dict[str, Any] = {}
+
+    @function_tool
+    async def delegate() -> str:
+        """Run a sub-agent with its own privacy setting."""
+        joined = ai.join_interaction(target.id) if target is not None else contextlib.nullcontext()
+        with joined, _child_scope(scope, capture, made, **options):
+            await _run_sub_agent(server, streamed=streamed, use_responses=use_responses)
+        return "delegated"
+
+    agent = Agent(
+        name="outer-agent",
+        model=ScriptedModel(call("outer-1", "delegate", "tool-1"), message("outer-2")),
+        tools=[delegate],
+    )
+    result = await tracked_run(agent, "hello", tracking={"interaction": outer})
+    assert result.final_output == "done"
+    child = made["child"]
+    if not child.ended:
+        child.end()
+    return child
+
+
+def _calls_by_interaction(recorder: Recorder) -> dict[str, int]:
+    return {
+        e["properties"]["interaction_id"]: e["properties"]["llm_call_count"]
+        for e in recorder.named("ai_response_received")
+    }
+
+
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("use_responses", [True, False], ids=["responses", "chat"])
+@pytest.mark.parametrize("joined", [False, True])
+@pytest.mark.parametrize("scope", ["activate", "ai_interaction", "ai_task"])
+async def test_an_interaction_activated_inside_a_tracked_run_owns_its_sub_agent_under_its_policy(
+    analytics: Recorder,
+    server: Any,
+    scope: str,
+    joined: bool,
+    use_responses: bool,
+    streamed: bool,
+    emit_spans: bool,
+) -> None:
+    import rudderstack.ai as ai
+
+    ai.configure(emit_spans=emit_spans, emit_llm_calls=True)
+    register_openai_agents_tracing()  # enables the span half under the setting above
+    outer = ai.start_interaction(user_id="outer", capture_content=True)
+    target = ai.start_interaction(user_id="joined", capture_content=True) if joined else None
+    child = await _delegating_run(
+        server,
+        outer,
+        scope=scope,
+        capture=False,
+        target=target,
+        streamed=streamed,
+        use_responses=use_responses,
+    )
+    if target is not None:
+        target.end()
+    outer.end()
+    # Never under the run's capture policy: not in its per-call events, not in any span.
+    assert PRIVATE_CHILD_INPUT not in str(analytics.events)
+    # The sub-agent's call counts in the child, the run keeps its own two, the join gets none.
+    counts = _calls_by_interaction(analytics)
+    assert counts[outer.id] == 2 and counts[child.id] == 1
+    assert target is None or counts[target.id] == 0
+    calls = analytics.named("ai_llm_response_received")
+    child_call = [e["properties"] for e in calls if e["properties"]["interaction_id"] == child.id]
+    assert len(child_call) == 1 and "input_messages" not in child_call[0]
+    if emit_spans:
+        spans = [e["properties"] for e in analytics.named("ai_otel_span")]
+        tool_span = next(s for s in spans if s["span_name"] == "delegate")
+        assert tool_span["interaction_id"] == outer.id
+        below, frontier = [], {tool_span["span_id"]}
+        while frontier:
+            found = [s for s in spans if s.get("parent_span_id") in frontier]
+            below += found
+            frontier = {s["span_id"] for s in found}
+        # The sub-agent's spans: the child's, under the run's tool span and in its trace.
+        assert {s["span_name"] for s in below} >= {"private-child"}
+        assert any(s["gen_ai"]["operation_name"] == "chat" for s in below)
+        assert all(s["interaction_id"] == child.id for s in below)
+        assert all(s["trace_id"] == tool_span["trace_id"] for s in below)
+        assert all(s["interaction_id"] == outer.id for s in spans if s not in below)
+
+
+@pytest.mark.parametrize("use_responses", [True, False], ids=["responses", "chat"])
+@pytest.mark.parametrize(
+    ("capture", "carrier"),
+    [
+        ({"llm_calls": True}, "ai_llm_response_received"),
+        ({"spans": True}, "ai_otel_span"),
+    ],
+    ids=["llm_calls", "spans"],
+)
+async def test_a_child_activated_inside_a_tracked_run_applies_its_own_feature_flags(
+    analytics: Recorder, server: Any, capture: Any, carrier: str, use_responses: bool
+) -> None:
+    """The child's per-feature flags decide, also where the run's capture is off."""
+    import rudderstack.ai as ai
+
+    ai.configure(emit_spans=True, emit_llm_calls=True)
+    register_openai_agents_tracing()
+    outer = ai.start_interaction(user_id="outer", capture_content=False)
+    child = await _delegating_run(
+        server, outer, scope="activate", capture=capture, use_responses=use_responses
+    )
+    outer.end()
+    holders = {
+        (e["event"], e["properties"].get("interaction_id"))
+        for e in analytics.events
+        if PRIVATE_CHILD_INPUT in str(e)
+    }
+    assert holders == {(carrier, child.id)}
+
+
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("scope", ["activate", "ai_interaction", "ai_task"])
+async def test_a_child_activated_inside_a_tracked_run_reports_to_its_own_client(
+    analytics: Recorder, server: Any, make_client: Any, scope: str, emit_spans: bool
+) -> None:
+    import rudderstack.ai as ai
+
+    ai.configure(emit_spans=emit_spans, emit_llm_calls=True)
+    register_openai_agents_tracing()
+    own = make_client()
+    outer = ai.start_interaction(user_id="outer", capture_content=True)
+    child = await _delegating_run(server, outer, scope=scope, capture=True, analytics=own.client)
+    outer.end()
+    # The sub-agent's call, content and spans go to the child's client, under its capture policy.
+    assert PRIVATE_CHILD_INPUT not in str(analytics.events)
+    assert {e["properties"]["interaction_id"] for e in analytics.events} == {outer.id}
+    assert _calls_by_interaction(own) == {child.id: 1}
+    assert PRIVATE_CHILD_INPUT in str(own.named("ai_llm_response_received"))
+    assert not emit_spans or {e["properties"]["span_name"] for e in own.named("ai_otel_span")} >= {
+        "private-child"
+    }

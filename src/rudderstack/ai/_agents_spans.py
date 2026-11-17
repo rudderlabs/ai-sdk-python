@@ -88,26 +88,32 @@ class AgentsIntegrationSpans:
             return
         # Work of a tracked run counts for that run. Other spans started inside join_interaction count
         # there, without moving their trace's owner; an interaction activated inside the join (a child
-        # scope or task) owns them instead, as it does inside a trace another interaction owns.
-        from .openai_agents import running_interaction
+        # scope or task) owns them instead, as it does inside a trace another interaction owns. One
+        # activated inside a tracked run owns the work started in it, with or without a join, and never
+        # moves the trace's owner either.
+        from .openai_agents import _runs, work_owner
 
-        run_interaction = running_interaction()
+        run_owner, run_interaction = work_owner()
+        if run_interaction is not None and run_owner is None:
+            return  # activated inside the run but ended: nowhere to count it, never in the run
+        explicit = run_owner if run_owner is not run_interaction else None
         scope = _core._join_var.get()
         joined, outer = scope if scope is not None else (None, None)
         current = _core.current_interaction()
         active = current if current is not None and not current.ended else None
         joins = (reserved is None or reserved.interaction is None) and run_interaction is None
         joins = joins and joined is not None and not joined.ended and active is joined
+        guest = explicit or (joined if joins else None)
         # The trace keeps its owner: a joined span seen first takes the interaction it was entered from.
-        trace_owner = self.interactions.get(sdk.trace_id) or (outer if joins else None)
+        trace_owner = self.interactions.get(sdk.trace_id) or (
+            outer if joins else run_interaction if explicit else None
+        )
         interaction = (
-            joined
-            if joins
-            else (reserved.interaction if reserved else None) or run_interaction or active or trace_owner
+            guest or (reserved.interaction if reserved else None) or run_owner or active or trace_owner
         )
         if interaction is None:
             return
-        owner = trace_owner if joins else interaction
+        owner = trace_owner if guest else interaction
         if owner is not None:
             self.interactions[sdk.trace_id] = owner
         data = sdk.span_data
@@ -121,9 +127,7 @@ class AgentsIntegrationSpans:
         )
         parent_id = get(sdk, "parent_id")
         parent = self.spans.get((sdk.trace_id, parent_id)) if parent_id else _span.active_parent(interaction)
-        from .openai_agents import _runs
-
-        run = _runs.get(interaction)
+        run = _runs.get(interaction) or (_runs.get(run_interaction) if run_interaction else None)
         attrs = {
             "gen_ai.request.model": get(data, "model"),
             "gen_ai.provider.name": (run.provider if run else "openai") if operation == "chat" else None,
@@ -172,13 +176,13 @@ class AgentsIntegrationSpans:
         if handle.otel_replaced:
             pass
         elif parent_id:
-            # A joined span never decides its not-yet-seen parent's interaction.
-            handle.parent_span_id = self.span_id((sdk.trace_id, parent_id), None if joins else interaction)
+            # A joined or explicitly owned span never decides its not-yet-seen parent's interaction.
+            handle.parent_span_id = self.span_id((sdk.trace_id, parent_id), None if guest else interaction)
         elif parent is not None:
             handle.parent_span_id = parent.span_id
-        # A joined span whose framework parent is not seen yet stays in its trace owner's trace; an
-        # adopted OTel identity takes precedence.
-        if joins and trace_owner is not None and parent_id and parent is None and not handle.otel_replaced:
+        # A joined or explicitly owned span whose framework parent is not seen yet stays in its trace
+        # owner's trace; an adopted OTel identity takes precedence.
+        if guest and trace_owner is not None and parent_id and parent is None and not handle.otel_replaced:
             with trace_owner._lock:
                 if trace_owner._sdk_trace_id is None:
                     trace_owner._sdk_trace_id = _span.new_trace_id()

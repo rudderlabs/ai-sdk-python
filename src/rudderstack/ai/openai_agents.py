@@ -399,6 +399,24 @@ def running_interaction() -> Interaction | None:
     return interaction if interaction is not None and interaction in _runs and not interaction.ended else None
 
 
+def work_owner() -> tuple[Interaction | None, Interaction | None]:
+    """``(owner, run)`` of Agents work starting here: who it counts for, and the tracked run it is in.
+
+    The run's own interaction, even inside ``join_interaction``, unless the app activated another one
+    inside the run (``ai_interaction``, ``ai_task``, ``activate()``, with or without a join): that one
+    owns it, under its own capture policy, and no owner once it ended (never the run's).
+    ``(None, None)`` outside a tracked run.
+    """
+    run = running_interaction()
+    if run is None:
+        return None, None
+    # The run activated its own interaction on entry: another one here was activated inside it.
+    activated = _core._activated_var.get()
+    if activated is None or activated is run:
+        return run, run
+    return (None if activated.ended else activated), run
+
+
 def _forget_ended_runs() -> None:
     for interaction in [i for i in _runs if i.ended]:
         _runs.pop(interaction, None)
@@ -628,15 +646,18 @@ class _SpanNode:
     kind: str
     agent_name: str | None
     interaction: Interaction | None
+    run: Interaction | None = None
+    """The tracked run it executes in, when another interaction activated inside that run owns it."""
 
 
 class RudderStackAgentsTraceProcessor(TracingProcessor):
     """Records the model calls of nested runs (agents used as tools) from their trace spans.
 
     A nested run's calls never reach the parent's run hooks: every model span below a ``function`` span
-    is recorded into the interaction that was active when it started, attributed to the nearest agent
-    span. Top-level spans are left to the hooks, so nothing counts twice. Registered process-wide by
-    the run helpers; needs Agents SDK tracing enabled (the default).
+    is recorded into the tracked run it started in, or into an interaction activated inside that run
+    (under its capture policy), attributed to the nearest agent span. Top-level spans are left to the
+    hooks, so nothing counts twice. Registered process-wide by the run helpers; needs Agents SDK
+    tracing enabled (the default).
     """
 
     def __init__(self) -> None:
@@ -667,9 +688,12 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
         self._integration_spans.start(span)
 
     def _start(self, span: Any) -> None:
-        # Work of a tracked run counts for that run, even inside join_interaction.
-        interaction = running_interaction() or current_interaction()
-        if interaction is None or interaction not in _runs:
+        # Work of a tracked run counts for that run, even inside join_interaction; an interaction the app
+        # activated inside the run owns the work started in it instead.
+        interaction, run = work_owner()
+        if run is None:
+            interaction = run = current_interaction()
+        if interaction is None or run is None or run not in _runs:
             return  # only spans of tracked runs are ever recorded or walked
         data = get(span, "span_data")
         kind = str(get(data, "type") or "")
@@ -681,6 +705,7 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
                 kind=kind,
                 agent_name=_text(get(data, "name")) if kind == "agent" else None,
                 interaction=interaction,
+                run=run if run is not interaction else None,
             ),
         )
         trace_id = get(span, "trace_id")
@@ -709,7 +734,9 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
         kind = get(data, "type")
         node = self._spans.get(span.span_id)
         interaction = node.interaction if node else None
-        run = _runs.get(interaction) if interaction is not None else None
+        # Counted while the run it executes in is tracked; its provider labels the call.
+        key = (node.run or interaction) if node else None
+        run = _runs.get(key) if key is not None else None
         if kind not in ("generation", "response") or node is None or interaction is None or run is None:
             return
         if interaction.ended:
