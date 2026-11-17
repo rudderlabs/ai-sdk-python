@@ -1363,3 +1363,92 @@ def test_reads_a_tool_result_as_the_anthropic_wrapper_does_vendor_failures_inclu
     rudderstack.ai.flush()
     (breakdown,) = analytics.one("ai_response_received")["properties"]["tool_breakdown"]
     assert (breakdown["tool_name"], breakdown["call_count"], breakdown["error_count"]) == ("weather", 1, 1)
+
+
+def test_raises_the_sources_cleanup_failure_from_close(analytics):
+    event = {"id": "sevt_cleanup", "type": "session.status_running"}
+
+    class Source:
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return event
+
+        def close(self) -> None:
+            raise RuntimeError("customer cleanup failed")
+
+    class AsyncSource:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return event
+
+        async def aclose(self) -> None:
+            raise RuntimeError("customer cleanup failed")
+
+    tracked = track_session_events(Source(), session={"id": "sesn_cleanup"})
+    next(tracked)
+    with pytest.raises(RuntimeError, match="customer cleanup failed"):
+        tracked.close()  # type: ignore[attr-defined]
+
+    async def main() -> None:
+        atracked = atrack_session_events(AsyncSource(), session={"id": "sesn_acleanup"})
+        await anext(atracked)
+        with pytest.raises(RuntimeError, match="customer cleanup failed"):
+            await atracked.aclose()  # type: ignore[attr-defined]
+
+    asyncio.run(main())
+
+
+def test_closes_a_generator_once_after_a_close_that_came_during_its_read(analytics):
+    finished: list[str] = []
+    reading, release = threading.Event(), threading.Event()
+    event = {"id": "sevt_busy", "type": "session.status_running"}
+
+    def generator() -> Iterator[dict[str, Any]]:
+        try:
+            yield event
+            reading.set()
+            release.wait(5)
+            yield event
+        finally:
+            finished.append("sync")
+
+    tracked = track_session_events(generator(), session={"id": "sesn_busy"})
+    next(tracked)
+    with ThreadPoolExecutor(1) as pool:
+        read = pool.submit(next, tracked)
+        assert reading.wait(5)
+        tracked.close()  # type: ignore[attr-defined]  # the generator is running: nothing to close yet
+        assert finished == []
+        release.set()
+        read.result(timeout=5)
+    tracked.close()  # type: ignore[attr-defined]
+    tracked.close()  # type: ignore[attr-defined]
+    assert finished == ["sync"]
+
+    async def agenerator() -> AsyncIterator[dict[str, Any]]:
+        try:
+            yield event
+            await areading.wait()  # a read that waits
+            yield event
+        finally:
+            finished.append("async")
+
+    async def main() -> None:
+        atracked = atrack_session_events(agenerator(), session={"id": "sesn_abusy"})
+        await anext(atracked)
+        rest = asyncio.create_task(anext(atracked))
+        await asyncio.sleep(0.05)
+        await atracked.aclose()  # type: ignore[attr-defined]  # the generator is running: nothing to close yet
+        assert finished == ["sync"]
+        areading.set()
+        await rest
+        await atracked.aclose()  # type: ignore[attr-defined]
+        await atracked.aclose()  # type: ignore[attr-defined]
+
+    areading = asyncio.Event()
+    asyncio.run(main())
+    assert finished == ["sync", "async"]

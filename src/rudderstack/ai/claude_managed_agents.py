@@ -30,7 +30,6 @@ from ._core import (
     safe_call,
     start_interaction,
 )
-from ._errors import report
 from ._intercept import tool_result_value
 from ._tool_results import tool_result_outcome
 
@@ -888,7 +887,8 @@ class _TrackedEvents[T]:
         self._iterator: Iterator[T] | None = None
         self._done = False
         self._pending = 0  # reads waiting on the source
-        self._source_closed = False  # close() closed the source; once is enough
+        self._source_closed = False  # close() took the sources; once is enough
+        self._iterator_open = False  # close() came while a read ran: the iterator is still to close
 
     def __iter__(self) -> _TrackedEvents[T]:
         return self
@@ -926,19 +926,16 @@ class _TrackedEvents[T]:
         if not self._done:
             self._finish(None)
         # Also after the source ended or failed: its own close may release resources.
-        if self._source_closed:
-            return
-        self._source_closed = True
-        # As a `for await` loop closes its source in Node.js: the iterator, and an SDK stream.
-        # A read still waiting runs the iterator, which cannot close then: closing an SDK stream ends
-        # that read instead.
-        sources: list[Any] = [self._iterator] if self._iterator is not None and not self._pending else []
-        if self._iterator is not self._source:
-            sources.append(self._source)
-        for source in sources:
+        failure: Exception | None = None
+        for source in _closables(self):
             close = getattr(source, "close", None)
             if callable(close):
-                safe_call(close)
+                try:
+                    close()
+                except Exception as exc:  # the source's own cleanup failure is the caller's
+                    failure = failure or exc
+        if failure is not None:
+            raise failure
 
     def __del__(self) -> None:
         if not getattr(self, "_done", True):
@@ -959,7 +956,8 @@ class _AsyncTrackedEvents[T]:
         self._iterator: AsyncIterator[T] | None = None
         self._done = False
         self._pending = 0  # reads waiting on the source
-        self._source_closed = False  # close() closed the source; once is enough
+        self._source_closed = False  # close() took the sources; once is enough
+        self._iterator_open = False  # close() came while a read ran: the iterator is still to close
 
     def __aiter__(self) -> _AsyncTrackedEvents[T]:
         return self
@@ -997,16 +995,14 @@ class _AsyncTrackedEvents[T]:
         if not self._done:
             self._finish(None)
         # Also after the source ended or failed: its own close may release resources.
-        if self._source_closed:
-            return
-        self._source_closed = True
-        # A read still waiting runs the iterator, which cannot close then: closing an SDK stream ends
-        # that read instead.
-        sources: list[Any] = [self._iterator] if self._iterator is not None and not self._pending else []
-        if self._iterator is not self._source:
-            sources.append(self._source)
-        for source in sources:
-            await _aclose(source)
+        failure: Exception | None = None
+        for source in _closables(self):
+            try:
+                await _aclose(source)
+            except Exception as exc:  # the source's own cleanup failure is the caller's
+                failure = failure or exc
+        if failure is not None:
+            raise failure
 
     def __del__(self) -> None:
         if not getattr(self, "_done", True):
@@ -1018,17 +1014,35 @@ class _AsyncTrackedEvents[T]:
             safe_call(self._tracker.close, error)
 
 
+def _closables(tracked: Any) -> list[Any]:
+    """The sources a close call must close now, each at most once, the iterator first."""
+    iterator = tracked._iterator
+    sources: list[Any] = []
+    if not tracked._source_closed:
+        tracked._source_closed = True
+        # A read still waiting runs the iterator, which cannot close then: closing an SDK stream ends
+        # that read instead, and a later close call closes the iterator.
+        if iterator is not None:
+            if tracked._pending:
+                tracked._iterator_open = True
+            else:
+                sources.append(iterator)
+        if iterator is not tracked._source:
+            sources.append(tracked._source)
+    elif tracked._iterator_open and not tracked._pending:
+        tracked._iterator_open = False
+        sources.append(iterator)
+    return sources
+
+
 async def _aclose(source: Any) -> None:
     """Closes an async source: ``aclose()`` (async generators), else ``close()`` (SDK streams)."""
     close = getattr(source, "aclose", None) or getattr(source, "close", None)
     if not callable(close):
         return
-    try:
-        result = close()
-        if inspect.isawaitable(result):
-            await result
-    except Exception as exc:  # tracking must never break the caller
-        report("internal", "claude-managed-agents.close", exc)
+    result = close()
+    if inspect.isawaitable(result):
+        await result
 
 
 def track_session_events[T](
