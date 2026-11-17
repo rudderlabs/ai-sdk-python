@@ -43,6 +43,7 @@ def _forget_sessions() -> Iterator[None]:
     claude_managed_agents._borrowed_turns.clear()
     claude_managed_agents._seen_events.clear()
     claude_managed_agents._child_threads.clear()
+    claude_managed_agents._child_tools.clear()
 
 
 class _ShiftedClock:
@@ -1107,3 +1108,135 @@ def test_closes_the_source_once_after_it_ended_or_failed(analytics):
 
     asyncio.run(main())
     assert closed == ["ended", "failed", "aended"]
+
+
+def _echo_stream() -> list[dict[str, Any]]:
+    at = "2026-11-16T10:00:0{}.000Z".format
+    return [
+        {"id": "sevt_echo_u", "type": "user.message", "content": [], "processed_at": at(3)},
+        {"id": "sevt_echo_r", "type": "session.status_running", "processed_at": at(3)},
+        {
+            "id": "sevt_echo_c",
+            "type": "span.model_request_end",
+            "is_error": False,
+            "model_usage": {"input_tokens": 1, "output_tokens": 1},
+            "processed_at": at(4),
+        },
+        {
+            "id": "sevt_echo_i",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "end_turn"},
+            "processed_at": at(5),
+        },
+    ]
+
+
+def _assert_echo_resumed(analytics) -> None:
+    rudderstack.ai.flush()
+    responses = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert len(analytics.named("ai_user_prompt_created")) == 1
+    assert len({r["interaction_id"] for r in responses}) == 1
+    assert [(r["response_status"], r["tool_call_count"]) for r in responses] == [
+        ("paused", 0),
+        ("success", 1),
+    ]
+
+
+def test_resumes_a_paused_answer_when_the_next_stream_starts_with_a_prompt_echo(analytics):
+    first = SCENARIOS["custom_tool_pause_resume"]["streams"][0]["events"]
+    session = {"id": "sesn_echo", "agent": {"model": "claude-haiku-5-5"}}
+    for events in (first, _echo_stream()):
+        for _ in track_session_events(events, session=session):
+            pass
+    _assert_echo_resumed(analytics)
+
+
+def test_resumes_a_paused_answer_on_a_prompt_echo_in_the_async_stream(analytics):
+    first = SCENARIOS["custom_tool_pause_resume"]["streams"][0]["events"]
+    session = {"id": "sesn_aecho", "agent": {"model": "claude-haiku-5-5"}}
+
+    async def feed(events: list[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
+        for event in events:
+            yield event
+
+    async def main() -> None:
+        for events in (first, _echo_stream()):
+            async for _ in atrack_session_events(feed(events), session=session):
+                pass
+
+    asyncio.run(main())
+    _assert_echo_resumed(analytics)
+
+
+def test_knows_a_subagent_thread_from_its_cross_posted_events_alone(analytics):
+    at = "2026-11-16T10:00:01.000Z"
+    turn = [
+        {"id": "sevt_kid_u", "type": "user.message", "content": [], "processed_at": at},
+        {
+            "id": "sevt_kid_s",
+            "type": "session.thread_status_running",
+            "session_thread_id": "sthr_kid",
+            "processed_at": at,
+        },
+        {"id": "sevt_kid_x", "type": "user.interrupt", "session_thread_id": "sthr_kid", "processed_at": at},
+        {
+            "id": "sevt_kid_i",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "end_turn"},
+            "processed_at": at,
+        },
+    ]
+    # A subagent's custom tool, answered without naming its thread, after the turn ended.
+    after = [
+        {
+            "id": "ctu_kid",
+            "type": "agent.custom_tool_use",
+            "name": "lookup",
+            "input": {},
+            "session_thread_id": "sthr_kid",
+            "processed_at": at,
+        },
+        {
+            "id": "sevt_kid_a",
+            "type": "user.custom_tool_result",
+            "custom_tool_use_id": "ctu_kid",
+            "content": [],
+            "processed_at": at,
+        },
+    ]
+    for events in (turn, after):
+        for _ in track_session_events(events, session={"id": "sesn_kid"}):
+            pass
+    rudderstack.ai.flush()
+    assert [e["properties"]["response_status"] for e in analytics.named("ai_response_received")] == [
+        "success"
+    ]
+
+
+def test_opens_no_second_answer_when_the_caller_ends_its_interaction_mid_turn(analytics):
+    at = "2026-11-16T10:00:01.000Z"
+    events = [
+        {"id": "sevt_end_u", "type": "user.message", "content": [], "processed_at": at},
+        {
+            "id": "sevt_end_c",
+            "type": "span.model_request_end",
+            "is_error": False,
+            "model_usage": {"input_tokens": 1, "output_tokens": 1},
+            "processed_at": at,
+        },
+        {
+            "id": "sevt_end_i",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "end_turn"},
+            "processed_at": at,
+        },
+    ]
+    tracked = track_session_events(events, session={"id": "sesn_caller_end"})
+    with ai_interaction(user_id="u") as caller:
+        next(tracked)
+        caller.end(status="success")
+    for _ in tracked:
+        pass
+    rudderstack.ai.flush()
+    (response,) = analytics.named("ai_response_received")
+    assert response["properties"]["llm_call_count"] == 0

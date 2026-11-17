@@ -222,6 +222,9 @@ _seen_events: BoundedSet[str] = BoundedSet("claude-managed-agents.events")
 # Subagent threads each session started, keyed like _seen_events.
 _child_threads: BoundedSet[str] = BoundedSet("claude-managed-agents.threads")
 
+# Tool uses of subagent threads, keyed like _seen_events: the app's answers to them.
+_child_tools: BoundedSet[str] = BoundedSet("claude-managed-agents.child-tools")
+
 
 class _SessionTracker:
     def __init__(
@@ -277,10 +280,22 @@ class _SessionTracker:
             _seen_events.add(self._scope + event_id)
         at = _time_of(event)
         thread = _str(event.get("session_thread_id"))
-        if thread and (
-            kind.startswith("agent.") or (kind.startswith("user.") and self._scope + thread in _child_threads)
-        ):
+        # Agent and thread status events that name a thread are cross-posted from a subagent thread,
+        # so that thread is a child even when its session.thread_created was not read.
+        if thread and kind.startswith(("agent.", "session.thread_")):
+            _child_threads.add(self._scope + thread)
+        # The app's answer to a subagent's tool, by the tool's ID (answers need not name the thread).
+        answered = _str(event.get("custom_tool_use_id")) or _str(event.get("tool_use_id"))
+        if (
+            thread
+            and (
+                kind.startswith("agent.")
+                or (kind.startswith("user.") and self._scope + thread in _child_threads)
+            )
+        ) or (kind.startswith("user.") and answered and self._scope + answered in _child_tools):
             # Cross-posted from a subagent thread (agent events), or aimed at one: not this thread's work.
+            if event_id is not None and kind.startswith("agent.") and kind.endswith("tool_use"):
+                _child_tools.add(self._scope + event_id)
             if self._turn is not None and event_id is not None:
                 if kind == "agent.custom_tool_use":
                     self._turn.blocking[event_id] = "deferred_tool"
@@ -403,10 +418,10 @@ class _SessionTracker:
             start = min(running, at) if running is not None and at is not None else at
             # A turn that settles earlier work continues it, also when the settling event was sent
             # before this stream opened (the paused turn is then the only trace of it).
+            # A paused session's next stream continues its turn even when it starts with a prompt
+            # echo, as one stream across the pause would.
             continuation = kind in _SETTLE_EVENTS or (
-                kind not in _PROMPT_EVENTS
-                and self._session_id is not None
-                and self._session_id in _paused_turns
+                self._session_id is not None and self._session_id in _paused_turns
             )
             # Whose answer the turn is in is fixed now, wherever its later events are read.
             ambient = self._interaction or current_interaction()
@@ -490,8 +505,13 @@ class _SessionTracker:
 
     def _report(self, turn: _Turn, at: int | None) -> bool:
         """In the caller's interaction, records what the turn holds as it arrives, so its pause holds it."""
-        if turn.borrowed is None or turn.borrowed.ended:
+        if turn.borrowed is None:
             return False
+        if turn.borrowed.ended:
+            # The caller ended its answer mid-turn: the rest of the turn has nowhere to go.
+            turn.calls.clear()
+            turn.tools.clear()
+            return True
         safe_call(self._flush, turn, self._clock(at), False, frozenset())
         return True
 
@@ -627,8 +647,8 @@ class _SessionTracker:
         """The answer the turn reports into: the caller's, the resumed one, else a new one."""
         if turn.interaction is not None:
             return turn.interaction
-        borrowed = turn.borrowed if turn.borrowed is not None and not turn.borrowed.ended else None
-        interaction = borrowed
+        # The caller's answer stays the turn's, also once the caller ended it.
+        interaction = turn.borrowed
         started_ns = local(turn.start_at)
         if interaction is None and turn.resumed is not None and not turn.resumed.ended:
             interaction = turn.resumed
