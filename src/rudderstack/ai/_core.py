@@ -2031,6 +2031,38 @@ _paused_interactions: weakref.WeakValueDictionary[int, Interaction] = weakref.We
 _next_owner_order = 0
 
 
+class _Continuation:
+    """The latest object continuing a run restored from a JSON snapshot in this process."""
+
+    __slots__ = ("current",)
+
+    def __init__(self, current: Interaction) -> None:
+        self.current = weakref.ref(current)
+
+
+# Every object of a restored run, the superseded ones included, shares one binding. Weak both ways:
+# a binding never keeps a run alive.
+_continuations: weakref.WeakKeyDictionary[Interaction, _Continuation] = weakref.WeakKeyDictionary()
+
+
+def _continue(previous: Interaction, restored: Interaction) -> None:
+    binding = _continuations.get(previous) or _Continuation(restored)
+    binding.current = weakref.ref(restored)
+    _continuations[previous] = binding
+    _continuations[restored] = binding
+
+
+def continued_interaction(interaction: Interaction | None) -> Interaction | None:
+    """The object now carrying ``interaction``'s run: its latest JSON restore here, else itself (internal).
+
+    For owners kept across a pause (a framework's finished runs): the paused object a restore
+    superseded must not be revived next to its continuation.
+    """
+    binding = _continuations.get(interaction) if interaction is not None else None
+    current = binding.current() if binding is not None else None
+    return current if current is not None else interaction
+
+
 _next_sweep = 0.0
 SWEEP_EVERY_S = 1.0
 """At most one TTL sweep per second, piggy-backed on interaction starts (no timer thread)."""
@@ -2093,6 +2125,7 @@ def _register_interaction(interaction: Interaction, *, restored: bool) -> bool:
                     previous = matches[0]
             if previous is not None:
                 _paused_interactions.pop(id(previous), None)
+                _continue(previous, interaction)
                 interaction._owner_order = previous._owner_order
             elif len(_open_interactions) + len(_paused_interactions) < cap:
                 _next_owner_order += 1

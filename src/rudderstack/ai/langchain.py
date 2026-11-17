@@ -12,7 +12,14 @@ Example:
 
 Lifecycle:
     * Inside an active :func:`~rudderstack.ai.ai_interaction`, every model call is reported
-      into it: the caller owns the answer boundary.
+      into it: the caller owns the answer boundary. The same holds for a run started in a nested
+      interaction, :func:`~rudderstack.ai.ai_task`, ``activate()`` or
+      :func:`~rudderstack.ai.join_interaction` while its parent run belongs to another
+      interaction: it counts in the active one, under that one's capture policy, and its span keeps
+      its framework parent.
+    * A run started later from a finished run's saved ``config``, outside any active interaction,
+      counts in that run's interaction while it is open (after an in-process ``resume()`` or a JSON
+      restore too), with spans on or off; once that interaction ended, it is not counted.
     * Otherwise the handler opens an interaction when the root run starts, with identity
       from the run's ``metadata`` (``user_id``, ``anonymous_id``, ``conversation_id``,
       ``interaction_id``, ``feature``, ``intent``, ``trace_id``), and ends it with the root
@@ -81,9 +88,11 @@ from ._core import (
     _join_var,
     answer_error_type_for_exception,
     call_details,
+    continued_interaction,
     current_interaction,
     error_type_for_exception,
     mark_recorded,
+    open_interaction,
     safe_call,
     start_interaction,
     status_for_exception,
@@ -368,6 +377,33 @@ class _RunInfo:
         self.seen = _clock()  # the last callback for this run
 
 
+class _Finished:
+    """What a closed run leaves for children started later from its saved callback config.
+
+    Its emitted span identity and agent, and its interaction held weakly; never its content.
+    """
+
+    __slots__ = ("agent_name", "interaction", "interaction_id", "parent_tool", "span")
+
+    def __init__(self, info: _RunInfo) -> None:
+        span = info.span
+        self.span = (
+            SpanHandle(trace_id=span.trace_id, span_id=span.span_id, ended=True)
+            if span is not None and span.span_id
+            else None
+        )
+        self.interaction = weakref.ref(info.interaction)
+        self.interaction_id = info.interaction.id
+        self.agent_name = info.agent_name
+        self.parent_tool = info.tool_name or info.parent_tool
+
+    def owner(self) -> Interaction | None:
+        """The run's interaction, or the one continuing it after a JSON restore in this process."""
+        previous = continued_interaction(self.interaction())
+        restored = open_interaction(self.interaction_id)
+        return restored if restored is not None and restored._resumed else previous
+
+
 class _OpenModelCall:
     """Record cancellation with streamed usage if the interaction ends before this model call."""
 
@@ -521,21 +557,18 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         # Remember detached parents so late descendants cannot open empty root interactions.
         self._closed_runs: set[UUID] = set()
         self._closed_order: deque[UUID] = deque()
-        # The emitted span identity of a closed run (and its interaction, held weakly): a child started
-        # later from its saved callback config keeps that framework parent and trace. Bounded with
-        # the closed IDs; it outlives the interaction, since a join can still count the child elsewhere.
-        self._closed_spans: dict[UUID, tuple[SpanHandle, weakref.ref[Interaction]]] = {}
+        # What a closed run leaves (with spans on or off): a child started later from its saved callback
+        # config keeps that framework parent, trace and agent, and counts in the run's interaction (or
+        # its continuation) while open. Bounded with the closed IDs; it outlives the interaction, since
+        # an active scope can still count the child elsewhere.
+        self._finished: dict[UUID, _Finished] = {}
         self._lock = threading.Lock()
         self._swept = 0.0
 
     def _remember_closed_locked(self, run_id: UUID, info: _RunInfo | None = None) -> None:
-        """Remember a detached or ignored run, and its span's identity, while holding ``_lock``."""
-        span = info.span if info is not None else None
-        if span is not None and span.span_id and info is not None:
-            self._closed_spans[run_id] = (
-                SpanHandle(trace_id=span.trace_id, span_id=span.span_id, ended=True),
-                weakref.ref(info.interaction),
-            )
+        """Remember a detached or ignored run, and what a detached one leaves, while holding ``_lock``."""
+        if info is not None:
+            self._finished[run_id] = _Finished(info)
         if run_id in self._closed_runs:
             return
         self._closed_runs.add(run_id)
@@ -543,12 +576,12 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         if len(self._closed_order) > 4096:
             oldest = self._closed_order.popleft()
             self._closed_runs.discard(oldest)
-            self._closed_spans.pop(oldest, None)
+            self._finished.pop(oldest, None)
 
     def closed_span(self, run_id: Any) -> SpanHandle | None:
         """The span a closed run emitted, for a child started later from its saved config."""
-        closed = self._closed_spans.get(run_id) if run_id is not None else None
-        return closed[0] if closed is not None else None
+        finished = self._finished.get(run_id) if run_id is not None else None
+        return finished.span if finished is not None else None
 
     def _attach(
         self,
@@ -564,65 +597,57 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         self._sweep()
         with self._lock:
             parent = self._runs.get(parent_run_id) if parent_run_id else None
-            # A run started inside join_interaction counts there, though its span keeps its real parent.
-            scope = _join_var.get()
-            joined = scope[0] if scope is not None else None
-            joins = joined is not None and not joined.ended and parent_run_id is not None
-            late = None
-            if not joins and (
-                parent_run_id in self._closed_runs or (parent is not None and parent.interaction.ended)
+            # A parent run that already closed (a child started later from its saved config) leaves
+            # its interaction, followed across a JSON restore, and its span and agent.
+            finished = self._finished.get(parent_run_id) if parent is None and parent_run_id else None
+            lineage = parent.interaction if parent is not None else finished.owner() if finished else None
+            # An explicitly active interaction (join_interaction, a child ai_interaction or ai_task,
+            # activate()) owns work started in it, with its own capture policy and client. Framework
+            # parentage gives the span its parent and trace, and the owner only without an active scope.
+            # A scope entered before a JSON restore in this process follows the restored run.
+            current = continued_interaction(current_interaction())
+            active = current if current is not None and not current.ended else None
+            if active is None and (
+                (lineage is None and parent_run_id in self._closed_runs)
+                or (lineage is not None and lineage.ended)
             ):
-                # A child started later from a closed run's saved config counts in that run's
-                # interaction while it is open; otherwise there is nowhere to count it.
-                closed = self._closed_spans.get(parent_run_id) if parent is None and parent_run_id else None
-                late = closed[1]() if closed is not None else None
-                if late is None or late.ended:
-                    self._remember_closed_locked(run_id)
-                    return None
-            if late is not None:
-                info = _RunInfo(late, owned=False)
-                info.interaction.note_integration(INTEGRATION)
-                info.interaction.adopt_analytics(self.analytics)
-            elif joined is not None and joins and (parent is None or parent.interaction is not joined):
-                info = _RunInfo(joined, owned=False)
-                # As for a root run: the handler's client and integration tag.
-                info.interaction.note_integration(INTEGRATION)
-                info.interaction.adopt_analytics(self.analytics)
-            elif parent is not None:
-                info = _RunInfo(parent.interaction, owned=False)
+                self._remember_closed_locked(run_id)  # nowhere to count it; its own children are late too
+                return None
+            owner = active or lineage
+            if owner is not None:
+                info = _RunInfo(owner, owned=False)
             else:
-                active = current_interaction()
-                if active is not None and not active.ended:
-                    info = _RunInfo(active, owned=False)
-                else:
-                    ids = _identity(metadata)
-                    interaction = start_interaction(
-                        emit_prompt=self.emit_prompt and not _is_resume(inputs),
-                        trigger=self.trigger,
-                        integration=INTEGRATION,
-                        user_id=ids.get("user_id"),
-                        anonymous_id=ids.get("anonymous_id"),
-                        conversation_id=ids.get("conversation_id"),
-                        interaction_id=ids.get("interaction_id"),
-                        feature=ids.get("feature"),
-                        intent=ids.get("intent"),
-                        trace_id=ids.get("trace_id"),
-                        classify=False,  # opened by the integration, not the app: not classified by default
-                    )
-                    info = _RunInfo(interaction, owned=True)
-                    # A model run inside a run the handler never saw (LangGraph still tags its node).
-                    if model_run and (parent_run_id is not None or "langgraph_node" in (metadata or {})):
-                        _warn_detached()
-                info.interaction.note_integration(INTEGRATION)
-                info.interaction.adopt_analytics(self.analytics)
+                ids = _identity(metadata)
+                interaction = start_interaction(
+                    emit_prompt=self.emit_prompt and not _is_resume(inputs),
+                    trigger=self.trigger,
+                    integration=INTEGRATION,
+                    user_id=ids.get("user_id"),
+                    anonymous_id=ids.get("anonymous_id"),
+                    conversation_id=ids.get("conversation_id"),
+                    interaction_id=ids.get("interaction_id"),
+                    feature=ids.get("feature"),
+                    intent=ids.get("intent"),
+                    trace_id=ids.get("trace_id"),
+                    classify=False,  # opened by the integration, not the app: not classified by default
+                )
+                info = _RunInfo(interaction, owned=True)
+                # A model run inside a run the handler never saw (LangGraph still tags its node).
+                if model_run and (parent_run_id is not None or "langgraph_node" in (metadata or {})):
+                    _warn_detached()
+            # As for a root run: the handler's client (unless the interaction has one) and integration tag.
+            info.interaction.note_integration(INTEGRATION)
+            info.interaction.adopt_analytics(self.analytics)
             info.agent_name = (
                 _agent_name(metadata, tags)
-                or (parent.agent_name if parent else None)
+                or (parent.agent_name if parent else finished.agent_name if finished else None)
                 or self.agent_name
                 or (str(run_name) if run_name else None)
             )
             if parent is not None:
                 info.parent_tool = parent.tool_name or parent.parent_tool
+            elif finished is not None:
+                info.parent_tool = finished.parent_tool
             self._runs[run_id] = info
             return info
 

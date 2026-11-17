@@ -87,23 +87,23 @@ class AgentsIntegrationSpans:
         if reserved and reserved.span and reserved.span.ended:
             return
         # Work of a tracked run counts for that run. Other spans started inside join_interaction count
-        # there, without moving their trace's owner.
+        # there, without moving their trace's owner; an interaction activated inside the join (a child
+        # scope or task) owns them instead, as it does inside a trace another interaction owns.
         from .openai_agents import running_interaction
 
         run_interaction = running_interaction()
         scope = _core._join_var.get()
         joined, outer = scope if scope is not None else (None, None)
+        current = _core.current_interaction()
+        active = current if current is not None and not current.ended else None
         joins = (reserved is None or reserved.interaction is None) and run_interaction is None
-        joins = joins and joined is not None and not joined.ended
+        joins = joins and joined is not None and not joined.ended and active is joined
         # The trace keeps its owner: a joined span seen first takes the interaction it was entered from.
         trace_owner = self.interactions.get(sdk.trace_id) or (outer if joins else None)
         interaction = (
             joined
             if joins
-            else (reserved.interaction if reserved else None)
-            or run_interaction
-            or trace_owner
-            or _core.current_interaction()
+            else (reserved.interaction if reserved else None) or run_interaction or active or trace_owner
         )
         if interaction is None:
             return

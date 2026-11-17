@@ -142,7 +142,9 @@ def join_interaction(interaction_id: str, *, parent_span_id: str | None = None) 
     the block report into the joined interaction, which wins over the current one; the block gets
     it (or ``None``) and runs in its own context (identity, account, agent version, variant,
     conversation, session), never the caller's. A framework run started in the block counts for
-    the joined interaction even when its parent run belongs to another one, and keeps its span parent.
+    the joined interaction even when its parent run belongs to another one, and keeps its span parent;
+    an interaction activated inside the block (a nested ``ai_interaction``, ``ai_task`` or
+    ``activate()``) owns the framework runs started in it instead, under its own capture policy.
     With ``emit_spans``, ``parent_span_id`` (a span handle's ``span_id``, even of
     a span that already ended) parents the SDK spans started directly in the block, in the
     interaction's trace, ahead of the current SDK or OpenTelemetry parent; it is ignored with spans
