@@ -57,6 +57,38 @@ STATES = [
 ]
 
 
+@pytest.mark.parametrize("method", ["resources/read", "prompts/get"])
+@pytest.mark.parametrize("held", [False, True])
+async def test_non_tool_is_error_omits_error_message(local_analytics, method, held):
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+    capture = rmcp._ResponseCapture(1, method, claimed=True)
+    token = rmcp._response.set(capture)
+    event = "mcp_resource_read" if method == "resources/read" else "mcp_prompt_used"
+    result = {"isError": True, "content": [{"type": "text", "text": "delivered failure"}]}
+    try:
+        req = await middleware._request(SimpleNamespace(method=method, request_id=1, params={}))
+        if held:
+            middleware._read_or_used(req, method == "resources/read", "lookup", None, "api_error")
+        middleware._read_or_used(req, method == "resources/read", "lookup", result, None)
+        if held:
+            assert not local_analytics.named(event)
+        capture.snapshot(types.JSONRPCResponse(jsonrpc="2.0", id=1, result=result))
+        capture.flush(True)
+        events = local_analytics.named(event)
+        assert len(events) == (2 if held else 1)
+        assert all("error_message" not in e["properties"] for e in events)
+        props = events[-1]["properties"]
+        assert props["tool_status"] == "success"
+        assert props["result_size_bytes"] == len(json.dumps(result, separators=(",", ":")).encode())
+    finally:
+        capture.flush()
+        rmcp._response.reset(token)
+
+
 @pytest.mark.parametrize("outcome", ["rpc", "isError"])
 def test_response_snapshot_ignores_exotic_values(local_analytics, outcome):
     class Exotic:
