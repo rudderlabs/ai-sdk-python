@@ -4283,7 +4283,9 @@ class Interaction:
             call = _Call(**restored)
             sequence = p.get("report_sequence")
             call.report_sequence = (
-                int(sequence) - 1 if _snapshot_integer(sequence) and sequence > 0 else self._call_count
+                int(sequence) - 1
+                if isinstance(sequence, int | float) and _snapshot_integer(sequence) and sequence > 0
+                else self._call_count
             )
             if p.get("history_only") is True:
                 if p.get("last") is True:
