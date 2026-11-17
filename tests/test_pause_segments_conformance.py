@@ -55,6 +55,7 @@ def test_pause_segments(analytics, monkeypatch, case):
         credits=credits if "credits" in config else None,
         on_error=lambda _error, info: (errors.append(info["kind"]), error_reasons.append(info.get("reason"))),
         emit_llm_calls=config.get("emit_llm_calls", False),
+        emit_spans=config.get("emit_spans", False),
         capture_content=config.get("capture_content", False),
         **(
             {"limits": {"max_calls_per_interaction": config["max_calls_per_interaction"]}}

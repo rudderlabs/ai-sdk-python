@@ -3339,6 +3339,17 @@ class Interaction:
         self._call_seq -= removed
         self._call_count -= len(skipped)
         self._calls = [call for i, call in enumerate(before) if i not in skipped]
+        # A filtered report cannot settle an approval wait. Preserve surviving call orders,
+        # including folded calls, so genuine later model calls still settle their tools.
+        self._agent_calls.clear()
+        self._last_agent = ""
+        latest_order = 0
+        for call in self._all_calls():
+            agent = call.agent_name or ""
+            self._agent_calls[agent] = max(self._agent_calls.get(agent, 0), call.order)
+            if call.order > latest_order:
+                latest_order = call.order
+                self._last_agent = agent
         index = before[0].call_index or 1
         for call in self._calls:
             if not call.call_event_emitted:
