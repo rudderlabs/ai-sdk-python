@@ -1302,6 +1302,7 @@ class _Call:
     span_source: SpanSource | None = None
     call_event_emitted: bool = False
     answer_text: str | None = None
+    answer_filtered: bool = False
     call_event_pending: bool = False
     pricing_revision: int = 0
     report_sequence: int = -1
@@ -3083,6 +3084,7 @@ class Interaction:
             self._answer_source = kept_answer
         for i, call in enumerate(before):
             if i in skipped:
+                call.answer_filtered = True
                 call.answer_text = None
                 call.content = None
                 call.call_event_pending = False
@@ -3093,16 +3095,21 @@ class Interaction:
         """Redact the surviving answer and settle calls added by capture callbacks before emission."""
         with self._lock:
             selected = response_text if response_text is not None else self._span_response_text
+            source = self._span_response_source if response_text is None else None
         while True:
             masked = redact_text(selected) if selected is not None and self.capture.answer_text else None
             before_capture()
             with self._lock:
                 self._filter_span_calls()
+                # Filtering the frozen answer's own call permits pause-time replacement.
+                filtered = source is not None and source.answer_filtered
                 current = (
                     selected
-                    if freeze
+                    if freeze and not filtered
                     else (response_text if response_text is not None else self._span_response_text)
                 )
+                if filtered:
+                    source = self._span_response_source
                 if current == selected:
                     self._span_parents.clear()
                     for call in self._calls:
