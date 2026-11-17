@@ -102,7 +102,6 @@ def test_pause_segments(analytics, monkeypatch, case):
                     "input_tokens": step.get("input_tokens", 0),
                     "started_ns": step["started_ms"] * 1_000_000 if "started_ms" in step else None,
                     "ended_ns": step["ended_ms"] * 1_000_000 if "ended_ms" in step else None,
-                    "agent_name": step.get("agent_name"),
                 }
                 if "span_id" in step:
                     fields["span_source"] = {
