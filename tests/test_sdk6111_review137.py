@@ -1,0 +1,68 @@
+"""Restore aliases and authoritative twin pricing stay coherent across handoff."""
+
+import json
+
+import pytest
+
+from rudderstack.ai import configure, start_interaction
+from test_sdk6111_review117 import MODES, WINDOW, Recorder, pending
+
+
+@pytest.mark.parametrize(
+    ("alias", "canonical"), [("error_type", "errorType"), ("pause_reason", "pauseReason")]
+)
+@pytest.mark.parametrize("mode", ["in-process", "json"])
+def test_unused_outcome_alias(alias, canonical, mode):
+    class Trap(dict):
+        def get(self, key, *args):
+            if key == alias:
+                raise RuntimeError("UNUSED_ALIAS")
+            return super().get(key, *args)
+
+    recorder = Recorder()
+    configure(analytics=recorder, emit_spans=False, credits=None)
+    original = start_interaction(user_id="u")
+    snapshot = original.pause()
+    if mode == "json":
+        snapshot = json.loads(json.dumps(snapshot))
+    snapshot["outcome_hint"] = Trap(status="success", calls=0, **{canonical: None})
+    restored = start_interaction(resume=snapshot)
+    restored.end()
+    assert restored.id == original.id
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_inner_authoritative_twin(mode):
+    recorder = Recorder()
+    armed = nested = False
+    priced = []
+    call = {**WINDOW, "response_id": "r"}
+
+    def hook(basis):
+        nonlocal nested
+        priced.append((basis.input_tokens, basis.byok, basis.fallback_used))
+        if armed and not nested:
+            nested = True
+            interaction.record_call(**call, input_tokens=1000)
+            interaction.record_span_call(**call, input_tokens=10, byok=True, fallback_used=True)
+        return basis.input_tokens * (2 if basis.byok else 1)
+
+    configure(analytics=recorder, emit_llm_calls=True, emit_spans=False, credits=hook)
+    interaction = pending(
+        recorder,
+        mode,
+        lambda target: target.record_span_call(**call, input_tokens=10, byok=False, fallback_used=False),
+    )
+    armed = True
+    interaction.record_call(**call, input_tokens=100, byok=False, fallback_used=False)
+    snapshot = interaction.pause()
+    assert not snapshot.get("pending_calls")
+    response = recorder.named("ai_response_received")[-1]
+    assert response["total_input_tokens"] == 1000
+    assert response["total_credits"] == 2000
+    published = recorder.named("ai_llm_response_received")[-1]
+    assert published["byok"] is True
+    assert published["fallback_used"] is True
+    assert published["input_tokens"] == 1000
+    assert published["credits"] == 2000
+    assert priced[-1] == (1000, True, True)

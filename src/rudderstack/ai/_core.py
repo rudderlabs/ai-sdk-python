@@ -2869,7 +2869,8 @@ class Interaction:
                         current = source
                         if duplicate is not None and any(seen is duplicate for seen in self._calls):
                             current = replace(duplicate)
-                            current.merge_twin(call)
+                            if not duplicate.matched:
+                                current.merge_twin(call)
                         if current.error_type is not None or not current.usage_known:
                             return None
                         basis = CreditCall(
@@ -2956,6 +2957,14 @@ class Interaction:
                         None,
                     )
                     if duplicate is None:
+                        # Re-entry may have matched the selected twin and enriched it again.
+                        # The successful retry priced that retained basis, not this older report.
+                        retained = next(
+                            (seen for seen in self._calls if (seen.provider or "", seen.response_id) == key),
+                            None,
+                        )
+                        if retained is not None and not retained.credits_explicit:
+                            retained.credits = credits
                         if agent_name:
                             for seen in self._calls:
                                 if (seen.provider or "", seen.response_id) == key and seen.agent_name is None:
@@ -4183,13 +4192,17 @@ class Interaction:
                 len(primary) == 4 and primary[3] is True,
             )
         hint = snapshot.get("outcome_hint")
-        if isinstance(hint, Mapping):
-            hint = [
-                hint.get("status"),
-                hint.get("errorType", hint.get("error_type")),
-                hint.get("calls"),
-                hint.get("pauseReason", hint.get("pause_reason")),
-            ]
+        try:
+            if isinstance(hint, Mapping):
+                hint = [
+                    hint.get("status"),
+                    hint.get("errorType") if "errorType" in hint else hint.get("error_type"),
+                    hint.get("calls"),
+                    hint.get("pauseReason") if "pauseReason" in hint else hint.get("pause_reason"),
+                ]
+        except Exception as exc:
+            report("internal", "interaction.restore.outcome", exc)
+            hint = None
         if (
             isinstance(hint, list)
             and len(hint) == 4
