@@ -8,6 +8,7 @@ and passes them through unchanged. Only the session's primary thread is on that 
 from __future__ import annotations
 
 import contextvars
+import copy
 import inspect
 import math
 import re
@@ -20,7 +21,7 @@ from typing import Any
 
 from . import _core
 from ._bounded import BoundedDict, BoundedSet, limits
-from ._capture import capture_content_of, resolve_capture
+from ._capture import capture_content_of
 from ._classify import warn_once
 from ._core import (
     AnalyticsClient,
@@ -37,6 +38,7 @@ __all__ = ["atrack_session_events", "track_session_events"]
 
 INTEGRATION = "claude-managed-agents"
 GRADER = "outcome_grader"  # agent_name of outcome grader cycles
+_LOCAL_KEY = "span:"  # the core's prefix for a private tool key: never read as a provider ID
 
 # ``session.error`` types -> spec ``error_type``; any other is ``api_error``.
 _SESSION_ERRORS = {
@@ -57,6 +59,17 @@ _SESSION_ERRORS = {
 # Events that settle work already in progress: a turn they open continues an earlier one.
 _SETTLE_EVENTS = frozenset(
     {"user.custom_tool_result", "user.tool_confirmation", "user.tool_result", "user.interrupt"}
+)
+
+# Events only a turn in progress sends: the first one read starts the turn.
+_TURN_EVENTS = frozenset(
+    {
+        "agent.thinking",
+        "agent.thread_message_received",
+        "agent.thread_message_sent",
+        "span.outcome_evaluation_ongoing",
+        "system.message",
+    }
 )
 
 # Events that start a new user turn.
@@ -171,38 +184,14 @@ def _bounded(where: str) -> Callable[[], BoundedDict[str, Any]]:
     return lambda: BoundedDict(where)
 
 
-def _frozen_capture(policy: Any) -> dict[str, Any]:
-    """The capture policy in force now (the global setting under the stream's own), every key explicit.
-
-    Neither the caller's policy object nor the global setting changing later has effect.
-    """
-    resolved = resolve_capture([_core._config.capture_content, capture_content_of(policy)])
-    frozen: dict[str, Any] = {
-        "default": resolved.fallback,
-        "answer_text": resolved.answer_text,
-        "llm_calls": resolved.llm_calls,
-        "feedback_text": resolved.feedback_text,
-        "score_explanation": resolved.score_explanation,
-        "call_reason": resolved.call_reason,
-        "error_message": resolved.error_message,
-        "spans": {
-            "messages": resolved.spans.messages,
-            "tool_calls": resolved.spans.tool_calls,
-            "http": resolved.spans.http,
-        },
-    }
-    if resolved.intent_summary is not None:
-        frozen["intent_summary"] = resolved.intent_summary
-    return frozen
-
-
 @dataclass
 class _Turn:
     start_at: int | None
     continuation: bool
     borrowed: Interaction | None  # the caller's interaction, fixed when the turn opened
     context: contextvars.Context  # the AI context the turn opened in: its answer is created inside it
-    capture_content: dict[str, Any]  # the capture in force when the turn started, global setting included
+    prompt_sent: bool = False  # the prompt event was sent (or is not this turn's to send)
+    backdated: bool = False  # a resumed answer's segment start was moved to the turn's first event
     last_at: int | None = None
     prompted: bool = False
     prompt_text: str | None = None
@@ -228,12 +217,23 @@ class _Turn:
 
 
 @dataclass
+class _Pending:
+    """Work in flight that a later stream of the session finishes: open requests, tools already recorded."""
+
+    starts: list[tuple[str, int | None]]
+    model_error: str | None
+    request_text: str | None
+    recorded: list[tuple[str, int | None]]
+
+
+@dataclass
 class _PausedTurn:
     """A turn paused at ``requires_action``: its answer and the tools still waiting on the app."""
 
     interaction: Interaction
     tools: list[_Tool]
     blocking: list[tuple[str, str]]
+    pending: _Pending
 
 
 # Turns paused at requires_action, by session ID: a later stream of the session resumes them.
@@ -245,8 +245,8 @@ class _OpenBorrowedTurn:
     """A turn in the caller's interaction whose stream ended before its tools settled."""
 
     interaction: Interaction
-    recorded: list[tuple[str, int | None]]
     blocking: list[tuple[str, str]]
+    pending: _Pending
 
 
 # By session ID: a later stream in the same caller's interaction settles those tools.
@@ -292,7 +292,9 @@ class _SessionTracker:
         self._turn: _Turn | None = None
         self._running_at: int | None = None  # the latest session.status_running outside a turn
         # Who owns the turn that running event starts, fixed when it is read (see _owner).
-        self._running_owner: tuple[Interaction | None, contextvars.Context, dict[str, Any]] | None = None
+        self._running_owner: tuple[Interaction | None, contextvars.Context] | None = None
+        # The answer that running event started, created then so every setting resolves at the start.
+        self._running_answer: Interaction | None = None
         self._last_error: str | None = None
         self._observing = False  # an event is being read: a close asked for meanwhile waits for it
         self._close_after: tuple[BaseException | None] | None = None
@@ -346,13 +348,17 @@ class _SessionTracker:
         if kind == "session.thread_created":
             if thread:
                 _child_threads.add(self._scope + thread)
-        elif kind == "session.status_running":
+        elif kind in ("session.status_running", "session.status_rescheduled"):
             if self._turn is not None:
                 self._turn.waiting = None
-            else:
-                self._running_at = at
-                # The turn starts here: it belongs to where this event is read, not a later event.
-                self._running_owner = self._owner()
+            elif self._running_owner is None:
+                self._running(at)
+        elif kind in _TURN_EVENTS:
+            self._open(kind, at)  # only a turn in progress sends these: they start it
+        elif kind == "span.outcome_evaluation_start":
+            turn = self._open(kind, at)
+            if event_id is not None:
+                turn.starts[event_id] = at
         elif kind in _PROMPT_EVENTS:
             turn = self._open(kind, at)
             if not turn.prompted:
@@ -362,6 +368,7 @@ class _SessionTracker:
                     if kind == "user.message"
                     else _str(event.get("description"))
                 )
+                self._send_prompt(turn)
         elif kind == "user.custom_tool_result":
             self._settle(self._open(kind, at), _str(event.get("custom_tool_use_id")), event, at)
         elif kind == "user.tool_result":
@@ -383,7 +390,13 @@ class _SessionTracker:
         elif kind == "span.outcome_evaluation_end":
             turn = self._open(kind, at)
             turn.has_grader = True
-            grader = _Call(model=None, agent_name=GRADER, end_at=at)
+            start_id = _str(event.get("outcome_evaluation_start_id"))
+            grader = _Call(
+                model=None,
+                agent_name=GRADER,
+                start_at=turn.starts.pop(start_id, None) if start_id else None,
+                end_at=at,
+            )
             self._push(turn, _with_usage(grader, _obj(event.get("usage")) or {}))
         elif kind == "agent.message":
             turn = self._open(kind, at)
@@ -402,7 +415,7 @@ class _SessionTracker:
         elif kind == "session.error":
             # An error while the session runs (a repository that cannot be cloned), or that ends a
             # paused session, belongs to a turn.
-            if self._turn is None and self._running_at is not None:
+            if self._turn is None and self._running_owner is not None:
                 self._open(kind, at)
             self._error(self._turn or self._ending(kind, at), event)
         elif kind == "session.status_idle":
@@ -427,7 +440,7 @@ class _SessionTracker:
             return
         turn = self._turn
         # A running session whose stream stopped before any other event still had a turn.
-        if turn is None and self._running_at is not None:
+        if turn is None and self._running_owner is not None:
             turn = self._open("session.status_running", self._running_at)
         if turn is None:
             return
@@ -450,7 +463,7 @@ class _SessionTracker:
         paused = self._session_id is not None and self._session_id in _paused_turns
         # A running session that ends before any other event (an agent stopped before its first
         # request) still has a turn.
-        if not paused and self._running_at is None:
+        if not paused and self._running_owner is None:
             return None
         turn = self._open(kind, at)
         if paused:
@@ -475,19 +488,24 @@ class _SessionTracker:
                 and self._session_id in _paused_turns
             )
             # Whose answer the turn is in is fixed when it starts, wherever its later events are read.
-            borrowed, context, capture = self._running_owner or self._owner()
+            borrowed, context = self._running_owner or self._owner()
             turn = self._turn = _Turn(
-                start_at=start,
-                continuation=continuation,
-                borrowed=borrowed,
-                context=context,
-                capture_content=capture,
+                start_at=start, continuation=continuation, borrowed=borrowed, context=context
             )
+            started, self._running_answer = self._running_answer, None
             self._running_at = self._running_owner = None
             if borrowed is not None:
                 self._adopt_borrowed(turn)
             elif continuation:
                 self._resume(turn)
+            # A new answer starts with the turn, so every setting (identity, capture) resolves now.
+            if borrowed is None and turn.resumed is None:
+                turn.interaction = started or safe_call(self._create, context)
+            elif started is not None:
+                safe_call(started.end, status="cancelled", error_type="cancelled")
+            # A turn whose prompt was sent before this stream (initial_events) still has its prompt event.
+            if kind not in _PROMPT_EVENTS:
+                self._send_prompt(turn)
         # Any event after a requires_action idle means the app answered.
         turn.waiting = None
         if at is not None:
@@ -502,8 +520,7 @@ class _SessionTracker:
         if open_turn is None or open_turn.interaction is not turn.borrowed:
             return
         del _borrowed_turns[self._session_id]
-        for tool_id, at in open_turn.recorded:
-            turn.recorded[tool_id] = at
+        self._restore_pending(turn, open_turn.pending)
         for tool_id, reason in open_turn.blocking:
             turn.blocking[tool_id] = reason
 
@@ -542,12 +559,31 @@ class _SessionTracker:
         if paused is None or paused.interaction.ended:
             return
         paused.interaction.resume()
-        turn.resumed = paused.interaction
+        turn.resumed = turn.interaction = paused.interaction
         for tool in paused.tools:
             if tool.id is not None:
                 turn.tools[tool.id] = tool
         for tool_id, reason in paused.blocking:
             turn.blocking[tool_id] = reason
+        self._restore_pending(turn, paused.pending)
+
+    @staticmethod
+    def _pending_of(turn: _Turn) -> _Pending:
+        return _Pending(
+            starts=list(turn.starts.items()),
+            model_error=turn.model_error,
+            request_text=turn.request_text,
+            recorded=list(turn.recorded.items()),
+        )
+
+    @staticmethod
+    def _restore_pending(turn: _Turn, pending: _Pending) -> None:
+        for key, at in pending.starts:
+            turn.starts[key] = at
+        turn.model_error = turn.model_error or pending.model_error
+        turn.request_text = turn.request_text or pending.request_text
+        for key, at in pending.recorded:
+            turn.recorded[key] = at
 
     def _call(self, turn: _Turn, event: dict[str, Any], at: int | None) -> None:
         usage = _obj(event.get("model_usage")) or {}
@@ -612,7 +648,7 @@ class _SessionTracker:
             turn.blocking[event_id] = "deferred_tool"
         elif event_id and event.get("evaluated_permission") == "ask":
             turn.blocking[event_id] = "approval"
-        turn.tools[event_id or f"local:{uuid.uuid4()}"] = tool
+        turn.tools[event_id or f"{_LOCAL_KEY}{uuid.uuid4()}"] = tool
         if self._report(turn, at):
             return
         self._spill_if_full(turn)
@@ -679,7 +715,7 @@ class _SessionTracker:
             # A tool the session waits on is the app's to run or answer (a sandbox tool on a self-hosted
             # sandbox too): its result settles it after the pause.
             for i in ids if isinstance(ids, list) else []:
-                if str(i) in turn.tools and str(i) not in turn.blocking:
+                if (str(i) in turn.tools or str(i) in turn.recorded) and str(i) not in turn.blocking:
                     turn.blocking[str(i)] = "deferred_tool"
             reasons = [turn.blocking.get(str(i)) for i in ids] if isinstance(ids, list) else []
             turn.waiting = "approval" if "approval" in reasons else next((r for r in reasons if r), "other")
@@ -696,19 +732,15 @@ class _SessionTracker:
         else:
             self._finish("success", None, None, at)
 
-    def _owner(self) -> tuple[Interaction | None, contextvars.Context, dict[str, Any]]:
-        """The caller's interaction, context and capture policy in force where an event is read now."""
+    def _owner(self) -> tuple[Interaction | None, contextvars.Context]:
+        """The caller's interaction and context where an event is read now."""
         ambient = self._interaction or current_interaction()
-        return (
-            ambient if ambient is not None and not ambient.ended else None,
-            contextvars.copy_context(),
-            _frozen_capture(self._options.get("capture_content")),
-        )
+        return ambient if ambient is not None and not ambient.ended else None, contextvars.copy_context()
 
     def _finish(self, status: str, error_type: str | None, pause_reason: str | None, at: int | None) -> None:
         turn = self._turn
         self._turn = None
-        self._running_at = self._running_owner = None
+        self._running_at = self._running_owner = self._running_answer = None
         if turn is not None:
             safe_call(
                 self._end, turn, status, error_type, pause_reason, at if at is not None else turn.last_at
@@ -739,34 +771,75 @@ class _SessionTracker:
         return local
 
     def _interaction_for(self, turn: _Turn, local: Callable[[int | None], int | None]) -> Interaction:
-        """The answer the turn reports into: the caller's, the resumed one, else a new one."""
-        if turn.interaction is not None:
-            return turn.interaction
-        # The caller's answer stays the turn's, also once the caller ended it.
-        interaction = turn.borrowed
-        started_ns = local(turn.start_at)
-        if interaction is None and turn.resumed is not None and not turn.resumed.ended:
+        """The answer the turn reports into: the caller's, the resumed one, else its own."""
+        if turn.borrowed is not None:
+            interaction = turn.interaction = turn.borrowed  # the caller's, also once the caller ended it
+        elif turn.resumed is not None:
             interaction = turn.resumed
-            if started_ns is not None:
+            started_ns = local(turn.start_at)
+            if not turn.backdated and started_ns is not None:
                 # Read after the fact (history): the resumed segment keeps its own latency.
                 interaction._backdate(started_ns)
-        if interaction is None:
-            options = dict(self._options)
-            options["capture_content"] = turn.capture_content
-            if options.get("prompt_text") is None:
-                options["prompt_text"] = turn.prompt_text
-            if turn.continuation:
-                options["emit_prompt"] = False
-            # Wherever the turn is read on, it belongs to the context it opened in: a later one
-            # (another request's identity and client) never receives it.
-            interaction = turn.context.run(self._start, options)
-            if started_ns is not None:
-                # The turn started before its events were read: backdate the answer's clock.
-                interaction._backdate(started_ns)
+            turn.backdated = True
+        else:
+            interaction = turn.interaction = turn.interaction or self._create(turn.context)
         interaction.adopt_analytics(self._analytics)
         interaction.note_integration(INTEGRATION)
-        turn.interaction = interaction
         return interaction
+
+    def _create(self, context: contextvars.Context) -> Interaction:
+        """A new answer for a turn, in the context the turn started in; its prompt event comes later."""
+        options = dict(self._options)
+        options["emit_prompt"] = False
+        # Wherever the turn is read on, it belongs to the context it started in: a later one
+        # (another request's identity and client) never receives it.
+        interaction: Interaction = context.run(self._start, options)
+        interaction.adopt_analytics(self._analytics)
+        interaction.note_integration(INTEGRATION)
+        return interaction
+
+    def _running(self, at: int | None) -> None:
+        """A running event outside a turn: the next turn starts here, and so does its answer."""
+        self._running_at = at
+        owner = self._running_owner = self._owner()
+        # A paused answer may continue with the next event instead: that event decides.
+        paused = self._session_id is not None and self._session_id in _paused_turns
+        if owner[0] is None and not paused:
+            self._running_answer = safe_call(self._create, owner[1])
+
+    def _send_prompt(self, turn: _Turn) -> None:
+        """Sends the turn's prompt event once, as ``start_interaction`` would: never for a continuation.
+
+        Not for a resumed answer or the caller's own either.
+        """
+        interaction = turn.interaction
+        if (
+            turn.prompt_sent
+            or interaction is None
+            or interaction is turn.borrowed
+            or turn.resumed is not None
+        ):
+            return
+        turn.prompt_sent = True
+        options = self._options
+        text = options.get("prompt_text")
+        if text is None:
+            text = turn.prompt_text
+        if (
+            options.get("emit_prompt", True)
+            and not turn.continuation
+            and interaction.trigger == "user"
+            and not interaction._resumed
+        ):
+            safe_call(
+                interaction.emit_prompt,
+                input_method=options.get("input_method"),
+                prompt_text=text,
+                attachment_count=options.get("attachment_count"),
+                attachment_types=options.get("attachment_types"),
+            )
+        else:
+            safe_call(interaction._note_prompt, text)  # the classifier still reads it
 
     def _flush(
         self, turn: _Turn, local: Callable[[int | None], int | None], final: bool, keep: frozenset[str]
@@ -794,30 +867,32 @@ class _SessionTracker:
                 ended_ns=local(call.end_at),
                 integration=INTEGRATION,
             )
-        tools = [tool for key, tool in turn.tools.items() if key not in keep]
+        flushed = [(key, tool) for key, tool in turn.tools.items() if key not in keep]
+        tools = [tool for _, tool in flushed]
         turn.tools = {key: tool for key, tool in turn.tools.items() if key in keep}
         if tools:
+            # An ID-less tool is counted under its private key, so a known outcome (a denial) settles it.
             interaction.record_tool_call(
                 len(tools),
-                tool_call_ids=[t.id for t in tools],
+                tool_call_ids=[t.id or (key if t.settled else None) for key, t in flushed],
                 tool_names=[t.name for t in tools],
                 tool_args=[t.args for t in tools],
                 mcp_servers=[t.mcp_server for t in tools],
                 agent_name=self._agent_name,
             )
-            for t in tools:
-                if t.id is None:
+            for key, t in flushed:
+                if t.id is None and not t.settled:
                     continue
                 if t.settled:
                     interaction.record_tool_result(
-                        t.id,
+                        t.id or key,
                         error=t.error,
                         error_type=t.error_type,
                         duration_ms=t.duration_ms,
                         result=t.result,
                         _tool_output_error=t.output_error,
                     )
-                elif not final:
+                elif not final and t.id is not None:
                     # Recorded before its result: the result settles it in the answer later.
                     turn.recorded[t.id] = t.at
         return interaction
@@ -847,11 +922,11 @@ class _SessionTracker:
             interaction._note_answer(turn.answer)
             interaction.note_outcome(status, error_type, pause_reason)  # type: ignore[arg-type]
             # A reconnect in the same interaction settles the tools still open.
-            if self._session_id is not None and turn.recorded:
+            if self._session_id is not None and (turn.recorded or turn.starts):
                 _borrowed_turns[self._session_id] = _OpenBorrowedTurn(
                     interaction=interaction,
-                    recorded=list(turn.recorded.items()),
                     blocking=list(turn.blocking.items()),
+                    pending=self._pending_of(turn),
                 )
             return
         if status == "paused":
@@ -860,7 +935,11 @@ class _SessionTracker:
                 _paused_turns[self._session_id] = _PausedTurn(
                     interaction=interaction,
                     tools=[tool for _, tool, _ in carry],
-                    blocking=[(key, reason) for key, _, reason in carry],
+                    blocking=[
+                        *((key, reason) for key, _, reason in carry),
+                        *((key, turn.blocking[key]) for key in turn.recorded if key in turn.blocking),
+                    ],
+                    pending=self._pending_of(turn),
                 )
             return
         interaction.end(status=status, error_type=error_type, response_text=turn.answer)  # type: ignore[arg-type]
@@ -897,6 +976,11 @@ def _tracker(
     if _core.tracking_suppressed():
         return None  # the SDK's own work (a classifier or evaluator call) is never tracked
     conversation_id = interaction_kwargs.pop("conversation_id", None)
+    # The options as given now: the caller changing a mapping later does not change a turn.
+    interaction_kwargs = {
+        key: copy.deepcopy(value) if isinstance(value, Mapping | list | set) else value
+        for key, value in interaction_kwargs.items()
+    }
     # Options that fail to read (a throwing getter) leave the events untracked.
     tracker: _SessionTracker | None = safe_call(
         _SessionTracker,

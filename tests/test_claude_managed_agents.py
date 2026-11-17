@@ -1786,3 +1786,302 @@ def test_carries_a_built_in_tool_a_pause_names_after_the_call_cap(analytics, cap
     (breakdown,) = responses[1]["tool_breakdown"]
     assert (breakdown["tool_name"], breakdown["call_count"], breakdown["error_count"]) == ("bash", 1, 1)
     assert breakdown["duration_ms"] == 2000
+
+
+def _shape(recorder: Any) -> list[tuple[str, list[str]]]:
+    rudderstack.ai.flush()
+    return [(e["event"], sorted(e["properties"])) for e in recorder.events]
+
+
+def test_sends_the_same_events_in_the_same_order_and_with_the_same_fields_as_an_ai_interaction_run(
+    analytics,
+):
+    rudderstack.ai.configure(capture_content=True)
+    at = "2026-11-16T10:00:0{}.000Z".format
+    events = [
+        {"id": "sevt_par_r", "type": "session.status_running", "processed_at": at(0)},
+        {
+            "id": "sevt_par_u",
+            "type": "user.message",
+            "content": [{"type": "text", "text": "Hi"}],
+            "processed_at": at(1),
+        },
+        {"id": "sevt_par_s", "type": "span.model_request_start", "processed_at": at(2)},
+        {
+            "id": "sevt_par_a",
+            "type": "agent.message",
+            "content": [{"type": "text", "text": "Hello"}],
+            "processed_at": at(3),
+        },
+        {
+            "id": "sevt_par_e",
+            "type": "span.model_request_end",
+            "is_error": False,
+            "model_request_start_id": "sevt_par_s",
+            "model_usage": {"input_tokens": 10, "output_tokens": 2},
+            "processed_at": at(4),
+        },
+        {
+            "id": "sevt_par_i",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "end_turn"},
+            "processed_at": at(5),
+        },
+    ]
+    for _ in track_session_events(
+        events, session={"id": "sesn_parity", "agent": {"model": "claude-haiku-5-5"}}, user_id="u"
+    ):
+        pass
+    via_adapter = _shape(analytics)
+    with ai_interaction(user_id="u", conversation_id="sesn_parity", prompt_text="Hi") as run:
+        run.record_call(
+            provider="anthropic",
+            model="claude-haiku-5-5",
+            input_tokens=10,
+            output_tokens=2,
+            output_text="Hello",
+        )
+        run.end(status="success", response_text="Hello")
+    assert via_adapter == _shape(analytics)[len(via_adapter) :]
+
+
+def _settings_turn(prefix: str, first: str) -> list[dict[str, Any]]:
+    at = "2026-11-16T10:00:0{}.000Z".format
+    return [
+        {"id": f"{prefix}_f", "type": first, "processed_at": at(0)},
+        *_policy_turn(prefix)[1:],
+    ]
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_resolves_every_setting_when_the_turn_starts_at_its_running_event(analytics, is_async):
+    rudderstack.ai.configure(identity_from_cookies=False)
+
+    async def read(tracked: Any, between: Any = None) -> None:
+        first = await anext(tracked)
+        if between is not None:
+            between()
+        async for _ in tracked:
+            pass
+        assert first
+
+    def run(tracked: Any, between: Any = None) -> None:
+        if not is_async:
+            next(tracked)
+            if between is not None:
+                between()
+            for _ in tracked:
+                pass
+        else:
+            asyncio.run(read(tracked, between))
+
+    def track(events: list[dict[str, Any]], **options: Any) -> Any:
+        if is_async:
+            return atrack_session_events(_afeed(events), **options)
+        return track_session_events(events, **options)
+
+    cookies = "rl_anonymous_id=%22cookie-secret%22"
+    # Capture and cookie identity turned on after the turn's first event: neither applies to it.
+    for first in ("session.status_running", "agent.thinking"):
+        tracked = track(
+            _settings_turn(f"sevt_start_{first}", first),
+            session={"id": f"sesn_start_{first}"},
+            cookies=cookies,
+        )
+
+        def turn_on() -> None:
+            rudderstack.ai.configure(capture_content=True, identity_from_cookies=True)
+
+        try:
+            run(tracked, turn_on)
+        finally:
+            rudderstack.ai.configure(capture_content=False, identity_from_cookies=False)
+    # The options as given: the caller's policy mapping changing later has no effect.
+    policy = {"default": False}
+    tracked = track(
+        _settings_turn("sevt_start_emit", "session.status_running"),
+        session={"id": "sesn_start_emit"},
+        capture_content=policy,
+        emit_prompt=False,
+    )
+    policy["default"] = True
+    run(tracked)
+    rudderstack.ai.flush()
+    assert len(analytics.named("ai_response_received")) == 3
+    assert len(analytics.named("ai_user_prompt_created")) == 2
+    dumped = json.dumps(analytics.events)
+    assert "customer-secret" not in dumped
+    assert "answer-secret" not in dumped
+    assert "cookie-secret" not in dumped
+
+
+def test_keeps_a_requests_state_across_a_reconnect_in_the_callers_interaction(analytics):
+    rudderstack.ai.configure(emit_llm_calls=True)
+
+    def at(ms: int) -> str:
+        return datetime.fromtimestamp(1_794_045_600 + ms / 1000, UTC).isoformat()
+
+    first = [
+        {"id": "sevt_rq_u", "type": "user.message", "content": [], "processed_at": at(0)},
+        {"id": "sevt_rq_s", "type": "span.model_request_start", "processed_at": at(100)},
+        {
+            "id": "sevt_rq_x",
+            "type": "session.error",
+            "error": {
+                "type": "model_rate_limited_error",
+                "message": "slow down",
+                "retry_status": {"type": "retrying"},
+            },
+            "processed_at": at(200),
+        },
+    ]
+    second = [
+        {
+            "id": "sevt_rq_e",
+            "type": "span.model_request_end",
+            "is_error": True,
+            "model_request_start_id": "sevt_rq_s",
+            "model_usage": {"input_tokens": 0, "output_tokens": 0},
+            "processed_at": at(2100),
+        },
+        {
+            "id": "sevt_rq_i",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "end_turn"},
+            "processed_at": at(2200),
+        },
+    ]
+    session = {"id": "sesn_request_state", "agent": {"model": "claude-haiku-5-5"}}
+    with ai_interaction(user_id="u") as caller:
+        for events in (first, second):
+            for _ in track_session_events(events, session=session):
+                pass
+        caller.end(status="success")
+    rudderstack.ai.flush()
+    (call,) = [e["properties"] for e in analytics.named("ai_llm_response_received")]
+    assert (call["error_type"], call["latency_ms"]) == ("rate_limit", 2000)
+
+
+def test_times_an_outcome_grader_cycle_from_its_start_event(analytics):
+    rudderstack.ai.configure(emit_llm_calls=True)
+
+    def at(ms: int) -> str:
+        return datetime.fromtimestamp(1_794_045_600 + ms / 1000, UTC).isoformat()
+
+    events = [
+        {"id": "sevt_gr_u", "type": "user.message", "content": [], "processed_at": at(0)},
+        {
+            "id": "sevt_gr_s",
+            "type": "span.outcome_evaluation_start",
+            "outcome_id": "o1",
+            "iteration": 0,
+            "processed_at": at(100),
+        },
+        {
+            "id": "sevt_gr_e",
+            "type": "span.outcome_evaluation_end",
+            "outcome_evaluation_start_id": "sevt_gr_s",
+            "outcome_id": "o1",
+            "iteration": 0,
+            "result": "satisfied",
+            "usage": {"input_tokens": 5, "output_tokens": 1},
+            "processed_at": at(2100),
+        },
+        {
+            "id": "sevt_gr_i",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "end_turn"},
+            "processed_at": at(2200),
+        },
+    ]
+    for _ in track_session_events(events, session={"id": "sesn_grader_time"}):
+        pass
+    rudderstack.ai.flush()
+    latencies = [e["properties"]["latency_ms"] for e in analytics.named("ai_llm_response_received")]
+    assert latencies == [2000]
+
+
+@pytest.mark.xfail(strict=True, reason="needs the edge-cases D2 core change")
+def test_carries_a_tool_already_recorded_at_the_call_cap_when_a_pause_names_it(analytics):
+    # The tool is in the core before the pause; its outcome after it needs D2: drop the marker then.
+    rudderstack.ai.configure(
+        tool_breakdown=True, limits={"max_calls_per_interaction": 2, "max_map_entries": 1}
+    )
+
+    def at(ms: int) -> str:
+        return datetime.fromtimestamp(1_794_045_600 + ms / 1000, UTC).isoformat()
+
+    first = [
+        {"id": "sevt_rec_u", "type": "user.message", "content": [], "processed_at": at(0)},
+        {"id": "sevt_rec_h", "type": "agent.tool_use", "name": "held", "input": {}, "processed_at": at(50)},
+        {"id": "sevt_rec_t", "type": "agent.tool_use", "name": "bash", "input": {}, "processed_at": at(100)},
+        {
+            "id": "sevt_rec_c",
+            "type": "span.model_request_end",
+            "is_error": False,
+            "model_usage": {"input_tokens": 1, "output_tokens": 1},
+            "processed_at": at(150),
+        },
+        {
+            "id": "sevt_rec_i",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "requires_action", "event_ids": ["sevt_rec_t"]},
+            "processed_at": at(200),
+        },
+    ]
+    second = [
+        {
+            "id": "sevt_rec_r",
+            "type": "user.tool_result",
+            "tool_use_id": "sevt_rec_t",
+            "is_error": True,
+            "processed_at": at(2000),
+        },
+        {
+            "id": "sevt_rec_e",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "end_turn"},
+            "processed_at": at(2100),
+        },
+    ]
+    session = {"id": "sesn_recorded_pause"}
+    for events in (first, second):
+        for _ in track_session_events(events, session=session):
+            pass
+    rudderstack.ai.flush()
+    bash = [
+        t
+        for r in analytics.named("ai_response_received")
+        for t in r["properties"].get("tool_breakdown", [])
+        if t["tool_name"] == "bash"
+    ]
+    # Counted once across the segments, with its outcome.
+    assert sum(t["call_count"] for t in bash) == 1
+    assert sum(t.get("error_count", 0) for t in bash) == 1
+
+
+def test_counts_a_denied_tool_without_an_event_id(analytics):
+    rudderstack.ai.configure(tool_breakdown=True)
+    at = "2026-11-16T10:00:0{}.000Z".format
+    events = [
+        {"id": "sevt_den_u", "type": "user.message", "content": [], "processed_at": at(0)},
+        {
+            "type": "agent.tool_use",
+            "name": "bash",
+            "input": {},
+            "evaluated_permission": "deny",
+            "processed_at": at(1),
+        },
+        {
+            "id": "sevt_den_i",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "end_turn"},
+            "processed_at": at(2),
+        },
+    ]
+    for _ in track_session_events(events, session={"id": "sesn_denied_no_id"}):
+        pass
+    rudderstack.ai.flush()
+    (breakdown,) = analytics.one("ai_response_received")["properties"]["tool_breakdown"]
+    assert (breakdown["tool_name"], breakdown["call_count"], breakdown["error_count"]) == ("bash", 1, 1)
+    assert breakdown["error_types"] == {"denied": 1}
