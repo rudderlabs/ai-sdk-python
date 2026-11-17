@@ -1076,3 +1076,72 @@ def test_r1_successful_twin_replacement_keeps_explicit_credits(analytics, monkey
     interaction.end()
     assert segments(analytics)[-1]["response_status"] == "success"
     assert segments(analytics)[-1]["total_credits"] == 7
+
+
+@pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
+@pytest.mark.parametrize("removed", [1, 3])
+def test_review137_filtered_reports_keep_primary_order(analytics, monkeypatch, mode, removed):
+    configure(emit_llm_calls=True)
+
+    def source(id, model, start, usage):
+        return {
+            "traceId": "trace",
+            "spanId": id,
+            "requestModel": model,
+            "start": start,
+            "end": start + 10,
+            "usage": usage,
+            "output": False,
+            "error": False,
+            "llm": True,
+            "ancestors": [],
+        }
+
+    older = {
+        "provider": "openai",
+        "model": "older-model",
+        "response_id": "older",
+        "input_tokens": 10,
+        "started_ns": 200_000_000,
+        "ended_ns": 210_000_000,
+    }
+
+    def record(i):
+        for n in range(removed):
+            i._record(
+                provider="openai",
+                model="prep",
+                from_span=True,
+                usage_known=False,
+                **WINDOW,
+                span_source=source(f"prep-{n}", "prep", 100, False),
+            )
+        i._record(**older, from_span=True, span_source=source("older", "older-model", 200, True))
+        i._record(
+            provider="openai",
+            model="latest-model",
+            response_id="latest",
+            input_tokens=10,
+            started_ns=300_000_000,
+            ended_ns=310_000_000,
+        )
+
+    i = review_pending(monkeypatch, mode, record)
+    send = i._send
+    entered = False
+
+    def deliver(event, props, timestamp=None):
+        nonlocal entered
+        send(event, props, timestamp)
+        if event == "ai_llm_response_received" and props.get("response_id") == "older" and not entered:
+            entered = True
+            i._record(**older)
+
+    monkeypatch.setattr(i, "_send", deliver)
+    i.pause()
+    assert entered
+    response = segments(analytics)[-1]
+    assert response["primary_model"] == "latest-model"
+    assert response["llm_call_count"] == 2
+    assert response["total_input_tokens"] == 20
+    assert sum(p["llm_call_count"] for p in segments(analytics)) == 2
