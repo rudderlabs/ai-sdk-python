@@ -33,6 +33,7 @@ from ._core import (
     start_interaction,
 )
 from ._intercept import tool_result_value
+from ._redact import MAX_CHARS
 from ._tool_results import tool_result_outcome
 
 __all__ = ["atrack_session_events", "track_session_events"]
@@ -194,6 +195,12 @@ class _RequestStart:
 
 
 @dataclass
+class _Provisional:
+    text: str = ""
+    request: bool = True
+
+
+@dataclass
 class _TurnState:
     """All work and decisions that survive a stream boundary. New fields belong here by default."""
 
@@ -203,6 +210,10 @@ class _TurnState:
     starts: BoundedDict[str, _RequestStart] = field(default_factory=_bounded("claude-managed-agents.starts"))
     model_error: str | None = None
     request_text: str | None = None
+    provisional: BoundedDict[str, _Provisional] = field(
+        default_factory=_bounded("claude-managed-agents.provisional")
+    )
+    answer_event_id: str | None = None
     calls: list[_Call] = field(default_factory=list)
     tools: BoundedDict[str, _Tool] = field(default_factory=_bounded("claude-managed-agents.tool-drafts"))
     recorded: BoundedDict[str, int | None] = field(default_factory=_bounded("claude-managed-agents.tools"))
@@ -331,6 +342,10 @@ class _SessionTracker:
         kind = _str(event.get("type"))
         if kind is None:
             return
+        # Previews repeat the buffered event's ID: marking it read would discard that message.
+        if kind in ("event_start", "event_delta"):
+            self._preview(event, kind)
+            return
         event_id = _str(event.get("id"))
         if event_id is not None:
             # The consolidation pattern (stream + history) repeats events.
@@ -410,6 +425,8 @@ class _SessionTracker:
                 turn.state.starts[event_id] = _RequestStart(at, self._model, self._agent_name)
             turn.state.request_seen = True
             turn.state.model_error = turn.state.request_text = None
+            for provisional in turn.state.provisional.values():
+                provisional.request = False
         elif kind == "span.model_request_end":
             self._call(self._open(kind, at), event, at)
         elif kind == "span.outcome_evaluation_end":
@@ -426,10 +443,13 @@ class _SessionTracker:
             self._push(turn, _with_usage(grader, _obj(event.get("usage")) or {}))
         elif kind == "agent.message":
             turn = self._open(kind, at)
+            preview = turn.state.provisional.pop(event_id, None) if event_id else None
             text = _text_of(event.get("content"))
-            if text:
+            if text or preview is not None:
                 turn.state.answer = text
-                turn.state.request_text = (turn.state.request_text or "") + text
+                turn.state.answer_event_id = None
+                if text and (preview is None or preview.request):
+                    turn.state.request_text = (turn.state.request_text or "") + text
         elif kind in ("agent.tool_use", "agent.mcp_tool_use", "agent.custom_tool_use"):
             self._tool(self._open(kind, at), kind, event, event_id, at)
         elif kind == "agent.tool_result":
@@ -460,6 +480,41 @@ class _SessionTracker:
                     self._finish("success", None, None, at)
         elif kind == "session.deleted" and self._ending(kind, at) is not None:
             self._finish("cancelled", "cancelled", None, at)
+
+    def _preview(self, event: dict[str, Any], kind: str) -> None:
+        """Opens primary-thread preview work until its buffered event replaces the text."""
+        start = _obj(event.get("event")) or {}
+        event_id = _str(start.get("id") if kind == "event_start" else event.get("event_id"))
+        if not event_id or self._scope + event_id in _seen_events:
+            return
+        if kind == "event_start":
+            event_kind = _str(start.get("type"))
+            if event_kind not in ("agent.message", "agent.thinking"):
+                return
+            thread = _str(start.get("session_thread_id"))
+            if thread:
+                _child_threads.add(self._scope + thread)
+                return
+            turn = self._open(event_kind, _time_of(start or event))
+            if event_kind == "agent.message" and event_id not in turn.state.provisional:
+                turn.state.provisional[event_id] = _Provisional()
+            return
+        delta = _obj(event.get("delta")) or {}
+        content = _obj(delta.get("content")) or {}
+        if delta.get("type") != "content_delta" or content.get("type") != "text":
+            return
+        if not isinstance(content.get("text"), str):
+            return
+        turn = self._open("agent.message", _time_of(event))
+        preview = turn.state.provisional.get(event_id) or _Provisional()
+        turn.state.provisional[event_id] = preview
+        # One extra code point lets the core's normal size rule drop oversized text.
+        preview.text = (preview.text + content["text"])[: MAX_CHARS + 1]
+        turn.state.answer_event_id = event_id
+
+    def _answer(self, turn: _Turn) -> str | None:
+        preview = turn.state.provisional.get(turn.state.answer_event_id or "")
+        return preview.text if preview is not None else turn.state.answer
 
     def close(self, error: BaseException | None = None) -> None:
         """The stream ended or failed: a turn still open is paused, failed or cancelled."""
@@ -629,13 +684,19 @@ class _SessionTracker:
             agent_name=start.agent_name if start is not None else self._agent_name,
             service_tier=speed if speed in ("fast", "standard") else None,
             error_type=(turn.state.model_error or "api_error") if failed else None,
-            output_text=turn.state.request_text,
+            output_text=(
+                (turn.state.request_text or "")
+                + "".join(p.text for p in turn.state.provisional.values() if p.request)
+            )
+            or None,
             start_at=start.at if start is not None else None,
             end_at=at,
         )
         self._push(turn, _with_usage(call, usage))
         if start_id:
             turn.state.starts.pop(start_id, None)
+        for preview in turn.state.provisional.values():
+            preview.request = False
         turn.state.model_error = turn.state.request_text = None
 
     def _push(self, turn: _Turn, call: _Call) -> None:
@@ -967,7 +1028,7 @@ class _SessionTracker:
             interaction.record_compaction(turn.state.compactions)
         turn.state.compactions = 0
         if turn.borrowed is not None and interaction is turn.borrowed:
-            interaction._note_answer(turn.state.answer)
+            interaction._note_answer(self._answer(turn))
             interaction.note_outcome(status, error_type, pause_reason)  # type: ignore[arg-type]
             # Every unfinished turn carries whole state, even an interrupt or blocking alone.
             if self._session_id is not None:
@@ -977,11 +1038,11 @@ class _SessionTracker:
                     _borrowed_turns.pop(self._session_id, None)
             return
         if status == "paused":
-            interaction.pause(reason=pause_reason, response_text=turn.state.answer)  # type: ignore[arg-type]
+            interaction.pause(reason=pause_reason, response_text=self._answer(turn))  # type: ignore[arg-type]
             if self._session_id is not None:
                 _paused_turns[self._session_id] = _PausedTurn(interaction, turn.state)
             return
-        interaction.end(status=status, error_type=error_type, response_text=turn.state.answer)  # type: ignore[arg-type]
+        interaction.end(status=status, error_type=error_type, response_text=self._answer(turn))  # type: ignore[arg-type]
 
     def _start(self, options: dict[str, Any]) -> Interaction:
         return start_interaction(

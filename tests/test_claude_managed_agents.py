@@ -2792,6 +2792,8 @@ def test_covers_every_real_opened_turn_field_with_state_or_the_explicit_stream_l
         "starts",
         "model_error",
         "request_text",
+        "provisional",
+        "answer_event_id",
         "calls",
         "tools",
         "recorded",
@@ -2857,3 +2859,232 @@ def test_full_tool_buffer_flushes_before_oldest_draft_is_lost(analytics):
         "middle",
         "newest",
     }
+
+
+# Names and expectations mirror Node commit 34b9728, through both installed SDK parsers.
+_PREVIEW_CASES = [
+    ("fresh_off", "preview-only fresh turn (capture false), buffered control"),
+    ("fresh_on", "preview-only fresh turn (capture true), buffered control"),
+    ("resume", "previews after a pause resume the answer, buffered control"),
+    ("interrupt", "interrupt after previews retains partial answer and call text, buffered control"),
+    (
+        "replace_pause",
+        "previews then buffered message replace provisional text without double counting, buffered control",
+    ),
+    (
+        "replace_stream",
+        "previews and buffered message in one stream replace provisional output, buffered control",
+    ),
+    ("end", "preview-only output survives end, buffered control"),
+    ("error", "preview-only output survives error, buffered control"),
+    ("close", "preview-only output survives close, buffered control"),
+    ("thinking", "thinking previews open a turn without answer text, buffered control"),
+    ("dedup", "preview IDs do not mark buffered events as read, buffered control"),
+    ("bounds", "carries bounded provisional text through pause and replaces it on resume"),
+    ("redaction", "preview text uses the same capture and redaction rules as buffered text"),
+]
+
+
+def _preview_start(event_id="message", kind="agent.message"):
+    return {"type": "event_start", "event": {"type": kind, "id": event_id}}
+
+
+def _preview_delta(value, event_id="message"):
+    return {
+        "type": "event_delta",
+        "event_id": event_id,
+        "delta": {"type": "content_delta", "index": 0, "content": {"type": "text", "text": value}},
+    }
+
+
+def _preview_message(value, event_id="message"):
+    return {"type": "agent.message", "id": event_id, "content": [{"type": "text", "text": value}]}
+
+
+def _preview_stream(events, asynchronous, stop_after=None):
+    """Exercise event_deltas with real SDK models and mocked SSE, without network access."""
+    options = {"user_id": "u", "session": {"id": "previews"}, "model": "claude-haiku-5-5"}
+
+    def handle(request):
+        assert request.url.params.get_list("event_deltas[]") == ["agent.message", "agent.thinking"]
+        body = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=body.encode())
+
+    if asynchronous:
+
+        async def read():
+            async with anthropic.AsyncAnthropic(
+                api_key="test",
+                http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handle)),
+            ) as client:
+                source = await client.beta.sessions.events.stream(
+                    "previews", event_deltas=["agent.message", "agent.thinking"]
+                )
+                async with contextlib.aclosing(atrack_session_events(source, **options)) as tracked:
+                    count = 0
+                    async for event in tracked:
+                        assert hasattr(event, "model_dump")
+                        count += 1
+                        if count == stop_after:
+                            break
+
+        asyncio.run(read())
+    else:
+        with anthropic.Anthropic(
+            api_key="test", http_client=httpx2.Client(transport=httpx2.MockTransport(handle))
+        ) as client:
+            source = client.beta.sessions.events.stream(
+                "previews", event_deltas=["agent.message", "agent.thinking"]
+            )
+            with contextlib.closing(track_session_events(source, **options)) as tracked:
+                for count, event in enumerate(tracked, 1):
+                    assert hasattr(event, "model_dump")
+                    if count == stop_after:
+                        break
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("case", [c[0] for c in _PREVIEW_CASES], ids=[c[1] for c in _PREVIEW_CASES])
+def test_preview_events(analytics, asynchronous, case):
+    rudderstack.ai.configure(
+        capture_content=case != "fresh_off",
+        emit_llm_calls=True,
+        **({"redact": lambda _: "masked"} if case == "redaction" else {}),
+        **({"limits": {"max_map_entries": 2}} if case == "bounds" else {}),
+    )
+
+    def stream(events, stop_after=None):
+        _preview_stream(events, asynchronous, stop_after)
+
+    for preview in [True] if case == "bounds" else [False, True]:
+        _clear_sessions()
+        before = len(analytics.events)
+
+        def properties(name, before=before):
+            return _whole_properties(analytics.events[before:], name)
+
+        def output(value, preview=preview):
+            return [_preview_start(), _preview_delta(value)] if preview else [_preview_message(value)]
+
+        if case in ("fresh_off", "fresh_on"):
+            stream(
+                [_preview_start(), _preview_delta("partial"), _preview_delta(" answer")]
+                if preview
+                else [_preview_message("partial answer")]
+            )
+            assert len(properties("ai_user_prompt_created")) == 1
+            assert len(properties("ai_response_received")) == 1
+            response = properties("ai_response_received")[0]
+            assert response["response_status"] == "cancelled"
+            assert response.get("response_text") == ("partial answer" if case == "fresh_on" else None)
+        elif case == "resume":
+            stream([_whole_event("user.message"), _whole_idle("requires_action")])
+            stream(output("resumed"), stop_after=2 if preview else 1)
+            responses = properties("ai_response_received")
+            assert [r["response_status"] for r in responses] == ["paused", "cancelled"]
+            assert responses[1]["interaction_id"] == responses[0]["interaction_id"]
+            assert responses[1]["response_text"] == "resumed"
+            assert len(properties("ai_user_prompt_created")) == 1
+        elif case == "interrupt":
+            stream(
+                [
+                    _whole_event("user.message"),
+                    _whole_event("span.model_request_start", id="request"),
+                    *output("partial"),
+                    _whole_event("user.interrupt"),
+                    _whole_call(is_error=True, model_request_start_id="request"),
+                    _whole_idle(),
+                ]
+            )
+            response = properties("ai_response_received")[-1]
+            assert response["response_status"] == "cancelled"
+            assert response["response_text"] == "partial"
+            assert [p.get("output_text") for p in properties("ai_llm_response_received")] == ["partial"]
+        elif case in ("replace_pause", "bounds"):
+            value = "partial" if case == "bounds" else "different provisional"
+            stream([*output(value if preview else "complete"), _whole_idle("requires_action")])
+            assert len(properties("ai_response_received")) == 1
+            carried = claude_managed_agents._paused_turns["previews"].state
+            if preview:
+                assert carried.provisional["message"].text == value
+            stream([_preview_message("complete"), _whole_call(), _whole_idle()])
+            assert properties("ai_response_received")[-1]["response_text"] == "complete"
+            assert [p.get("output_text") for p in properties("ai_llm_response_received")] == ["complete"]
+            if case == "bounds":
+                assert len(carried.provisional) == 0
+                tracker = _whole_tracker()
+                for event_id in ("oldest", "middle", "newest"):
+                    tracker.observe(_preview_start(event_id))
+                    tracker.observe(_preview_delta("x" * 40_000, event_id))
+                entries = tracker._turn.state.provisional
+                assert list(entries) == ["middle", "newest"]
+                assert len(entries["newest"].text) == 32_001
+                tracker.close()
+        elif case == "replace_stream":
+            tracker = _whole_tracker("previews")
+            if preview:
+                tracker.observe(_preview_start())
+                tracker.observe(_preview_delta("different provisional"))
+                assert tracker._turn.state.provisional["message"].text == "different provisional"
+            tracker.observe(_preview_message("complete"))
+            tracker.observe(_whole_call())
+            tracker.observe(_whole_idle())
+            tracker.close()
+            assert properties("ai_response_received")[-1]["response_text"] == "complete"
+            assert [p.get("output_text") for p in properties("ai_llm_response_received")] == ["complete"]
+        elif case in ("end", "error", "close"):
+            ending = (
+                [_whole_idle()]
+                if case == "end"
+                else [
+                    _whole_event(
+                        "session.error",
+                        error={
+                            "type": "mcp_authentication_failed_error",
+                            "retry_status": {"type": "terminal"},
+                        },
+                    )
+                ]
+                if case == "error"
+                else []
+            )
+            stream([*output("partial"), *ending])
+            response = properties("ai_response_received")[-1]
+            assert response["response_text"] == "partial"
+            assert (
+                response["response_status"]
+                == {"end": "success", "error": "error", "close": "cancelled"}[case]
+            )
+        elif case == "thinking":
+            stream(
+                [_preview_start("thinking", "agent.thinking")]
+                if preview
+                else [_whole_event("agent.thinking", id="thinking")]
+            )
+            assert len(properties("ai_user_prompt_created")) == 1
+            assert len(properties("ai_response_received")) == 1
+            assert properties("ai_response_received")[0].get("response_text") is None
+        elif case == "dedup":
+            stream(
+                [
+                    *(
+                        [
+                            {**_preview_start(), "id": "message"},
+                            {**_preview_delta("partial"), "id": "message"},
+                        ]
+                        if preview
+                        else []
+                    ),
+                    _preview_message("complete"),
+                    _preview_message("complete"),
+                    _whole_call(),
+                    _whole_idle(),
+                ]
+            )
+            assert properties("ai_response_received")[-1]["response_text"] == "complete"
+            assert [p.get("output_text") for p in properties("ai_llm_response_received")] == ["complete"]
+        elif case == "redaction":
+            stream([*output("private"), _whole_call(), _whole_idle()])
+            assert properties("ai_response_received")[-1]["response_text"] == "masked"
+            assert properties("ai_llm_response_received")[0]["output_text"] == "masked"
+            assert "private" not in json.dumps(analytics.events[before:])

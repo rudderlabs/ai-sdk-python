@@ -202,6 +202,8 @@ for event in track_session_events(stream, session=session, user_id=user_id):
         break
 ```
 
+Preview events are recorded as part of the turn; provisional message text is replaced by the buffered event with the same ID.
+
 Exports: `track_session_events(events, *, session=None, model=None, agent_name=None, analytics=None, interaction=None, **interaction)` and `atrack_session_events(...)` for `AsyncAnthropic` streams, with the same arguments. `session` is the object `sessions.create()` or `sessions.retrieve()` returns (or a dict). The adapter imports nothing from `anthropic`: any version with `client.beta.sessions` works. [Example](../examples/claude-managed-agents-quickstart).
 
 The adapter does not take `resume` and ignores it: each turn is its own answer. It records each event object as the stream yields it, so an edit made to an event before the adapter reads it is recorded too; to change or mask captured text, use `configure(redact=...)`, not edits to event objects.
