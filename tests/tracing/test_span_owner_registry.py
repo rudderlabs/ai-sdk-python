@@ -10,6 +10,80 @@ from rudderstack.ai.tracing import create_span_processor
 CHAT = {"gen_ai.operation.name": "chat", "gen_ai.provider.name": "openai", "gen_ai.request.model": "gpt-mock"}
 
 
+@pytest.mark.parametrize("processor", ["simple", "batch"])
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("restore", ["a", "b"])
+@pytest.mark.parametrize("capacity", [2, 3])
+def test_identical_snapshot_clients(analytics, make_client, processor, emit_spans, restore, capacity):
+    ai.configure(
+        emit_spans=emit_spans,
+        emit_llm_calls=True,
+        capture_content=True,
+        redact=False,
+        limits={"max_open_interactions": capacity},
+    )
+    ca, cb = make_client(), make_client()
+    options = {
+        "interaction_id": "same-id",
+        "user_id": "user-1",
+        "anonymous_id": "anon-1",
+        "conversation_id": "conversation-1",
+    }
+    a = ai.start_interaction(**options, analytics=ca.client)
+    snapshot_a = json.loads(json.dumps(a.pause()))
+    b = ai.start_interaction(**options, analytics=cb.client)
+    snapshot_b = json.loads(json.dumps(b.pause()))
+    orders = a._owner_order, b._owner_order
+    restored = ai.start_interaction(
+        resume=snapshot_a if restore == "a" else snapshot_b,
+        analytics=ca.client if restore == "a" else cb.client,
+    )
+    other = b if restore == "a" else a
+    foreign = ca if restore == "a" else cb
+    provider = TracerProvider()
+    provider.add_span_processor(
+        create_span_processor(analytics.client, processor=processor, product_events=True)
+    )
+    try:
+        restored.end()
+        with ai._core._registry_lock:
+            originals_registered = (
+                ai._core._paused_interactions.get(id(a)) is a
+                and ai._core._paused_interactions.get(id(b)) is b
+            )
+            assert (a._owner_order, b._owner_order) == orders
+            assert id(restored) not in ai._core._open_interactions
+        Context().run(
+            lambda: (
+                provider.get_tracer("snapshot")
+                .start_span(
+                    "private follow-up",
+                    attributes={
+                        **CHAT,
+                        "rudderstack.interaction_id": other.id,
+                        "gen_ai.completion.0.content": "PRIVATE_IDENTICAL_SNAPSHOT_FIELDS",
+                    },
+                )
+                .end()
+            )
+        )
+        assert a.paused and b.paused
+        a.end()
+        b.end()
+        assert provider.force_flush()
+        assert "PRIVATE_IDENTICAL_SNAPSHOT_FIELDS" not in json.dumps(foreign.events)
+        assert originals_registered
+        # Ambiguous restores use normal admission: a full registry retains both original slots.
+        assert restored._untracked is (capacity == 2)
+        if capacity == 3:
+            assert restored._owner_order > max(orders)
+    finally:
+        a.end()
+        b.end()
+        restored.end()
+        provider.shutdown()
+
+
 @pytest.mark.parametrize("state", ["a-open", "b-open", "b-paused"])
 @pytest.mark.parametrize("processor", ["simple", "batch"])
 @pytest.mark.parametrize("emit_spans", [False, True])

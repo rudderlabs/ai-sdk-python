@@ -1955,7 +1955,7 @@ def _sweep_open_guarded() -> None:
 
 
 def _register_interaction(interaction: Interaction, *, restored: bool) -> bool:
-    """Admit and register one object atomically; a restore takes only its matching paused slot."""
+    """Admit atomically; a restore takes a paused slot only when its identity match is unique."""
     global _next_owner_order
     try:
         # Sweeps end interactions and emit events, so they must run outside the registry lock.
@@ -1968,20 +1968,20 @@ def _register_interaction(interaction: Interaction, *, restored: bool) -> bool:
         with _registry_lock:
             previous = None
             if restored:
-                previous = next(
-                    (
-                        i
-                        for i in list(_paused_interactions.values())
-                        if (i.id, i.conversation_id, i.user_id, i.anonymous_id)
-                        == (
-                            interaction.id,
-                            interaction.conversation_id,
-                            interaction.user_id,
-                            interaction.anonymous_id,
-                        )
-                    ),
-                    None,
-                )
+                matches = [
+                    i
+                    for i in list(_paused_interactions.values())
+                    if (i.id, i.conversation_id, i.user_id, i.anonymous_id)
+                    == (
+                        interaction.id,
+                        interaction.conversation_id,
+                        interaction.user_id,
+                        interaction.anonymous_id,
+                    )
+                ]
+                # Public IDs cannot prove which of several paused objects produced the snapshot.
+                if len(matches) == 1:
+                    previous = matches[0]
             if previous is not None:
                 _paused_interactions.pop(id(previous), None)
                 interaction._owner_order = previous._owner_order
@@ -2007,7 +2007,7 @@ def _register_interaction(interaction: Interaction, *, restored: bool) -> bool:
 
 
 def open_interaction(interaction_id: str, *, include_paused: bool = False) -> Interaction | None:
-    """Resolve the newest registered matching owner without changing its lookup position."""
+    """Resolve the newest owner, declining indistinguishable paused identities."""
     with _registry_lock:
         owners = list(_open_interactions.values())
         owners.extend(_paused_interactions.values())
@@ -2016,6 +2016,21 @@ def open_interaction(interaction_id: str, *, include_paused: bool = False) -> In
             key=lambda i: i._owner_order,
             default=None,
         )
+        # An ID-only detached span cannot distinguish these paused snapshot producers either.
+        if (
+            owner is not None
+            and owner.paused
+            and include_paused
+            and any(
+                i is not owner
+                and i.paused
+                and not i.ended
+                and (i.id, i.conversation_id, i.user_id, i.anonymous_id)
+                == (owner.id, owner.conversation_id, owner.user_id, owner.anonymous_id)
+                for i in owners
+            )
+        ):
+            return None
         return owner if owner is None or include_paused or not owner.paused else None
 
 
