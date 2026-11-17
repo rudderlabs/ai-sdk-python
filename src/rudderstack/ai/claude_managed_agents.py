@@ -7,6 +7,7 @@ and passes them through unchanged. Only the session's primary thread is on that 
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import inspect
 import math
@@ -22,6 +23,7 @@ from . import _core
 from ._bounded import BoundedDict, BoundedSet, limits
 from ._capture import capture_content_of
 from ._classify import warn_once
+from ._cookies import cookie_header
 from ._core import (
     AnalyticsClient,
     Interaction,
@@ -1010,6 +1012,10 @@ def _tracker(
     interaction_kwargs = {
         key: value if key in _LIVE else _plain_copy(value, {}) for key, value in interaction_kwargs.items()
     }
+    if interaction_kwargs.get("cookies") is None and interaction_kwargs.get("request") is not None:
+        # The core reads only the request's cookies: kept as sent, like the other options.
+        with contextlib.suppress(Exception):  # unreadable now: the core reads it at the turn, as before
+            interaction_kwargs["cookies"] = cookie_header(interaction_kwargs["request"])
     # Options that fail to read (a throwing getter) leave the events untracked.
     tracker: _SessionTracker | None = safe_call(
         _SessionTracker,

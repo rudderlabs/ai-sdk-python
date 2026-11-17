@@ -2243,3 +2243,21 @@ def test_counts_a_denied_tool_without_an_event_id(analytics):
     (breakdown,) = analytics.one("ai_response_received")["properties"]["tool_breakdown"]
     assert (breakdown["tool_name"], breakdown["call_count"], breakdown["error_count"]) == ("bash", 1, 1)
     assert breakdown["error_types"] == {"denied": 1}
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+def test_keeps_the_requests_cookies_as_they_were_when_the_stream_was_wrapped(analytics, is_async):
+    rudderstack.ai.configure(identity_from_cookies=True)
+    events = SCENARIOS["text_turn_capture"]["streams"][0]["events"]
+
+    class Request:
+        def __init__(self) -> None:
+            self.headers = {"cookie": "rl_anonymous_id=%22original%22"}
+
+    request = Request()
+    session = {"id": f"sesn_request_cookies_{is_async}"}
+    tracked = _wrap(events, is_async, session=session, request=request)
+    request.headers["cookie"] = "rl_anonymous_id=%22later%22"
+    _drain(tracked, is_async)
+    rudderstack.ai.flush()
+    assert [e["anonymousId"] for e in analytics.events] == ["original", "original"]
