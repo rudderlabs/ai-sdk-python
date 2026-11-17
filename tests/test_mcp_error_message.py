@@ -2102,12 +2102,12 @@ def test_hold_timeout_survives_request_loop(
         elif loop_state == "handoff_stopped":
 
             def stop_before_flush():
-                delivered.wait(2)
+                assert not delivered.wait(0.1)
                 loop.stop()
 
             loop.call_soon(stop_before_flush)
             loop.run_forever()
-            assert delivered.is_set()
+            assert delivered.wait(1)
             loop.run_until_complete(asyncio.sleep(0))
         elif loop_state == "handoff_failure":
             monkeypatch.setattr(loop, "is_running", lambda: True)
@@ -2172,6 +2172,112 @@ def test_cancelled_emission_releases_drainer(local_analytics, settle, failure):
         rmcp._response.reset(token)
 
 
+@pytest.mark.parametrize("backend", ["asyncio", "trio"])
+@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
+def test_busy_request_loop_keeps_timeout_on_loop(
+    local_analytics, monkeypatch, backend, method, params, event
+):
+    if backend == "trio":
+        trio = pytest.importorskip("trio")
+    monkeypatch.setattr(rmcp, "_RESPONSE_TIMEOUT", 0.01)
+    correlation = contextvars.ContextVar("busy_request_correlation")
+    observed = []
+
+    class Client:
+        def track(self, **kwargs):
+            if backend == "trio":
+                trio.lowlevel.current_trio_token()
+            else:
+                asyncio.get_running_loop()
+            observed.append((threading.get_ident(), correlation.get()))
+            local_analytics.client.track(**kwargs)
+
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=Client(), capture_content=True)
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+    capture = rmcp._ResponseCapture(1, method, claimed=True)
+
+    async def run():
+        context_token = correlation.set("request-tenant")
+        token = rmcp._response.set(capture)
+        try:
+            middleware._send(
+                event,
+                None,
+                {
+                    "tool_status": "error",
+                    "error_type": "api_error",
+                    "request_id": "1",
+                    "tool_name": "lookup",
+                    "resource_name": "item",
+                    "prompt_name": "greet",
+                },
+            )
+            timer = capture.timer
+            # Keep the request loop busy beyond the former fallback grace.
+            threading.Event().wait(1.2)
+            assert not observed
+            await anyio.sleep(0.05)
+            assert observed == [(threading.get_ident(), "request-tenant")]
+            assert len(local_analytics.named(event)) == 1
+            timer.join(1)
+            assert not timer.is_alive()
+        finally:
+            capture.flush()
+            rmcp._response.reset(token)
+            correlation.reset(context_token)
+
+    anyio.run(run, backend=backend)
+
+
+@pytest.mark.parametrize("failure", [asyncio.CancelledError, KeyboardInterrupt])
+@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
+def test_cancelled_redactor_releases_drainer(local_analytics, failure, method, params, event):
+    def redact(text):
+        middleware._send("queued_during_redaction", None, {})
+        raise failure("redaction interrupted")
+
+    rudderstack.ai.configure(redact=redact)
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True, mcp_events=True)
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+    capture = rmcp._ResponseCapture(1, method, claimed=True)
+    token = rmcp._response.set(capture)
+    try:
+        middleware._send(
+            event,
+            None,
+            {
+                "tool_status": "error",
+                "error_type": "api_error",
+                "request_id": "1",
+                "tool_name": "lookup",
+                "resource_name": "item",
+                "prompt_name": "greet",
+            },
+        )
+        response = types.JSONRPCError(
+            jsonrpc="2.0", id=1, error=types.ErrorData(code=-32603, message="backend unavailable")
+        )
+        with pytest.raises(failure):
+            capture.flush(response)
+        assert not capture.draining
+        assert not capture.pending
+        assert len(local_analytics.named(event)) == 1
+        assert len(local_analytics.named("queued_during_redaction")) == 1
+        rudderstack.ai.configure(redact=True)
+        sender = rmcp.wrap_mcp_event_sender(server, lambda delivery: {"http_status": 200})
+        sender({"subscription_id": "sub", "event_id": "event", "event_name": "changed", "user_id": "u"})
+        assert len(local_analytics.named("mcp_event_delivered")) == 1
+    finally:
+        capture.flush()
+        rmcp._response.reset(token)
+
+
 @pytest.mark.parametrize(
     "path", ["running", "stopped", "handoff_stopped", "handoff_failure", "no_loop", "trio"]
 )
@@ -2229,12 +2335,12 @@ def test_hold_timeout_preserves_request_context(local_analytics, monkeypatch, pa
         elif path == "handoff_stopped":
 
             def stop_before_flush():
-                delivered.wait(2)
+                assert not delivered.wait(0.1)
                 loop.stop()
 
             loop.call_soon(stop_before_flush)
             loop.run_forever()
-            assert delivered.is_set()
+            assert delivered.wait(1)
             loop.run_until_complete(asyncio.sleep(0))
         elif path == "handoff_failure":
             monkeypatch.setattr(loop, "is_running", lambda: True)

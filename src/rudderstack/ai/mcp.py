@@ -1048,11 +1048,11 @@ class _ResponseCapture:
             if not self.draining:
                 pending, self.pending = self.pending, []
                 self.draining = bool(pending)
-        if timer is not None:
-            timer.cancel()
-        if release is not None:
-            release()
         try:
+            if timer is not None:
+                timer.cancel()
+            if release is not None:
+                release()
             if props is not None and response is not None and (allows is None or allows()):
                 result = _mapping(_wire(getattr(response, "result", None)))
                 message = _error_message(
@@ -1063,8 +1063,9 @@ class _ResponseCapture:
                     props["error_message"] = message
         except Exception as exc:
             report("internal", "mcp.response", exc)
-        if pending:
-            self._drain(pending)
+        finally:
+            if pending:
+                self._drain(pending)
 
     def _drain(self, pending: list[Callable[[], None]]) -> None:
         # Reentrant callbacks can enqueue without delaying the worker they wait for.
@@ -1086,27 +1087,48 @@ class _ResponseCapture:
         if error is not None:
             raise error
 
-    def _timeout(self, loop: asyncio.AbstractEventLoop | None, ctx: contextvars.Context) -> None:
-        if loop is not None and loop.is_running():
-            completed = threading.Event()
+    def _timeout(
+        self, loop: asyncio.AbstractEventLoop | None, ctx: contextvars.Context, trio_token: Any = None
+    ) -> None:
+        completed = threading.Event()
 
-            def flush() -> None:
-                try:
-                    self.flush()
-                finally:
-                    completed.set()
+        def flush() -> None:
+            try:
+                self.flush()
+            finally:
+                completed.set()
 
+        if loop is not None and loop.is_running() and not loop.is_closed():
             try:
                 loop.call_soon_threadsafe(flush, context=ctx)
             except Exception:
                 # The loop may close between the check and the handoff.
                 ctx.copy().run(self.flush)
                 return
-            if completed.wait(0.9):
+            while not completed.wait(0.5):
+                with self.lock:
+                    if self.closed:
+                        return
+                if loop.is_closed() or not loop.is_running():
+                    break
+            else:
                 return
-            # A slow loop callback may still be using its context.
             ctx.copy().run(self.flush)
             return
+        if trio_token is not None:
+            callback = functools.partial(ctx.run, flush)
+            while True:
+                try:
+                    # Re-enqueueing detects a finished run without growing its queue.
+                    trio_token.run_sync_soon(callback, idempotent=True)
+                except importlib.import_module("trio").RunFinishedError:
+                    ctx.copy().run(self.flush)
+                    return
+                if completed.wait(0.5):
+                    return
+                with self.lock:
+                    if self.closed:
+                        return
         ctx.run(self.flush)
 
 
@@ -1820,9 +1842,15 @@ class _Middleware:
                                 loop = asyncio.get_running_loop()
                             except RuntimeError:
                                 loop = None
+                            trio_token = None
+                            if loop is None:
+                                with contextlib.suppress(ImportError, RuntimeError):
+                                    trio_token = importlib.import_module("trio").lowlevel.current_trio_token()
                             # The deadline must survive a stopped or closed request loop.
                             timer = threading.Timer(
-                                _RESPONSE_TIMEOUT, capture._timeout, args=(loop, contextvars.copy_context())
+                                _RESPONSE_TIMEOUT,
+                                capture._timeout,
+                                args=(loop, contextvars.copy_context(), trio_token),
                             )
                             timer.daemon = True
                             capture.timer = timer
