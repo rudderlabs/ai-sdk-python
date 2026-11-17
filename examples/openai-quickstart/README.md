@@ -29,7 +29,7 @@ From the repository root: runs the example against the local mock server, replay
 | `ai_response_received` (provider error) | A failed call | `response_status: error`, `error_type: rate_limit` (every 429, `insufficient_quota` included) |
 | `ai_otel_span` | With `EMIT_SPANS=1`, each call finished | `span_name: chat <model>`, `gen_ai.operation_name: chat`, `interaction_id` (same as its answer), token counts |
 
-Every event has `userId: user_42`, the forwarded `anonymousId`, and `context.wrapperLibrary.integration: openai` (except `ai_user_action`).
+Every event has `userId: user_42` and the forwarded `anonymousId`. `context.wrapperLibrary.integration` is `openai`, except on `ai_user_action` (`manual`) and `ai_otel_span` (`tracing`).
 
 Against the real API, through the recording proxy, with the events checked against that recording (skipped without `OPENAI_API_KEY`):
 
