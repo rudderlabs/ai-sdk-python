@@ -1452,3 +1452,199 @@ def test_closes_a_generator_once_after_a_close_that_came_during_its_read(analyti
     areading = asyncio.Event()
     asyncio.run(main())
     assert finished == ["sync", "async"]
+
+
+def test_keeps_the_capture_policy_a_turn_opened_with_when_the_caller_changes_it(analytics):
+    events = SCENARIOS["text_turn_capture"]["streams"][0]["events"]
+    policy: dict[str, Any] = {"default": False}
+    tracked = track_session_events(events, session={"id": "sesn_policy_frozen"}, capture_content=policy)
+    next(tracked)
+    next(tracked)  # the user.message opens the turn
+    policy["default"] = True
+    for _ in tracked:
+        pass
+    rudderstack.ai.flush()
+    assert len(analytics.named("ai_response_received")) == 1
+    dumped = json.dumps(analytics.events)
+    assert "prompt_text" not in dumped
+    assert "response_text" not in dumped
+
+
+def test_carries_a_tool_the_session_waits_on_across_the_pause_built_in_tools_too(analytics):
+    rudderstack.ai.configure(tool_breakdown=True)
+
+    def at(ms: int) -> str:
+        return f"2026-11-16T10:00:{ms // 1000:02d}.{ms % 1000:03d}Z"
+
+    first = [
+        {"id": "sevt_wait_u", "type": "user.message", "content": [], "processed_at": at(0)},
+        {
+            "id": "sevt_wait_t",
+            "type": "agent.tool_use",
+            "name": "bash",
+            "input": {},
+            "evaluated_permission": "allow",
+            "processed_at": at(100),
+        },
+        {
+            "id": "sevt_wait_i",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "requires_action", "event_ids": ["sevt_wait_t"]},
+            "processed_at": at(200),
+        },
+    ]
+    second = [
+        {
+            "id": "sevt_wait_r",
+            "type": "user.tool_result",
+            "tool_use_id": "sevt_wait_t",
+            "is_error": True,
+            "processed_at": at(2100),
+        },
+        {
+            "id": "sevt_wait_e",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "end_turn"},
+            "processed_at": at(2200),
+        },
+    ]
+    session = {"id": "sesn_wait_builtin"}
+    for events in (first, second):
+        for _ in track_session_events(events, session=session):
+            pass
+    rudderstack.ai.flush()
+    responses = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert [r["tool_call_count"] for r in responses] == [0, 1]
+    (breakdown,) = responses[1]["tool_breakdown"]
+    assert breakdown["tool_name"] == "bash"
+    assert (breakdown["call_count"], breakdown["error_count"], breakdown["duration_ms"]) == (1, 1, 2000)
+
+
+def test_keeps_a_resumed_segments_latency_when_history_is_read_back_to_back(analytics):
+    first, second = SCENARIOS["custom_tool_pause_resume"]["streams"]
+    session = {"id": "sesn_back_to_back", "agent": {"model": "claude-haiku-5-5"}}
+    for stream in (first, second):
+        for _ in track_session_events(stream["events"], session=session):
+            pass
+    rudderstack.ai.flush()
+    final = [e["properties"] for e in analytics.named("ai_response_received")][-1]
+    # The resumed segment ran 610 ms on the server; the pause between the reads was ~0.
+    assert 605 <= final["latency_ms"] < 1000
+    assert final["total_paused_ms"] >= 0
+
+
+@pytest.mark.xfail(strict=True, reason="needs the edge-cases D2 core change")
+def test_keeps_a_tools_outcome_across_the_callers_own_pause_and_resume(analytics):
+    # Depends on the D2 core change (pending tools across a caller's pause): drop the marker when it lands.
+    rudderstack.ai.configure(tool_breakdown=True)
+
+    def at(ms: int) -> str:
+        return f"2026-11-16T10:00:{ms // 1000:02d}.{ms % 1000:03d}Z"
+
+    first = [
+        {"id": "sevt_cp_u", "type": "user.message", "content": [], "processed_at": at(0)},
+        {
+            "id": "sevt_cp_t",
+            "type": "agent.custom_tool_use",
+            "name": "lookup",
+            "input": {},
+            "processed_at": at(100),
+        },
+        {
+            "id": "sevt_cp_i",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "requires_action", "event_ids": ["sevt_cp_t"]},
+            "processed_at": at(200),
+        },
+    ]
+    second = [
+        {
+            "id": "sevt_cp_r",
+            "type": "user.custom_tool_result",
+            "custom_tool_use_id": "sevt_cp_t",
+            "is_error": True,
+            "content": [],
+            "processed_at": at(2100),
+        },
+        {
+            "id": "sevt_cp_e",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "end_turn"},
+            "processed_at": at(2200),
+        },
+    ]
+    session = {"id": "sesn_caller_pause"}
+    with ai_interaction(user_id="u") as caller:
+        for _ in track_session_events(first, session=session):
+            pass
+        caller.pause()
+        caller.resume()
+        for _ in track_session_events(second, session=session):
+            pass
+        caller.end(status="success")
+    rudderstack.ai.flush()
+    final = [e["properties"] for e in analytics.named("ai_response_received")][-1]
+    (breakdown,) = final["tool_breakdown"]
+    assert breakdown["tool_name"] == "lookup"
+    assert (breakdown["call_count"], breakdown["error_count"], breakdown["duration_ms"]) == (1, 1, 2000)
+
+
+class _BlockedDump:
+    """An SDK event whose conversion to a dict waits until released."""
+
+    def __init__(self, event: dict[str, Any], converting: threading.Event, release: threading.Event) -> None:
+        self._event, self._converting, self._release = event, converting, release
+
+    def model_dump(self, **_: Any) -> dict[str, Any]:
+        self._converting.set()
+        self._release.wait(10)
+        return self._event
+
+
+def _assert_closed_turn_stays_closed(analytics: Any, tracked: Any) -> None:
+    rudderstack.ai.flush()
+    # The close ended the one turn; the event converted after it opened no second answer.
+    assert analytics.names() == ["ai_user_prompt_created", "ai_response_received"]
+    assert tracked._tracker._turn is None
+
+
+def test_observes_nothing_for_an_event_converted_after_the_stream_closed(analytics):
+    rudderstack.ai.configure(limits={"max_calls_per_interaction": 1})
+    converting, release = threading.Event(), threading.Event()
+    blocked = _BlockedDump({**_LATE_CALL, "id": "sevt_dump_c"}, converting, release)
+    tracked = track_session_events(
+        iter([{**_LATE_USER, "id": "sevt_dump_u"}, blocked]), session={"id": "sesn_dump"}
+    )
+    next(tracked)
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(next, tracked)
+        assert converting.wait(5)
+        tracked.close()  # type: ignore[attr-defined]
+        release.set()
+        assert pending.result(timeout=5) is blocked
+    _assert_closed_turn_stays_closed(analytics, tracked)
+
+
+def test_async_observes_nothing_for_an_event_converted_after_the_stream_closed(analytics):
+    rudderstack.ai.configure(limits={"max_calls_per_interaction": 1})
+    converting, release = threading.Event(), threading.Event()
+    blocked = _BlockedDump({**_LATE_CALL, "id": "sevt_adump_c"}, converting, release)
+
+    async def source() -> AsyncIterator[Any]:
+        yield {**_LATE_USER, "id": "sevt_adump_u"}
+        yield blocked
+
+    tracked = atrack_session_events(source(), session={"id": "sesn_adump"})
+
+    # The conversion blocks its thread, so the read runs in one with its own loop.
+    async def read() -> Any:
+        await anext(tracked)
+        return await anext(tracked)
+
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(asyncio.run, read())
+        assert converting.wait(5)
+        asyncio.run(tracked.aclose())  # type: ignore[attr-defined]
+        release.set()
+        assert pending.result(timeout=5) is blocked
+    _assert_closed_turn_stays_closed(analytics, tracked)

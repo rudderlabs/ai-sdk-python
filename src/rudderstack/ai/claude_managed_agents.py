@@ -171,12 +171,23 @@ def _bounded(where: str) -> Callable[[], BoundedDict[str, Any]]:
     return lambda: BoundedDict(where)
 
 
+def _frozen_policy(policy: Any) -> Any:
+    """A copy of a capture policy mapping (two levels deep), so the caller changing it later has no effect."""
+    if not isinstance(policy, Mapping):
+        return policy
+    copy = dict(policy)
+    if isinstance(copy.get("spans"), Mapping):
+        copy["spans"] = dict(copy["spans"])
+    return copy
+
+
 @dataclass
 class _Turn:
     start_at: int | None
     continuation: bool
     borrowed: Interaction | None  # the caller's interaction, fixed when the turn opened
     context: contextvars.Context  # the AI context the turn opened in: its answer is created inside it
+    capture_content: Any  # the capture policy when the turn opened: a later change to the caller's is not its
     last_at: int | None = None
     prompted: bool = False
     prompt_text: str | None = None
@@ -455,6 +466,7 @@ class _SessionTracker:
                 continuation=continuation,
                 borrowed=borrowed,
                 context=context,
+                capture_content=_frozen_policy(self._options.get("capture_content")),
             )
             self._running_at = self._running_owner = None
             if borrowed is not None:
@@ -649,6 +661,11 @@ class _SessionTracker:
             return
         if reason == "requires_action":
             ids = stop.get("event_ids")
+            # A tool the session waits on is the app's to run or answer (a sandbox tool on a self-hosted
+            # sandbox too): its result settles it after the pause.
+            for i in ids if isinstance(ids, list) else []:
+                if str(i) in turn.tools and str(i) not in turn.blocking:
+                    turn.blocking[str(i)] = "deferred_tool"
             reasons = [turn.blocking.get(str(i)) for i in ids] if isinstance(ids, list) else []
             turn.waiting = "approval" if "approval" in reasons else next((r for r in reasons if r), "other")
             if at is not None:
@@ -713,6 +730,8 @@ class _SessionTracker:
                 interaction._backdate(started_ns)
         if interaction is None:
             options = dict(self._options)
+            if "capture_content" in options:
+                options["capture_content"] = turn.capture_content
             if options.get("prompt_text") is None:
                 options["prompt_text"] = turn.prompt_text
             if turn.continuation:
@@ -871,10 +890,11 @@ def _tracker(
     return tracker
 
 
-def _observe(tracker: _SessionTracker | None, event: Any) -> None:
+def _observe(tracker: _SessionTracker | None, event: Any, is_open: Callable[[], bool]) -> None:
     if tracker is not None:
         data = safe_call(_event_dict, event)
-        if data is not None:
+        # A close during the conversion (a blocked model_dump) ended the turn: observing would open another.
+        if data is not None and is_open():
             safe_call(tracker.observe, data)
 
 
@@ -912,7 +932,7 @@ class _TrackedEvents[T]:
             self._pending -= 1
         # Closed while the read waited: pass the event on, but its turn has ended.
         if not self._done:
-            _observe(self._tracker, event)
+            _observe(self._tracker, event, lambda: not self._done)
         return event
 
     def __enter__(self) -> _TrackedEvents[T]:
@@ -981,7 +1001,7 @@ class _AsyncTrackedEvents[T]:
             self._pending -= 1
         # Closed while the read waited: pass the event on, but its turn has ended.
         if not self._done:
-            _observe(self._tracker, event)
+            _observe(self._tracker, event, lambda: not self._done)
         return event
 
     async def __aenter__(self) -> _AsyncTrackedEvents[T]:

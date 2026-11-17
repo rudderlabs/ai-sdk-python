@@ -2378,7 +2378,8 @@ class Interaction:
         self._paused_properties: dict[str, Any] | None = None
         self._pause_count = 0
         self._paused_ms = 0.0
-        self._last_pause_ms = 0.0  # the latest pause's length: how far _backdate may move the start back
+        self._last_pause_ms = 0.0  # the latest pause's length: how much _backdate may take from paused time
+        self._beyond_pause_ms = 0.0  # how far _backdate moved the segment start back beyond that pause
         self._resumed = False  # continued from a ``resume`` snapshot
 
     def __repr__(self) -> str:
@@ -4587,9 +4588,9 @@ class Interaction:
     def _backdate(self, started_ns: int) -> None:
         """Move the current segment's start to ``started_ns`` (epoch ns, never past now) (internal).
 
-        For an adapter that reads a segment's events after they happened. A first segment (never paused,
-        not restored) moves freely; a resumed one moves between it and the latest pause, never before
-        that pause began. No-op while paused.
+        For an adapter that reads a segment's events after they happened (its latency is the events' own).
+        On a resumed segment the moved time comes out of the latest pause, as far as that pause goes.
+        No-op while paused.
         """
         with self._lock:
             if self._ended or self._paused_at is not None:
@@ -4597,8 +4598,6 @@ class Interaction:
             first = not self._resumed and self._pause_count == 0
             # Positive moves the start back, negative forward (a reader that fell behind the events).
             shift_ns = self._started_ns - min(started_ns, time.time_ns())
-            if not first:
-                shift_ns = min(shift_ns, int(self._last_pause_ms * 1e6))
             # Forward never past now on the clock latency reads (it can drift from time.time_ns()).
             shift_ns = max(shift_ns, int((self._started - time.monotonic()) * 1e9))
             if shift_ns == 0:
@@ -4607,8 +4606,16 @@ class Interaction:
             self._started_ns -= shift_ns
             if first:
                 return
-            self._paused_ms -= shift_ns / 1e6
-            self._last_pause_ms -= shift_ns / 1e6
+            shift_ms = shift_ns / 1e6
+            # Paused time gives what it has; a forward move first undoes time taken beyond the pause.
+            beyond = (
+                max(0.0, shift_ms - self._last_pause_ms)
+                if shift_ms > 0
+                else -min(-shift_ms, self._beyond_pause_ms)
+            )
+            self._beyond_pause_ms += beyond
+            self._paused_ms -= shift_ms - beyond
+            self._last_pause_ms -= shift_ms - beyond
 
     def _resume_span(self, started_ns: int | None) -> None:
         """Resume for a newly counted span from its start, excluding the pause before that span."""
