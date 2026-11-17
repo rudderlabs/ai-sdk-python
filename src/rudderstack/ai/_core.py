@@ -2721,7 +2721,7 @@ class Interaction:
         purpose = seen.call_purpose if seen.call_purpose is not None else purpose
         fallback = fallback if isinstance(fallback, bool) else seen.fallback_used
         own_byok = own_byok if isinstance(own_byok, bool) else seen.byok
-        priced = credits_of(credits)
+        priced = None if seen.error_type == "cancelled" else credits_of(credits)
         explicit = priced is not None
         if priced is None and seen.error_type is not None:
             priced = seen.credits

@@ -92,6 +92,9 @@ def test_pause_segments(analytics, monkeypatch, case):
                     "provider": step["provider"],
                     "response_id": step.get("response_id"),
                     "byok": step.get("byok"),
+                    "error_type": step.get("error_type"),
+                    "call_purpose": step.get("call_purpose"),
+                    "credits": step.get("credits"),
                     "model": step["model"],
                     "input_tokens": step.get("input_tokens", 0),
                     "started_ns": step["started_ms"] * 1_000_000 if "started_ms" in step else None,
@@ -181,7 +184,7 @@ def test_pause_segments(analytics, monkeypatch, case):
             e["properties"].get("credits") for e in analytics.named("ai_llm_response_received")
         ] == expected["call_credits"]
         if None in expected["call_credits"]:
-            assert "total_credits" not in segments[0]
+            assert all("total_credits" not in segment for segment in segments)
     tools = [e for e in analytics.events if not e["event"].startswith("ai_")]
     assert [
         {

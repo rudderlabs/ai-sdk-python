@@ -746,7 +746,7 @@ def test_ga_enriching_repeat_prices_retained_count_and_usage(analytics):
 @pytest.mark.parametrize("field", ["agent_name", "call_purpose", "fallback_used", "byok"])
 @pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
 @pytest.mark.parametrize("span", [False, True])
-def test_r1_cancelled_calls_keep_only_explicit_credits(analytics, monkeypatch, field, mode, span):
+def test_r1_cancelled_repeats_cannot_acquire_explicit_credits(analytics, monkeypatch, field, mode, span):
     configure(emit_llm_calls=True, credits=lambda _: pytest.fail("cancelled call priced"))
     original = start_interaction(user_id="u")
     first = {**CALL, **WINDOW, "from_span": span, "response_id": "r1", "error_type": "cancelled"}
@@ -781,12 +781,9 @@ def test_r1_cancelled_calls_keep_only_explicit_credits(analytics, monkeypatch, f
     assert sum(p["llm_call_count"] for p in sent) == 1
     assert sum(p["total_input_tokens"] for p in sent) == 10
     assert sent[-1]["response_status"] == "cancelled"
-    assert sent[-1]["total_credits"] == 7
+    assert "total_credits" not in sent[-1]
     event = analytics.named("ai_llm_response_received")[-1]["properties"]
-    if span:
-        assert event["credits"] == 7
-    else:
-        assert "credits" not in event  # the known wrapper emitted before same-source enrichment
+    assert "credits" not in event
 
 
 @pytest.mark.parametrize("error", ["timeout", "api_error", "rate_limit", "content_filter"])
@@ -1085,7 +1082,10 @@ def test_r1_credits_follow_retained_status(analytics, monkeypatch, mode, span, e
     interaction._record(**call, error_type="cancelled", agent_name="agent", credits=7)
     interaction.end()
     response = segments(analytics)[-1]
-    assert response["total_credits"] == 7
+    if error == "cancelled":
+        assert "total_credits" not in response
+    else:
+        assert response["total_credits"] == 7
 
 
 @pytest.mark.parametrize("mode", ["segment", "in-process", "json"])
