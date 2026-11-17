@@ -1417,3 +1417,89 @@ def test_detached_call_publishes_own_metadata(analytics, monkeypatch, mode, resp
     assert event.get("byok") is own_flags
     assert event.get("fallback_used") is own_flags
     assert sum(p["total_input_tokens"] for p in segments(analytics)) == 100
+
+
+@pytest.mark.parametrize("alias", ["started_ns", "ended_ns", "twin_matched", "usage_unknown"])
+def test_restore_does_not_read_superseded_alias(analytics, monkeypatch, alias):
+    from collections.abc import Mapping
+
+    configure(emit_llm_calls=True)
+    original = start_interaction(user_id="original")
+    send = original._send
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if props.get("response_status") == "paused":
+            original._record(
+                provider="openai",
+                model="gpt-4o",
+                from_span=True,
+                input_tokens=10,
+                response_id="alias",
+                **WINDOW,
+            )
+
+    monkeypatch.setattr(original, "_send", deliver)
+    snapshot = original.pause()
+    data = snapshot["pending_calls"][0]
+    data["started_at"] = "1970-01-01T00:00:00.100Z"
+    reads = []
+
+    class Pending(Mapping):
+        def __iter__(self):
+            return iter(data)
+
+        def __len__(self):
+            return len(data)
+
+        def __getitem__(self, key):
+            if key == alias:
+                reads.append(key)
+                raise RuntimeError("superseded alias")
+            return data[key]
+
+    snapshot["pending_calls"][0] = Pending()
+    restored = start_interaction(resume=snapshot)
+    restored.end()
+    assert reads == []
+    assert restored.id == original.id
+    assert segments(analytics)[-1]["total_input_tokens"] == 10
+
+
+@pytest.mark.parametrize("location", ["top", "pending_call", "pending_tool"])
+def test_throwing_snapshot_starts_new_interaction(analytics, monkeypatch, location, caplog):
+    from collections.abc import Mapping
+
+    configure(emit_llm_calls=True)
+    original = start_interaction(user_id="original")
+    snapshot = original.pause()
+    if location == "top":
+        data, key = snapshot, "interaction_id"
+    elif location == "pending_call":
+        data, key = {"input_tokens": 10}, "input_tokens"
+    else:
+        data, key = {"tool_name": "lookup"}, "tool_name"
+
+    class Broken(Mapping):
+        def __iter__(self):
+            return iter(data)
+
+        def __len__(self):
+            return len(data)
+
+        def __getitem__(self, name):
+            if name == key:
+                raise RuntimeError("snapshot getter failed")
+            return data[name]
+
+    if location == "top":
+        snapshot = Broken()
+    else:
+        snapshot["pending_calls" if location == "pending_call" else "pending_tools"] = [Broken()]
+    restored = start_interaction(user_id="fresh", resume=snapshot)
+    assert restored.id != original.id
+    assert restored.user_id == "fresh"
+    restored.record_call(provider="openai", model="gpt-4o", input_tokens=3)
+    restored.end()
+    assert segments(analytics)[-1]["total_input_tokens"] == 3
+    assert "starting a new interaction" in caplog.text

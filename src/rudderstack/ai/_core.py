@@ -1548,7 +1548,7 @@ def _pending_record(value: _Call | _ToolCall, fields: tuple[tuple[str, str, str]
 
 def _pending_time_ns(record: Mapping[str, Any], edge: str) -> int:
     """A pending call's start or end: epoch ms, or Go's RFC 3339 and Python's ns from before SDK-6111."""
-    at = record.get(f"{edge}_at", record.get(f"{edge}_ns"))
+    at = record.get(f"{edge}_at") if f"{edge}_at" in record else record.get(f"{edge}_ns")
     try:
         if isinstance(at, str):
             return max(0, round(datetime.fromisoformat(at).timestamp() * 1e9))
@@ -1706,22 +1706,28 @@ def _resume_snapshot(resume: Any) -> Mapping[str, Any] | None:
     """The ``resume`` snapshot when it is one; ``None`` (with a warning) when it is not."""
     if resume is None:
         return None
-    if (
-        not isinstance(resume, Mapping)
-        or not _text_or_none(resume.get("interaction_id"))
-        or not _text_or_none(resume.get("conversation_id"))
-        or resume.get("trigger") not in ("user", "system")
-        or any(
-            not isinstance(resume.get(key), int)
-            or isinstance(resume.get(key), bool)
-            or not minimum <= resume[key] <= 9007199254740991
-            for key, minimum in (("pause_count", 1), ("total_paused_ms", 0), ("paused_at", 0))
-        )
-        or not _snapshot_extensions_valid(resume)
-    ):
+    try:
+        if (
+            not isinstance(resume, Mapping)
+            or not _text_or_none(resume.get("interaction_id"))
+            or not _text_or_none(resume.get("conversation_id"))
+            or resume.get("trigger") not in ("user", "system")
+            or any(
+                not isinstance(resume.get(key), int)
+                or isinstance(resume.get(key), bool)
+                or not minimum <= resume[key] <= 9007199254740991
+                for key, minimum in (("pause_count", 1), ("total_paused_ms", 0), ("paused_at", 0))
+            )
+            or not _snapshot_extensions_valid(resume)
+        ):
+            _warn_emit(
+                "invalid_resume", "resume: not a paused interaction snapshot; starting a new interaction"
+            )
+            return None
+        return resume
+    except Exception:
         _warn_emit("invalid_resume", "resume: not a paused interaction snapshot; starting a new interaction")
         return None
-    return resume
 
 
 def _snapshot_integer(value: Any) -> bool:
@@ -1938,6 +1944,9 @@ class Interaction:
         trigger_event_id: str | None = None,
         resume: Mapping[str, Any] | None = None,
     ) -> None:
+        fresh_options = dict(locals())
+        fresh_options.pop("self")
+        fresh_options["resume"] = None
         # Outside the startup guard: an invalid capture_content mapping raises to the caller.
         capture_content = capture_content_of(capture_content)
         # Safe values first: when reading the arguments fails, the interaction runs untracked.
@@ -2047,7 +2056,15 @@ class Interaction:
                 )
                 self.session_id = None
             self._request_state = ctx.request_state
+            if snapshot is not None:
+                self._restore_pending(snapshot)
         except Exception as exc:
+            if resume is not None:
+                _warn_emit(
+                    "invalid_resume", "resume: not a paused interaction snapshot; starting a new interaction"
+                )
+                Interaction.__init__(self, **fresh_options)
+                return
             self._untracked = True
             report("internal", "interaction.start", exc)
             return
@@ -2057,8 +2074,6 @@ class Interaction:
         if snapshot is not None:
             _paused_interactions.pop(self.id, None)  # the restored run takes over the paused slot
         _open_interactions[self.id] = self
-        if snapshot is not None:
-            self._restore_pending(snapshot)
 
     def _init_state(self) -> None:
         self._started = time.monotonic()
@@ -4077,9 +4092,11 @@ class Interaction:
             if "matched" not in p:
                 twin_matched = p.get("twin_matched")  # Go's key before SDK-6111
                 restored["matched"] = twin_matched if isinstance(twin_matched, bool) else True
-            if restored["usage_known"] is None:
+            if "usage_known" not in p:
                 usage_unknown = p.get("usage_unknown")  # Go's key before SDK-6111
                 restored["usage_known"] = not usage_unknown if isinstance(usage_unknown, bool) else True
+            elif restored["usage_known"] is None:
+                restored["usage_known"] = True
             if not restored["call_index"]:
                 restored["call_index"] = None  # a positive integer
             if valid_span_source(p.get("span_source")):
