@@ -139,6 +139,10 @@ class _EarlyChild(SpanProcessor):
             "early child", context, attributes={"gen_ai.operation.name": self.operation}
         ).end()
 
+    def force_flush(self, timeout_millis: int = 30000) -> bool:
+        # Nothing is buffered. OTel 1.30's base returns None, which stops the provider's flush early.
+        return True
+
     def on_end(self, span: ReadableSpan) -> None:
         pass
 
@@ -213,6 +217,9 @@ def test_children_an_admission_hook_starts_keep_the_tree(
         def on_start(self, span: Span, parent_context: Context | None = None) -> None:
             if span.name == "covered":
                 covered.append(span)
+
+        def force_flush(self, timeout_millis: int = 30000) -> bool:
+            return True  # as _EarlyChild: OTel 1.30's base returns None
 
     ai.configure(emit_spans=True, capture_content=True, redact=redact)
     provider = TracerProvider()

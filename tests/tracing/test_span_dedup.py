@@ -60,6 +60,10 @@ class _EarlyChild(SpanProcessor):
                 child["label"], context, attributes={"gen_ai.operation.name": child["operation"]}
             ).end()
 
+    def force_flush(self, timeout_millis: int = 30000) -> bool:
+        # Nothing is buffered. OTel 1.30's base returns None, which stops the provider's flush early.
+        return True
+
 
 class Setup:
     """RudderStack's processor and another vendor's (the APM) on one provider."""
