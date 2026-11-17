@@ -1591,3 +1591,116 @@ async def test_held_http_request_ids_snapshot(local_analytics):
     finally:
         capture.flush()
         rmcp._response.reset(token)
+
+
+@pytest.mark.parametrize("method", ["tools/call", "resources/read", "prompts/get"])
+@pytest.mark.parametrize("outcome", ["rpc", "isError", "success"])
+@pytest.mark.parametrize("capture_content", [False, True])
+@pytest.mark.parametrize("encoder", ["pydantic", "default"])
+async def test_response_observer_preserves_serializer_order(
+    local_analytics, method, outcome, capture_content, encoder
+):
+    from pydantic import BaseModel, field_serializer, model_serializer
+
+    calls = []
+
+    class Structured(BaseModel):
+        label: str = "first"
+
+        @field_serializer("label")
+        def serialize_label(self, value):
+            calls.append("field")
+            return f"{value}:{calls.count('field')}"
+
+        @model_serializer(mode="wrap")
+        def serialize_model(self, handler):
+            calls.append("model")
+            return handler(self)
+
+    class Custom:
+        def __json__(self):
+            calls.append("default")
+            return {"label": "first", "sequence": len(calls)}
+
+    value = Structured() if encoder == "pydantic" else Custom()
+    result = {
+        "isError": outcome == "isError",
+        "content": [{"type": "text", "text": "first failure"}],
+        "structuredContent": value,
+    }
+    response = (
+        types.JSONRPCError(
+            jsonrpc="2.0",
+            id=1,
+            error=types.ErrorData(code=-32603, message="first failure", data=result),
+        )
+        if outcome == "rpc"
+        else types.JSONRPCResponse(jsonrpc="2.0", id=1, result=result)
+    )
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=capture_content)
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+    event = {
+        "tools/call": "mcp_tool_called",
+        "resources/read": "mcp_resource_read",
+        "prompts/get": "mcp_prompt_used",
+    }[method]
+    capture = rmcp._ResponseCapture(1, method, claimed=True)
+    token = rmcp._response.set(capture)
+    received = []
+
+    class Stream:
+        async def send(self, message):
+            message = getattr(message, "message", message)
+            message = getattr(message, "root", message)
+            assert calls == []
+            if encoder == "pydantic":
+                body = message.model_dump_json(by_alias=True).encode()
+            else:
+                payload = (
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "error": {"code": -32603, "message": "first failure", "data": result},
+                    }
+                    if outcome == "rpc"
+                    else {"jsonrpc": "2.0", "id": 1, "result": result}
+                )
+                body = json.dumps(payload, default=lambda item: item.__json__()).encode()
+            received.append(json.loads(body))
+
+    try:
+        middleware._send(
+            event,
+            None,
+            {
+                "tool_status": "error" if outcome in {"rpc", "isError"} else "success",
+                **({"error_type": "api_error"} if outcome in {"rpc", "isError"} else {}),
+                "request_id": "1",
+                {"tools/call": "tool_name", "resources/read": "resource_name", "prompts/get": "prompt_name"}[
+                    method
+                ]: "lookup",
+            },
+        )
+        if V1:
+            from rudderstack.ai import _mcp_v1
+
+            writer = _mcp_v1._InitializeWriter(Stream(), _mcp_v1._InitializeReader(Stream(), server), server)
+            writer.responses[1] = capture
+            await writer.send(SimpleNamespace(message=SimpleNamespace(root=response)))
+        else:
+            from mcp.shared.jsonrpc_dispatcher import JSONRPCDispatcher
+
+            writer = SimpleNamespace(_write_stream=Stream())
+            capture.writer = writer
+            await JSONRPCDispatcher._write(writer, response)
+        data = received[0]["error"]["data"] if outcome == "rpc" else received[0]["result"]
+        assert data["structuredContent"] == (
+            {"label": "first:1"} if encoder == "pydantic" else {"label": "first", "sequence": 1}
+        )
+        assert calls[:2] == (["model", "field"] if encoder == "pydantic" else ["default"])
+    finally:
+        capture.flush()
+        rmcp._response.reset(token)
