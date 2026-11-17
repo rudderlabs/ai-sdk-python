@@ -357,11 +357,15 @@ class _SessionTracker:
             # at one: not this thread's work. An unknown thread's request counts here, once.
             if event_id is not None and kind.startswith("agent.") and kind.endswith("tool_use"):
                 _child_tools.add(self._scope + event_id)
-            if self._turn is not None and event_id is not None:
-                if kind == "agent.custom_tool_use":
-                    self._turn.state.blocking[event_id] = "deferred_tool"
-                elif event.get("evaluated_permission") == "ask":
-                    self._turn.state.blocking[event_id] = "approval"
+            if event_id is not None and (
+                kind == "agent.custom_tool_use" or event.get("evaluated_permission") == "ask"
+            ):
+                if self._turn is None and (self._has_carried_state() or self._running_owner is not None):
+                    self._open(kind, at)
+                if self._turn is not None:
+                    self._turn.state.blocking[event_id] = (
+                        "deferred_tool" if kind == "agent.custom_tool_use" else "approval"
+                    )
             return
         if kind == "session.thread_created":
             if thread:
@@ -436,10 +440,10 @@ class _SessionTracker:
             self._open(kind, at).state.compactions += 1
         elif kind == "session.error":
             # An error while the session runs (a repository that cannot be cloned), or that ends a
-            # paused session, belongs to a turn.
-            if self._turn is None and self._running_owner is not None:
+            # carried session, belongs to a turn.
+            if self._turn is None and (self._has_carried_state() or self._running_owner is not None):
                 self._open(kind, at)
-            errored = self._turn or self._ending(kind, at)
+            errored = self._turn
             if errored is not None and at is not None:
                 errored.last_at = at
             self._error(errored, event)
@@ -481,14 +485,24 @@ class _SessionTracker:
         else:
             self._finish("cancelled", "cancelled", None, None)
 
+    def _has_carried_state(self) -> bool:
+        """Whether this stream can continue this session's paused or caller-owned turn."""
+        if self._session_id is None:
+            return False
+        if self._session_id in _paused_turns:
+            return True
+        borrowed = _borrowed_turns.get(self._session_id)
+        owner, _ = self._running_owner or self._owner()
+        return borrowed is not None and borrowed.interaction is owner
+
     def _ending(self, kind: str, at: int | None) -> _Turn | None:
-        """The turn an ending event ends: the open one, else this session's paused one (resumed)."""
+        """The turn an ending event ends: the open one, else this session's carried one."""
         if self._turn is not None:
             return self._turn
         paused = self._session_id is not None and self._session_id in _paused_turns
         # A running session that ends before any other event (an agent stopped before its first
         # request) still has a turn.
-        if not paused and self._running_owner is None:
+        if not self._has_carried_state() and self._running_owner is None:
             return None
         turn = self._open(kind, at)
         if paused:
@@ -713,9 +727,7 @@ class _SessionTracker:
         error = _obj(event.get("error")) or {}
         kind = _str(error.get("type")) or ""
         error_type = _SESSION_ERRORS.get(kind, "api_error")
-        if turn is not None and (
-            turn.state.starts or turn.state.request_text is not None or turn.state.request_seen
-        ):
+        if turn is not None:
             turn.state.model_error = error_type
         # A retried error is not the turn's outcome unless it recurs as exhausted or terminal.
         if _str((_obj(error.get("retry_status")) or {}).get("type")) == "retrying":
@@ -727,11 +739,10 @@ class _SessionTracker:
     def _idle(self, event: dict[str, Any], at: int | None) -> None:
         stop = _obj(event.get("stop_reason")) or {}
         reason = _str(stop.get("type"))
-        # Still waiting on the app: nothing to resume yet. A pause right after the running event
-        # (a subagent's tool) still opens and pauses that turn.
+        # A carried turn or pending running event can pause before any other primary event.
         if reason != "requires_action":
             turn = self._ending("session.status_idle", at)
-        elif self._turn is None and self._running_owner is not None:
+        elif self._turn is None and (self._has_carried_state() or self._running_owner is not None):
             turn = self._open("session.status_idle", at)
         else:
             turn = self._turn

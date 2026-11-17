@@ -2453,6 +2453,173 @@ def _whole_properties(events, name):
 
 
 @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    ("ending", "outcome"),
+    [
+        (_whole_idle(), {"response_status": "success"}),
+        (_whole_event("session.status_terminated"), {"response_status": "success"}),
+        (
+            _whole_event(
+                "session.error",
+                error={"type": "mcp_authentication_failed_error", "retry_status": {"type": "terminal"}},
+            ),
+            {"response_status": "error", "error_type": "auth_error"},
+        ),
+        (_whole_idle("refusal"), {"response_status": "error", "error_type": "content_filter"}),
+        (_whole_idle("budget_reached"), {"response_status": "incomplete", "error_type": "max_budget_usd"}),
+        (_whole_idle("retries_exhausted"), {"response_status": "error", "error_type": "api_error"}),
+    ],
+    ids=["end_turn", "terminated", "terminal error", "refusal", "budget_reached", "retries_exhausted"],
+)
+def test_carried_event_borrowed_ending_only(analytics, asynchronous, ending, outcome):
+    def check(events):
+        response = _whole_properties(events, "ai_response_received")[-1]
+        assert response.items() >= {**outcome, "llm_call_count": 1}.items()
+
+    _across_whole_state(
+        analytics, "reconnect", asynchronous, [_whole_event("user.message"), _whole_call()], [ending], check
+    )
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("path", ["reconnect", "pause"])
+def test_carried_event_requires_action_only_preserves_approval_across(analytics, path, asynchronous):
+    def check(events):
+        response = _whole_properties(events, "ai_response_received")[-1]
+        assert response["response_status"] == "paused"
+        assert response["pause_reason"] == "approval"
+
+    _across_whole_state(
+        analytics,
+        path,
+        asynchronous,
+        [
+            _whole_event("user.message"),
+            _whole_call(),
+            _whole_event("agent.tool_use", id="approval", name="tool", evaluated_permission="ask"),
+        ],
+        [_whole_idle("requires_action", ["approval"])],
+        check,
+    )
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("path", ["reconnect", "pause"])
+@pytest.mark.parametrize("kind", ["agent.tool_use", "agent.custom_tool_use"])
+@pytest.mark.parametrize("running", [False, True])
+def test_carried_event_child_blocking_before_primary_events_across(
+    analytics, path, kind, running, asynchronous
+):
+    def check(events):
+        response = _whole_properties(events, "ai_response_received")[-1]
+        assert response["response_status"] == "paused"
+        assert response["pause_reason"] == (
+            "deferred_tool" if kind == "agent.custom_tool_use" else "approval"
+        )
+
+    _across_whole_state(
+        analytics,
+        path,
+        asynchronous,
+        [_whole_event("user.message"), _whole_call()],
+        [
+            *([_whole_event("session.status_running")] if running else []),
+            _whole_event(
+                kind,
+                id="child-blocking",
+                session_thread_id="child",
+                evaluated_permission="ask",
+                name="child tool",
+            ),
+            _whole_event("agent.thinking"),
+            _whole_idle("requires_action", ["child-blocking"]),
+        ],
+        check,
+    )
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("path", ["reconnect", "pause"])
+@pytest.mark.parametrize("start", ["user.message", "session.status_running", "session.status_rescheduled"])
+def test_carried_event_retry_before_request_start_or_output_across(analytics, path, start, asynchronous):
+    def check(events):
+        assert _whole_properties(events, "ai_llm_response_received")[-1]["error_type"] == "rate_limit"
+
+    error = _whole_event(
+        "session.error", error={"type": "model_rate_limited_error", "retry_status": {"type": "retrying"}}
+    )
+    _across_whole_state(
+        analytics,
+        path,
+        asynchronous,
+        [_whole_event(start), error],
+        [_whole_call(is_error=True), _whole_idle()],
+        check,
+        control_first=[
+            _whole_event(start),
+            _whole_event("span.model_request_start", id="control-start"),
+            error,
+        ],
+    )
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+def test_carried_event_retry_only_opening_restores_borrowed_state(analytics, asynchronous):
+    def check(events):
+        assert _whole_properties(events, "ai_llm_response_received")[-1]["error_type"] == "rate_limit"
+
+    _across_whole_state(
+        analytics,
+        "reconnect",
+        asynchronous,
+        [_whole_event("user.message"), _whole_event("span.model_request_start", id="request")],
+        [
+            _whole_event(
+                "session.error",
+                error={"type": "model_rate_limited_error", "retry_status": {"type": "retrying"}},
+            ),
+            _whole_call(is_error=True, model_request_start_id="request"),
+            _whole_idle(),
+        ],
+        check,
+    )
+
+
+@pytest.mark.parametrize("borrowed", [False, True])
+def test_metadata_leaves_carried_state_unopened(analytics, borrowed):
+    interaction = start_interaction(emit_prompt=False) if borrowed else None
+    first = _whole_tracker("metadata", interaction)
+    first.observe(_whole_event("user.message"))
+    first.observe(_whole_idle("requires_action"))
+    first.close()
+    second = _whole_tracker("metadata", interaction)
+    for kind in ["session.updated", "session.usage", "session.thread_created"]:
+        second.observe(_whole_event(kind, session_thread_id="child"))
+        assert second._turn is None
+    second.close()
+    entries = claude_managed_agents._borrowed_turns if borrowed else claude_managed_agents._paused_turns
+    assert "metadata" in entries
+    if interaction is not None:
+        interaction.end()
+
+
+def test_an_ending_in_another_interaction_cannot_adopt_borrowed_state(analytics):
+    owner = start_interaction(emit_prompt=False)
+    first = _whole_tracker("different-owner", owner)
+    first.observe(_whole_event("user.message"))
+    first.observe(_whole_call())
+    first.close()
+    other = start_interaction(emit_prompt=False)
+    second = _whole_tracker("different-owner", other)
+    second.observe(_whole_idle())
+    assert second._turn is None
+    assert claude_managed_agents._borrowed_turns["different-owner"].interaction is owner
+    second.close()
+    other.end()
+    owner.end()
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
 @pytest.mark.parametrize("path", ["reconnect", "pause"])
 def test_request_keeps_starting_model_and_agent_across(analytics, path, asynchronous):
     def check(events):
