@@ -1068,31 +1068,46 @@ class _ResponseCapture:
 
     def _drain(self, pending: list[Callable[[], None]]) -> None:
         # Reentrant callbacks can enqueue without delaying the worker they wait for.
+        error: BaseException | None = None
         while pending:
-            self._emit(pending)
-            with self.lock:
-                pending, self.pending = self.pending, []
-                if not pending:
-                    self.draining = False
-
-    def _timeout(self, loop: asyncio.AbstractEventLoop | None) -> None:
-        if loop is not None and loop.is_running():
             try:
-                loop.call_soon_threadsafe(self.flush)
-                return
+                for emit in pending:
+                    try:
+                        emit()
+                    except Exception as exc:
+                        report("internal", "mcp.response", exc)
+                    except BaseException as exc:
+                        if error is None:
+                            error = exc
+            finally:
+                with self.lock:
+                    pending, self.pending = self.pending, []
+                    self.draining = bool(pending)
+        if error is not None:
+            raise error
+
+    def _timeout(self, loop: asyncio.AbstractEventLoop | None, ctx: contextvars.Context) -> None:
+        if loop is not None and loop.is_running():
+            completed = threading.Event()
+
+            def flush() -> None:
+                try:
+                    self.flush()
+                finally:
+                    completed.set()
+
+            try:
+                loop.call_soon_threadsafe(flush, context=ctx)
             except Exception:
                 # The loop may close between the check and the handoff.
-                self.flush()
+                ctx.copy().run(self.flush)
                 return
-        self.flush()
-
-    @staticmethod
-    def _emit(pending: list[Callable[[], None]]) -> None:
-        for emit in pending:
-            try:
-                emit()
-            except Exception as exc:
-                report("internal", "mcp.response", exc)
+            if completed.wait(0.9):
+                return
+            # A slow loop callback may still be using its context.
+            ctx.copy().run(self.flush)
+            return
+        ctx.run(self.flush)
 
 
 # Set per request by the response observers (_mcp_v1, _mcp_v2); the middleware runs in the same task.
@@ -1806,7 +1821,9 @@ class _Middleware:
                             except RuntimeError:
                                 loop = None
                             # The deadline must survive a stopped or closed request loop.
-                            timer = threading.Timer(_RESPONSE_TIMEOUT, capture._timeout, args=(loop,))
+                            timer = threading.Timer(
+                                _RESPONSE_TIMEOUT, capture._timeout, args=(loop, contextvars.copy_context())
+                            )
                             timer.daemon = True
                             capture.timer = timer
                             timer.start()
