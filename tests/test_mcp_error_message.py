@@ -1205,11 +1205,14 @@ async def test_unresolved_write_times_out_without_message(local_analytics, monke
         rmcp._response.reset(token)
 
 
+@pytest.mark.parametrize("redactor_context", [False, True], ids=["default", "request_context"])
 @pytest.mark.parametrize("stateless", [False, True], ids=["stateful", "stateless"])
 @pytest.mark.parametrize("failed_write", [True, False], ids=["fails", "succeeds"])
 @pytest.mark.parametrize("json_response", [True, False], ids=["json", "sse"])
 @pytest.mark.parametrize("modern", [False, True], ids=["stream", "modern"])
-async def test_http_final_body_write_failure(local_analytics, json_response, modern, failed_write, stateless):
+async def test_http_final_body_write_failure(
+    local_analytics, json_response, modern, failed_write, stateless, redactor_context
+):
     if V1 and modern:
         pytest.skip("modern HTTP requires MCP 2.x")
     import httpx
@@ -1217,7 +1220,20 @@ async def test_http_final_body_write_failure(local_analytics, json_response, mod
     serve_http = importlib.import_module("test_mcp_v1" if V1 else "mcp_support").serve_http
 
     server = build("highlevel", "error")
-    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    tenant = contextvars.ContextVar("http_redactor_tenant", default=None)
+    seen = []
+
+    def identify(auth):
+        tenant.set("request-tenant")
+        return {"user_id": "user"}
+
+    def redact(text):
+        seen.append(tenant.get())
+        return "[tenant]" if tenant.get() == "request-tenant" else text
+
+    if redactor_context:
+        rudderstack.ai.configure(redact=redact)
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True, identify=identify)
     if V1:
         server.settings.json_response = json_response
         server.settings.stateless_http = stateless
@@ -1296,6 +1312,9 @@ async def test_http_final_body_write_failure(local_analytics, json_response, mod
             await anyio.sleep(0.1)
     if failed_write:
         assert "error_message" not in properties(local_analytics)
+    elif redactor_context:
+        assert seen == ["request-tenant"]
+        assert properties(local_analytics)["error_message"] == "[tenant]"
     else:
         assert "Warehouse timed out for [email]" in properties(local_analytics)["error_message"]
 
@@ -1364,15 +1383,32 @@ async def test_stdio_final_write_failure(local_analytics, failure):
     assert emitted == [{}]
 
 
-async def test_legacy_sse_final_write_failure(local_analytics):
+@pytest.mark.parametrize("failed_write", [True, False], ids=["fails", "request_context"])
+async def test_legacy_sse_final_write_failure(local_analytics, failed_write):
     server = build("highlevel", "error")
-    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    tenant = contextvars.ContextVar("legacy_redactor_tenant", default=None)
+    seen = []
+
+    def identify(auth):
+        tenant.set("request-tenant")
+        return {"user_id": "user"}
+
+    def redact(text):
+        seen.append(tenant.get())
+        return "[tenant]" if tenant.get() == "request-tenant" else text
+
+    rudderstack.ai.configure(redact=redact)
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True, identify=identify)
     app = server.sse_app()
     serve_http = importlib.import_module("test_mcp_v1" if V1 else "mcp_support").serve_http
 
     async def failing_app(scope, receive, send):
         async def failing_send(message):
-            if message["type"] == "http.response.body" and TEXT.encode() in message.get("body", b""):
+            if (
+                failed_write
+                and message["type"] == "http.response.body"
+                and TEXT.encode() in message.get("body", b"")
+            ):
                 raise anyio.BrokenResourceError
             await send(message)
 
@@ -1386,7 +1422,11 @@ async def test_legacy_sse_final_write_failure(local_analytics):
             await client.initialize()
             with anyio.move_on_after(0.3):
                 await client.call_tool("lookup", {})
-    assert "error_message" not in properties(local_analytics)
+    if failed_write:
+        assert "error_message" not in properties(local_analytics)
+    else:
+        assert seen == ["request-tenant"]
+        assert properties(local_analytics)["error_message"] == "[tenant]"
 
 
 @pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
@@ -2664,3 +2704,97 @@ def test_hold_timeout_preserves_request_context(local_analytics, monkeypatch, pa
         if path == "handoff_failure":
             monkeypatch.setattr(loop, "is_running", lambda: False)
         loop.close()
+
+
+@pytest.mark.parametrize(("method", "params", "event"), REQUESTS)
+@pytest.mark.parametrize("adapter", ["lowlevel", "highlevel"])
+async def test_stdio_redactor_request_context(local_analytics, method, params, event, adapter):
+    import mcp.server.stdio as stdio
+
+    tenant = contextvars.ContextVar("stdio_redactor_tenant", default=None)
+    seen, observed = [], []
+    delivered = anyio.Event()
+
+    def identify(auth):
+        tenant.set("request-tenant")
+        return {"user_id": "user"}
+
+    def redact(text):
+        seen.append(tenant.get())
+        return "[tenant]" if tenant.get() == "request-tenant" else text
+
+    class Client:
+        def track(self, **kwargs):
+            if kwargs["event"] == event:
+                observed.append(tenant.get())
+            result = local_analytics.client.track(**kwargs)
+            if kwargs["event"] == event:
+                delivered.set()
+            return result
+
+    rudderstack.ai.configure(redact=redact)
+    server = build(adapter, "rpc" if adapter == "lowlevel" else "error")
+    rmcp.wrap_mcp_server(server, analytics=Client(), capture_content=True, identify=identify)
+    low = server if adapter == "lowlevel" else getattr(server, "_mcp_server" if V1 else "_lowlevel_server")
+    input_send, input_read = anyio.create_memory_object_stream(10)
+    output_send, output_read = anyio.create_memory_object_stream(10)
+
+    class Input:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return await input_read.receive()
+
+    class Output:
+        async def write(self, text):
+            await output_send.send(json.loads(text))
+            return len(text)
+
+        async def flush(self):
+            pass
+
+    async with anyio.create_task_group() as group:
+        async with stdio.stdio_server(stdin=Input(), stdout=Output()) as streams:
+            group.start_soon(low.run, *streams, low.create_initialization_options())
+            await input_send.send(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 0,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-11-25",
+                            "capabilities": {},
+                            "clientInfo": {"name": "test", "version": "1"},
+                        },
+                    }
+                )
+                + "\n"
+            )
+            assert (await output_read.receive())["id"] == 0
+            await input_send.send(
+                json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
+            )
+            await input_send.send(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": {
+                            "call_tool": "tools/call",
+                            "read_resource": "resources/read",
+                            "get_prompt": "prompts/get",
+                        }[method],
+                        "params": params,
+                    }
+                )
+                + "\n"
+            )
+            assert (await output_read.receive())["id"] == 1
+            with anyio.fail_after(1):
+                await delivered.wait()
+            group.cancel_scope.cancel()
+    assert seen == ["request-tenant"]
+    assert observed == ["request-tenant"]
+    assert properties(local_analytics, event)["error_message"] == "[tenant]"

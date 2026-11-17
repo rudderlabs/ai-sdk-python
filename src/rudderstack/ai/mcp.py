@@ -982,10 +982,13 @@ _HELD_EVENTS = frozenset({"mcp_tool_called", "mcp_resource_read", "mcp_prompt_us
 
 # R1: Send each held event exactly once, in order; late settlement never resends.
 # R2: Report send failures without raising into the app.
-# R3: Keep a failed head and its tail while the owning loop is open; retry on the next drain.
+# R3: Deadline/hand-back drains retain failed heads and tails while the loop is open; retry on the next drain.
+# Ordinary pre-deadline failures are dropped and reported, as base does.
 # R4: Drop failed sends only after the owning loop closes, or without an owning loop.
 # R5: At the deadline prefer the running request loop/token; otherwise drain on the timer.
 # R6: Release timers, captures and queued events after the queue empties or the loop closes.
+# R7: Run redactors and analytics in each held event's captured request context.
+# R8: Keep the first BaseException, finish cleanup/hand-back, then re-raise in that drainer.
 @dataclass
 class _ResponseCapture:
     """A request's failure event and those after it, held until its response write or request end."""
@@ -1007,6 +1010,7 @@ class _ResponseCapture:
     allows: Callable[[], bool] | None = None
     """The live ``error_message`` flag, read again when the final response arrives."""
     retry: tuple[asyncio.AbstractEventLoop, contextvars.Context] | None = None
+    context: contextvars.Context | None = None
 
     def claim(self, request_id: Any, dispatch: Any) -> bool:
         """Bind to the middleware run for this request; a nested in-process request never matches."""
@@ -1022,7 +1026,7 @@ class _ResponseCapture:
                     return False  # cannot tell a retry from a nested request with the same id
                 # Only the last attempt can contribute response text.
                 timer, self.timer = self.timer, None
-                self.props = self.allows = None
+                self.props = self.allows = self.context = None
                 self.response = None
                 if not self.draining:
                     pending, self.pending = self.pending, []
@@ -1055,11 +1059,13 @@ class _ResponseCapture:
             timer, self.timer = self.timer, None
             self.response = None
             props, allows, method = self.props, self.allows, self.method
+            ctx, self.context = self.context, None
             self.props = self.allows = self.dispatch = self.writer = None
             pending = []
             if not self.draining:
                 pending, self.pending = self.pending, []
                 self.draining = bool(pending)
+        error: BaseException | None = None
         try:
             if timer is not None:
                 timer.cancel()
@@ -1067,17 +1073,27 @@ class _ResponseCapture:
                 release()
             if props is not None and response is not None and (allows is None or allows()):
                 result = _mapping(_wire(getattr(response, "result", None)))
-                message = _error_message(
+                redact = functools.partial(
+                    _error_message,
                     error=_wire(getattr(response, "error", None)),
                     result=result if method == "tools/call" and result.get("isError") is True else None,
                 )
+                message = ctx.copy().run(redact) if ctx is not None else redact()
                 if message is not None:
                     props["error_message"] = message
         except Exception as exc:
             report("internal", "mcp.response", exc)
+        except BaseException as exc:
+            error = exc
         finally:
             if pending:
-                self._drain(pending, retry)
+                try:
+                    self._drain(pending, retry)
+                except BaseException as exc:
+                    if error is None:
+                        error = exc
+        if error is not None:
+            raise error
 
     def _drain_queued(self) -> None:
         with self.lock:
@@ -1124,7 +1140,8 @@ class _ResponseCapture:
                             report("internal", "mcp.response", exc)
                             if loop.is_closed():
                                 self._drain_queued()
-                        return
+                        pending = []
+                        break
             finally:
                 if not handed_back:
                     with self.lock:
@@ -1148,17 +1165,27 @@ class _ResponseCapture:
 
         def fallback() -> None:
             retry = (loop, ctx.copy()) if loop is not None and not loop.is_closed() else None
-            self.flush(retry=retry)
+            error: BaseException | None = None
+            try:
+                self.flush(retry=retry)
+            except BaseException as exc:
+                error = exc
             if loop is not None:
                 while True:
                     with self.lock:
                         if not self.pending and not self.draining:
-                            return
+                            break
                     if loop.is_closed():
-                        self._drain_queued()
-                        return
+                        try:
+                            self._drain_queued()
+                        except BaseException as exc:
+                            if error is None:
+                                error = exc
+                        break
                     completed.clear()
                     completed.wait(0.5)
+            if error is not None:
+                raise error
 
         if loop is not None and loop.is_running() and not loop.is_closed():
             try:
@@ -1907,6 +1934,7 @@ class _Middleware:
                     held = True
                     if first:
                         capture.props = props
+                        capture.context = contextvars.copy_context()
                         capture.method = capture.method or (req.method if req is not None else None)
                         capture.allows = self._error_message_allowed
                         try:
