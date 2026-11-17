@@ -1349,14 +1349,13 @@ class _Call:
         self.content = (self.content or later.content) if later.from_span else (later.content or self.content)
         self.call_count = max(self.call_count, later.call_count)
         adapter = self if later.from_span else later
-        if adapter is later and later.usage_known and later.error_type is None:
-            self._take_usage(later, self.cost_usd if later.cost_usd is None else later.cost_usd)
-        elif not self.usage_known and later.usage_known:
+        if later.usage_known and ((adapter is later and later.error_type is None) or not self.usage_known):
             self._take_usage(later, later.cost_usd)
-        if self.cost_usd is None and self.error_type is None:
+        if self.cost_usd is None and self.error_type is None and not self.usage_known:
             self.cost_usd = later.cost_usd
         # Provider classification may change; missing or less specific finish reasons cannot erase a cap.
-        self.error_type, self.error_count = later.error_type, later.error_count
+        if later.error_type is not None or not later.from_span:
+            self.error_type, self.error_count = later.error_type, later.error_count
         if later.finish_reason and self.finish_reason not in {"length", "max_tokens"}:
             self.finish_reason = later.finish_reason
         if self.error_type == "cancelled":

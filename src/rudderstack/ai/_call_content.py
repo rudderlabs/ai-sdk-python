@@ -107,7 +107,7 @@ def _binary_exclude(value: Any, path: frozenset[int] = frozenset(), depth: int =
 
 
 def _object_state(value: Any) -> Any:
-    """Respect Pydantic's public JSON representation; read native fields of other objects."""
+    """Respect Pydantic's public representation; read native fields of other objects."""
     if callable(value):
         return _DROP
     if any(
@@ -116,7 +116,7 @@ def _object_state(value: Any) -> Any:
     ):
         return "**********" if len(value) else ""
     if isinstance(getattr(type(value), "model_fields", None), Mapping):
-        return value.model_dump(mode="json", exclude=_binary_exclude(value))
+        return value.model_dump(mode="python", exclude=_binary_exclude(value))
     if isinstance(getattr(type(value), "__fields__", None), Mapping):
         # v1 does not apply nested exclusions inside dataclasses. Keep their byte leaves
         # recognizable to the shared binary stripper instead of encoding them as text.

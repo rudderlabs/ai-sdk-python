@@ -80,3 +80,47 @@ def test_pydantic_content_privacy(analytics: Any, emit_spans: bool, version: int
     assert p["output_tool_calls"][0]["arguments"] == safe
     if emit_spans:
         assert analytics.named("ai_otel_span")
+
+
+@pytest.mark.parametrize("emit_spans", [False, True])
+@pytest.mark.parametrize("redact", [False, True])
+@pytest.mark.parametrize("shape", ["root", "root_list", "root_dict", "nested_root", "computed"])
+def test_pydantic_native_byte_roots(analytics, emit_spans, redact, shape):
+    from pydantic import BaseModel, RootModel, computed_field
+
+    from rudderstack.ai import span
+    from rudderstack.ai._call_content import strip_binary
+
+    class Computed(BaseModel):
+        label: str = "ok"
+
+        @computed_field
+        @property
+        def blob(self) -> bytes:
+            return b"CUSTOMER_BINARY_SECRET"
+
+    class Envelope(BaseModel):
+        data: RootModel[bytes]
+
+    values = {
+        "root": (RootModel[bytes](b"CUSTOMER_BINARY_SECRET"), None),
+        "root_list": (RootModel[list[bytes]]([b"CUSTOMER_BINARY_SECRET"]), []),
+        "root_dict": (RootModel[dict[str, bytes]]({"payload": b"CUSTOMER_BINARY_SECRET"}), {}),
+        "nested_root": (Envelope(data=RootModel[bytes](b"CUSTOMER_BINARY_SECRET")), {}),
+        "computed": (Computed(), {"label": "ok"}),
+    }
+    value, safe = values[shape]
+    configure(emit_spans=emit_spans, emit_llm_calls=True, capture_content=True, redact=redact)
+    i = start_interaction(user_id="u", emit_prompt=False)
+    i.record_call(
+        provider="openai", model="gpt-4o", output_tool_calls=[{"name": "lookup", "arguments": value}]
+    )
+    i.end()
+    if emit_spans:
+        with span(name="lookup", operation="execute_tool", attributes={"gen_ai.tool.call.arguments": value}):
+            pass
+        assert analytics.named("ai_otel_span")
+    assert "CUSTOMER_BINARY_SECRET" not in json.dumps(analytics.events)
+    assert strip_binary(value) == safe
+    call = analytics.one("ai_llm_response_received")["properties"]["output_tool_calls"][0]
+    assert call.get("arguments") == safe
