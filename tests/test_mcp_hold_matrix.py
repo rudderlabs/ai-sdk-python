@@ -293,6 +293,86 @@ def test_response_reuse_snapshot(local_analytics, monkeypatch, backend, transpor
     anyio.run(run, backend=backend)
 
 
+@pytest.mark.parametrize(
+    "separator", ["\u2028", "\u2029", "\u0085", "\n"], ids=["ls", "ps", "nel", "escaped_lf"]
+)
+@pytest.mark.parametrize("ending", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize(("request_index", "outcome"), [(0, "rpc"), (1, "rpc"), (2, "rpc"), (0, "isError")])
+async def test_stdio_error_text_framing(local_analytics, separator, ending, outcome, request_index):
+    method, _, event = REQUESTS[request_index]
+    wire_method = {"call_tool": "tools/call", "read_resource": "resources/read", "get_prompt": "prompts/get"}[
+        method
+    ]
+    text = f"first line{separator}second line"
+    response = (
+        types.JSONRPCError(jsonrpc="2.0", id=1, error=types.ErrorData(code=-32603, message=text))
+        if outcome == "rpc"
+        else types.JSONRPCResponse(
+            jsonrpc="2.0", id=1, result={"isError": True, "content": [{"type": "text", "text": text}]}
+        )
+    )
+    server = build("lowlevel", "rpc")
+    rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
+    middleware = (
+        importlib.import_module("rudderstack.ai._mcp_v1").installed(server) if V1 else rmcp._installed(server)
+    )
+    writes, written = rmcp._ResponseWrites(), []
+
+    class File:
+        async def write(self, body):
+            assert not local_analytics.named(event)
+            written.append(json.loads(body))
+            return len(body)
+
+        async def flush(self):
+            assert not local_analytics.named(event)
+
+    class Stream:
+        async def send(self, message):
+            root = getattr(message, "message", message)
+            root = getattr(root, "root", root)
+            file = rmcp._ResponseFile(File(), writes)
+            await file.write(root.model_dump_json(by_alias=True) + ending)
+            await file.flush()
+
+    stream = rmcp._ResponseStream(Stream(), writes)
+    if V1:
+        from rudderstack.ai import _mcp_v1
+
+        writer = _mcp_v1._InitializeWriter(stream, _mcp_v1._InitializeReader(stream, server), server)
+    else:
+        from mcp.shared.jsonrpc_dispatcher import JSONRPCDispatcher
+
+        writer = type("Dispatcher", (), {"_write_stream": stream})()
+    capture = rmcp._ResponseCapture(1, wire_method, writer=writer, claimed=True)
+    token = rmcp._response.set(capture)
+    try:
+        middleware._send(
+            event,
+            None,
+            {
+                "tool_status": "error",
+                "error_type": "api_error",
+                "request_id": "1",
+                {"call_tool": "tool_name", "read_resource": "resource_name", "get_prompt": "prompt_name"}[
+                    method
+                ]: "lookup",
+            },
+        )
+        if V1:
+            writer.responses[1] = capture
+            await writer.send(
+                importlib.import_module("mcp.shared.message").SessionMessage(types.JSONRPCMessage(response))
+            )
+        else:
+            await JSONRPCDispatcher._write(writer, response)
+        assert written == [json.loads(response.model_dump_json(by_alias=True))]
+        assert local_analytics.one(event)["properties"]["error_message"] == text
+    finally:
+        rmcp._response.reset(token)
+        writes.close()
+
+
 @pytest.mark.parametrize("operation", ["flush", "aflush", "worker_flush"])
 @pytest.mark.parametrize("adapter", ["lowlevel", "highlevel"])
 @pytest.mark.parametrize(("method", "params", "event"), REQUESTS)

@@ -1404,8 +1404,8 @@ class _ResponseFile(_ResponseStream):
             self.writes.close()
             raise
         body, self.body = self.body, ""
-        for line in body.splitlines():
-            self.writes.deliver(line.encode())
+        for line in body.split("\n"):
+            self.writes.deliver(line.removesuffix("\r").encode())
         return result
 
 
