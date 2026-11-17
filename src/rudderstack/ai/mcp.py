@@ -995,13 +995,16 @@ class _ResponseCapture:
     closed: bool = False
     deferred: bool = False
     release: Callable[[], None] | None = None
-    timer: asyncio.TimerHandle | threading.Timer | None = None
+    timer: threading.Timer | None = None
+    draining: bool = False
     lock: Any = field(default_factory=threading.RLock, repr=False)
     allows: Callable[[], bool] | None = None
     """The live ``error_message`` flag, read again when the final response arrives."""
 
     def claim(self, request_id: Any, dispatch: Any) -> bool:
         """Bind to the middleware run for this request; a nested in-process request never matches."""
+        pending = []
+        timer = None
         with self.lock:
             if self.closed or type(request_id) is not type(self.request_id) or request_id != self.request_id:
                 return False
@@ -1011,13 +1014,18 @@ class _ResponseCapture:
                 if self.dispatch is None:
                     return False  # cannot tell a retry from a nested request with the same id
                 # Only the last attempt can contribute response text.
-                if self.timer is not None:
-                    self.timer.cancel()
-                    self.timer = None
-                pending, self.pending, self.props = self.pending, [], None
-                self._emit(pending)
+                timer, self.timer = self.timer, None
+                self.props = self.allows = None
+                self.response = None
+                if not self.draining:
+                    pending, self.pending = self.pending, []
+                    self.draining = bool(pending)
             self.claimed = True
-            return True
+        if timer is not None:
+            timer.cancel()
+        if pending:
+            self._drain(pending)
+        return True
 
     def matches(self, response: Any) -> bool:
         """``response`` is this request's JSON-RPC result or error (ids compared by type and value)."""
@@ -1031,29 +1039,52 @@ class _ResponseCapture:
             if self.closed:
                 return
             self.closed = True
-            if self.release is not None:
-                self.release()
-                self.release = None
-            if self.timer is not None:
-                self.timer.cancel()
-                self.timer = None
+            release, self.release = self.release, None
+            timer, self.timer = self.timer, None
             self.response = None
-            pending, self.pending = self.pending, []
-            try:
-                if self.props is not None and response is not None and (self.allows is None or self.allows()):
-                    result = _mapping(_wire(getattr(response, "result", None)))
-                    message = _error_message(
-                        error=_wire(getattr(response, "error", None)),
-                        result=result
-                        if self.method == "tools/call" and result.get("isError") is True
-                        else None,
-                    )
-                    if message is not None:
-                        self.props["error_message"] = message
-            except Exception as exc:
-                report("internal", "mcp.response", exc)
+            props, allows, method = self.props, self.allows, self.method
             self.props = self.allows = self.dispatch = self.writer = None
+            pending = []
+            if not self.draining:
+                pending, self.pending = self.pending, []
+                self.draining = bool(pending)
+        if timer is not None:
+            timer.cancel()
+        if release is not None:
+            release()
+        try:
+            if props is not None and response is not None and (allows is None or allows()):
+                result = _mapping(_wire(getattr(response, "result", None)))
+                message = _error_message(
+                    error=_wire(getattr(response, "error", None)),
+                    result=result if method == "tools/call" and result.get("isError") is True else None,
+                )
+                if message is not None:
+                    props["error_message"] = message
+        except Exception as exc:
+            report("internal", "mcp.response", exc)
+        if pending:
+            self._drain(pending)
+
+    def _drain(self, pending: list[Callable[[], None]]) -> None:
+        # Reentrant callbacks can enqueue without delaying the worker they wait for.
+        while pending:
             self._emit(pending)
+            with self.lock:
+                pending, self.pending = self.pending, []
+                if not pending:
+                    self.draining = False
+
+    def _timeout(self, loop: asyncio.AbstractEventLoop | None) -> None:
+        if loop is not None and loop.is_running():
+            try:
+                loop.call_soon_threadsafe(self.flush)
+                return
+            except Exception:
+                # The loop may close between the check and the handoff.
+                self.flush()
+                return
+        self.flush()
 
     @staticmethod
     def _emit(pending: list[Callable[[], None]]) -> None:
@@ -1743,9 +1774,11 @@ class _Middleware:
         anonymous_id: str | None = None,
     ) -> None:
         capture = _response.get()
+        schedule_error = None
+        held = False
         if capture is not None:
             with capture.lock:
-                if (
+                if capture.draining or (
                     capture.claimed
                     and not capture.closed
                     and (
@@ -1758,10 +1791,11 @@ class _Middleware:
                         )
                     )
                 ):
-                    first = not capture.pending
+                    first = not capture.pending and not capture.draining
                     capture.pending.append(
                         functools.partial(self._emit, event, req, props, user_id, anonymous_id)
                     )
+                    held = True
                     if first:
                         capture.props = props
                         capture.method = capture.method or (req.method if req is not None else None)
@@ -1771,17 +1805,18 @@ class _Middleware:
                                 loop = asyncio.get_running_loop()
                             except RuntimeError:
                                 loop = None
-                            if loop is not None:
-                                capture.timer = loop.call_later(_RESPONSE_TIMEOUT, capture.flush)
-                            else:
-                                timer = threading.Timer(_RESPONSE_TIMEOUT, capture.flush)
-                                timer.daemon = True
-                                capture.timer = timer
-                                timer.start()
+                            # The deadline must survive a stopped or closed request loop.
+                            timer = threading.Timer(_RESPONSE_TIMEOUT, capture._timeout, args=(loop,))
+                            timer.daemon = True
+                            capture.timer = timer
+                            timer.start()
                         except Exception as exc:
-                            report("internal", "mcp.response", exc)
-                            capture.flush()
-                    return
+                            schedule_error = exc
+            if schedule_error is not None:
+                report("internal", "mcp.response", schedule_error)
+                capture.flush()
+            if held:
+                return
         self._emit(event, req, props, user_id, anonymous_id)
 
     def _emit(
