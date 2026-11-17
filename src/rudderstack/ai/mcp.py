@@ -2202,13 +2202,14 @@ class _Middleware:
                     if callable(close):
                         close()
                     found = None
+                # Read the result inside the guard too: a throwing getter on it is an identify failure.
+                found = _mapping(found)
+                for key in ("user_id", "anonymous_id", "account_id"):
+                    if key in found:
+                        identity.set_id(key, found[key])
             except Exception as exc:  # sent anonymously
                 report("user_callback", "mcp.identify", exc)
                 return _Identity(auth_method=identity.auth_method)
-            found = _mapping(found)
-            for key in ("user_id", "anonymous_id", "account_id"):
-                if key in found:
-                    identity.set_id(key, found[key])
         return identity
 
     def subscription_changed(

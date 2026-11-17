@@ -1669,6 +1669,24 @@ def test_subscription_identity_comes_from_identify_without_a_token(local_analyti
     assert event["userId"] == "u-1" and event["properties"]["account_id"] == "acme"
 
 
+class _RaisingIdentity(dict):
+    def __getitem__(self, key):
+        raise RuntimeError("boom")
+
+
+def test_subscription_survives_an_identify_result_that_raises(local_analytics):
+    server = wrap_mcp_server(
+        build_server(),
+        analytics=local_analytics.client,
+        mcp_events=True,
+        identify=lambda auth: _RaisingIdentity(user_id="u-1"),
+    )
+    track_mcp_event_subscription(
+        server, action="created", subscription_id="sub_1", event_name="destination.delivery_failed"
+    )
+    assert len(local_analytics.named("mcp_event_subscription_changed")) == 1
+
+
 def test_subscription_changes_and_expiry(local_analytics):
     server = wrap_mcp_server(build_server(), analytics=local_analytics.client, mcp_events=True)
     common = {"event_name": "destination.delivery_failed", "account_id": "acme"}
