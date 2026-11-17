@@ -149,6 +149,9 @@ META_TRACEPARENT = "traceparent"
 META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion"
 META_CLIENT_INFO = "io.modelcontextprotocol/clientInfo"
 META_CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
+# Only `model` is read under these, in order: SEP-2817, then Codex CLI.
+META_AI_INVOCATION = "io.modelcontextprotocol/aiInvocation"
+META_CODEX_TURN = "x-codex-turn-metadata"
 
 ID_MAX_CHARS = 256
 """Cap for opaque IDs read off the wire (interaction_id, trace_id, session ID)."""
@@ -407,6 +410,8 @@ class _Request:
     interaction_key: str | None = None
     client_remembered: bool = False
     initialize_receipt: _InitializeReceipt | None = None
+    caller_model: Mapping[str, str] = field(default_factory=dict)
+    """Read before the handler runs: middleware or the tool may change ``_meta``."""
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
@@ -466,6 +471,65 @@ def _protocol_version(value: Any) -> str | None:
     if value is None:
         return None
     return value if isinstance(value, str) and _PROTOCOL_VERSION.fullmatch(value) else "unknown"
+
+
+_CALLER_MODEL = re.compile(
+    r"^([A-Za-z0-9][A-Za-z0-9_-]*/)?[A-Za-z0-9][A-Za-z0-9._:+-]*(@[0-9]+)?$"
+)  # used with fullmatch
+_CALLER_MODEL_UNKNOWN_PREFIXES = ("arn:",)
+_CALLER_MODEL_UNKNOWN_EXTENSIONS = (
+    ".gguf",
+    ".ggml",
+    ".bin",
+    ".safetensors",
+    ".onnx",
+    ".pt",
+    ".pth",
+    ".ckpt",
+    ".tflite",
+    ".mlmodel",
+    ".mlpackage",
+)
+
+
+def _plain_value(mapping: Any, key: str) -> Any:
+    """``mapping[key]`` for a plain ``dict`` only, matching exact-``str`` keys, so no app code runs.
+
+    A lookup or ``.get()`` could call an app-built key's ``__eq__`` (on a hash collision) or an
+    app-built mapping's getter; iterating a plain dict and comparing exact strings cannot.
+    """
+    if type(mapping) is not dict:
+        return None
+    # The live dict, not a copy: a copy would hold every app value and could run an app finalizer
+    # here when another thread drops it. Another thread resizing it mid-scan means no value.
+    try:
+        for name, value in mapping.items():
+            if type(name) is str and name == key:
+                return value
+    except RuntimeError:
+        return None
+    return None
+
+
+def _caller_model(meta: Mapping[str, Any]) -> dict[str, str]:
+    """``caller_model`` from the known ``_meta`` keys' ``model`` only (shared fixture); client-asserted.
+
+    Only plain JSON values are read (see ``_plain_value``); a holder that is not exactly a ``dict`` or
+    a model that is not exactly a ``str`` came from app code and counts as no model.
+    """
+    for key in (META_AI_INVOCATION, META_CODEX_TURN):
+        model = _plain_value(_plain_value(meta, key), "model")
+        if type(model) is not str or not (value := model.strip(_WHITE_SPACE)):
+            continue
+        lower = value.lower()
+        valid = (
+            len(value) <= LABEL_MAX_CHARS
+            and _CALLER_MODEL.fullmatch(value) is not None
+            and not lower.startswith(_CALLER_MODEL_UNKNOWN_PREFIXES)
+            and not lower.endswith(_CALLER_MODEL_UNKNOWN_EXTENSIONS)
+        )
+        return {"caller_model": value if valid else "unknown", "caller_model_source": "client_metadata"}
+    return {}
 
 
 def _client_label(value: Any) -> str | None:
@@ -1167,6 +1231,8 @@ class _Middleware:
         started = initialize.started if initialize is not None else _now()
         params = _mapping(ctx.params)
         meta = _mapping(params.get("_meta"))
+        # tools/call only, and before any await: callbacks may change _meta.
+        caller_model = _caller_model(meta) if ctx.method == "tools/call" else {}
         session = getattr(ctx, "session", None)
         request = getattr(ctx, "request", None)
         client = getattr(session, "client_params", None)
@@ -1251,6 +1317,7 @@ class _Middleware:
             trace_id=_trace_id(meta),
             identity=identity,
             progress_requested=meta.get("progressToken") is not None,
+            caller_model=caller_model,
             started=started,
             session_key=_raw_header(request, "mcp-session-id")
             or _raw_id(getattr(connection, "session_id", None)),
@@ -1775,6 +1842,7 @@ class _Middleware:
             props["call_index"] = call.position.call_index
             _put(props, "ms_since_previous_call", call.position.ms_since_previous_call)
         props["progress_requested"] = req.progress_requested
+        props.update(req.caller_model)
         props.update(self._context_fields(call.context))
         return props
 
