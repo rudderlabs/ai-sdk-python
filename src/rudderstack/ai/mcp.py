@@ -20,6 +20,7 @@ The ``mcp`` package is imported lazily: this module imports without it.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import contextvars
 import functools
@@ -994,25 +995,29 @@ class _ResponseCapture:
     closed: bool = False
     deferred: bool = False
     release: Callable[[], None] | None = None
-    timer: threading.Timer | None = None
+    timer: asyncio.TimerHandle | threading.Timer | None = None
     lock: Any = field(default_factory=threading.RLock, repr=False)
     allows: Callable[[], bool] | None = None
     """The live ``error_message`` flag, read again when the final response arrives."""
 
     def claim(self, request_id: Any, dispatch: Any) -> bool:
         """Bind to the middleware run for this request; a nested in-process request never matches."""
-        if self.closed or type(request_id) is not type(self.request_id) or request_id != self.request_id:
-            return False
-        if self.dispatch is not None and dispatch is not self.dispatch:
-            return False
-        if self.claimed:
-            if self.dispatch is None:
-                return False  # cannot tell a retry from a nested request with the same id
-            # Outer middleware called call_next again: only the last attempt's failure is the final one.
-            pending, self.pending, self.props = self.pending, [], None
-            self._emit(pending)
-        self.claimed = True
-        return True
+        with self.lock:
+            if self.closed or type(request_id) is not type(self.request_id) or request_id != self.request_id:
+                return False
+            if self.dispatch is not None and dispatch is not self.dispatch:
+                return False
+            if self.claimed:
+                if self.dispatch is None:
+                    return False  # cannot tell a retry from a nested request with the same id
+                # Only the last attempt can contribute response text.
+                if self.timer is not None:
+                    self.timer.cancel()
+                    self.timer = None
+                pending, self.pending, self.props = self.pending, [], None
+                self._emit(pending)
+            self.claimed = True
+            return True
 
     def matches(self, response: Any) -> bool:
         """``response`` is this request's JSON-RPC result or error (ids compared by type and value)."""
@@ -1092,11 +1097,11 @@ class _ResponseWrites:
                     capture.response = response
 
     def close_request(self, request_id: Any) -> None:
-        for capture in list(self.pending.values()):
-            if str(capture.request_id) == str(request_id):
-                capture.flush()
+        capture = self.pending.get((type(request_id), request_id))
+        if capture is not None:
+            capture.flush()
 
-    def deliver(self, body: bytes) -> None:
+    def deliver(self, body: bytes, successful: bool = True) -> None:
         if not self.pending:
             return
         try:
@@ -1106,7 +1111,7 @@ class _ResponseWrites:
             request_id = message.get("id")
             capture = self.pending.get((type(request_id), request_id))
             if capture is not None and ("result" in message or "error" in message):
-                capture.flush(capture.response if len(body) <= 1 << 20 else None)
+                capture.flush(capture.response if successful and len(body) <= 1 << 20 else None)
         except (ValueError, TypeError):
             pass
 
@@ -1114,29 +1119,12 @@ class _ResponseWrites:
         for capture in list(self.pending.values()):
             capture.flush()
 
-    def sending(self, send: Any) -> Any:
+    def sending(self, send: Any, request_ids: list[Any] | None = None) -> Any:
         body = bytearray()
         sse = False
+        oversized = False
 
-        async def observed(message: Any) -> None:
-            nonlocal sse
-            try:
-                await send(message)
-            except BaseException:
-                self.close()
-                raise
-            if message.get("type") == "http.response.start":
-                sse = any(
-                    key.lower() == b"content-type" and b"text/event-stream" in value
-                    for key, value in message.get("headers", [])
-                )
-            if message.get("type") != "http.response.body" or not self.pending:
-                return
-            body.extend(message.get("body", b""))
-            if len(body) > 1 << 20:
-                body.clear()
-                self.close()
-                return
+        def consume(successful: bool) -> None:
             if sse:
                 normalized = bytes(body).replace(b"\r\n", b"\n")
                 frames = normalized.split(b"\n\n")
@@ -1145,10 +1133,42 @@ class _ResponseWrites:
                     data = b"\n".join(
                         line[5:].lstrip() for line in frame.split(b"\n") if line.startswith(b"data:")
                     )
-                    self.deliver(data)
-            elif not message.get("more_body", False):
-                self.deliver(bytes(body))
+                    self.deliver(data, successful)
+            else:
+                self.deliver(bytes(body), successful)
                 body.clear()
+
+        def settle_request() -> None:
+            for request_id in request_ids or []:
+                self.close_request(request_id)
+
+        async def observed(message: Any) -> None:
+            nonlocal sse, oversized
+            if message.get("type") == "http.response.start":
+                sse = any(
+                    key.lower() == b"content-type" and b"text/event-stream" in value
+                    for key, value in message.get("headers", [])
+                )
+            is_body = message.get("type") == "http.response.body"
+            if is_body and self.pending and not oversized:
+                body.extend(message.get("body", b""))
+            try:
+                await send(message)
+            except BaseException:
+                consume(False)
+                settle_request()
+                raise
+            if not is_body or not self.pending:
+                body.clear()
+                return
+            final = not message.get("more_body", False)
+            if sse or final:
+                consume(not oversized)
+            if len(body) > 1 << 20:
+                body.clear()
+                oversized = True
+            if final and oversized:
+                settle_request()
 
         return observed
 
@@ -1252,6 +1272,22 @@ def _install_response_stdio() -> None:
     stdio.anyio = StdioFiles()
 
 
+_http_request_ids: contextvars.ContextVar[list[Any] | None] = contextvars.ContextVar(
+    "mcp_http_request_ids", default=None
+)
+
+
+def _closed_request_id(stream_id: Any) -> Any:
+    """Recover the typed id from transports that stringify their stream keys."""
+    capture = _response.get()
+    if capture is not None and str(capture.request_id) == stream_id:
+        return capture.request_id
+    for request_id in _http_request_ids.get() or []:
+        if str(request_id) == stream_id:
+            return request_id
+    return stream_id
+
+
 _request_closes: contextvars.ContextVar[list[Any] | None] = contextvars.ContextVar(
     "mcp_request_closes", default=None
 )
@@ -1278,14 +1314,35 @@ def _install_response_transports() -> None:
         async def observed_handle(self: Any, scope: Any, receive: Any, send: Any) -> Any:
             writes = getattr(self, "__rudderstack_ai_writes", None)
             closed: list[Any] = []
+            request_ids: list[Any] = []
+            request_body = bytearray()
+
+            async def observed_receive() -> Any:
+                message = await receive()
+                if message.get("type") == "http.request":
+                    request_body.extend(message.get("body", b""))
+                    if not message.get("more_body", False):
+                        try:
+                            request = json.loads(request_body)
+                            if isinstance(request, dict) and "method" in request and "id" in request:
+                                request_ids.append(request["id"])
+                        except (ValueError, TypeError):
+                            pass
+                        request_body.clear()
+                return message
+
             token = _request_closes.set(closed)
+            ids_token = _http_request_ids.set(request_ids)
             try:
-                return await handle(self, scope, receive, writes.sending(send) if writes else send)
+                return await handle(
+                    self, scope, observed_receive, writes.sending(send, request_ids) if writes else send
+                )
             finally:
                 if writes is not None:
                     for request_id in closed:
                         writes.close_request(request_id)
                 _request_closes.reset(token)
+                _http_request_ids.reset(ids_token)
 
         cast(Any, observed_connect).__rudderstack_ai_observed__ = True
         cls.connect, cls.handle_request = observed_connect, observed_handle
@@ -1300,7 +1357,7 @@ def _install_response_transports() -> None:
             finally:
                 closed = _request_closes.get()
                 if closed is not None:
-                    closed.append(request_id)
+                    closed.append(_closed_request_id(request_id))
 
         cast(Any, observed_cleanup).__rudderstack_ai_observed__ = True
         cls._clean_up_memory_streams = observed_cleanup
@@ -1312,7 +1369,7 @@ def _install_response_transports() -> None:
                 finally:
                     writes = getattr(self, "__rudderstack_ai_writes", None)
                     if writes is not None:
-                        writes.close_request(request_id)
+                        writes.close_request(_closed_request_id(request_id))
 
             cls.close_sse_stream = observed_close_stream
 
@@ -1710,9 +1767,17 @@ class _Middleware:
                         capture.method = capture.method or (req.method if req is not None else None)
                         capture.allows = self._error_message_allowed
                         try:
-                            capture.timer = threading.Timer(_RESPONSE_TIMEOUT, capture.flush)
-                            capture.timer.daemon = True
-                            capture.timer.start()
+                            try:
+                                loop = asyncio.get_running_loop()
+                            except RuntimeError:
+                                loop = None
+                            if loop is not None:
+                                capture.timer = loop.call_later(_RESPONSE_TIMEOUT, capture.flush)
+                            else:
+                                timer = threading.Timer(_RESPONSE_TIMEOUT, capture.flush)
+                                timer.daemon = True
+                                capture.timer = timer
+                                timer.start()
                         except Exception as exc:
                             report("internal", "mcp.response", exc)
                             capture.flush()
