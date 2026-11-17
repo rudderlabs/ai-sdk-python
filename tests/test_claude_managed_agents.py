@@ -11,6 +11,7 @@ import threading
 import time
 from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -1648,3 +1649,140 @@ def test_async_observes_nothing_for_an_event_converted_after_the_stream_closed(a
         release.set()
         assert pending.result(timeout=5) is blocked
     _assert_closed_turn_stays_closed(analytics, tracked)
+
+
+def _policy_turn(prefix: str) -> list[dict[str, Any]]:
+    at = "2026-11-16T10:00:0{}.000Z".format
+    return [
+        {"id": f"{prefix}_r", "type": "session.status_running", "processed_at": at(0)},
+        {
+            "id": f"{prefix}_u",
+            "type": "user.message",
+            "content": [{"type": "text", "text": "customer-secret"}],
+            "processed_at": at(1),
+        },
+        {
+            "id": f"{prefix}_a",
+            "type": "agent.message",
+            "content": [{"type": "text", "text": "answer-secret"}],
+            "processed_at": at(2),
+        },
+        {
+            "id": f"{prefix}_i",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "end_turn"},
+            "processed_at": at(3),
+        },
+    ]
+
+
+def _assert_nothing_captured(analytics: Any) -> None:
+    rudderstack.ai.flush()
+    assert len(analytics.named("ai_response_received")) == 2
+    dumped = json.dumps(analytics.events)
+    assert "customer-secret" not in dumped
+    assert "answer-secret" not in dumped
+
+
+def test_keeps_the_capture_policy_in_force_when_the_turn_started_also_global_defaults(analytics):
+    # The caller's policy object changes after the running event started the turn.
+    policy = {"default": False}
+    by_option = track_session_events(
+        _policy_turn("sevt_pol"), session={"id": "sesn_policy_running"}, capture_content=policy
+    )
+    next(by_option)
+    policy["default"] = True
+    for _ in by_option:
+        pass
+    # The global setting changes after the prompt event, with no stream policy.
+    by_config = track_session_events(_policy_turn("sevt_cfg"), session={"id": "sesn_policy_global"})
+    next(by_config)
+    next(by_config)
+    rudderstack.ai.configure(capture_content=True)
+    try:
+        for _ in by_config:
+            pass
+    finally:
+        rudderstack.ai.configure(capture_content=False)
+    _assert_nothing_captured(analytics)
+
+
+def test_async_keeps_the_capture_policy_in_force_when_the_turn_started_also_global_defaults(analytics):
+    async def read() -> None:
+        policy = {"default": False}
+        by_option = atrack_session_events(
+            _afeed(_policy_turn("sevt_apol")), session={"id": "sesn_apolicy_running"}, capture_content=policy
+        )
+        await anext(by_option)
+        policy["default"] = True
+        async for _ in by_option:
+            pass
+        by_config = atrack_session_events(
+            _afeed(_policy_turn("sevt_acfg")), session={"id": "sesn_apolicy_global"}
+        )
+        await anext(by_config)
+        await anext(by_config)
+        rudderstack.ai.configure(capture_content=True)
+        try:
+            async for _ in by_config:
+                pass
+        finally:
+            rudderstack.ai.configure(capture_content=False)
+
+    asyncio.run(read())
+    _assert_nothing_captured(analytics)
+
+
+@pytest.mark.parametrize("cap", [1, 2])
+def test_carries_a_built_in_tool_a_pause_names_after_the_call_cap(analytics, cap):
+    rudderstack.ai.configure(tool_breakdown=True, limits={"max_calls_per_interaction": cap})
+    at = lambda ms: datetime.fromtimestamp(1_794_045_600 + ms / 1000, UTC).isoformat()  # noqa: E731
+    first = [
+        {"id": "sevt_cap_u", "type": "user.message", "content": [], "processed_at": at(0)},
+        {
+            "id": "sevt_cap_c",
+            "type": "span.model_request_end",
+            "is_error": False,
+            "model_usage": {"input_tokens": 1, "output_tokens": 1},
+            "processed_at": at(50),
+        },
+        {
+            "id": "sevt_cap_t",
+            "type": "agent.tool_use",
+            "name": "bash",
+            "input": {},
+            "evaluated_permission": "allow",
+            "processed_at": at(100),
+        },
+        {
+            "id": "sevt_cap_i",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "requires_action", "event_ids": ["sevt_cap_t"]},
+            "processed_at": at(200),
+        },
+    ]
+    second = [
+        {
+            "id": "sevt_cap_r",
+            "type": "user.tool_result",
+            "tool_use_id": "sevt_cap_t",
+            "is_error": True,
+            "processed_at": at(2100),
+        },
+        {
+            "id": "sevt_cap_e",
+            "type": "session.status_idle",
+            "stop_reason": {"type": "end_turn"},
+            "processed_at": at(2200),
+        },
+    ]
+    session = {"id": f"sesn_cap_builtin_{cap}"}
+    for events in (first, second):
+        for _ in track_session_events(events, session=session):
+            pass
+    rudderstack.ai.flush()
+    responses = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert [r["tool_call_count"] for r in responses] == [0, 1]
+    (breakdown,) = responses[1]["tool_breakdown"]
+    assert (breakdown["tool_name"], breakdown["call_count"], breakdown["error_count"]) == ("bash", 1, 1)
+    assert breakdown["duration_ms"] == 2000

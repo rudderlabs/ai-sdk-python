@@ -20,7 +20,7 @@ from typing import Any
 
 from . import _core
 from ._bounded import BoundedDict, BoundedSet, limits
-from ._capture import capture_content_of
+from ._capture import capture_content_of, resolve_capture
 from ._classify import warn_once
 from ._core import (
     AnalyticsClient,
@@ -171,14 +171,29 @@ def _bounded(where: str) -> Callable[[], BoundedDict[str, Any]]:
     return lambda: BoundedDict(where)
 
 
-def _frozen_policy(policy: Any) -> Any:
-    """A copy of a capture policy mapping (two levels deep), so the caller changing it later has no effect."""
-    if not isinstance(policy, Mapping):
-        return policy
-    copy = dict(policy)
-    if isinstance(copy.get("spans"), Mapping):
-        copy["spans"] = dict(copy["spans"])
-    return copy
+def _frozen_capture(policy: Any) -> dict[str, Any]:
+    """The capture policy in force now (the global setting under the stream's own), every key explicit.
+
+    Neither the caller's policy object nor the global setting changing later has effect.
+    """
+    resolved = resolve_capture([_core._config.capture_content, capture_content_of(policy)])
+    frozen: dict[str, Any] = {
+        "default": resolved.fallback,
+        "answer_text": resolved.answer_text,
+        "llm_calls": resolved.llm_calls,
+        "feedback_text": resolved.feedback_text,
+        "score_explanation": resolved.score_explanation,
+        "call_reason": resolved.call_reason,
+        "error_message": resolved.error_message,
+        "spans": {
+            "messages": resolved.spans.messages,
+            "tool_calls": resolved.spans.tool_calls,
+            "http": resolved.spans.http,
+        },
+    }
+    if resolved.intent_summary is not None:
+        frozen["intent_summary"] = resolved.intent_summary
+    return frozen
 
 
 @dataclass
@@ -187,7 +202,7 @@ class _Turn:
     continuation: bool
     borrowed: Interaction | None  # the caller's interaction, fixed when the turn opened
     context: contextvars.Context  # the AI context the turn opened in: its answer is created inside it
-    capture_content: Any  # the capture policy when the turn opened: a later change to the caller's is not its
+    capture_content: dict[str, Any]  # the capture in force when the turn started, global setting included
     last_at: int | None = None
     prompted: bool = False
     prompt_text: str | None = None
@@ -277,7 +292,7 @@ class _SessionTracker:
         self._turn: _Turn | None = None
         self._running_at: int | None = None  # the latest session.status_running outside a turn
         # Who owns the turn that running event starts, fixed when it is read (see _owner).
-        self._running_owner: tuple[Interaction | None, contextvars.Context] | None = None
+        self._running_owner: tuple[Interaction | None, contextvars.Context, dict[str, Any]] | None = None
         self._last_error: str | None = None
         self._observing = False  # an event is being read: a close asked for meanwhile waits for it
         self._close_after: tuple[BaseException | None] | None = None
@@ -460,13 +475,13 @@ class _SessionTracker:
                 and self._session_id in _paused_turns
             )
             # Whose answer the turn is in is fixed when it starts, wherever its later events are read.
-            borrowed, context = self._running_owner or self._owner()
+            borrowed, context, capture = self._running_owner or self._owner()
             turn = self._turn = _Turn(
                 start_at=start,
                 continuation=continuation,
                 borrowed=borrowed,
                 context=context,
-                capture_content=_frozen_policy(self._options.get("capture_content")),
+                capture_content=capture,
             )
             self._running_at = self._running_owner = None
             if borrowed is not None:
@@ -681,10 +696,14 @@ class _SessionTracker:
         else:
             self._finish("success", None, None, at)
 
-    def _owner(self) -> tuple[Interaction | None, contextvars.Context]:
-        """The caller's interaction and the context where an event is read now."""
+    def _owner(self) -> tuple[Interaction | None, contextvars.Context, dict[str, Any]]:
+        """The caller's interaction, context and capture policy in force where an event is read now."""
         ambient = self._interaction or current_interaction()
-        return (ambient if ambient is not None and not ambient.ended else None), contextvars.copy_context()
+        return (
+            ambient if ambient is not None and not ambient.ended else None,
+            contextvars.copy_context(),
+            _frozen_capture(self._options.get("capture_content")),
+        )
 
     def _finish(self, status: str, error_type: str | None, pause_reason: str | None, at: int | None) -> None:
         turn = self._turn
@@ -698,13 +717,16 @@ class _SessionTracker:
     def _spill_if_full(self, turn: _Turn) -> None:
         """Past the call cap, records what the turn holds so far, so it never grows past the cap.
 
-        Tools waiting on the app stay with the turn: a pause carries them to the next segment.
+        Tools waiting on their result stay with the turn: a pause carries them to the next segment.
         """
-        waiting = frozenset(
-            key for key, tool in turn.tools.items() if not tool.settled and key in turn.blocking
-        )
+        # Tools still waiting on their result stay, so a pause that names one (the app runs it) still
+        # carries it; up to limits.max_map_entries of them.
+        waiting: set[str] = set()
+        for key, tool in turn.tools.items():
+            if not tool.settled and tool.id is not None and len(waiting) < limits().max_map_entries:
+                waiting.add(key)
         if len(turn.calls) + len(turn.tools) - len(waiting) >= limits().max_calls_per_interaction:
-            safe_call(self._flush, turn, self._clock(turn.last_at), False, waiting)
+            safe_call(self._flush, turn, self._clock(turn.last_at), False, frozenset(waiting))
 
     @staticmethod
     def _clock(end_at: int | None) -> Callable[[int | None], int | None]:
@@ -730,8 +752,7 @@ class _SessionTracker:
                 interaction._backdate(started_ns)
         if interaction is None:
             options = dict(self._options)
-            if "capture_content" in options:
-                options["capture_content"] = turn.capture_content
+            options["capture_content"] = turn.capture_content
             if options.get("prompt_text") is None:
                 options["prompt_text"] = turn.prompt_text
             if turn.continuation:
