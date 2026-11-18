@@ -1026,16 +1026,23 @@ def test_resuming_pinned_owner_preserves_replacement_tenants_next_span(
     assert provider.force_flush()
     provider.shutdown()
     assert registered_before_followup is replacement
-    assert registered_owner is replacement
+    assert registered_owner is (
+        None if replacement_paused and followup_ambient == "detached" else replacement
+    )
     assert not span_processor._owners
     for tenant, own_output, foreign_output in (
         (tenant_a, "A_PRIVATE", "B_PRIVATE"),
         (tenant_b, "B_PRIVATE", "A_PRIVATE"),
     ):
         assert foreign_output not in json.dumps(tenant.events)
-        assert len(tenant.named("ai_llm_response_received")) == 1
-        assert any(
-            e["properties"].get("response_text") == own_output for e in tenant.named("ai_response_received")
+        expected = tenant is tenant_a or followup_ambient == "ambient"
+        assert len(tenant.named("ai_llm_response_received")) == int(expected)
+        assert (
+            any(
+                e["properties"].get("response_text") == own_output
+                for e in tenant.named("ai_response_received")
+            )
+            is expected
         )
 
 
@@ -1140,7 +1147,7 @@ def test_named_span_owner_is_retained_until_end_even_past_map_limit(
 
 
 @pytest.mark.parametrize("named_at_start", [False, True])
-def test_span_without_start_owner_still_resolves_late_ai_attributes(
+def test_only_span_without_start_id_resolves_late_ai_attributes(
     analytics: Recorder, named_at_start: bool
 ) -> None:
     rudderstack.ai.configure(emit_llm_calls=True, capture_content=True)
@@ -1149,7 +1156,7 @@ def test_span_without_start_owner_still_resolves_late_ai_attributes(
     provider.add_span_processor(span_processor)
     attributes = {"rudderstack.interaction_id": "late-owner"} if named_at_start else {}
     pending = provider.get_tracer("late-owner").start_span("late model", attributes=attributes)
-    assert not span_processor._owners
+    assert bool(span_processor._owners) is named_at_start
     with ai_interaction(interaction_id="late-owner", user_id="late-user"):
         pending.set_attributes(
             {**CHAT, "rudderstack.interaction_id": "late-owner", "gen_ai.completion.0.content": "late answer"}
@@ -1157,9 +1164,14 @@ def test_span_without_start_owner_still_resolves_late_ai_attributes(
         pending.end()
     assert provider.force_flush()
     provider.shutdown()
-    assert analytics.one("ai_llm_response_received")["userId"] == "late-user"
-    assert answer(analytics)["llm_call_count"] == 1
-    assert answer(analytics)["response_text"] == "late answer"
+    assert answer(analytics)["llm_call_count"] == int(not named_at_start)
+    if named_at_start:
+        assert not analytics.named("ai_llm_response_received")
+        assert "late answer" not in json.dumps(analytics.named("ai_response_received"))
+    else:
+        assert analytics.one("ai_llm_response_received")["userId"] == "late-user"
+        assert answer(analytics)["response_text"] == "late answer"
+    assert not span_processor._owners
 
 
 def test_pinned_span_cannot_redirect_to_a_late_interaction_id(analytics: Recorder, tracer: Tracer) -> None:

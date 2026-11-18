@@ -88,7 +88,9 @@ def test_identical_snapshot_clients(analytics, make_client, processor, emit_span
 @pytest.mark.parametrize("processor", ["simple", "batch"])
 @pytest.mark.parametrize("emit_spans", [False, True])
 @pytest.mark.parametrize("foreign", [False, True])
-def test_replacement_parity(analytics, make_client, state, processor, emit_spans, foreign):
+def test_ambiguous_replacement_drops_detached_followup(
+    analytics, make_client, state, processor, emit_spans, foreign
+):
     ai.configure(emit_spans=emit_spans, emit_llm_calls=True, capture_content=True)
     ca, cb = make_client(), make_client()
     provider = TracerProvider()
@@ -134,7 +136,10 @@ def test_replacement_parity(analytics, make_client, state, processor, emit_spans
     provider.shutdown()
     assert not p._owners
     assert "B_PRIVATE" not in json.dumps(ca.events)
-    assert "B_PRIVATE" in json.dumps(cb.events)
+    assert "B_PRIVATE" not in json.dumps(cb.events)
+    assert len(ca.named("ai_llm_response_received")) == 1
+    assert "A_PRIVATE" in json.dumps(ca.events)
+    assert not cb.named("ai_llm_response_received")
 
 
 @pytest.mark.parametrize("processor", ["simple", "batch"])
@@ -255,7 +260,7 @@ def test_shared_id_registries_remain_weak(analytics):
 
 @pytest.mark.parametrize("processor", ["simple", "batch"])
 @pytest.mark.parametrize("emit_spans", [False, True])
-def test_late_route_resolves_newest_paused_owner(analytics, make_client, processor, emit_spans):
+def test_late_route_drops_duplicate_live_owners(analytics, make_client, processor, emit_spans):
     ai.configure(emit_spans=emit_spans, emit_llm_calls=True, capture_content=True)
     clients = [make_client(), make_client()]
     provider = TracerProvider()
@@ -275,4 +280,5 @@ def test_late_route_resolves_newest_paused_owner(analytics, make_client, process
     assert provider.force_flush()
     provider.shutdown()
     assert "B_PRIVATE" not in json.dumps(clients[0].events)
-    assert len(clients[1].named("ai_llm_response_received")) == 1
+    assert not clients[1].named("ai_llm_response_received")
+    assert "B_PRIVATE" not in json.dumps(clients[1].events)

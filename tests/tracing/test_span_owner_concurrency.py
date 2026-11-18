@@ -155,7 +155,9 @@ def test_replacement_registry_race(analytics, make_client, processor, emit_spans
     assert "B_PRIVATE" not in json.dumps(client_a.events), "B output leaked to A: " + json.dumps(
         client_a.events
     )
-    assert len(client_b.named("ai_llm_response_received")) == 1
+    assert not client_b.named("ai_llm_response_received")
+    assert "B_PRIVATE" not in json.dumps(client_b.events)
+    assert len(client_a.named("ai_llm_response_received")) == 1
 
 
 @pytest.mark.parametrize("processor", ["simple", "batch"])

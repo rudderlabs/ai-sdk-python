@@ -23,10 +23,10 @@ from .._core import (
     _config,
     _cookie_identity,
     _default_wait,
-    _registry_lock,
     current_context,
     current_interaction,
     open_interaction,
+    product_span_owner,
     tracking_suppressed,
 )
 from .._errors import guard, report
@@ -125,7 +125,8 @@ class RudderStackSpanProcessor(SpanProcessor):
         # Tags of spans that were not AI spans when they started, applied at the end if they became one.
         self._pending: BoundedDict[tuple[int, int], dict[str, Any]] = BoundedDict("tracing.pending")
         # Ownership cannot be evicted or collected before end: a reused ID could name another tenant.
-        self._owners: dict[tuple[int, int], Interaction] = {}
+        # None pins an unresolved start-time ID; absence permits a genuinely late ID.
+        self._owners: dict[tuple[int, int], Interaction | None] = {}
         self._closed = False
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
@@ -176,16 +177,15 @@ class RudderStackSpanProcessor(SpanProcessor):
         # A span naming another interaction is routed there (or dropped), not to the ambient one.
         if self._product_events:
             named = as_string(own.get(INTERACTION_ID_ATTRIBUTE))
-            with _registry_lock:
-                owner = (
-                    interaction
-                    if named is None or (interaction is not None and named == interaction.id)
-                    else open_interaction(named, include_paused=True)
-                )
-            if owner is not None:
+            owner = (
+                interaction
+                if named is None or (interaction is not None and named == interaction.id)
+                else product_span_owner(named)
+            )
+            if named is not None or owner is not None:
                 with self._lock:
                     self._owners[_key(span)] = owner
-                if owner is interaction and span_role(span) is not None:
+                if owner is not None and owner is interaction and span_role(span) is not None:
                     interaction.resume()
         tags = _ai_context_attributes(interaction)
         if self._identity_keys and not (interaction is not None and interaction.trigger == "system"):
@@ -219,8 +219,6 @@ class RudderStackSpanProcessor(SpanProcessor):
             return
         interaction_id = as_string((span.attributes or {}).get(INTERACTION_ID_ATTRIBUTE))
         interaction = owner if owner and interaction_id in (None, owner.id) else None
-        if owner is None and interaction_id:
-            interaction = open_interaction(interaction_id)
         context = span.get_span_context()
         if interaction is not None and context is not None:
             interaction.record_span_ancestry(
@@ -248,14 +246,19 @@ class RudderStackSpanProcessor(SpanProcessor):
                 if pending and is_ai_span(span):
                     span = _with_attributes(span, pending)
                 # The owner resumes a paused run only when recording accepts the span as new work.
+                pinned = key in self._owners
                 owner = self._owners.pop(key, None)
+            if self._product_events and not pinned:
+                interaction_id = as_string((span.attributes or {}).get(INTERACTION_ID_ATTRIBUTE))
+                if interaction_id is not None:
+                    owner = product_span_owner(interaction_id)
             dropped = end_otel_call(key)
         except Exception as exc:
             report("internal", "tracing.on_end", exc)
         if self._product_events:
             with guard("tracing.product_events"):
                 self._record_ancestry(span, owner)
-                record_span(span, self.exporter.analytics, owner)
+                record_span(span, self.exporter.analytics, owner, resolve_owner=False)
         if dropped or self._closed:
             return
         if _config.emit_spans:

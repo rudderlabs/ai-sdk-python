@@ -62,7 +62,8 @@ def test_three_tenants_sequential_ids(analytics, make_client, processor, emit, f
     assert provider.force_flush()
     provider.shutdown()
     for tenant, client in enumerate(clients):
-        assert len(client.named("ai_llm_response_received")) == 2
+        # A's span started with a unique owner; B and C started while the ID was ambiguous.
+        assert len(client.named("ai_llm_response_received")) == (2 if tenant == 0 else 0)
         for other in range(3):
             if other != tenant:
                 assert f"tenant-{other}-secret" not in json.dumps(client.events)

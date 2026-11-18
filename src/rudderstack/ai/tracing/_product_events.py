@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from opentelemetry.trace import StatusCode
 
-from .._core import error_type_for, open_interaction
+from .._core import error_type_for, product_span_owner
 from .._structured_output import forced_tool_name
 from .._tool_results import parse_tool_output, tool_result_outcome
 from ._call_content import span_call_content, span_tool_messages
@@ -76,12 +76,17 @@ def span_role(span: ReadableSpan) -> SpanRole | None:
 
 
 def record_span(
-    span: ReadableSpan, analytics: AnalyticsClient | None, owner: Interaction | None = None
+    span: ReadableSpan,
+    analytics: AnalyticsClient | None,
+    owner: Interaction | None = None,
+    *,
+    resolve_owner: bool = True,
 ) -> None:
     """Record a finished LLM-call or tool span into the open interaction it names.
 
     Use the owner retained at span start when supplied; a changed ID never redirects it. Spans without
-    a start-time owner resolve ``rudderstack.interaction_id`` at end, including late AI attributes.
+    a start-time ID may resolve a late ID at end only to a unique live owner. Set ``resolve_owner=False``
+    when the processor has already decided ownership, including an unresolved start-time ID.
     Other spans, and spans of unknown or ended interactions, are ignored.
     """
     role = span_role(span)
@@ -93,7 +98,9 @@ def record_span(
         return
     if owner is not None and owner.id != interaction_id:
         return
-    interaction = owner if owner is not None else open_interaction(interaction_id, include_paused=True)
+    interaction = owner
+    if interaction is None and resolve_owner:
+        interaction = product_span_owner(interaction_id)
     if interaction is None or not interaction.accepts_span_calls:
         logger.debug("span %r of an unknown or ended interaction (%s) ignored", span.name, interaction_id)
         return

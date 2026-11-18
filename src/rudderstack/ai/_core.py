@@ -1970,8 +1970,9 @@ def _register_interaction(interaction: Interaction, *, restored: bool) -> bool:
             if restored:
                 matches = [
                     i
-                    for i in list(_paused_interactions.values())
-                    if (i.id, i.conversation_id, i.user_id, i.anonymous_id)
+                    for i in list(_open_interactions.values()) + list(_paused_interactions.values())
+                    if not i.ended
+                    and (i.id, i.conversation_id, i.user_id, i.anonymous_id)
                     == (
                         interaction.id,
                         interaction.conversation_id,
@@ -1979,8 +1980,8 @@ def _register_interaction(interaction: Interaction, *, restored: bool) -> bool:
                         interaction.anonymous_id,
                     )
                 ]
-                # Public IDs cannot prove which of several paused objects produced the snapshot.
-                if len(matches) == 1:
+                # Public IDs cannot prove which of several live objects produced the snapshot.
+                if len(matches) == 1 and matches[0].paused:
                     previous = matches[0]
             if previous is not None:
                 _paused_interactions.pop(id(previous), None)
@@ -2004,6 +2005,17 @@ def _register_interaction(interaction: Interaction, *, restored: bool) -> bool:
         report("internal", "interaction.start", exc)
         return True
     return False
+
+
+def product_span_owner(interaction_id: str) -> Interaction | None:
+    """Resolve an ID only when exactly one live open or paused object owns it."""
+    with _registry_lock:
+        owners = [
+            i
+            for i in list(_open_interactions.values()) + list(_paused_interactions.values())
+            if i.id == interaction_id and not i.ended
+        ]
+        return owners[0] if len(owners) == 1 else None
 
 
 def open_interaction(interaction_id: str, *, include_paused: bool = False) -> Interaction | None:
