@@ -152,3 +152,31 @@ def test_documentation_rejects_unbacked_serializer_claim(analytics, monkeypatch)
     case = copy.deepcopy(next(c for c in FIXTURE["cases"] if c["id"] == "D1-serializer"))
     with pytest.raises(AssertionError):
         exercise_fixture(case, analytics, monkeypatch)
+
+
+@pytest.mark.parametrize("fault", ["document", "readme_claim", "case", "stale"])
+def test_documentation_case_rejects_declared_fault(analytics, monkeypatch, fault):
+    """A declared document, claim, backing case or stale location that is wrong fails its case."""
+    from pathlib import Path
+
+    case_id = "D1-no-stale-field-walk-claim" if fault == "stale" else "D1-known-counter-limits"
+    case = copy.deepcopy(next(c for c in FIXTURE["cases"] if c["id"] == case_id))
+    setup = case["setup"]
+    if fault == "document":
+        setup["documents_by_sdk"]["python"].append("docs/NO-SUCH-DOCUMENT.md")
+    elif fault == "case":
+        setup["case_ids_by_sdk"]["python"] = ["NO-SUCH-CASE"]
+    else:
+        original = Path.read_text
+
+        def read(self, *args, **kwargs):
+            text = original(self, *args, **kwargs)
+            if fault == "readme_claim" and self.name == "README.md":
+                return text.replace("calls itself", "calls")  # docs/ still carries it
+            if fault == "stale" and self.name == "tracing.md":
+                return text + "\n\nSpans on inspects native fields first.\n"
+            return text
+
+        monkeypatch.setattr(Path, "read_text", read)
+    with pytest.raises(AssertionError):
+        exercise_fixture(case, analytics, monkeypatch)

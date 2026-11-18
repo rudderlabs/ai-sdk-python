@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/rudderlabs/ai-sdk-python/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rudderlabs/ai-sdk-python/actions/workflows/ci.yml)
 
-Product analytics for the AI features of a Python backend. `rudderstack-ai` observes your OpenAI, OpenAI Agents SDK, Anthropic, Amazon Bedrock, Google Gen AI, LiteLLM, LangChain / LangGraph or Claude Agent SDK calls, and your MCP servers, and sends the standard [AI events (spec v0.4)](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/ai-events-v0.4.schema.json) through the RudderStack client your app already uses. The Node.js package is [`@rudderstack/ai`](https://github.com/rudderlabs/ai-sdk-node); both send the same events, pinned by the shared fixtures in [`spec/fixtures`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/fixtures).
+Product analytics for the AI features of a Python backend. `rudderstack-ai` observes your OpenAI, OpenAI Agents SDK, Anthropic, Amazon Bedrock, Google Gen AI, LiteLLM, LangChain / LangGraph or Claude Agent SDK calls, and your MCP servers, and sends the standard [AI events (spec v0.4)](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/ai-events-v0.4.schema.json) through the RudderStack client your app already uses. Events are pinned by the shared fixtures in [`spec/fixtures`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/fixtures).
 
 ## How it fits
 
@@ -467,6 +467,8 @@ Every `usage_breakdown` entry has `cache_write_tokens` (summed in `total_cache_w
 
 **Content capture.** `configure(capture_content=True)` adds `prompt_text`, `response_text` and `action_details.feedback_text`, and, with `emit_llm_calls`, each call's `input_messages`, `output_text` and `output_tool_calls`; `ai_interaction(capture_content=True)` turns it on for one interaction. `prompt_text` comes from `ai_interaction(prompt_text=...)` or the `tracked_query` prompt; `response_text` from `interaction.end(response_text=...)` or the Claude Agent SDK result. Treat captured text as personal data. With capture off, content-named custom properties are dropped regardless of camelCase, PascalCase, hyphens, spaces or casing; unrelated properties such as `promptLength` are kept. SDK-owned names are reserved under the same normalization even with capture on.
 
+Captured content honours app serializers before stripping raw bytes: callable `model_dump` uses python mode (Pydantic v1 uses `.dict()`), and byte-field serializers can send text. Each value runs once per report (a provider call, tool call or result, manual span or MCP response), with detached output shared by that report's events, spans and sizes; streamed chunks run once each, and a later report runs the value again. Failures produce JSON `null`, without a field walk or an exception in your app. MCP result content is captured from the response the client received, after a successful write; MCP v1 keeps its earlier JSON-mode conversion for rules and `classify_tool_error`. Callbacks, rules, classification and request controls keep their previous inputs. Serializers an app serializer calls itself are outside the SDK's count. [Serializer behavior and limits](docs/events.md#ai_llm_response_received).
+
 **Per kind.** `capture_content` also takes a mapping that turns kinds on one at a time; unset kinds take `default`, then the level above:
 
 ```python
@@ -512,7 +514,7 @@ rudderstack.ai.configure(redact=lambda text: my_ner.mask_names(text))
 rudderstack.ai.configure(redact=False)  # opt out of masking entirely
 ```
 
-A hook that raises or returns a non-string drops the field, so unmasked text is never sent. `redact=None` restores the default. The patterns are shared with the Node.js SDK ([`spec/fixtures/redaction-v0.1.json`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/fixtures/redaction-v0.1.json)).
+A hook that raises or returns a non-string drops the field, so unmasked text is never sent. `redact=None` restores the default. The patterns follow the shared fixture ([`spec/fixtures/redaction-v0.1.json`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/fixtures/redaction-v0.1.json)).
 
 `rudderstack.ai.mask_text(text)` applies the built-ins to text you send yourself, such as a declared tool event's `properties`, which are sent as returned.
 
@@ -605,7 +607,7 @@ Every event's `properties` stay within 30,000 serialized bytes, since RudderStac
 rudderstack.ai.configure(sample_rates={"ai_llm_response_received": 0.1, "mcp_tool_called": 0.05})
 ```
 
-- **What is kept.** An event with a rate below 1 is sent for that share of interactions. The draw is a hash of `interaction_id` (the same in the Python, Node.js and Go SDKs), so every sampled event of one interaction is kept or dropped together, and an interaction kept at a lower rate is also kept at every higher one. An event without an `interaction_id` (`mcp_client_seen`) is drawn at random.
+- **What is kept.** An event with a rate below 1 is sent for that share of interactions. The draw is a hash of `interaction_id`, so every sampled event of one interaction is kept or dropped together, and an interaction kept at a lower rate is also kept at every higher one. An event without an `interaction_id` (`mcp_client_seen`) is drawn at random.
 - **The stamp.** A kept event carries `sample_rate` (`0.1`); weight each row by `1 / sample_rate` to estimate totals. Events without a rate below 1 carry none.
 - **The default.** Events you do not list are all sent. Leave `ai_response_received` out: cost totals, answer counts and the client/server gap need every answer, and its `llm_call_count`, `tool_call_count` and token totals still count the calls whose own events were sampled out. You can list it; then every metric built on it is an estimate.
 - **Scope.** It applies to the events the SDK sends through `track` (product, declared tool and MCP events). `ai_otel_span` events from tracing follow your OpenTelemetry sampler and the processor's `filter`.
@@ -640,7 +642,7 @@ python -m rudderstack.ai.check ai-off.jsonl --no-ai-events --expect-legacy chatT
 python -m rudderstack.ai.check what-changes ai-off.jsonl events.jsonl  # redacted before/after diff for the PR
 ```
 
-`check` validates every event against the spec this version emits (and client copies against the client-event schema), and checks that legacy events keep sending (`--expect-legacy`) or stop when their switch is off (`--absent`, counted by provenance: events without `context.wrapperLibrary`, so an AI event with the same name does not count), that no AI event is sent with the AI switch off (`--no-ai-events`), client/server joins in both directions (`--expect-joins`, feedback copies per action type included, honouring `--client-opt-out client_prompt|client_response|client_feedback|server_feedback`, `--feedback-endpoint` and `--client-surface` for surfaces with a browser client), that app-caught failures are not reported as success (`--failed-interaction <id>`), plus identity (`--user-id`, `--expect-session`, and `--mcp-user-id` or `--mcp-anonymous` for MCP servers), content capture and MCP flags (`--help`). Exit code 0 passes, 1 fails, 2 is bad usage or an unreadable file. The Node.js (`npx @rudderstack/ai check`) and Go (`aicheck`) SDKs ship the same check, with the same output.
+`check` validates every event against the spec this version emits (and client copies against the client-event schema), and checks that legacy events keep sending (`--expect-legacy`) or stop when their switch is off (`--absent`, counted by provenance: events without `context.wrapperLibrary`, so an AI event with the same name does not count), that no AI event is sent with the AI switch off (`--no-ai-events`), client/server joins in both directions (`--expect-joins`, feedback copies per action type included, honouring `--client-opt-out client_prompt|client_response|client_feedback|server_feedback`, `--feedback-endpoint` and `--client-surface` for surfaces with a browser client), that app-caught failures are not reported as success (`--failed-interaction <id>`), plus identity (`--user-id`, `--expect-session`, and `--mcp-user-id` or `--mcp-anonymous` for MCP servers), content capture and MCP flags (`--help`). Exit code 0 passes, 1 fails, 2 is bad usage or an unreadable file.
 
 ## Troubleshooting
 
@@ -692,10 +694,10 @@ Kinds: `internal` (an SDK bug or a value it could not handle), `user_callback` (
 
 Events carry `specVersion` `0.4.0`. The server schema and conformance fixture are now `ai-events-v0.4.schema.json` and `conformance-v0.4.json`. The client schema remains `ai-client-events-v0.2.schema.json`, following the v0.3 release precedent. The migration checker accepts both 0.3.0 and 0.4.0 captures.
 
-- **One-shot and client events (SDK-5989)**: opt into `one_shot=True` for interactions without a thread. Client events cover prompts, suggestions, feedback, exports, conversation and agent controls, limits and declared tools on web and mobile.
-- **Server fields (SDK-5990)**: blocked answers, denied tools, confidence, credits, per-call timing and purpose, fallback and BYOK flags, agent versions, variants, MCP result sizes, compaction and `context_limit` errors.
-- **Sampling (SDK-5992)**: `sample_rates` controls each event; kept events carry `sample_rate`. Events of one interaction share a stable draw. Answers are unsampled by default.
-- **Pause/resume (SDK-5991)**: paused and final answer segments share an interaction ID, including after JSON restore. Final answers carry pause counts and total paused time. Optional `ai_task_started` fires once per new background run.
+- **One-shot and client events**: opt into `one_shot=True` for interactions without a thread. Client events cover prompts, suggestions, feedback, exports, conversation and agent controls, limits and declared tools on web and mobile.
+- **Server fields**: blocked answers, denied tools, confidence, credits, per-call timing and purpose, fallback and BYOK flags, agent versions, variants, MCP result sizes, compaction and `context_limit` errors.
+- **Sampling**: `sample_rates` controls each event; kept events carry `sample_rate`. Events of one interaction share a stable draw. Answers are unsampled by default.
+- **Pause/resume**: paused and final answer segments share an interaction ID, including after JSON restore. Final answers carry pause counts and total paused time. Optional `ai_task_started` fires once per new background run.
 
 ## Upgrading to 0.7.0
 
@@ -734,7 +736,7 @@ No API was removed. Behaviour changes:
 
 - **Masking is on.** Captured `prompt_text`, `response_text` and `feedback_text` (and captured span content in `ai_otel_span`) arrive masked. `configure(redact=False)` restores the 0.2.0 output.
 - **Price matching is stricter.** A registered name prices only that model and its dated or versioned variants, no longer any model it is a prefix of. Register each model family you use (`gpt-4o-mini` separately from `gpt-4o`).
-- **Cost rounding** is half-up at 8 decimals, like the Node.js SDK (0.2.0 rounded half-to-even): about 1% of values differ by 1e-8.
+- **Cost rounding** is half-up at 8 decimals (0.2.0 rounded half-to-even): about 1% of values differ by 1e-8.
 - **LangChain providers** use OpenTelemetry names: `amazon_bedrock` → `aws.bedrock`, `google_vertexai` → `gcp.vertex_ai`, `google_genai` → `gcp.gemini`, `azure` → `azure.ai.openai`. Update prices registered with `provider=` and dashboards grouped by provider.
 - **Tracing identity** (`user.id`, `rudderstack.anonymous_id`) is added only to AI spans, and never to spans inside `ai_task`.
 - **`ai_task` chained inside another interaction** no longer flushes by default (`flush=True` restores it).
@@ -753,7 +755,7 @@ New since 0.2.0: identity from cookies and `rudderstack.ai.middleware`, intent c
 - The `.stream()` helpers are observed through a private attribute of the SDK; if a future SDK renames it, calls still work but go untracked (CI's latest-versions job catches it).
 - MCP: only servers are tracked (not MCP clients), on `mcp` 2.x and 1.x (2026-07-28 on 2.x only); windows and counters are in memory per server name, per process ([details](docs/mcp.md#limits)).
 - Python's own SDKs: the Claude Agent SDK's Python parser drops `mcp_tool_use` blocks before the SDK sees them; the OpenAI Agents SDK for Python drops a Chat Completions `finish_reason` (a completion cut off at the token limit is a `success` with `finish_reason: stop`) and reports a missing reasoning count as `0`.
-- Node.js only: Mastra (a TypeScript framework; use `@rudderstack/ai`) and the Vercel AI SDK integration (and with it the Vercel AI Gateway). Python only: the LiteLLM SDK integration (Node.js covers LiteLLM through its proxy), the Django and Flask middleware, and `aflush()` next to the synchronous `flush()`.
+- Python supports the LiteLLM SDK integration, Django and Flask middleware, and `aflush()` next to synchronous `flush()`.
 
 ## Contributing
 

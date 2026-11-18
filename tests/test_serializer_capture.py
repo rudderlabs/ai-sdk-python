@@ -709,6 +709,14 @@ def audit_documented_serializer_behavior(path, text):
         "failures produce json": "test_serializer_failure_is_null",
         "mcp captures results only": "test_mcp_capture_waits_for_write",
         "serializers called internally": "test_shared_serializer_fixture",
+        "serializers an app serializer calls itself": "test_shared_serializer_fixture",
+        "streamed chunks": "test_stream_delta_serializer",
+        "openai agents spans": "test_agents_span_and_call_event_serialize_separately",
+        "a layer that replaces": "test_send_wrapper_replacement_is_what_events_capture",
+        "rules and `classify_tool_error` still get": "test_send_wrapper_replacement_is_what_events_capture",
+        "mcp v1 rule inputs keep": "test_mcp1_json_serializer_callback_and_status_siblings",
+        "event timestamps": "test_mcp_event_timestamps_stay_at_handler_completion",
+        "where the sdk sees only": "test_mcp_capture_waits_for_write",
     }
     paragraphs = text.split("\n\n")
     if path == "README.md":
@@ -730,6 +738,47 @@ def audit_documented_serializer_behavior(path, text):
             if backing not in test_names:
                 unbacked.append(sentence)
     return unbacked
+
+
+STALE_CLAIMS = ("spans on inspects native fields first",)
+
+
+def audit_declared_documents(setup):
+    """Problems in the documents, claims, backing cases and stale locations a documentation case declares.
+
+    A declared directory stands for any markdown file under it; every other SDK document must itself carry
+    each declared claim, so a document that lacks one cannot pass on another's text. The spec files are
+    shared by all SDKs: they must exist but cannot carry an SDK's wording.
+    """
+    import re
+
+    root = Path(__file__).parents[1]
+    problems = []
+
+    def files(entry):
+        found = sorted((root / entry).rglob("*.md")) if entry.endswith("/") else [root / entry]
+        return [f for f in found if f.is_file()]
+
+    claims = setup.get("claims_by_sdk", {}).get("python", [])
+    for entry in setup.get("documents_by_sdk", {}).get("python") or setup["documents"]:
+        texts = [f.read_text() for f in files(entry)]
+        if not texts:
+            problems.append(f"{entry}: no such document")
+        for claim in [] if entry.startswith("spec/") else claims:
+            if texts and not any(re.search(claim, t, re.S | re.I) for t in texts):
+                problems.append(f"{entry}: claim {claim!r} missing")
+    backing = {c["id"] for c in FIXTURE["cases"] if "python" in c["applies_to"]}
+    for case_id in setup.get("case_ids_by_sdk", {}).get("python") or setup["case_ids"]:
+        if case_id not in backing:
+            problems.append(f"{case_id}: no applicable fixture case")
+    for entry in setup.get("stale_locations", []):
+        texts = [f.read_text() for f in files(entry)]
+        if not texts:
+            problems.append(f"{entry}: no such document")
+        problems += [
+            f"{entry}: stale claim {c!r}" for c in STALE_CLAIMS if any(c in t.lower() for t in texts)
+        ]
+    return problems
 
 
 def exercise_fixture(case, analytics, monkeypatch):
@@ -1801,6 +1850,7 @@ def exercise_fixture(case, analytics, monkeypatch):
     elif scenario == "documentation_contract":
         assert expected["stale_claim_count"] == 0
         assert expected["missing_required_contracts"] == 0
+        assert audit_declared_documents(setup) == []
         terms = {
             "serializer": ("model_dump", ".dict()"),
             "failure_null_no_field_walk": ("null",),

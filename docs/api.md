@@ -166,7 +166,7 @@ with one warning per name through the SDK's existing warn-once mechanism.
 
 `classify_error` uses the same classifier as recorded interaction errors, follows causes and
 retry wrappers, and distinguishes provider failures from application failures. The shared
-Node/Python case table, [classify-errors-v0.1.json](../spec/fixtures/classify-errors-v0.1.json),
+Shared case table, [classify-errors-v0.1.json](../spec/fixtures/classify-errors-v0.1.json),
 is covered through the public API in `tests/test_classify_error.py`:
 
 | Error signal | `error_type` |
