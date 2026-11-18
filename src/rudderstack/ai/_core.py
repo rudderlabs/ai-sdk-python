@@ -30,7 +30,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, TypeVar, cast, overload, runtime_checkable
 
-from . import _classify, _debug  # noqa: F401  (_debug: RUDDERSTACK_AI_DEBUG logging)
+from . import _classify, _debug
 from ._bounded import BoundedDict, Limits, limits_of, set_limits
 from ._bounded import limits as _limits
 from ._call_content import CallContent, capture_call_content, trim_input_messages
@@ -439,7 +439,10 @@ def configure(
             _config.classifier = _classify.classifier_from(classifier)
         except (ValueError, TypeError) as exc:
             _config.classifier = None
-            logger.warning("rudderstack.ai: classifier %s; intent classification is off", exc)
+            logger.warning(
+                "rudderstack.ai: classifier %s; intent classification is off",
+                _debug.exception_type_name(type(exc)),
+            )
     if evaluator is not _UNSET:
         _config.evaluator = evaluator
     if server_feedback is not _UNSET:
