@@ -340,7 +340,9 @@ def test_the_cookie_identity_cache_is_capped(server: MockServer, rudder_client: 
 
 
 @pytest.mark.parametrize("store", ["owners", "suppressed", "pending"])
-def test_eviction_callback_can_process_spans_on_another_thread(rudder_client: Client, store: str) -> None:
+def test_span_store_limits_preserve_owners_and_allow_reentrant_callbacks(
+    rudder_client: Client, store: str
+) -> None:
     import threading
 
     from test_span_call_rules import fixture_span
@@ -379,10 +381,14 @@ def test_eviction_callback_can_process_spans_on_another_thread(rudder_client: Cl
                 tracer.start_span(f"span {i}", attributes=GEN_AI_ATTRS if store == "owners" else {})
                 for i in range(2)
             ]
+    if store == "owners":
+        # Ownership must survive map pressure until end; eviction could redirect a reused tenant ID.
+        assert len(processor._owners) == 2
     for worker in workers:
         worker.join(2)
     for span in spans:
         span.end()
     rudderstack.ai.configure(on_error=None, limits=None)
     provider.shutdown()
-    assert observed == [True]
+    assert not processor._owners
+    assert observed == ([] if store == "owners" else [True])

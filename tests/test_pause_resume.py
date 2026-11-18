@@ -355,7 +355,7 @@ def test_pause_delivery_carries_late_usage_into_next_segment(analytics, monkeypa
     if restore:
         interaction = start_interaction(resume=json.loads(json.dumps(snapshots[0])))
     interaction.resume()
-    assert _core._open_interactions.get(interaction.id) is interaction
+    assert _core._open_interactions.get(id(interaction)) is interaction
     assert not interaction.record_call(provider="openai", model="m", response_id="late")
     interaction.end()
     segments = [e["properties"] for e in analytics.named("ai_response_received")]
@@ -665,7 +665,7 @@ def test_a_paused_run_outlives_the_ttl_and_shutdown(analytics):
     configure(limits={"interaction_ttl_ms": 1000})
     interaction = start_interaction(user_id="u")
     interaction.pause()
-    assert interaction.id not in _core._open_interactions
+    assert id(interaction) not in _core._open_interactions
     interaction._started -= 1.001
     _core._next_sweep = 0.0
     start_interaction(user_id="u").end()
@@ -676,7 +676,7 @@ def test_a_paused_run_outlives_the_ttl_and_shutdown(analytics):
         "success",
     ]
     interaction.resume()
-    assert _core._open_interactions.get(interaction.id) is interaction
+    assert _core._open_interactions.get(id(interaction)) is interaction
     interaction.end()
 
 

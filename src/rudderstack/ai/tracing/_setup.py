@@ -26,6 +26,7 @@ from .._core import (
     current_context,
     current_interaction,
     open_interaction,
+    product_span_owner,
     tracking_suppressed,
 )
 from .._errors import guard, report
@@ -123,8 +124,9 @@ class RudderStackSpanProcessor(SpanProcessor):
         self._identities: weakref.WeakKeyDictionary[Any, dict[str, Any]] = weakref.WeakKeyDictionary()
         # Tags of spans that were not AI spans when they started, applied at the end if they became one.
         self._pending: BoundedDict[tuple[int, int], dict[str, Any]] = BoundedDict("tracing.pending")
-        # Every product span retains its owner, even if that owner pauses before the span ends.
-        self._owners: BoundedDict[tuple[int, int], weakref.ref[Interaction]] = BoundedDict("tracing.owners")
+        # Ownership cannot be evicted or collected before end: a reused ID could name another tenant.
+        # None pins an unresolved start-time ID; absence permits a genuinely late ID.
+        self._owners: dict[tuple[int, int], Interaction | None] = {}
         self._closed = False
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
@@ -138,8 +140,8 @@ class RudderStackSpanProcessor(SpanProcessor):
             named = as_string((span.attributes or {}).get(INTERACTION_ID_ATTRIBUTE))  # before tagging
             self._tag(span, parent_context)
             with self._lock:
-                origin = self._owners.get(_key(span))
-            self._record_ancestry(span, origin() if origin else current_interaction())
+                owner = self._owners.get(_key(span))
+            self._record_ancestry(span, owner)
             if _config.emit_spans:
                 _tree.observe(span, trace.get_current_span(parent_context))
                 self._dedup(span, named)
@@ -173,16 +175,18 @@ class RudderStackSpanProcessor(SpanProcessor):
         own = span.attributes or {}
         interaction = current_interaction()
         # A span naming another interaction is routed there (or dropped), not to the ambient one.
-        if (
-            self._product_events
-            and interaction is not None
-            and as_string(own.get(INTERACTION_ID_ATTRIBUTE)) in (None, interaction.id)
-        ):
-            with self._lock:
-                evicted = self._owners.set_silent(_key(span), weakref.ref(interaction))
-            self._owners.report_eviction(evicted)
-            if span_role(span) is not None:
-                interaction.resume()
+        if self._product_events:
+            named = as_string(own.get(INTERACTION_ID_ATTRIBUTE))
+            owner = (
+                interaction
+                if named is None or (interaction is not None and named == interaction.id)
+                else product_span_owner(named)
+            )
+            if named is not None or owner is not None:
+                with self._lock:
+                    self._owners[_key(span)] = owner
+                if owner is not None and owner is interaction and span_role(span) is not None:
+                    interaction.resume()
         tags = _ai_context_attributes(interaction)
         if self._identity_keys and not (interaction is not None and interaction.trigger == "system"):
             # Instrumentations usually set identity on the root span only. A background run (ai_task)
@@ -215,8 +219,6 @@ class RudderStackSpanProcessor(SpanProcessor):
             return
         interaction_id = as_string((span.attributes or {}).get(INTERACTION_ID_ATTRIBUTE))
         interaction = owner if owner and interaction_id in (None, owner.id) else None
-        if interaction is None and interaction_id:
-            interaction = open_interaction(interaction_id)
         context = span.get_span_context()
         if interaction is not None and context is not None:
             interaction.record_span_ancestry(
@@ -244,15 +246,19 @@ class RudderStackSpanProcessor(SpanProcessor):
                 if pending and is_ai_span(span):
                     span = _with_attributes(span, pending)
                 # The owner resumes a paused run only when recording accepts the span as new work.
-                origin = self._owners.pop(key, None)
-                owner = origin() if origin is not None else None
+                pinned = key in self._owners
+                owner = self._owners.pop(key, None)
+            if self._product_events and not pinned:
+                interaction_id = as_string((span.attributes or {}).get(INTERACTION_ID_ATTRIBUTE))
+                if interaction_id is not None:
+                    owner = product_span_owner(interaction_id)
             dropped = end_otel_call(key)
         except Exception as exc:
             report("internal", "tracing.on_end", exc)
         if self._product_events:
             with guard("tracing.product_events"):
                 self._record_ancestry(span, owner)
-                record_span(span, self.exporter.analytics, owner)
+                record_span(span, self.exporter.analytics, owner, resolve_owner=False)
         if dropped or self._closed:
             return
         if _config.emit_spans:
