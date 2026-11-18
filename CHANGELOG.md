@@ -10,6 +10,34 @@
 - SDK-5992: per-event sampling with stable interaction draws and `sample_rate` on kept events; answers remain unsampled by default.
 - SDK-5991: repeated pause/resume segments, JSON snapshot restoration and optional `ai_task_started` for new background runs.
 
+## [0.15.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.14.0...v0.15.0) (2026-11-18)
+
+
+### Features
+
+* **mcp:** name Claude-User, Codex, Copilot CLI and Devin from the User-Agent ([#114](https://github.com/rudderlabs/ai-sdk-python/issues/114)) ([61f20e1](https://github.com/rudderlabs/ai-sdk-python/commit/61f20e1e16fc08692f542f633e9fd001a00dae7b))
+* **mcp:** record the calling model on mcp_tool_called ([#113](https://github.com/rudderlabs/ai-sdk-python/issues/113)) ([86d8365](https://github.com/rudderlabs/ai-sdk-python/commit/86d836556c2efb58d43cd153241cec8159b7978a))
+* send one span per call with emit_spans and the span processor ([#115](https://github.com/rudderlabs/ai-sdk-python/issues/115)) ([d4d7412](https://github.com/rudderlabs/ai-sdk-python/commit/d4d7412a5146e743a7a93434443b1bad3f464838))
+
+
+### Bug Fixes
+
+* **core:** capture content through model_dump once per report ([#129](https://github.com/rudderlabs/ai-sdk-python/issues/129)) ([985ea23](https://github.com/rudderlabs/ai-sdk-python/commit/985ea239ed5d3660596a0ff5799cde60ed4689b9))
+* **core:** log only the exception type for classifier config errors ([#127](https://github.com/rudderlabs/ai-sdk-python/issues/127)) ([37605aa](https://github.com/rudderlabs/ai-sdk-python/commit/37605aa801c54afd4c8118fe0366b76dbb9228ed))
+* correct pause, overflow, twin and snapshot call accounting ([#117](https://github.com/rudderlabs/ai-sdk-python/issues/117)) ([1a2fde4](https://github.com/rudderlabs/ai-sdk-python/commit/1a2fde40b8b34dff52f500e8732feb1087a031f4))
+* count a tool a pause waits on once, in the resumed segment ([#121](https://github.com/rudderlabs/ai-sdk-python/issues/121)) ([04f2e47](https://github.com/rudderlabs/ai-sdk-python/commit/04f2e471fb23d0ae1a38bd775a8e9a2d84ec480d))
+* **deps-dev:** bump uv-build from 0.13.1 to 0.13.7 in the uv-version-non-major group ([#92](https://github.com/rudderlabs/ai-sdk-python/issues/92)) ([e7d721f](https://github.com/rudderlabs/ai-sdk-python/commit/e7d721f1b85924bedcd593d7e8b35bb85e2caae6))
+* **deps:** bump step-security/harden-runner from 2.22.3 to 2.22.4 in the github-actions-version group across 1 directory ([#91](https://github.com/rudderlabs/ai-sdk-python/issues/91)) ([a7b1838](https://github.com/rudderlabs/ai-sdk-python/commit/a7b183874315b4ecd8f9ae063d14979db6e78fbd))
+* **mcp:** read _meta.traceparent by the W3C rule ([#120](https://github.com/rudderlabs/ai-sdk-python/issues/120)) ([c2cb108](https://github.com/rudderlabs/ai-sdk-python/commit/c2cb108bdfbada10b0a6d566de37b1df719a6545))
+* **mcp:** send error_message only after the response is written ([#125](https://github.com/rudderlabs/ai-sdk-python/issues/125)) ([7695479](https://github.com/rudderlabs/ai-sdk-python/commit/769547964c4d3c2d5a6811c4b3aad057b4a3fa08))
+* **otel:** keep a product span's owner from span start ([#128](https://github.com/rudderlabs/ai-sdk-python/issues/128)) ([ae5812f](https://github.com/rudderlabs/ai-sdk-python/commit/ae5812fba1f6e31ec7be9831e7466ac6cab2020a))
+
+
+### Miscellaneous
+
+* add overhead benchmarks, a load test and property tests ([#118](https://github.com/rudderlabs/ai-sdk-python/issues/118)) ([76c6923](https://github.com/rudderlabs/ai-sdk-python/commit/76c692386191af5a53075e30525aa1bf22bfe577))
+* **spec:** copy the Google ADK AgentTool cassette and changelog entry ([#119](https://github.com/rudderlabs/ai-sdk-python/issues/119)) ([06be116](https://github.com/rudderlabs/ai-sdk-python/commit/06be116e2b54d2201dc41e7ac811757c71c67aed))
+
 ## [0.14.0](https://github.com/rudderlabs/ai-sdk-python/compare/v0.13.0...v0.14.0) (2026-11-16)
 
 
