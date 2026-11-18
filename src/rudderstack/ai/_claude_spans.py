@@ -101,7 +101,7 @@ class ClaudeIntegrationSpans:
                         "gen_ai.usage.output_tokens": get(usage, "output_tokens"),
                         **(
                             {"gen_ai.output.messages": _shown(interaction, capture, get(data, "content"))}
-                            if interaction.captures_span_content
+                            if interaction.capture.spans.messages
                             else {}
                         ),
                     }
@@ -132,7 +132,7 @@ class ClaudeIntegrationSpans:
                         **({"gen_ai.agent.name": get(tool_input, "subagent_type")} if agent else {}),
                         **(
                             {"gen_ai.tool.call.arguments": _shown(interaction, capture, block, "input")}
-                            if interaction.captures_span_content
+                            if interaction.capture.spans.tool_calls
                             else {}
                         ),
                     },
@@ -161,7 +161,7 @@ class ClaudeIntegrationSpans:
                             if model.parent is tool:
                                 model.detach_from_interaction()
                     continue
-                if tool and interaction.captures_span_content:
+                if tool and interaction.capture.spans.tool_calls:
                     tool.set_attributes(
                         {"gen_ai.tool.call.result": _shown(interaction, capture, block, "content")}
                     )
@@ -186,7 +186,7 @@ class ClaudeIntegrationSpans:
                                 "gen_ai.usage.output_tokens": get(usage, "output_tokens"),
                                 **(
                                     {"gen_ai.output.messages": _shown(interaction, capture, block, "content")}
-                                    if interaction.captures_span_content
+                                    if interaction.capture.spans.messages
                                     else {}
                                 ),
                             },

@@ -94,7 +94,7 @@ def finish(handle: _span.SpanHandle | None, info: Any, name: str, args: Any) -> 
             "gen_ai.usage.input_tokens": usage.get("input_tokens", tokens.get("prompt_tokens")),
             "gen_ai.usage.output_tokens": usage.get("output_tokens", tokens.get("completion_tokens")),
         }
-        if info.interaction.captures_span_content:
+        if info.interaction.capture.spans.messages:  # a chat span's output is message content
             from ._call_content import _Pass, capture_value
             from ._intercept import get
 

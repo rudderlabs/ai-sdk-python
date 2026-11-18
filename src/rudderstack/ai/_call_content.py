@@ -237,9 +237,9 @@ def capture_value(
     return byte_free(resolved)
 
 
-def capture_attributes(attributes: Mapping[str, Any]) -> dict[str, Any]:
+def capture_attributes(attributes: Mapping[str, Any], capture: _Pass | None = None) -> dict[str, Any]:
     """Capture a span's roots together; a hostile native attribute leaves only its own key out."""
-    capture = _Pass()
+    capture = capture or _Pass()
     out = {}
     for key, value in attributes.items():
         try:

@@ -4135,7 +4135,8 @@ class Interaction:
         """Acquire provider content independently of product-call publication."""
         return not self._untracked and (
             (not self._ended and _config.emit_llm_calls and self.capture.llm_calls)
-            or (_config.emit_spans and self.captures_span_content)
+            # A wrapper span's content is all message content: tool calls ride in its output messages.
+            or (_config.emit_spans and self.capture.spans.messages)
         )
 
     @property

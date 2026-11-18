@@ -758,7 +758,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         info.content = (
             _Content()
             if info.interaction.captures_call_content
-            or (_core._config.emit_spans and info.interaction.captures_span_content)
+            or (_core._config.emit_spans and info.interaction.capture.spans.messages)  # chat span messages
             or info.interaction._wants_text  # a classifier or evaluator reads the serializers' view
             else None
         )
