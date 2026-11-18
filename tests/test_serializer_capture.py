@@ -212,8 +212,9 @@ def test_tool_size_and_rule_properties_share_pass(analytics, spans):
 
 
 @pytest.mark.parametrize("success", [False, True])
+@pytest.mark.parametrize("closure", ["none", "capture", "connection", "request", "during_handler"])
 @pytest.mark.asyncio
-async def test_mcp_capture_waits_for_write(analytics, monkeypatch, success):
+async def test_mcp_capture_waits_for_write(analytics, monkeypatch, success, closure):
     from types import SimpleNamespace
 
     from rudderstack.ai import mcp as m
@@ -243,22 +244,33 @@ async def test_mcp_capture_waits_for_write(analytics, monkeypatch, success):
     monkeypatch.setattr(mw, "_ended", lambda req, completed=None: None)
     monkeypatch.setattr(mw, "_tool_properties", lambda *a, **kw: {})
     events = []
-    monkeypatch.setattr(mw, "_send", lambda event, req, props: events.append(props))
+    monkeypatch.setattr(mw, "_send", lambda event, req, props, **kw: events.append(props))
     monkeypatch.setattr(mw, "_declared_event", lambda *a, **kw: None)
     mw.capabilities = mw.feedback_capabilities = None
     req.params = {"name": "lookup"}
+    writes = m._ResponseWrites()
     capture = m._ResponseCapture(1, "tools/call", claimed=True)
+    capture.writer = SimpleNamespace(_write_stream=SimpleNamespace(writes=writes))
+    if closure == "capture":
+        capture.flush()
+    elif closure == "connection":
+        writes.close()
+    elif closure == "request":
+        writes.track(capture)
+        writes.close_request(1)
     token = m._response.set(capture)
     try:
 
         async def next_call(ctx):
+            if closure == "during_handler":
+                writes.close()
             return {"content": [{"type": "text", "text": value}], "isError": False}
 
         result = await mw._tools_call(None, next_call, req)
         assert result["content"][0]["text"] is value
         assert counts == []
         capture.flush(success)
-        assert counts == (["python"] if success else [])
+        assert counts == (["python"] if success and closure == "none" else [])
         assert len(events) == 1
     finally:
         m._response.reset(token)
@@ -538,6 +550,39 @@ KNOWN_CASE_IDS = frozenset(
         "D1-base-callback-inputs",
         "D1-known-counter-limits",
         "D1-no-stale-field-walk-claim",
+        "P2-schema-omission-input_messages-spans-false",
+        "P2-schema-omission-output_text-spans-false",
+        "P2-schema-omission-output_tool_calls-spans-false",
+        "P2-schema-omission-input_messages-spans-true",
+        "P2-schema-omission-output_text-spans-true",
+        "P2-schema-omission-output_tool_calls-spans-true",
+        "M3-request-handoff-sync-nonstream-spans-false",
+        "M3-request-handoff-async-nonstream-spans-false",
+        "M3-request-handoff-sync-stream-spans-false",
+        "M3-request-handoff-async-stream-spans-false",
+        "M3-request-handoff-sync-nonstream-spans-true",
+        "M3-request-handoff-async-nonstream-spans-true",
+        "M3-request-handoff-sync-stream-spans-true",
+        "M3-request-handoff-async-stream-spans-true",
+        "M4-mcp-delivered-python_mcp_v1-result",
+        "M4-mcp-delivered-python_mcp_v1-error",
+        "L5-mcp-handler-duration-python_mcp_v1-success",
+        "L5-mcp-handler-duration-python_mcp_v1-error",
+        "L5-mcp-handler-duration-python_mcp_v1-slow_serializer",
+        "M4-mcp-delivered-python_mcp_v2-result",
+        "M4-mcp-delivered-python_mcp_v2-error",
+        "L5-mcp-handler-duration-python_mcp_v2-success",
+        "L5-mcp-handler-duration-python_mcp_v2-error",
+        "L5-mcp-handler-duration-python_mcp_v2-slow_serializer",
+        "N4-python-mcp-v1-json-only-when-status",
+        "N4-python-mcp-v1-json-only-when-statusCode",
+        "N4-python-mcp-v1-json-only-when-meta",
+        "N4-python-mcp-v1-json-only-properties-status",
+        "N4-python-mcp-v1-json-only-properties-statusCode",
+        "N4-python-mcp-v1-json-only-properties-meta",
+        "N4-python-mcp-v1-json-only-classify_tool_error-status",
+        "N4-python-mcp-v1-json-only-classify_tool_error-statusCode",
+        "N4-python-mcp-v1-json-only-classify_tool_error-meta",
     ]
 )
 
@@ -560,22 +605,7 @@ def call_value(analytics):
 
 @pytest.mark.parametrize(
     "case",
-    [
-        pytest.param(
-            c,
-            marks=pytest.mark.xfail(
-                strict=True, reason="Shared fixture requires correction; see fixture-changes.md"
-            ),
-        )
-        if c["id"]
-        in {
-            "L3-pause-in-process",
-            "L3-pause-json-restore",
-        }
-        else c
-        for c in FIXTURE["cases"]
-        if "python" in c["applies_to"]
-    ],
+    [c for c in FIXTURE["cases"] if "python" in c["applies_to"]],
     ids=lambda c: c["id"],
 )
 def test_shared_serializer_fixture(analytics, monkeypatch, case):
@@ -589,7 +619,7 @@ def test_shared_serializer_fixture_rejects_unknown_applicable_id():
         test_shared_serializer_fixture(None, None, case)
 
 
-def invoke_provider_fixture(interaction, recorder, response, request, setup, build=None):
+def invoke_provider_fixture(interaction, recorder, response, request, setup, build=None, entered=None):
     """Run the selected sync/async API and consume its stream through the real interceptor."""
     import asyncio
 
@@ -614,6 +644,8 @@ def invoke_provider_fixture(interaction, recorder, response, request, setup, bui
     if setup.get("mode") == "async":
 
         async def original(**kw):
+            if entered is not None:
+                entered(kw)
             if streaming:
 
                 async def chunks():
@@ -634,6 +666,8 @@ def invoke_provider_fixture(interaction, recorder, response, request, setup, bui
     else:
 
         def original(**kw):
+            if entered is not None:
+                entered(kw)
             return iter([response]) if streaming else response
 
         with interaction.activate():
@@ -1117,10 +1151,16 @@ def exercise_fixture(case, analytics, monkeypatch):
             interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"], tool_args=[pending])
             snapshot = interaction.pause()
             assert pending_counts == ["python"]
+            for path in expected["snapshot_absent_paths"]:
+                section, key = path.split(".")
+                assert all(key not in record for record in snapshot.get(section, []))
             if setup["handoff"] == "json_restore":
                 snapshot = json.loads(json.dumps(snapshot))
-            resumed = start_interaction(user_id="u", emit_prompt=False, resume=snapshot)
-            resumed.end()
+                start_interaction(user_id="u", emit_prompt=False, resume=snapshot).end()
+            else:
+                interaction.resume()
+                interaction.end()
+            assert counts == pending_counts == ["python"]  # restore invokes no serializer
             assert before == expected["decoded"]["before_pause"]
             assert analytics.one("looked_up")["properties"]["captured"] == expected["decoded"]["after_resume"]
             assert counts == pending_counts == ["python"]
@@ -1219,17 +1259,15 @@ def exercise_fixture(case, analytics, monkeypatch):
         interaction.end()
     elif scenario in {"mcp_write", "mcp_callback_inputs", "mcp_classification", "python_mcp_v1_rules"}:
         if scenario == "python_mcp_v1_rules":
-            from datetime import datetime
+            import serializer_capture_mcp as round1_mcp
 
-            class Result(BaseModel):
-                structuredContent: dict
-
-            value = Result(
-                structuredContent={"datetime": datetime.fromisoformat(setup["datetime"]), "bytes": b"ABC"}
-            )
-            base = value.model_dump(by_alias=True, mode="json", exclude_none=True)["structuredContent"]
-            events = asyncio.run(exercise_mcp(value, analytics, monkeypatch, v1=True, complete=True))
-            assert events[-1][1]["captured"] == base == expected["decoded"]["rule_values"]
+            observed = asyncio.run(round1_mcp.json_mode_rules(setup, expected, analytics, monkeypatch))
+            assert observed["rule_values"] == observed["captured"] == expected["decoded"]["rule_values"]
+            events = [
+                (e["event"], e["properties"])
+                for e in analytics.events
+                if e["event"] in {"mcp_tool_called", "looked_up"}
+            ]
         else:
             complete = False
             seen = []
@@ -1667,6 +1705,99 @@ def exercise_fixture(case, analytics, monkeypatch):
             with interaction.activate():
                 assert wrapped(original)(**request) == {"answer": "visible"}
         interaction.end()
+    elif scenario == "schema_omission":
+        field = setup["field"]
+        failing = build_descriptor(setup["value"], [])
+        nested = build_descriptor(setup["nested_value"], [])
+        configure(
+            event_rules={"tools": {"lookup": ToolRule("looked_up", properties=lambda a, r: {"nested": r})}}
+        )
+        interaction = start_interaction(user_id="u", emit_prompt=False)
+        fields = {
+            "input_messages": [
+                {"role": "tool", "parts": [{"type": "tool_call_response", "id": "t", "response": nested}]}
+            ],
+            "output_tool_calls": [{"name": "lookup", "arguments": nested}],
+        }
+        fields[field] = failing
+        with interaction.activate():
+            if config.get("emit_spans"):
+                with span(
+                    name="llm", operation="chat", attributes={"input.value": failing, "nested": nested}
+                ):
+                    interaction.record_call(provider="openai", model="m", **fields)
+            else:
+                interaction.record_call(provider="openai", model="m", **fields)
+        interaction.record_tool_call(tool_call_ids=["t"], tool_names=["lookup"])
+        interaction.record_tool_result("t", result=nested, error=False)
+        interaction.end()
+        props = analytics.one("ai_llm_response_received")["properties"]
+        for path in expected["absent_paths"]:
+            assert path.split(".")[1] not in props, path
+        sibling = (
+            props["input_messages"][0]["parts"][0]["response"]
+            if field == "output_tool_calls"
+            else props["output_tool_calls"][0]["arguments"]
+        )
+        assert sibling is expected["decoded"]["nested_null"]
+        assert analytics.one("looked_up")["properties"]["nested"] is None
+        assert len(analytics.invalid()) == expected["invalid_event_count"]
+        if config.get("emit_spans"):
+            actual = attrs(analytics.one("ai_otel_span"))
+            assert actual["input.value"] is None and actual["nested"] is None
+        analytics.invalid = list  # already asserted; the fixture teardown must not repeat it
+    elif scenario == "request_handoff":
+        from rudderstack.ai.openai import _chat_input_messages, _record_chat_completion
+
+        response = SimpleNamespace(
+            id="r",
+            model="m",
+            choices=[
+                SimpleNamespace(message={"role": "assistant", "content": "answer"}, finish_reason="stop")
+            ],
+            usage=None,
+        )
+        provider_input = []
+
+        def entered(kwargs):
+            sent = kwargs["messages"][0]["content"]
+            provider_input.append(sent.text)  # the field, never the serializer
+            sent.text = setup["mutation"]
+
+        interaction = start_interaction(user_id="u", emit_prompt=False)
+        invoke_provider_fixture(
+            interaction,
+            _record_chat_completion("openai"),
+            response,
+            {"messages": [{"role": "user", "content": value}]},
+            setup,
+            _chat_input_messages,
+            entered,
+        )
+        interaction.end()
+        assert provider_input == [expected["provider_input"]]
+        decoded = expected["decoded"]
+        props = analytics.one("ai_llm_response_received")["properties"]
+        assert props["input_messages"][0]["parts"][0]["content"] == decoded["call_input"]
+        if "otlp_input" in decoded:
+            actual = attrs(analytics.one("ai_otel_span"))
+            assert actual["gen_ai.input.messages"][0]["parts"][0]["content"] == decoded["otlp_input"]
+            assert decoded["wrapper_input"] == decoded["otlp_input"]
+    elif scenario in {"mcp_delivered", "mcp_handler_duration", "python_mcp_v1_callback_conversion"}:
+        import serializer_capture_mcp as round1_mcp
+
+        observed = asyncio.run(round1_mcp.exercise(setup, expected, analytics, monkeypatch))
+        for key in ("duration_ms", "timestamp_ms", "declared_timestamp_ms", "ms_since_previous_call"):
+            if key in expected:
+                assert observed[key] == expected[key], key
+        if scenario != "mcp_handler_duration":
+            for key, value in expected["decoded"].items():
+                assert (
+                    observed.get(key) if scenario == "mcp_delivered" else observed["decoded"][key]
+                ) == value, key
+        for key in ("error_type", "tool_status"):
+            if key in expected:
+                assert observed[key] == expected[key], key
     elif scenario == "documentation_contract":
         assert expected["stale_claim_count"] == 0
         assert expected["missing_required_contracts"] == 0
@@ -1783,7 +1914,7 @@ async def exercise_mcp(
     monkeypatch.setattr(mw, "_tool_properties", lambda *a, **kw: {})
     monkeypatch.setattr(mw, "_common", lambda req: {})
     events = []
-    monkeypatch.setattr(mw, "_send", lambda event, req, props: events.append((event, props)))
+    monkeypatch.setattr(mw, "_send", lambda event, req, props, **kw: events.append((event, props)))
 
     async def next_call(ctx):
         return value if complete else {"isError": status != "success", "structuredContent": value}
