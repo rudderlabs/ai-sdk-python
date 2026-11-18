@@ -1,0 +1,726 @@
+"""SDK-6017 (D2): a tool call the pause waits on is counted once, in the segment that runs it."""
+
+import json
+import threading
+
+import pytest
+
+from rudderstack.ai import configure, start_interaction
+
+MODES = ["in-process", "json"]
+
+
+def call(interaction, agent_name=None, input_tokens=10):
+    interaction.record_call(
+        provider="openai", model="gpt-4o", input_tokens=input_tokens, agent_name=agent_name
+    )
+
+
+def tool(interaction, tool_call_id, name, **kwargs):
+    interaction.record_tool_call(tool_call_ids=[tool_call_id], tool_names=[name], **kwargs)
+
+
+def portable(snapshot):
+    return json.loads(json.dumps(snapshot))
+
+
+def segments(analytics):
+    return [e["properties"] for e in analytics.named("ai_response_received")]
+
+
+def tool_counts(analytics):
+    return [p["tool_call_count"] for p in segments(analytics)]
+
+
+def tool_events(analytics, event):
+    return [
+        (e["properties"].get("tool_call_id"), e["properties"]["tool_status"]) for e in analytics.named(event)
+    ]
+
+
+def continued(first, mode):
+    """Pauses, then continues in process or in an interaction restored from the JSON snapshot."""
+    snapshot = first.pause()
+    if mode == "in-process":
+        first.resume()
+        return first
+    return start_interaction(resume=portable(snapshot))
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_is_counted_once_after_resume_with_its_declared_event_fired_once(analytics, mode):
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}}, tool_breakdown=True)
+    first = start_interaction(user_id="u")
+    call(first)
+    tool(first, "call_1", "approve_me")
+    i = continued(first, mode)
+    tool(i, "call_1", "approve_me")
+    i.record_tool_result("call_1", result="ok", error=False)
+    call(i, input_tokens=20)
+    i.end()
+    assert tool_counts(analytics) == [0, 1]
+    assert "tool_breakdown" not in segments(analytics)[0]
+    assert segments(analytics)[1]["tool_breakdown"] == [
+        {"tool_name": "approve_me", "call_count": 1, "error_count": 0}
+    ]
+    assert tool_events(analytics, "Approved") == [("call_1", "success")]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_counts_a_denied_execution_once_with_its_error_after_resume(analytics, mode):
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}}, tool_breakdown=True)
+    first = start_interaction(user_id="u")
+    call(first)
+    tool(first, "call_1", "approve_me")
+    i = continued(first, mode)
+    tool(i, "call_1", "approve_me")
+    i.record_tool_result("call_1", error=True, error_type="denied")
+    i.end()
+    assert tool_counts(analytics) == [0, 1]
+    assert segments(analytics)[1]["tool_breakdown"] == [
+        {"tool_name": "approve_me", "call_count": 1, "error_count": 1, "error_types": {"denied": 1}}
+    ]
+    assert tool_events(analytics, "Approved") == [("call_1", "denied")]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_merges_a_record_tool_result_after_resume_into_the_carried_tool(analytics, mode):
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
+    first = start_interaction(user_id="u")
+    call(first)
+    tool(first, "call_1", "approve_me")
+    i = continued(first, mode)
+    i.record_tool_result("call_1", result="ok", error=False, duration_ms=5)
+    i.end()
+    assert tool_counts(analytics) == [0, 1]
+    assert tool_events(analytics, "Approved") == [("call_1", "success")]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_counts_a_tool_still_unresolved_at_the_resumed_end_there_as_unknown(analytics, mode):
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
+    first = start_interaction(user_id="u")
+    call(first)
+    tool(first, "call_1", "approve_me")
+    i = continued(first, mode)
+    i.end()
+    assert tool_counts(analytics) == [0, 1]
+    assert tool_events(analytics, "Approved") == [("call_1", "unknown")]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_counts_a_tool_from_an_agents_earlier_call_at_pause_and_carries_one_from_its_latest_call(
+    analytics, mode
+):
+    configure(event_rules={"tools": {"lookup": {"event": "Looked Up"}}})
+    first = start_interaction(user_id="u")
+    call(first, "researcher")
+    tool(first, "early", "lookup")
+    call(first, "researcher")
+    tool(first, "late", "lookup")
+    i = continued(first, mode)
+    assert tool_events(analytics, "Looked Up") == [("early", "unknown")]
+    tool(i, "late", "lookup")
+    i.record_tool_result("late", result="ok", error=False)
+    i.end()
+    assert tool_counts(analytics) == [1, 1]
+    assert tool_events(analytics, "Looked Up") == [("early", "unknown"), ("late", "success")]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_inherits_the_previous_calls_agent_and_is_re_evaluated_at_a_second_pause(analytics, mode):
+    configure(event_rules={"tools": {"search": {"event": "Searched"}}})
+    first = start_interaction(user_id="u")
+    call(first, "researcher")
+    # No agent of its own: the researcher's, so the planner's later call leaves it pending.
+    tool(first, "r1", "search")
+    call(first, "planner")
+    second = continued(first, mode)
+    assert tool_counts(analytics) == [0]
+    call(second, "planner")
+    third = continued(second, mode)
+    # Still no later researcher call: carried again.
+    assert tool_counts(analytics) == [0, 0]
+    call(third, "researcher")
+    third.pause()
+    # The researcher moved on without running it: counted at this pause, as unknown.
+    assert tool_counts(analytics) == [0, 0, 1]
+    assert tool_events(analytics, "Searched") == [("r1", "unknown")]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_runs_its_declared_rules_when_it_settles_after_resume_not_at_pause(analytics, mode):
+    when_calls = []
+    properties_calls = []
+
+    def when(args, result):
+        when_calls.append((args, result))
+        return True
+
+    def properties(args, result):
+        properties_calls.append((args, result))
+        return {
+            "query": args.get("q", "none") if isinstance(args, dict) else "none",
+            "kind": type(result).__name__,
+        }
+
+    configure(
+        event_rules={"tools": {"search": {"event": "Searched", "when": when, "properties": properties}}}
+    )
+    first = start_interaction(user_id="u")
+    call(first)
+    tool(first, "call_1", "search", tool_args=[{"q": "raw-query"}])
+    snapshot = first.pause()
+    assert when_calls == []
+    assert properties_calls == []
+    assert len(snapshot["pending_tools"]) == 1
+    assert "rule_outcome" not in snapshot["pending_tools"][0]
+    assert "raw-query" not in json.dumps(snapshot)
+    i = first
+    if mode == "in-process":
+        first.resume()
+    else:
+        i = start_interaction(resume=portable(snapshot))
+    tool(i, "call_1", "search")
+    i.record_tool_result("call_1", result="ok", error=False)
+    i.end()
+    assert len(when_calls) == 1
+    # Snapshots carry no arguments: after a JSON restore only the execution record's are seen.
+    sent = analytics.one("Searched")["properties"]
+    assert sent["query"] == ("raw-query" if mode == "in-process" else "none")
+    assert sent["kind"] == "str"
+    assert sent["tool_status"] == "success"
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_counts_tools_without_an_id_or_with_an_outcome_at_pause_as_before(analytics, mode):
+    configure(event_rules={"tools": {"lookup": {"event": "Looked Up"}}})
+    first = start_interaction(user_id="u")
+    call(first)
+    first.record_tool_call(tool_call_ids=[None, "done"], tool_names=["lookup", "lookup"])
+    first.record_tool_result("done", result="ok", error=False)
+    i = continued(first, mode)
+    i.end()
+    assert tool_counts(analytics) == [2, 0]
+    assert tool_events(analytics, "Looked Up") == [("done", "success"), (None, "unknown")]
+
+
+def continued_fresh(first, mode):
+    """Continues from a fresh snapshot: the one taken at the pause predates what was recorded since."""
+    snapshot = first.pause()
+    if mode == "in-process":
+        first.resume()
+        return first
+    return start_interaction(resume=portable(snapshot))
+
+
+def on_first_paused_response(monkeypatch, interaction, fn):
+    """Runs ``fn`` once, inside delivery of the first paused response, as a transport callback can."""
+    send = interaction._send
+    done = []
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if event == "ai_response_received" and not done:
+            done.append(True)
+            fn()
+
+    monkeypatch.setattr(interaction, "_send", deliver)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_duration_only_result_recorded_while_paused_ends_the_wait(analytics, mode):
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
+    first = start_interaction(user_id="u")
+    call(first)
+    tool(first, "call_1", "approve_me")
+    first.pause()
+    first.record_tool_result("call_1", duration_ms=5)
+    i = continued_fresh(first, mode)
+    i.pause()
+    assert tool_counts(analytics) == [0, 1]
+    assert tool_events(analytics, "Approved") == [("call_1", "unknown")]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_duration_only_result_recorded_during_paused_delivery_ends_the_wait(analytics, monkeypatch, mode):
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
+    first = start_interaction(user_id="u")
+    call(first)
+    tool(first, "call_1", "approve_me")
+    on_first_paused_response(monkeypatch, first, lambda: first.record_tool_result("call_1", duration_ms=5))
+    i = continued_fresh(first, mode)
+    i.pause()
+    assert tool_counts(analytics) == [0, 1]
+    assert tool_events(analytics, "Approved") == [("call_1", "unknown")]
+
+
+def result_rule():
+    """``when`` passes only the real result, so an outcome frozen without it suppresses the event."""
+    calls = []
+
+    def when(args, result):
+        calls.append(result)
+        return result == "raw-result"
+
+    configure(event_rules={"tools": {"search": {"event": "Searched", "when": when}}})
+    return calls
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_rules_run_when_a_tool_recorded_unresolved_during_paused_delivery_settles_after_resume(
+    analytics, monkeypatch, mode
+):
+    when_calls = result_rule()
+    first = start_interaction(user_id="u")
+    call(first)
+    on_first_paused_response(monkeypatch, first, lambda: tool(first, "late", "search"))
+    i = continued_fresh(first, mode)
+    assert when_calls == []
+    i.record_tool_result("late", result="raw-result", error=False)
+    i.end()
+    assert tool_counts(analytics) == [0, 1]
+    assert tool_events(analytics, "Searched") == [("late", "success")]
+    assert when_calls == ["raw-result"]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_rules_are_frozen_with_the_result_when_an_awaited_tool_settles_during_paused_delivery(
+    analytics, monkeypatch, mode
+):
+    when_calls = result_rule()
+    first = start_interaction(user_id="u")
+    call(first)
+    tool(first, "call_1", "search")
+    on_first_paused_response(
+        monkeypatch, first, lambda: first.record_tool_result("call_1", result="raw-result", error=False)
+    )
+    snapshot = first.pause()
+    assert "raw-result" not in json.dumps(snapshot)
+    i = continued_fresh(first, mode)
+    i.end()
+    assert tool_counts(analytics) == [0, 1]
+    assert tool_events(analytics, "Searched") == [("call_1", "success")]
+    assert when_calls == ["raw-result"]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_rules_are_frozen_with_the_result_of_a_tool_settled_while_paused_for_a_later_snapshot(
+    analytics, mode
+):
+    when_calls = result_rule()
+    first = start_interaction(user_id="u")
+    call(first)
+    tool(first, "call_1", "search")
+    first.pause()
+    # Held: the run is still paused.
+    first.record_tool_result("call_1", result="raw-result", error=False)
+    assert when_calls == []
+    assert "raw-result" not in json.dumps(first.pause())
+    i = continued_fresh(first, mode)
+    i.end()
+    assert tool_counts(analytics) == [0, 1]
+    assert tool_events(analytics, "Searched") == [("call_1", "success")]
+    assert when_calls == ["raw-result"]
+
+
+WHERE = ["first segment", "after a JSON restore"]
+
+
+def started(where):
+    first = start_interaction(user_id="u")
+    if where == "first segment":
+        return first
+    return start_interaction(resume=portable(first.pause()))
+
+
+def later_counts(analytics, where):
+    return tool_counts(analytics)[0 if where == "first segment" else 1 :]
+
+
+def timed(interaction, start_ms, *, span=False, agent_name=None):
+    fields = {
+        "provider": "openai",
+        "model": "gpt-4o",
+        "input_tokens": 10,
+        "started_ns": start_ms * 1_000_000,
+        "ended_ns": (start_ms + 100) * 1_000_000,
+        "agent_name": agent_name,
+    }
+    if span:
+        interaction.record_span_call(**fields)
+    else:
+        interaction.record_call(**fields)
+
+
+@pytest.mark.parametrize("where", WHERE)
+@pytest.mark.parametrize("order", ["tool after", "tool before"])
+def test_a_repeat_of_a_response_id_that_names_the_agent_moves_the_call_and_its_tools_to_it(
+    analytics, where, order
+):
+    configure(event_rules={"tools": {"search": {"event": "Searched"}}})
+    i = started(where)
+    i.record_call(provider="openai", model="gpt-4o", input_tokens=10, response_id="resp_1")
+    if order == "tool before":
+        tool(i, "s1", "search")
+    # A framework reports the same response again and knows the agent.
+    i.record_call(
+        provider="openai", model="gpt-4o", input_tokens=10, response_id="resp_1", agent_name="researcher"
+    )
+    if order == "tool after":
+        tool(i, "s1", "search")
+    call(i, "researcher")
+    i.pause()
+    # The researcher moved on: the pause does not wait on its tool.
+    assert later_counts(analytics, where) == [1]
+    assert tool_events(analytics, "Searched") == [("s1", "unknown")]
+
+
+@pytest.mark.parametrize("where", WHERE)
+def test_a_twin_that_names_the_agent_leaves_a_tool_of_an_earlier_agentless_call_waiting(analytics, where):
+    configure()
+    i = started(where)
+    timed(i, 1000)
+    tool(i, "s1", "search")
+    timed(i, 3000)
+    # The second call turns out to be the planner's: no agentless call follows the tool.
+    timed(i, 3000, span=True, agent_name="planner")
+    i.pause()
+    assert later_counts(analytics, where) == [0]
+    i.record_tool_result("s1", error=False)
+    i.end()
+    assert later_counts(analytics, where) == [0, 1]
+
+
+@pytest.mark.parametrize("where", WHERE)
+def test_a_twin_recorded_while_a_pause_settles_its_tool_events_ends_the_wait_before_the_totals(
+    analytics, monkeypatch, where
+):
+    configure(event_rules={"tools": {"search": {"event": "Searched"}, "lookup": {"event": "Looked Up"}}})
+    i = started(where)
+    tool(i, "s1", "search", agent_name="researcher")
+    timed(i, 1000)
+    i.record_tool_call(tool_names=["lookup"])
+    send = i._send
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        # The span twin names the researcher for the call after its tool, in the last callback.
+        if event == "Looked Up":
+            timed(i, 1000, span=True, agent_name="researcher")
+
+    monkeypatch.setattr(i, "_send", deliver)
+    i.pause()
+    assert later_counts(analytics, where) == [2]
+    assert tool_events(analytics, "Searched") == [("s1", "unknown")]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_call_from_another_thread_after_a_tool_pass_still_fires_the_tool_the_pause_counts(analytics, mode):
+    """Each call ends a wait after the pass that skipped its tool; the totals and the events agree."""
+    raced = set()
+
+    def concurrently(agent):
+        if agent not in raced:
+            raced.add(agent)
+            thread = threading.Thread(target=lambda: call(i, agent, 20))
+            thread.start()
+            thread.join()
+        return True
+
+    configure(
+        event_rules={
+            "tools": {
+                "lookup": {"event": "Looked Up", "when": lambda args, result: concurrently("researcher")},
+                "search": {"event": "Searched", "when": lambda args, result: concurrently("planner")},
+                "plan": {"event": "Planned"},
+            }
+        }
+    )
+    i = start_interaction(user_id="u")
+    call(i, "researcher")
+    tool(i, "s1", "search", agent_name="researcher")
+    tool(i, "p1", "plan", agent_name="planner")
+    i.record_tool_call(tool_names=["lookup"])
+    i = continued(i, mode)
+    assert tool_counts(analytics) == [3]
+    assert tool_events(analytics, "Searched") == [("s1", "unknown")]
+    assert tool_events(analytics, "Planned") == [("p1", "unknown")]
+    i.end()
+    assert tool_counts(analytics) == [3, 0]
+    assert len(analytics.named("Planned")) == 1
+
+
+def capped():
+    configure(
+        limits={"max_calls_per_interaction": 1},
+        event_rules={"tools": {"approve_me": {"event": "Approved"}, "lookup": {"event": "Looked Up"}}},
+        tool_breakdown=True,
+        on_error=lambda error, info: None,
+    )
+
+
+def capped_start():
+    """One settled tool fills the cap; the next one is recorded past it."""
+    i = start_interaction(user_id="u")
+    call(i)
+    tool(i, "done", "lookup")
+    i.record_tool_result("done", result="ok", error=False)
+    return i
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_tool_past_the_cap_is_carried_when_the_pause_waits_on_it_and_counted_once(analytics, mode):
+    capped()
+    first = capped_start()
+    tool(first, "wait", "approve_me")
+    i = continued(first, mode)
+    tool(i, "wait", "approve_me")
+    i.record_tool_result("wait", result="ok", error=False)
+    i.end()
+    assert tool_counts(analytics) == [1, 1]
+    # Carried into a segment with room: an ordinary tool there, with its event.
+    assert tool_events(analytics, "Approved") == [("wait", "success")]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_tool_past_the_cap_is_counted_at_pause_without_an_event_when_its_agent_made_a_later_call(
+    analytics, mode
+):
+    capped()
+    first = capped_start()
+    tool(first, "wait", "approve_me")
+    call(first)
+    i = continued(first, mode)
+    i.end()
+    assert tool_counts(analytics) == [2, 0]
+    assert analytics.named("Approved") == []
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("ran", ["record", "span", "result", "duration"])
+def test_a_tool_past_the_cap_is_counted_once_when_it_runs_in_the_segment_that_recorded_it(
+    analytics, mode, ran
+):
+    capped()
+    first = capped_start()
+    tool(first, "wait", "approve_me")
+    if ran == "record":
+        tool(first, "wait", "approve_me")
+    elif ran == "span":
+        first.record_tool_call(tool_names=["approve_me"], span=True)
+    elif ran == "result":
+        first.record_tool_result("wait", result="ok", error=False)
+    else:
+        first.record_tool_result("wait", duration_ms=5)
+    # A repeated record alone is not an execution: the pause still waits on the tool.
+    expected = [1, 1] if ran == "record" else [2, 0]
+    i = continued(first, mode)
+    i.end()
+    assert tool_counts(analytics) == expected
+    if ran != "record":
+        # Past the cap only its identity is counted: no outcome, no event.
+        breakdown = segments(analytics)[0]["tool_breakdown"]
+        assert len(breakdown) == 2
+        assert {"tool_name": "approve_me", "call_count": 1} in breakdown
+        assert analytics.named("Approved") == []
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_tool_past_the_cap_recorded_during_paused_delivery_stays_past_it(analytics, monkeypatch, mode):
+    capped()
+    first = start_interaction(user_id="u")
+    call(first)
+
+    def late():
+        tool(first, "kept", "lookup")
+        tool(first, "wait", "approve_me")
+
+    on_first_paused_response(monkeypatch, first, late)
+    second = continued(first, mode)
+    second.record_tool_result("kept", error=False)
+    third = continued(second, mode)
+    # No event while past the cap; the next pause waits on it and carries it.
+    assert tool_counts(analytics) == [0, 1]
+    third.record_tool_result("wait", error=False)
+    third.end()
+    assert tool_counts(analytics) == [0, 1, 1]
+    assert tool_events(analytics, "Looked Up") == [("kept", "success")]
+    assert tool_events(analytics, "Approved") == [("wait", "success")]
+
+
+def test_a_tool_past_the_cap_is_never_counted_when_the_run_ends_while_paused(analytics):
+    capped()
+    first = capped_start()
+    tool(first, "wait", "approve_me")
+    first.pause()
+    first.end()
+    assert tool_counts(analytics) == [1, 0]
+
+
+def test_a_tool_past_the_cap_counts_as_unknown_at_the_end_of_the_segment_that_recorded_it(analytics):
+    capped()
+    first = capped_start()
+    tool(first, "wait", "approve_me")
+    first.end()
+    assert tool_counts(analytics) == [2]
+    assert analytics.named("Approved") == []
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_an_unsettled_tool_keeps_its_rules_for_its_result_when_a_paused_run_is_snapshotted_again(
+    analytics, mode
+):
+    when_calls = result_rule()
+    i = start_interaction(user_id="u")
+    call(i)
+    tool(i, "call_1", "search")
+    i.pause()
+    # Seen, so no longer waited on, but without an outcome yet.
+    i.record_tool_result("call_1", duration_ms=5)
+    i = continued_fresh(i, mode)
+    assert when_calls == []
+    i.record_tool_result("call_1", result="raw-result", error=False)
+    i.end()
+    assert tool_counts(analytics) == [0, 1]
+    assert tool_events(analytics, "Searched") == [("call_1", "success")]
+
+
+def test_never_counts_a_pending_tool_of_a_run_that_is_not_resumed(analytics):
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
+    i = start_interaction(user_id="u")
+    call(i)
+    tool(i, "call_1", "approve_me")
+    snapshot = i.pause()
+    assert tool_counts(analytics) == [0]
+    assert analytics.named("Approved") == []
+    [pending] = snapshot["pending_tools"]
+    assert (pending["tool_call_id"], pending["tool_name"], pending["settled"]) == (
+        "call_1",
+        "approve_me",
+        False,
+    )
+
+
+@pytest.mark.parametrize("status", [None, "cancelled", "error"])
+def test_never_counts_a_tool_the_pause_still_waits_on_when_the_run_ends_while_paused(analytics, status):
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}}, tool_breakdown=True)
+    i = start_interaction(user_id="u")
+    call(i)
+    tool(i, "call_1", "approve_me")
+    i.pause()
+    i.end(status=status)
+    assert tool_counts(analytics) == [0, 0]
+    assert "tool_breakdown" not in segments(analytics)[1]
+    assert analytics.named("Approved") == []
+
+
+def test_counts_a_tool_settled_while_paused_and_not_one_still_waited_on_when_the_run_ends_paused(analytics):
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
+    i = start_interaction(user_id="u")
+    call(i)
+    i.record_tool_call(tool_call_ids=["denied", "waiting"], tool_names=["approve_me", "approve_me"])
+    i.pause()
+    i.record_tool_result("denied", error=True, error_type="denied")
+    i.end(status="cancelled")
+    assert tool_counts(analytics) == [0, 1]
+    assert tool_events(analytics, "Approved") == [("denied", "denied")]
+
+
+def restored_without_agent_key(agent_name=None):
+    first = start_interaction(user_id="u")
+    call(first, "planner")
+    tool(first, "call_1", "approve_me", agent_name=agent_name)
+    snapshot = portable(first.pause())
+    assert len(snapshot["pending_tools"]) == 1
+    del snapshot["pending_tools"][0]["agent_key"]
+    return start_interaction(resume=snapshot)
+
+
+def test_snapshot_written_before_agent_key_restores_its_pending_tool_and_counts_it_once_with_its_outcome(
+    analytics,
+):
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
+    i = restored_without_agent_key()
+    i.record_tool_result("call_1", error=False)
+    i.end()
+    assert tool_counts(analytics) == [0, 1]
+    assert tool_events(analytics, "Approved") == [("call_1", "success")]
+
+
+def test_snapshot_written_before_agent_key_keys_a_pending_tool_by_its_own_agent_name(analytics):
+    i = restored_without_agent_key("planner")
+    # The planner's next call settles its wait, so a later pause counts the tool.
+    call(i, "planner")
+    i.pause()
+    assert tool_counts(analytics) == [0, 1]
+
+
+def test_writes_an_empty_agent_key_for_an_agentless_tool_that_was_given_an_agent_later(analytics):
+    configure()
+    i = start_interaction(user_id="u")
+    call(i)
+    tool(i, "keyless", "approve_me")
+    tool(i, "keyless", "approve_me", agent_name="researcher")
+    tool(i, "plain", "approve_me")
+    tool(i, "own", "approve_me", agent_name="planner")
+    tools = portable(i.pause())["pending_tools"]
+    assert [(t["tool_call_id"], t.get("agent_name"), t.get("agent_key")) for t in tools] == [
+        ("keyless", "researcher", ""),
+        # The key equals what restore falls back to: left out.
+        ("plain", None, None),
+        ("own", "planner", "planner"),
+    ]
+
+
+def test_recording_the_awaited_tool_resumes_the_paused_run(analytics):
+    """As in Node.js, a record merged into a carried tool resumes the run, like any record."""
+    configure()
+    interaction = start_interaction(user_id="u")
+    call(interaction)
+    tool(interaction, "call_1", "approve_me")
+    interaction.pause()
+    tool(interaction, "call_1", "approve_me")
+    assert not interaction.paused
+    interaction.record_tool_result("call_1", error=False)
+    interaction.pause()
+    assert tool_counts(analytics) == [0, 1]
+
+
+def test_holds_the_declared_event_of_a_tool_settled_while_paused(analytics):
+    """As in Node.js, the event waits for the run to go on; a run never resumed sends nothing."""
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
+    interaction = start_interaction(user_id="u")
+    call(interaction)
+    tool(interaction, "call_1", "approve_me")
+    interaction.pause()
+    interaction.record_tool_result("call_1", error=False)
+    assert analytics.named("Approved") == []
+    interaction.end()
+    assert tool_events(analytics, "Approved") == [("call_1", "success")]
+    assert tool_counts(analytics) == [0, 1]
+
+
+@pytest.mark.parametrize("cap", [1, 3])
+@pytest.mark.parametrize("mode", MODES)
+def test_approval_tool_flood_is_bounded_at_twice_the_cap(analytics, cap, mode):
+    configure(limits={"max_calls_per_interaction": cap}, tool_breakdown=True)
+    first = start_interaction(user_id="u")
+    call(first)
+    flood = 20 * cap
+    for n in range(flood):
+        tool(first, f"wait{n}", "approve_me")
+    snapshot = first.pause()
+    assert len(snapshot["pending_tools"]) == 2 * cap
+    assert len(first.pause()["pending_tools"]) == 2 * cap
+    assert tool_counts(analytics) == [flood - 2 * cap]
+    if mode == "json":
+        i = start_interaction(resume=portable(snapshot))
+    else:
+        first.resume()
+        i = first
+    for n in range(2 * cap):
+        i.record_tool_result(f"wait{n}", result="ok", error=False)
+    i.end()
+    assert tool_counts(analytics) == [flood - 2 * cap, 2 * cap]
+    assert sum(tool_counts(analytics)) == flood

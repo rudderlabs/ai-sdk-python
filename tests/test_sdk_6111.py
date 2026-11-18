@@ -102,7 +102,8 @@ def test_p2_tool_recorded_by_synchronous_track_callback_during_paused_call_deliv
         send(event, props, timestamp)
         if event == "ai_llm_response_received" and not entered:
             entered.append(True)
-            interaction.record_tool_call(tool_call_ids=["call_1"], tool_names=["lookup"])
+            # No ID: the pause does not wait on it (SDK-6017), so it is counted now.
+            interaction.record_tool_call(tool_names=["lookup"])
 
     monkeypatch.setattr(interaction, "_send", deliver)
     interaction.pause()
