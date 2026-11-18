@@ -41,6 +41,7 @@ set from their ``name``), an ``agent:<name>`` tag, or the root graph/agent run n
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 import time
@@ -55,7 +56,9 @@ from langchain_core.messages import ToolMessage
 from . import _core
 from ._bounded import BoundedDict
 from ._call_content import (
+    Projection,
     blob_part,
+    capture_value,
     file_ref_part,
     message,
     messages,
@@ -73,7 +76,9 @@ from ._core import (
     AnalyticsClient,
     Interaction,
     Trigger,
+    _call_details,
     answer_error_type_for_exception,
+    call_details,
     current_interaction,
     error_type_for_exception,
     mark_recorded,
@@ -82,7 +87,7 @@ from ._core import (
     status_for_exception,
     was_recorded,
 )
-from ._intercept import parse_arguments
+from ._intercept import get, parse_arguments
 from ._langchain_spans import callback as span_callback
 from ._providers import gemini_finish_reason, normalize_provider
 from ._redact import MAX_CHARS
@@ -256,14 +261,14 @@ def _tool_content(content: Any) -> Any:
 
 def _message_tool_calls(msg: Any) -> list[dict[str, Any]]:
     """Tool calls an AI message carries: LangChain's ``tool_calls``, else the OpenAI-shaped kwargs."""
-    own = getattr(msg, "tool_calls", None)
+    own = get(msg, "tool_calls", None)
     if isinstance(own, list) and own:
         parts: list[dict[str, Any]] = []
         for c in own:
             c = _mapping(c) or {}
             parts += tool_call_part(c.get("id"), c.get("name"), c.get("args"))
         return parts
-    raw = (getattr(msg, "additional_kwargs", None) or {}).get("tool_calls")
+    raw = (get(msg, "additional_kwargs", None) or {}).get("tool_calls")
     parts = []
     for c in raw if isinstance(raw, list) else []:
         c = _mapping(c) or {}
@@ -278,15 +283,13 @@ def _chat_messages(prompt: Any) -> list[dict[str, Any]]:
         return []
     out: list[dict[str, Any] | None] = []
     for msg in prompt:
-        kind = _text(getattr(msg, "type", None))
+        kind = _text(get(msg, "type", None))
         # A generic ChatMessage carries its own role.
-        role = _CONTENT_ROLES.get(kind or "") or _text(getattr(msg, "role", None)) or kind or "user"
-        content = getattr(msg, "content", None)
+        role = _CONTENT_ROLES.get(kind or "") or _text(get(msg, "role", None)) or kind or "user"
+        content = get(msg, "content", None)
         if role == "tool":
             out.append(
-                message(
-                    "tool", [tool_response_part(getattr(msg, "tool_call_id", None), _tool_content(content))]
-                )
+                message("tool", [tool_response_part(get(msg, "tool_call_id", None), _tool_content(content))])
             )
             continue
         calls = _message_tool_calls(msg) if role == "assistant" else []
@@ -317,7 +320,7 @@ class _Content:
     __slots__ = ("input", "text", "tool_chunks")
 
     def __init__(self) -> None:
-        self.input: list[dict[str, Any]] | None = None
+        self.input: Any = None
         self.text = ""
         self.tool_chunks: dict[int, dict[str, Any]] = {}
 
@@ -325,6 +328,7 @@ class _Content:
 class _RunInfo:
     __slots__ = (
         "agent_name",
+        "capture",
         "content",
         "first_token_ns",
         "interaction",
@@ -358,6 +362,7 @@ class _RunInfo:
         self.usage: dict[str, int] = {}  # a model run's usage streamed so far
         self.open_call: _OpenModelCall | None = None
         self.content: _Content | None = None
+        self.capture: Any = None  # the model run's output pass, shared by its span and its call event
         self.seen = _clock()  # the last callback for this run
 
 
@@ -706,7 +711,8 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         if info is not None and messages:
             safe_call(info.interaction._note_request, [_as_dict(m) for m in messages[0]])
             if info.content is not None:
-                info.content.input = safe_call(_chat_messages, messages[0])
+                with info.interaction._sdk_scope():
+                    info.content.input = safe_call(capture_value, messages[0], _chat_messages)
 
     @span_callback
     def on_llm_start(
@@ -752,7 +758,8 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         info.content = (
             _Content()
             if info.interaction.captures_call_content
-            or (_core._config.emit_spans and info.interaction.captures_span_content)
+            or (_core._config.emit_spans and info.interaction.capture.spans.messages)  # chat span messages
+            or info.interaction._wants_text  # a classifier or evaluator reads the serializers' view
             else None
         )
         info.open_call = _OpenModelCall(self, run_id)
@@ -883,36 +890,42 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         content_fields: dict[str, Any] = (
             {
                 "input_messages": info.content.input,
-                "output_text": _text(getattr(generation, "text", None)),
-                "output_tool_calls": _generation_tool_calls(message),
+                "output_text": Projection(generation, lambda v: _text(get(v, "text"))),
+                "output_tool_calls": Projection(message, _generation_tool_calls),
             }
             if info.content is not None
             else {}
         )
-        info.interaction.record_call(
-            provider=info.provider,
-            model=_text(metadata.get("model_name"))
-            or _text(metadata.get("model"))
-            or _text(extra.get("model"))
-            or info.model,
-            # usage_metadata.input_tokens already includes cache reads and writes
-            input_tokens=(usage or {}).get("input_tokens", 0) or 0,
-            output_tokens=(usage or {}).get("output_tokens", 0) or 0,
-            reasoning_tokens=_reasoning_tokens(usage or {}),
-            cached_input_tokens=details.get("cache_read", 0) or 0,
-            cache_write_tokens=_cache_write(details),
-            cache_write_1h_tokens=details.get("ephemeral_1h_input_tokens", 0) or 0,
-            agent_name=info.agent_name,
-            # provider ID: dedupes with the provider wrappers
-            response_id=_text(metadata.get("id"))
-            or _text((response.llm_output or {}).get("id"))
-            or message_id,
-            finish_reason=_finish_reason(info.provider, metadata, extra, generation),
-            usage_known=usage is not None,
-            started_ns=info.started_ns,
-            first_token_ns=info.first_token_ns,
-            **content_fields,
-        )
+        capture, info.capture = getattr(info, "capture", None), None
+        with (
+            call_details({**(_call_details.get() or {}), "content_capture": capture})
+            if capture is not None
+            else contextlib.nullcontext()
+        ):
+            info.interaction.record_call(
+                provider=info.provider,
+                model=_text(metadata.get("model_name"))
+                or _text(metadata.get("model"))
+                or _text(extra.get("model"))
+                or info.model,
+                # usage_metadata.input_tokens already includes cache reads and writes
+                input_tokens=(usage or {}).get("input_tokens", 0) or 0,
+                output_tokens=(usage or {}).get("output_tokens", 0) or 0,
+                reasoning_tokens=_reasoning_tokens(usage or {}),
+                cached_input_tokens=details.get("cache_read", 0) or 0,
+                cache_write_tokens=_cache_write(details),
+                cache_write_1h_tokens=details.get("ephemeral_1h_input_tokens", 0) or 0,
+                agent_name=info.agent_name,
+                # provider ID: dedupes with the provider wrappers
+                response_id=_text(metadata.get("id"))
+                or _text((response.llm_output or {}).get("id"))
+                or message_id,
+                finish_reason=_finish_reason(info.provider, metadata, extra, generation),
+                usage_known=usage is not None,
+                started_ns=info.started_ns,
+                first_token_ns=info.first_token_ns,
+                **content_fields,
+            )
 
     # ------------------------------------------------------------ tools
 

@@ -18,11 +18,12 @@ from __future__ import annotations
 
 import functools
 import inspect
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from typing import Any, cast
 
 from ._call_content import (
+    Projection,
     audio_mime,
     blob_part,
     file_ref_part,
@@ -47,6 +48,8 @@ from ._intercept import (
     get,
     parse_arguments,
     request_input,
+    shown_arguments,
+    shown_child,
 )
 from ._providers import reported_cost
 from ._proxy import ClientProxy, Interceptor, Path, unwrap
@@ -119,7 +122,7 @@ def _openai_parts(content: Any) -> list[dict[str, Any]]:
 
 def _text_or_parts(content: Any) -> Any:
     """A tool result's content: text as a string, anything else as its parts."""
-    if isinstance(content, str) or content is None:
+    if isinstance(content, str | Mapping) or content is None:
         return content
     return response_of(_openai_parts(content))
 
@@ -225,9 +228,13 @@ def _record_chat_tool_results(interaction: Interaction, kwargs: dict[str, Any]) 
     """
     for message in kwargs.get("messages") or []:
         if get(message, "role") == "tool" and get(message, "tool_call_id"):
+            result = parse_tool_output(get(message, "content"))
             interaction.record_tool_result(
                 get(message, "tool_call_id"),
-                **tool_result_outcome(result=parse_tool_output(get(message, "content")), result_parsed=True),
+                _capture_result=Projection(
+                    message, lambda m: parse_tool_output(get(m, "content")), fallback=result
+                ),
+                **tool_result_outcome(result=result, result_parsed=True),
             )
 
 
@@ -297,14 +304,14 @@ def _content(
     build: Callable[[dict[str, Any]], list[dict[str, Any]]],
     request: Any,
     output_text: Any,
-    calls: list[dict[str, Any]],
+    calls: Any,
 ) -> dict[str, Any]:
     """Per-call content for ``record_call``: nothing unless the call's content is captured."""
-    if not interaction.captures_wrapper_content:
+    if not (interaction.captures_wrapper_content or interaction._wants_text):
         return {}
     return {
         "input_messages": request_input(interaction, build, request) if isinstance(request, dict) else None,
-        "output_text": output_text if isinstance(output_text, str) and output_text else None,
+        "output_text": output_text,
         "output_tool_calls": calls or None,
     }
 
@@ -347,8 +354,11 @@ def _record_chat_completion(provider: str) -> Any:
                 interaction,
                 _chat_input_messages,
                 _request,
-                get(get(choices[0], "message"), "content") if choices else None,
-                _chat_tool_calls(tool_calls),
+                Projection(get(choices[0], "message"), lambda m: get(m, "content")) if choices else None,
+                Projection(
+                    [get(c, "message") for c in choices],
+                    lambda ms: _chat_tool_calls([t for m in ms for t in get(m, "tool_calls") or []]),
+                ),
             ),
         )
         if not recorded:  # a repeated response (same ID) must not add its tool calls again
@@ -358,9 +368,32 @@ def _record_chat_completion(provider: str) -> Any:
                 tool_call_ids=[get(call, "id") for call in tool_calls],
                 tool_names=[_chat_tool_name(call) for call in tool_calls],
                 tool_args=[_chat_tool_arguments(call) for call in tool_calls],
+                _capture_args=_chat_capture_args([get(c, "message") for c in choices]),
             )
 
     return on_response
+
+
+def _chat_capture_args(messages: list[Any]) -> list[Projection]:
+    """Each tool call's arguments as its message's serializers show them; ``None`` for a call left out."""
+
+    def shown(call: Any, position: int, message: Any) -> Any:
+        return _chat_tool_arguments(shown_child(get(message, "tool_calls"), call, position, _call_id))
+
+    return [
+        Projection(message, functools.partial(shown, call, position))
+        for message in messages
+        for position, call in enumerate(get(message, "tool_calls") or [])
+    ]
+
+
+def _call_id(call: Any) -> Any:
+    return get(call, "id")
+
+
+def _stream_index(call: Any) -> Any:
+    """A streamed tool call's ``index``: it matches the call across a delta's views."""
+    return get(call, "index")
 
 
 def _usage_injector(stream_usage: bool | None, rejected_hosts: set[str], host: str) -> Any:
@@ -410,6 +443,7 @@ class _ChatStreamObserver(BaseStreamObserver):
         self.tool_ids: dict[tuple[Any, Any], str | None] = {}
         self.tool_names_by_key: dict[tuple[Any, Any], str | None] = {}
         self.arguments_by_key: dict[tuple[Any, Any], list[str]] = {}
+        self.shown_by_key: dict[tuple[Any, Any], list[str]] = {}  # as the tool call's serializer shows it
 
     def on_chunk(self, chunk: Any) -> bool:
         self.model = get(chunk, "model") or self.model
@@ -427,11 +461,12 @@ class _ChatStreamObserver(BaseStreamObserver):
         choices = get(chunk, "choices") or []
         for choice in choices:
             delta = get(choice, "delta")
+            shown_delta = self.shown(delta)  # one serializer pass for the delta's text and tool calls
             if get(delta, "content") or get(delta, "refusal") or get(delta, "tool_calls"):
                 self.note_first_token()
             if get(delta, "content") and get(choice, "index", 0) == 0:  # the primary choice
-                self.add_text(get(delta, "content"))
-            for tool_call in get(delta, "tool_calls") or []:
+                self.add_text(get(shown_delta, "content"))
+            for position, tool_call in enumerate(get(delta, "tool_calls") or []):
                 key = (get(choice, "index"), get(tool_call, "index"))
                 self.tool_ids[key] = self.tool_ids.get(key) or get(tool_call, "id")
                 self.tool_names_by_key[key] = self.tool_names_by_key.get(key) or _chat_tool_name(tool_call)
@@ -439,6 +474,10 @@ class _ChatStreamObserver(BaseStreamObserver):
                 piece = get(get(tool_call, "function"), "arguments") or get(get(tool_call, "custom"), "input")
                 if piece:
                     self.arguments_by_key.setdefault(key, []).append(piece)
+                    shown = shown_child(get(shown_delta, "tool_calls"), tool_call, position, _stream_index)
+                    self.shown_by_key.setdefault(key, []).append(
+                        get(get(shown, "function"), "arguments") or get(get(shown, "custom"), "input") or ""
+                    )
             if get(choice, "finish_reason") and get(choice, "index", 0) == 0:  # the primary choice
                 self.finish_reason = get(choice, "finish_reason")
         # Hide the usage-only chunk we asked for, so the caller sees no difference.
@@ -457,6 +496,11 @@ class _ChatStreamObserver(BaseStreamObserver):
             parse_arguments("".join(self.arguments_by_key[key])) if key in self.arguments_by_key else None
             for key in self.tool_ids
         ]
+        self.tool_shown = {
+            at: shown_arguments(self.shown_by_key[key])
+            for at, key in enumerate(self.tool_ids)
+            if key in self.shown_by_key
+        }
         super().finish(status, exc)
 
 
@@ -491,6 +535,16 @@ def _response_tool_arguments(item: Any) -> Any:
     return parse_arguments(get(item, "arguments") or get(item, "input"))
 
 
+def _shown_response_arguments(item: Any, position: int, response: Any) -> Any:
+    """``item``'s arguments as the response's serializers show it; ``None`` for an item left out."""
+    shown = [i for i in get(response, "output") or [] if str(get(i, "type") or "").endswith("_call")]
+    return _response_tool_arguments(shown_child(shown, item, position, _response_item_id))
+
+
+def _response_item_id(item: Any) -> Any:
+    return get(item, "call_id") or get(item, "id")
+
+
 def _record_response_tool_results(interaction: Interaction, kwargs: dict[str, Any]) -> None:
     """Results of this interaction's tool calls, from the ``*_call_output`` input items sent back."""
     items = kwargs.get("input")
@@ -498,9 +552,13 @@ def _record_response_tool_results(interaction: Interaction, kwargs: dict[str, An
         return
     for item in items:
         if str(get(item, "type") or "").endswith("_call_output") and get(item, "call_id"):
+            result = parse_tool_output(get(item, "output"))
             interaction.record_tool_result(
                 get(item, "call_id"),
-                **tool_result_outcome(result=parse_tool_output(get(item, "output")), result_parsed=True),
+                _capture_result=Projection(
+                    item, lambda i: parse_tool_output(get(i, "output")), fallback=result
+                ),
+                **tool_result_outcome(result=result, result_parsed=True),
             )
 
 
@@ -535,9 +593,6 @@ def _record_response(provider: str) -> Any:
         # items of type "*_call". Their results ("*_call_output") and mcp_list_tools don't count.
         tool_calls_items = [item for item in output if str(get(item, "type") or "").endswith("_call")]
         interaction._note_answer(_responses_text(output))
-        tool_calls_out = tool_calls(
-            [{"name": _response_tool_name(i), "args": _response_tool_arguments(i)} for i in tool_calls_items]
-        )
         status = get(response, "status")
         # A failed or cancelled response arrives as a normal object, not an exception. The
         # provider's failure code (e.g. server_error) is not a spec error_type: it maps to api_error.
@@ -583,8 +638,17 @@ def _record_response(provider: str) -> Any:
                 interaction,
                 _responses_input_messages,
                 _request,
-                get(response, "output_text") or _responses_text(output),
-                tool_calls_out,
+                Projection(response, lambda r: get(r, "output_text") or _responses_text(get(r, "output"))),
+                Projection(
+                    response,
+                    lambda r: tool_calls(
+                        [
+                            {"name": _response_tool_name(i), "args": _response_tool_arguments(i)}
+                            for i in get(r, "output") or []
+                            if str(get(i, "type") or "").endswith("_call")
+                        ]
+                    ),
+                ),
             ),
         )
         if not recorded:  # a repeated response (same ID) must not add its tool calls again
@@ -595,6 +659,10 @@ def _record_response(provider: str) -> Any:
                 tool_call_ids=ids,
                 tool_names=[_response_tool_name(item) for item in tool_calls_items],
                 tool_args=[_response_tool_arguments(item) for item in tool_calls_items],
+                _capture_args=[
+                    Projection(response, functools.partial(_shown_response_arguments, item, position))
+                    for position, item in enumerate(tool_calls_items)
+                ],
                 mcp_servers=[_response_mcp_server(item) for item in tool_calls_items],
             )
 
@@ -621,7 +689,7 @@ class _ResponsesStreamObserver(BaseStreamObserver):
         if kind.endswith(".delta"):
             self.note_first_token()
         if kind == "response.output_text.delta" and isinstance(get(chunk, "delta"), str):
-            self.add_text(get(chunk, "delta"))
+            self.add_text(get(self.shown(chunk), "delta"))
         response = get(chunk, "response")
         if response is not None:
             self.model = get(response, "model") or self.model
@@ -642,12 +710,15 @@ class _ResponsesStreamObserver(BaseStreamObserver):
                 self.tool_call_ids.append(get(item, "call_id") or get(item, "id"))
                 self.tool_names.append(_response_tool_name(item))
                 self.tool_args.append(_response_tool_arguments(item))
+                self.tool_shown[len(self.tool_args) - 1] = _response_tool_arguments(self.shown(item))
                 self.mcp_servers.append(_response_mcp_server(item))
         elif kind == "response.output_item.done":  # the item with its full arguments
             item = get(chunk, "item")
             item_id = get(item, "call_id") or get(item, "id")
             if item_id in self.tool_call_ids:
-                self.tool_args[self.tool_call_ids.index(item_id)] = _response_tool_arguments(item)
+                at = self.tool_call_ids.index(item_id)
+                self.tool_args[at] = _response_tool_arguments(item)
+                self.tool_shown[at] = _response_tool_arguments(self.shown(item))
         return True
 
     def finish(self, status: str | None, exc: BaseException | None) -> None:
@@ -687,6 +758,7 @@ class _ResponsesStreamObserver(BaseStreamObserver):
                     tool_call_ids=self.tool_call_ids,
                     tool_names=self.tool_names,
                     tool_args=self.tool_args,
+                    _capture_args=self.capture_args(),
                     mcp_servers=self.mcp_servers,
                 )
             if self.ephemeral:

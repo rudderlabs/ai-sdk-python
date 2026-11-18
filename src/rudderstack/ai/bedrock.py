@@ -6,15 +6,21 @@ that create a real client. Both ``converse`` and ``converse_stream`` are tracked
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import time
 from collections.abc import Callable
 from typing import Any, cast
 
 from ._call_content import (
+    Projection,
+    _Pass,
     blob_part,
+    capture_value,
     messages,
     other_part,
     reasoning_part,
+    release_call_capture,
     response_of,
     text_part,
     tool_call_part,
@@ -36,6 +42,8 @@ from ._intercept import (
     guarded_stream,
     parse_arguments,
     record_error,
+    shown_arguments,
+    shown_child,
     tool_result_value,
     wrap_stream,
 )
@@ -188,12 +196,16 @@ def _record_tool_results(interaction: Interaction, kwargs: dict[str, Any]) -> No
         for block in get(message, "content", []) or []:
             result = get(block, "toolResult")
             if result is not None and get(result, "toolUseId"):
+                output = _tool_result_content(get(result, "content"))
                 interaction.record_tool_result(
                     get(result, "toolUseId"),
+                    _capture_result=Projection(
+                        result, lambda r: _tool_result_content(get(r, "content")), fallback=output
+                    ),
                     **tool_result_outcome(
                         result_parsed=True,
                         error=get(result, "status") == "error",
-                        result=_tool_result_content(get(result, "content")),
+                        result=output,
                     ),
                 )
 
@@ -203,6 +215,12 @@ def _response_id(response: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _shown_tool_input(tool: Any, position: int, blocks: Any) -> Any:
+    """``tool``'s input as its content block's serializers show it; ``None`` for a block left out."""
+    shown = [t for b in blocks or [] if (t := get(b, "toolUse")) is not None]
+    return get(shown_child(shown, tool, position, lambda t: get(t, "toolUseId")), "input")
+
+
 def _record_response(interaction: Interaction, response: Any, model: str | None, started_ns: int) -> None:
     usage = get(response, "usage")
     input_tokens, output_tokens, cache_read, cache_write = _normalise_usage(usage)
@@ -210,12 +228,19 @@ def _record_response(interaction: Interaction, response: Any, model: str | None,
     tools = [get(block, "toolUse") for block in content if get(block, "toolUse") is not None]
     interaction._note_answer("".join(get(block, "text") or "" for block in content))
     interaction.record_call(
-        output_text="".join(get(block, "text") or "" for block in content) or None,
-        output_tool_calls=(
-            tool_calls([{"name": get(t, "name"), "args": get(t, "input")} for t in tools])
-            if tools and interaction.captures_wrapper_content
-            else None
-        ),
+        output_text=Projection(content, lambda blocks: "".join(get(b, "text") or "" for b in blocks) or None),
+        output_tool_calls=Projection(
+            content,
+            lambda blocks: tool_calls(
+                [
+                    {"name": get(t, "name"), "args": get(t, "input")}
+                    for b in blocks
+                    if (t := get(b, "toolUse")) is not None
+                ]
+            ),
+        )
+        if interaction.captures_wrapper_content
+        else None,
         provider=PROVIDER,
         model=model,
         input_tokens=input_tokens,
@@ -232,6 +257,10 @@ def _record_response(interaction: Interaction, response: Any, model: str | None,
             tool_call_ids=[get(tool, "toolUseId") for tool in tools],
             tool_names=[get(tool, "name") for tool in tools],
             tool_args=[get(tool, "input") for tool in tools],
+            _capture_args=[
+                Projection(content, functools.partial(_shown_tool_input, tool, position))
+                for position, tool in enumerate(tools)
+            ],
         )
 
 
@@ -239,6 +268,7 @@ class _ConverseStreamObserver(BaseStreamObserver):
     def __init__(self, interaction: Interaction, ephemeral: bool, model: str | None) -> None:
         super().__init__(interaction, ephemeral, model, PROVIDER)
         self.input_json: dict[Any, list[str]] = {}
+        self.shown_json: dict[Any, list[str]] = {}  # the same, as the delta's serializer shows it
         self.tool_positions: dict[Any, int] = {}
         self.stopped = False
 
@@ -254,12 +284,14 @@ class _ConverseStreamObserver(BaseStreamObserver):
         if delta_event is not None:
             self.note_first_token()
             delta = get(delta_event, "delta")
-            if get(delta, "text") is not None:
-                self.add_text(get(delta, "text"))
             tool_delta = get(delta, "toolUse")
+            shown = self.shown(delta)  # one serializer pass for the delta's text and tool input
+            if get(delta, "text") is not None:
+                self.add_text(get(shown, "text"))
             if tool_delta is not None:
                 index = get(delta_event, "contentBlockIndex")
                 self.input_json.setdefault(index, []).append(get(tool_delta, "input") or "")
+                self.shown_json.setdefault(index, []).append(get(get(shown, "toolUse"), "input") or "")
         stop = get(chunk, "messageStop")
         if stop is not None:
             self.stopped = True
@@ -278,6 +310,9 @@ class _ConverseStreamObserver(BaseStreamObserver):
         for index, parts in self.input_json.items():
             if index in self.tool_positions and "".join(parts):
                 self.tool_args[self.tool_positions[index]] = parse_arguments("".join(parts))
+                self.tool_shown[self.tool_positions[index]] = shown_arguments(
+                    self.shown_json.get(index, parts)
+                )
         if status is None and not self.stopped:
             status, exc = "error", _StreamIncomplete("Converse stream ended without messageStop")
         super().finish(status, exc)
@@ -310,15 +345,25 @@ def _interceptor(analytics: AnalyticsClient | None, *, stream: bool) -> Intercep
             if interaction is not None:
                 safe_call(interaction._note_request, kwargs.get("messages"))
                 safe_call(_record_tool_results, interaction, kwargs)
-            input_messages = (
-                safe_call(_input_messages, kwargs)
-                if interaction is not None and interaction.captures_wrapper_content
-                else None
-            )
+            capture = _Pass()  # this report's: the request and the response share it
+            with interaction._sdk_scope() if interaction is not None else contextlib.nullcontext():
+                input_messages = (
+                    safe_call(
+                        capture_value,
+                        {k: v for k, v in kwargs.items() if k in {"system", "messages"}},
+                        _input_messages,
+                        capture=capture,
+                    )
+                    # A classifier or evaluator reads the serializers' view too; capture decides what is sent.
+                    if interaction is not None
+                    and (interaction.captures_wrapper_content or interaction._wants_text)
+                    else None
+                )
             from ._structured_output import forced_tool_name
 
             details = dict(_call_details.get() or {})
             details["forced_tool_name"] = forced_tool_name(kwargs)
+            details["content_capture"] = capture
             if input_messages is not None and details is not None:
                 details["input_messages"] = input_messages  # read by record_call, error path included
             if not _config.emit_spans:
@@ -360,6 +405,7 @@ def _interceptor(analytics: AnalyticsClient | None, *, stream: bool) -> Intercep
                                 else "response_extraction_error",
                             },
                         )
+                    release_call_capture(details)
                     if ephemeral:
                         safe_call(interaction.end)
                     return response
@@ -378,6 +424,7 @@ def _interceptor(analytics: AnalyticsClient | None, *, stream: bool) -> Intercep
                             "error_type": "response_extraction_error",
                         },
                     )
+                    release_call_capture(details)
                     return response
 
                 def observed() -> Any:

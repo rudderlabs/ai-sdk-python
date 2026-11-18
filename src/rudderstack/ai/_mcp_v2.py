@@ -24,7 +24,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
-from .mcp import _response, _ResponseCapture
+from .mcp import _response, _ResponseCapture, delivering
 
 logger = logging.getLogger("rudderstack.ai")
 
@@ -78,6 +78,9 @@ def _install_stream() -> None:
             getattr(req, "id", None), method, dispatch=args[1] if len(args) > 1 else kwargs.get("dctx")
         )
         capture.writer = self
+        writes = getattr(getattr(self, "_write_stream", None), "writes", None)
+        if method == "tools/call" and writes is not None:
+            writes.track(capture)
         token = _response.set(capture)
         try:
             return await handle(self, *args, **kwargs)
@@ -94,7 +97,8 @@ def _install_stream() -> None:
             return await write(self, message, *args, **kwargs)
         capture.snapshot(message)
         try:
-            out = await write(self, message, *args, **kwargs)
+            with delivering(capture):
+                out = await write(self, message, *args, **kwargs)
         except BaseException:
             capture.flush()
             raise
@@ -172,7 +176,7 @@ def _install_modern() -> None:
         # The method is unknown here; the middleware records it when it holds an event.
         capture.request_id, capture.dispatch = request_id, _dispatch_of(coro)
         message = await respond(request_id, coro, *args, **kwargs)
-        if capture.pending and capture.matches(message):
+        if (capture.pending or capture.result_jobs) and capture.matches(message):
             capture.snapshot(message)
         return message
 

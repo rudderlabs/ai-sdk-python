@@ -13,9 +13,9 @@ import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
-from ._call_content import tool_calls
+from ._call_content import release_call_capture, tool_calls
 from ._capture import SpanKinds
 from ._core import (
     AnalyticsClient,
@@ -96,6 +96,23 @@ def get(obj: Any, name: str, default: Any = None) -> Any:
     return getattr(obj, name, default)
 
 
+def nth(items: Any, index: int) -> Any:
+    """``items[index]`` of a list or tuple, or ``None``."""
+    return items[index] if isinstance(items, list | tuple) and 0 <= index < len(items) else None
+
+
+def shown_child(children: Any, native: Any, position: int, ident: Callable[[Any], Any]) -> Any:
+    """``native`` as its container's serializer shows it, among the shown ``children``; ``None`` if left out.
+
+    Matched by ``ident`` when the native child has one, else by position.
+    """
+    key = ident(native)
+    if key is None:
+        return nth(children, position)
+    shown = children if isinstance(children, list | tuple) else ()
+    return next((child for child in shown if ident(child) == key), None)
+
+
 def request_messages(kwargs: dict[str, Any]) -> Any:
     """A request's conversation: ``messages`` (Chat Completions, Anthropic) or ``input`` (Responses)."""
     return kwargs["messages"] if "messages" in kwargs else kwargs.get("input")
@@ -109,6 +126,17 @@ def parse_arguments(raw: Any) -> Any:
         return json.loads(raw)
     except (ValueError, RecursionError):  # RecursionError: deeply nested input
         return raw
+
+
+def shown_arguments(pieces: list[Any]) -> Any:
+    """Streamed argument pieces as the chunks' serializers showed them; ``None`` when they showed none.
+
+    A piece shown as anything but text drops the captured arguments, never the call.
+    """
+    if not all(isinstance(piece, str) for piece in pieces):
+        return None
+    joined = "".join(pieces)
+    return parse_arguments(joined) if joined else None
 
 
 def tool_result_value(content: Any) -> Any:
@@ -183,8 +211,6 @@ def build_interceptor(
                     safe_call(request, kwargs) if request is not None else request_messages(kwargs)
                 )
                 safe_call(interaction._note_request, request_value)
-                if on_request is not None:
-                    safe_call(on_request, interaction, kwargs)
             requested_model = safe_call(model, kwargs) if model is not None else kwargs.get("model")
             started = time.time_ns()
             call = _Call(
@@ -204,12 +230,19 @@ def build_interceptor(
                         safe_call(request, kwargs) if request is not None else request_messages(kwargs)
                     )
                     safe_call(interaction._note_request, request_value)
-                    if on_request is not None:
-                        safe_call(on_request, interaction, kwargs)
                 inherited = _call_details.get() or {}
                 call.details.update(
                     {k: v for k, v in inherited.items() if k not in ("wrapper_span", "invocation_span")}
                 )
+            call.details.pop("content_capture", None)
+            call.details.pop("input_messages", None)  # an enclosing call's, not this one's
+            if interaction is not None and on_request is not None and not call.raw_response:
+                with call_details(call.details):
+                    safe_call(on_request, interaction, kwargs)
+            # A raw-response span call records no content: its request is never serialized.
+            if interaction is not None and input_messages is not None and not call.raw_response:
+                with call_details(call.details), interaction._sdk_scope():
+                    call.details["input_messages"] = request_input(interaction, input_messages, kwargs)
             from ._structured_output import forced_tool_name
 
             call.details["forced_tool_name"] = safe_call(forced_tool or forced_tool_name, kwargs)
@@ -239,6 +272,12 @@ def build_interceptor(
                     raise
                 if not inspect.isawaitable(result) and refusal == "named":
                     safe_call(fallback.accepted)
+            if "input_messages" in call.details:
+                call.kwargs = {
+                    k: v
+                    for k, v in call.kwargs.items()
+                    if k not in {"messages", "input", "instructions", "system", "contents", "message"}
+                }
             if inspect.isawaitable(result):
                 resend_async = (
                     (lambda: original(*args, **fallback.fallback_kwargs))
@@ -308,7 +347,10 @@ class _Call:
 
     def failed(self, exc: BaseException) -> None:
         """Record failure and complete its span without replacing the provider exception."""
-        safe_call(self._complete_failure, exc)
+        try:
+            safe_call(self._complete_failure, exc)
+        finally:
+            release_call_capture(self.details)
 
     def _complete_failure(self, exc: BaseException) -> None:
         from ._span import finish_wrapper
@@ -395,8 +437,14 @@ async def _finish_async(
 
 
 def _handle(result: Any, call: _Call, is_stream: bool, state: Any, make_observer: MakeObserver) -> Any:
-    with wrapper_details(call.details, completion=True):
-        return _handle_scoped(result, call, is_stream, state, make_observer)
+    observed = result
+    try:
+        with wrapper_details(call.details, completion=True):
+            observed = _handle_scoped(result, call, is_stream, state, make_observer)
+            return observed
+    finally:
+        if not is_stream or observed is result:
+            release_call_capture(call.details)
 
 
 def _handle_scoped(result: Any, call: _Call, is_stream: bool, state: Any, make_observer: MakeObserver) -> Any:
@@ -495,10 +543,31 @@ def request_input(
     interaction: Interaction | None, build: InputMessages | None, kwargs: dict[str, Any]
 ) -> list[dict[str, Any]] | None:
     """The request's GenAI messages, only when the call's content is captured; never raises."""
-    if interaction is None or build is None or not interaction.captures_wrapper_content:
+    if (
+        interaction is None
+        or build is None
+        or not (interaction.captures_wrapper_content or interaction._wants_text)
+    ):
         return None
-    built: list[dict[str, Any]] | None = safe_call(build, kwargs)
-    return built
+    if "_captured_input_messages" in kwargs:
+        return cast(list[dict[str, Any]] | None, kwargs["_captured_input_messages"])
+    details = _call_details.get()
+    if details is None:
+        details = {}
+    if "input_messages" in details:
+        return cast(list[dict[str, Any]] | None, details["input_messages"])
+    from ._call_content import _Pass, capture_value
+
+    capture = details.setdefault("content_capture", _Pass())
+
+    # Controls retain base's own reads; only message content enters the telemetry pass.
+    content = {
+        k: v
+        for k, v in kwargs.items()
+        if k in {"messages", "input", "instructions", "system", "contents", "message"}
+    }
+    with interaction._sdk_scope():
+        return cast(list[dict[str, Any]] | None, safe_call(capture_value, content, build, capture=capture))
 
 
 def record_error(
@@ -516,8 +585,11 @@ def record_error(
     """
     details = dict(_call_details.get() or {})
     details["wrapper_span"] = details.get("wrapper_span") or details.get("invocation_span")
-    with call_details(details):
-        safe_call(_record_error, interaction, ephemeral, provider, model, exc, started_ns, input_messages)
+    try:
+        with call_details(details):
+            safe_call(_record_error, interaction, ephemeral, provider, model, exc, started_ns, input_messages)
+    finally:
+        release_call_capture(details)
 
 
 def _record_error(
@@ -703,6 +775,7 @@ class _StreamManagerProxy:
                 "usage_known": False,
             },
         )
+        release_call_capture(self._details)
 
     def _observe_safely(self, stream: Any) -> Any:
         observed = safe_call(self._observe, stream)
@@ -721,10 +794,18 @@ class _StreamManagerProxy:
         self._details["wrapper_span"] = begin_wrapper(
             self._interaction, self._started, provider=self._provider, model=self._model
         )
+        if self._interaction is not None:
+            self._details.pop("input_messages", None)
+            self._details.pop("content_capture", None)
+            with call_details(self._details):
+                self._details["input_messages"] = request_input(
+                    self._interaction, self._input_messages, self._kwargs
+                )
         if _config.emit_spans and self._interaction is not None:
             safe_call(self._interaction._note_request, request_messages(self._kwargs))
             if self._on_request is not None:
-                safe_call(self._on_request, self._interaction, self._kwargs)
+                with call_details(self._details):
+                    safe_call(self._on_request, self._interaction, self._kwargs)
 
     def __enter__(self) -> Any:
         self._begin_entry()
@@ -829,6 +910,7 @@ class BaseStreamObserver(StreamObserver):
         self.tool_call_ids: list[str | None] = []
         self.tool_names: list[str | None] = []  # aligned with tool_call_ids
         self.tool_args: list[Any] = []  # aligned with tool_call_ids
+        self.tool_shown: dict[int, Any] = {}  # position -> arguments as the app's serializers show them
         self.mcp_servers: list[str | None] = []  # aligned with tool_call_ids when populated
         self._text_chars = 0
         self.text_parts: list[str] = []  # the answer's text, only for a classifier, evaluator or output_text
@@ -845,20 +927,44 @@ class BaseStreamObserver(StreamObserver):
         self.details.setdefault("first_token_ns", time.time_ns())
         self.interaction.mark_first_token()
 
-    def add_text(self, text: str) -> None:
-        """Keep a chunk of the answer's text, when a classifier, evaluator or ``output_text`` needs it."""
+    def add_text(self, text: Any) -> None:
+        """Keep a chunk of the answer's text, when a classifier, evaluator or ``output_text`` needs it.
+
+        Observers pass the text read from :meth:`shown`, so the streamed object's serializers decide it.
+        """
+        if not isinstance(text, str):
+            return
         if self.interaction._wants_text:
             self.text_parts.append(text)
         elif self.interaction.captures_wrapper_content and self._text_chars < MAX_CHARS:
             self.text_parts.append(text[: MAX_CHARS - self._text_chars])  # output_text is cut there
             self._text_chars += len(text)
 
+    def shown(self, holder: Any) -> Any:
+        """``holder`` as its app serializers show it, for captured content; ``holder`` itself without one.
+
+        Observers resolve each streamed delta, part or item once and read its text and tool arguments here.
+        """
+        interaction = self.interaction
+        if holder is None or not (interaction.captures_wrapper_content or interaction._wants_text):
+            return holder
+        from ._call_content import _DROP, _Pass, null_values
+
+        with interaction._sdk_scope():
+            capture = _Pass()
+            resolved = capture.resolve(holder)
+        return null_values(resolved) if capture.serialized and resolved is not _DROP else holder
+
+    def capture_args(self) -> list[Any]:
+        """Each tool call's arguments for captured content: the serializer's view where it has one."""
+        return [self.tool_shown.get(i, args) for i, args in enumerate(self.tool_args)]
+
     def output_tool_calls(self) -> list[dict[str, Any]] | None:
         """The tools seen so far as ``output_tool_calls``, only when the call's content is captured."""
         if not self.tool_call_ids or not self.interaction.captures_wrapper_content:
             return None
         return tool_calls(
-            [{"name": n, "args": a} for n, a in zip(self.tool_names, self.tool_args, strict=False)]
+            [{"name": n, "args": a} for n, a in zip(self.tool_names, self.capture_args(), strict=False)]
         )
 
     def on_stream(self, stream: Any) -> None:
@@ -940,6 +1046,7 @@ class BaseStreamObserver(StreamObserver):
                         tool_call_ids=self.tool_call_ids,
                         tool_names=self.tool_names,
                         tool_args=self.tool_args,
+                        _capture_args=self.capture_args(),
                         mcp_servers=self.mcp_servers,
                     )
                 if self.ephemeral:
@@ -982,6 +1089,7 @@ class BaseStreamObserver(StreamObserver):
                 tool_call_ids=self.tool_call_ids,
                 tool_names=self.tool_names,
                 tool_args=self.tool_args,
+                _capture_args=self.capture_args(),
                 mcp_servers=self.mcp_servers,
             )
         if self.ephemeral:

@@ -1484,6 +1484,8 @@ class _ToolCall:
     duration_ms: float | None = None  # None: not measured
     call_id: str | None = None
     args: Any = None  # only read by a declared tool event's callbacks, never sent
+    captured_args: Any = None  # detached output of the argument report, never used by rules
+    captured_result: Any = _UNSET  # detached result and size, for a rule waiting for its tool name
     result: Any = None
     has_result: bool = False  # explicit None is a JSON null result
     agent_name: str | None = None
@@ -1906,6 +1908,17 @@ def _new_id() -> str:
 def _text_or_none(value: Any) -> str | None:
     """A string field of the public API: anything else is unknown."""
     return value if isinstance(value, str) else None
+
+
+def _text_parts(parts: Any) -> str:
+    """The text of a captured message's parts, for a classifier or evaluator; anything else is skipped."""
+    if not isinstance(parts, list):
+        return ""
+    return "".join(
+        p["content"]
+        for p in parts
+        if isinstance(p, Mapping) and p.get("type") == "text" and isinstance(p.get("content"), str)
+    )
 
 
 # Each object owns its entries, even when applications reuse an interaction ID.
@@ -2611,7 +2624,7 @@ class Interaction:
         usage_known: bool = True,
         started_ns: int | None = None,
         ended_ns: int | None = None,
-        output_text: str | None = None,
+        output_text: Any = None,
         integration: str | None = None,
         service_tier: str | None = None,
         server_tool_calls: Mapping[str, int] | None = None,
@@ -2620,8 +2633,8 @@ class Interaction:
         fallback_used: bool | None = None,
         byok: bool | None = None,
         first_token_ns: int | None = None,
-        input_messages: list[dict[str, Any]] | None = None,
-        output_tool_calls: list[dict[str, Any]] | None = None,
+        input_messages: Any = None,
+        output_tool_calls: Any = None,
     ) -> bool:
         """Report one model call, or ``call_count`` calls aggregated.
 
@@ -2676,9 +2689,9 @@ class Interaction:
         """
         self.note_integration(integration)
 
-        def publish(source: _Call | None) -> None:  # called with the lock held
+        def publish(source: _Call | None, text: Any = output_text) -> None:  # called with the lock held
             if error_type is None:
-                self._note_answer(output_text, source)
+                self._note_answer(text, source)
 
         recorded = self._record(
             publish=publish,
@@ -2723,7 +2736,7 @@ class Interaction:
         *,
         started_ns: int,
         ended_ns: int,
-        output_text: str | None = None,
+        output_text: Any = None,
         first_token_ns: int | None = None,
         **call: Any,
     ) -> bool:
@@ -2735,14 +2748,15 @@ class Interaction:
         Deprecated: internal (adapters only), removed in 1.0.
         """
 
-        def publish(source: _Call | None) -> None:  # called with the lock held
+        def publish(source: _Call | None, text: Any = output_text) -> None:  # called with the lock held
             if self._untracked or not self.accepts_span_calls or self._paused_at is not None:
                 return
             if call.get("error_type") is None:
                 if self.capture.answer_text:
-                    self._span_response_text = output_text  # the last successful call's text
+                    self._span_response_text = text if isinstance(text, str) else None
+                    # Publication uses detached text even when the call slot was folded.
                     self._span_response_source = source
-                self._note_answer(output_text, source)
+                self._note_answer(text, source)
             if first_token_ns is not None:
                 mark = self._started + (first_token_ns - self._started_ns) / 1e9
                 # The earliest mark wins; one before the interaction started is not its first token.
@@ -2915,10 +2929,10 @@ class Interaction:
         fallback_used: bool | None = None,
         byok: bool | None = None,
         first_token_ns: int | None = None,
-        input_messages: list[dict[str, Any]] | None = None,
-        output_text: str | None = None,
-        output_tool_calls: list[dict[str, Any]] | None = None,
-        publish: Callable[[_Call | None], None] | None = None,
+        input_messages: Any = None,
+        output_text: Any = None,
+        output_tool_calls: Any = None,
+        publish: Callable[[_Call | None, Any], None] | None = None,
     ) -> bool:
         from ._span import _completing
 
@@ -2939,6 +2953,29 @@ class Interaction:
         requested_model = routed_model(requested_model, model)
         agent_name, finish_reason = agent_name or None, finish_reason or None  # "" is absent
         # Masked here, outside the lock (the hook is the app's), so an event never holds unmasked content.
+        store = (
+            (self.captures_wrapper_content and not from_span)
+            or self.captures_call_content
+            or (from_span and self.captures_span_call_content)
+        )
+        from ._call_content import Projection
+
+        def resolved_content(messages: Any, text: Any) -> None:
+            nonlocal output_text
+            projected_output = isinstance(output_text, Projection)
+            if self._wants_text and projected_output:
+                self._answer_text = text if isinstance(text, str) else None
+            # An empty list too: the serializers left no message content.
+            if self._wants_text and isinstance(messages, list):
+                # A failed serializer leaves a null marker: skip it, never fail the call.
+                self._request_messages = [
+                    {"role": m.get("role"), "content": _text_parts(m.get("parts"))}
+                    for m in messages
+                    if isinstance(m, Mapping)
+                ]
+
+            output_text = text if isinstance(text, str) else None
+
         content = (
             capture_call_content(
                 input_messages
@@ -2947,10 +2984,10 @@ class Interaction:
                 output_text,
                 output_tool_calls,
                 redact_text,
+                resolved_content=resolved_content,
+                store=store,
             )
-            if (self.captures_wrapper_content and not from_span)
-            or self.captures_call_content
-            or (from_span and self.captures_span_call_content)
+            if store or self._wants_text or self.capture.answer_text
             else None
         )
         if handle is not None and handle.interaction is not self:
@@ -3286,7 +3323,7 @@ class Interaction:
                             _fold_call(pending, call)
                 call.call_event_pending = _config.emit_llm_calls
             if publish is not None:  # before any callback below can pause or end
-                publish(duplicate if duplicate is not None else call)
+                publish(duplicate if duplicate is not None else call, output_text)
         from ._span import finish_wrapper
 
         finish_wrapper(handle, self, call, content)
@@ -3667,6 +3704,7 @@ class Interaction:
         span: bool = False,
         started_ns: int | None = None,
         _replace_args: bool = False,
+        _capture_args: Any = None,
         _structured_tool_name: str | None = None,
     ) -> None:
         """Count tool calls made while producing the answer.
@@ -3694,11 +3732,15 @@ class Interaction:
         """
         if self._untracked:
             return
+        from ._call_content import capture_value
+
+        args = list(tool_args) if tool_args is not None else []
+        capture_args = list(_capture_args) if _capture_args is not None else args
+        captured_args = capture_value([{"value": arg} for arg in capture_args]) if _config.tool_rules else []
         resolved: list[_ToolCall] = []
         with self._lock:
             # Bad input is dropped, never raised: a non-string name or server is unknown, an ID a string.
             names = [_text_or_none(n) for n in tool_names] if tool_names is not None else []
-            args = list(tool_args) if tool_args is not None else []
             servers = [_text_or_none(s) for s in mcp_servers] if mcp_servers is not None else []
             parents = [_text_or_none(p) for p in parent_tools] if parent_tools is not None else []
             parent_tool = _text_or_none(parent_tool)
@@ -3750,7 +3792,9 @@ class Interaction:
                     self._resume_span(started_ns) if span else self.resume()
                     seen.name = seen.name or name
                     seen.raw_name = seen.raw_name or raw_name
-                    seen.args = arg if _replace_args or seen.args is None else seen.args
+                    if _replace_args or seen.args is None:
+                        seen.args = arg
+                        seen.captured_args = captured_args[i].get("value") if i < len(captured_args) else None
                     seen.agent_name = seen.agent_name or agent_name or None
                     seen.mcp_server = seen.mcp_server or server
                     seen.parent_tool = seen.parent_tool or parent
@@ -3766,6 +3810,7 @@ class Interaction:
                     raw_name=raw_name,
                     call_id=provider_id,
                     args=arg,
+                    captured_args=captured_args[i].get("value") if i < len(captured_args) else None,
                     agent_name=agent_name or None,
                     mcp_server=server,
                     parent_tool=parent,
@@ -3838,7 +3883,7 @@ class Interaction:
         key = (call.agent_name, call.mcp_server, call.name or UNKNOWN_TOOL, call.parent_tool)
         folded = self._tool_overflow.get(key)
         if folded is None:
-            self._tool_overflow[key] = replace(call, args=None, fired=True, resolved=True)
+            self._tool_overflow[key] = replace(call, args=None, captured_args=None, fired=True, resolved=True)
         else:
             folded.calls += 1
 
@@ -3854,6 +3899,7 @@ class Interaction:
         result: Any = _UNSET,
         _tool_output_error: bool = False,
         _tool_name: str | None = None,
+        _capture_result: Any = _UNSET,
     ) -> bool:
         """Add the outcome, measured duration or result of a tool call counted under ``tool_call_id``.
 
@@ -3915,23 +3961,31 @@ class Interaction:
             if error is not None:
                 call.resolved = True
         if call.resolved:
-            self._fire_tool_event(call)
+            self._fire_tool_event(call, _capture_result)
         return True
 
-    def _fire_tool_event(self, call: _ToolCall) -> None:
+    def _fire_tool_event(self, call: _ToolCall, projection: Any = _UNSET) -> None:
         """Send the declared tool event of one call, at most once. Never raises."""
         rules = _config.tool_rules
         rule_name = call.raw_name or call.name
         rule = rules.get(rule_name) if rules and rule_name else None
         if rule is None:
+            if rules and projection is not _UNSET and call.has_result:
+                self._retain_result_capture(call, projection)
             return
         with self._lock:
-            # While paused, a settled tool's event waits for the run to go on, as in Node.js.
-            if call.fired or call.capped or self._tool_events_closed or self._paused_at is not None:
+            if call.fired or call.capped or self._tool_events_closed:
                 return
-            call.fired = True
+            # While paused, a settled tool's event waits for the run to go on, as in Node.js.
+            deferred = self._paused_at is not None
+            call.fired = not deferred
+        if deferred:
+            # The event is delivered later without this report: keep its detached result now.
+            if projection is not _UNSET and call.has_result:
+                self._retain_result_capture(call, projection)
+            return
         try:
-            props = self._tool_event_properties(rule, call)
+            props = self._tool_event_properties(rule, call, projection)
         except Exception as exc:
             report("internal", "event_rules", exc)
             return
@@ -3940,8 +3994,19 @@ class Interaction:
             self.flush_prompt()  # the prompt came first
             self._send(rule.event, props)
 
+    def _retain_result_capture(self, call: _ToolCall, projection: Any) -> None:
+        """The report's detached result and its size, kept on the call for a rule that runs later."""
+        from ._call_content import capture_properties, capture_value
+
+        with self._sdk_scope():
+            detached = capture_value(projection)
+            _, size = capture_properties({}, detached, True)
+        call.captured_result = (detached, size)
+
     @sdk_callback
-    def _evaluate_tool_rule(self, rule: ToolRule, call: _ToolCall) -> dict[str, Any]:
+    def _evaluate_tool_rule(
+        self, rule: ToolRule, call: _ToolCall, projection: Any = _UNSET
+    ) -> dict[str, Any]:
         """Evaluate callbacks without the interaction lock, retaining only their portable outcome."""
         custom: Mapping[str, Any] = {}
         if rule.when is not None:
@@ -3964,6 +4029,21 @@ class Interaction:
                     )
             except Exception as exc:
                 report("user_callback", "event_rules.properties", exc)
+        from ._call_content import capture_properties
+
+        capture_options: dict[str, Any] = {}
+        if projection is not _UNSET:
+            capture_options["projected_result"] = projection
+        if call.captured_result is not _UNSET:
+            capture_options["stored_result"] = call.captured_result
+        custom, result_size = capture_properties(
+            custom,
+            call.result,
+            call.has_result,
+            arguments=call.args,
+            captured_arguments=call.captured_args,
+            **capture_options,
+        )
         outcome: dict[str, Any] = {
             "suppressed": False,
             "properties": {
@@ -3977,21 +4057,19 @@ class Interaction:
             call.output_error or (isinstance(call.result, Mapping) and call.result.get("successful") is False)
         ):
             outcome["error_type"] = "api_error"
-        if call.has_result:
-            try:
-                text = (
-                    call.result
-                    if isinstance(call.result, str)
-                    else json.dumps(call.result, ensure_ascii=False, separators=(",", ":"))
-                )
-                outcome["result_size_bytes"] = len(text.encode("utf-8"))
-            except Exception as exc:
-                report("internal", "toolEvent", exc)
+        if result_size is not None:
+            outcome["result_size_bytes"] = result_size
         return outcome
 
     @sdk_callback
-    def _tool_event_properties(self, rule: ToolRule, call: _ToolCall) -> dict[str, Any] | None:
-        outcome = call.rule_outcome if call.rule_outcome is not None else self._evaluate_tool_rule(rule, call)
+    def _tool_event_properties(
+        self, rule: ToolRule, call: _ToolCall, projection: Any = _UNSET
+    ) -> dict[str, Any] | None:
+        outcome = (
+            call.rule_outcome
+            if call.rule_outcome is not None
+            else self._evaluate_tool_rule(rule, call, projection)
+        )
         if outcome["suppressed"]:
             return None
         props = {
@@ -4057,7 +4135,8 @@ class Interaction:
         """Acquire provider content independently of product-call publication."""
         return not self._untracked and (
             (not self._ended and _config.emit_llm_calls and self.capture.llm_calls)
-            or (_config.emit_spans and self.captures_span_content)
+            # A wrapper span's content is all message content: tool calls ride in its output messages.
+            or (_config.emit_spans and self.capture.spans.messages)
         )
 
     @property

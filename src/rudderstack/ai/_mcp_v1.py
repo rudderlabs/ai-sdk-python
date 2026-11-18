@@ -28,9 +28,11 @@ from .mcp import (
     _listing_pages,
     _mapping,
     _Middleware,
+    _now,
     _response,
     _ResponseCapture,
     _wire,
+    delivering,
 )
 
 logger = logging.getLogger("rudderstack.ai")
@@ -96,6 +98,9 @@ def install(server: Any, lowlevel: Any, options: Mapping[str, Any]) -> None:
             return await handle_message(message, *args, **kwargs)
         capture = _ResponseCapture(message.request_id, method)
         writer.responses[capture.request_id] = capture
+        writes = getattr(writer.stream, "writes", None)
+        if method == "tools/call" and writes is not None:
+            writes.track(capture)
         token = _response.set(capture)
         try:
             return await handle_message(message, *args, **kwargs)
@@ -141,6 +146,7 @@ class _Context:
     session: Any
     request: Any
     protocol_version: str | None
+    handler_completed: float | None = None
 
 
 class _Stream:
@@ -226,7 +232,8 @@ class _InitializeWriter(_Stream):
         if capture is not None:
             capture.snapshot(response)
         try:
-            await self.stream.send(message)
+            with delivering(capture):
+                await self.stream.send(message)
         except BaseException:
             if capture is not None:
                 capture.flush()
@@ -278,6 +285,7 @@ async def _handle(middleware: _V1Middleware, handler: _Handler, req: Any) -> Any
         ran = True
         try:
             served = await handler(request)
+            ctx.handler_completed = _now()
         except BaseException as exc:
             failure = exc
             raise

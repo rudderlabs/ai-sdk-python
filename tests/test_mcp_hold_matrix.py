@@ -958,19 +958,21 @@ async def test_capture_off_never_holds(local_analytics, monkeypatch, request_ind
     [(False, "rpc"), ({"default": True, "error_message": False}, "rpc"), (True, "success")],
     ids=["capture_off_failure", "error_message_off_failure", "capture_on_success"],
 )
-async def test_handler_flush_without_hold(
+async def test_handler_flush_respects_result_write(
     local_analytics, monkeypatch, method, params, event, capture_content, outcome
 ):
     import mcp.server.stdio as stdio
 
     registrations, flushed = [], []
+    deferred_result = method == "call_tool" and outcome == "success"
 
     def unexpected(*args, **kwargs):
         pytest.fail("uncaptured failure or success started a hold")
 
     if hasattr(rmcp._ResponseCapture, "start_hold"):
-        monkeypatch.setattr(rmcp._ResponseCapture, "start_hold", unexpected)
-        monkeypatch.setattr(rmcp._ResponseHolder, "wait", unexpected)
+        if not deferred_result:
+            monkeypatch.setattr(rmcp._ResponseCapture, "start_hold", unexpected)
+            monkeypatch.setattr(rmcp._ResponseHolder, "wait", unexpected)
         track = rmcp._ResponseWrites.track
 
         def record(writes, capture):
@@ -993,12 +995,16 @@ async def test_handler_flush_without_hold(
             if ctx.method in ("tools/call", "resources/read", "prompts/get"):
                 capture = rmcp._response.get()
                 assert capture is not None and not capture.pending
-                assert getattr(capture, "holder", None) is None
-                assert not getattr(rmcp, "_held_captures", ())
-                assert not getattr(rmcp, "_hold_tasks", ())
+                if deferred_result:
+                    assert capture.result_jobs
+                    assert capture.holder is not None
+                else:
+                    assert getattr(capture, "holder", None) is None
+                    assert not getattr(rmcp, "_held_captures", ())
+                    assert not getattr(rmcp, "_hold_tasks", ())
                 assert rudderstack.ai.flush()
                 flushed.append(len(local_analytics.named(event)))
-                assert flushed == [1]
+                assert flushed == [0 if deferred_result else 1]
 
     monkeypatch.setattr(middleware, "_serve", handler)
     input_send, input_read = anyio.create_memory_object_stream(10)
@@ -1060,8 +1066,14 @@ async def test_handler_flush_without_hold(
                 assert (await output_read.receive())["id"] == 1
             assert not getattr(getattr(streams[1], "writes", None), "pending", {})
             group.cancel_scope.cancel()
-    assert flushed == [1]
-    assert not registrations
+    assert flushed == [0 if deferred_result else 1]
+    if deferred_result:
+        assert registrations and all(request_id == 1 for request_id in registrations)
+    elif method == "call_tool":
+        # Observe closure before the handler completes; registration alone starts no hold.
+        assert registrations == [1]
+    else:
+        assert not registrations
     assert "error_message" not in local_analytics.one(event)["properties"]
 
 

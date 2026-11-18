@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from types import ModuleType
 from typing import Any, Protocol, cast
 
+from ._call_content import Projection, release_call_capture
 from ._core import AnalyticsClient, Interaction, resolve_interaction_for_call, safe_call
 from ._errors import report
 from ._intercept import (
@@ -43,10 +44,13 @@ from ._intercept import (
     record_error,
     request_input,
     request_messages,
+    shown_arguments,
+    shown_child,
 )
 from ._providers import normalize_provider, reported_cost, router_vendor
 from ._proxy import AsyncStreamProxy, SyncStreamProxy
 from .openai import (
+    _chat_capture_args,
     _chat_input_messages,
     _chat_tool_arguments,
     _chat_tool_calls,
@@ -58,6 +62,7 @@ from .openai import (
     _record_response_tool_results,
     _responses_input_messages,
     _ResponsesStreamObserver,
+    _stream_index,
 )
 
 __all__ = ["instrument_litellm", "uninstrument_litellm"]
@@ -181,8 +186,11 @@ def _record(
             interaction,
             _chat_input_messages,
             request,
-            get(get(choices[0], "message"), "content") if choices else None,
-            _chat_tool_calls(tool_calls),
+            Projection(get(choices[0], "message"), lambda m: get(m, "content")) if choices else None,
+            Projection(
+                [get(c, "message") for c in choices],
+                lambda ms: _chat_tool_calls([t for m in ms for t in get(m, "tool_calls") or []]),
+            ),
         ),
     )
     if recorded and tool_calls:  # a repeated response (same ID) must not add its tool calls again
@@ -190,6 +198,7 @@ def _record(
             tool_call_ids=[get(call, "id") for call in tool_calls],
             tool_names=[_chat_tool_name(call) for call in tool_calls],
             tool_args=[_chat_tool_arguments(call) for call in tool_calls],
+            _capture_args=_chat_capture_args([get(c, "message") for c in choices]),
         )
 
 
@@ -228,6 +237,7 @@ class _StreamObserver(BaseStreamObserver):
         self.tool_ids: dict[tuple[Any, Any], str | None] = {}
         self.tool_names_by_key: dict[tuple[Any, Any], str | None] = {}
         self.arguments_by_key: dict[tuple[Any, Any], list[str]] = {}
+        self.shown_by_key: dict[tuple[Any, Any], list[str]] = {}  # as the tool call's serializer shows it
 
     def on_chunk(self, chunk: Any) -> bool:
         self.model = get(chunk, "model") or self.model
@@ -243,17 +253,22 @@ class _StreamObserver(BaseStreamObserver):
         choices = get(chunk, "choices") or []
         for choice in choices:
             text = get(get(choice, "delta"), "content")
+            shown_delta = self.shown(get(choice, "delta"))  # one serializer pass for text and tool calls
             if text or get(get(choice, "delta"), "tool_calls"):
                 self.note_first_token()
             if text and get(choice, "index", 0) == 0:
-                self.add_text(text)
-            for tool_call in get(get(choice, "delta"), "tool_calls") or []:
+                self.add_text(get(shown_delta, "content"))
+            for position, tool_call in enumerate(get(get(choice, "delta"), "tool_calls") or []):
                 key = (get(choice, "index"), get(tool_call, "index"))
                 self.tool_ids[key] = self.tool_ids.get(key) or get(tool_call, "id")
                 self.tool_names_by_key[key] = self.tool_names_by_key.get(key) or _chat_tool_name(tool_call)
                 piece = get(get(tool_call, "function"), "arguments")
                 if piece:
                     self.arguments_by_key.setdefault(key, []).append(piece)
+                    shown = shown_child(get(shown_delta, "tool_calls"), tool_call, position, _stream_index)
+                    self.shown_by_key.setdefault(key, []).append(
+                        get(get(shown, "function"), "arguments") or ""
+                    )
             if get(choice, "finish_reason") and get(choice, "index", 0) == 0:
                 self.finish_reason = get(choice, "finish_reason")
         # Hide the usage-only chunk we asked for, so the caller sees no difference.
@@ -266,6 +281,11 @@ class _StreamObserver(BaseStreamObserver):
             parse_arguments("".join(self.arguments_by_key[key])) if key in self.arguments_by_key else None
             for key in self.tool_ids
         ]
+        self.tool_shown = {
+            at: shown_arguments(self.shown_by_key[key])
+            for at, key in enumerate(self.tool_ids)
+            if key in self.shown_by_key
+        }
         super().finish(status, exc)
 
 
@@ -417,6 +437,8 @@ def _handle(
                 if responses
                 else _StreamObserver(interaction, ephemeral, requested_model, started, injected, request)
             )
+            if request is not None and (capture := request.get("_content_capture")) is not None:
+                observer.details["content_capture"] = capture
             # LiteLLM's stream wrapper iterates both ways: proxy the way the call was made.
             proxy = AsyncStreamProxy if is_async else SyncStreamProxy
             if responses and is_async:
@@ -427,10 +449,27 @@ def _handle(
                 None if ephemeral else interaction,
             )
 
-        return guarded_stream(observed, result, interaction, ephemeral)
-    safe_call(
-        _record_responses if responses else _record, interaction, result, requested_model, started, request
-    )
+        proxy = guarded_stream(observed, result, interaction, ephemeral)
+        if proxy is result and request is not None:
+            release_call_capture({"content_capture": request.pop("_content_capture", None)})
+        return proxy
+    from ._core import _call_details, call_details
+
+    details = dict(_call_details.get() or {})
+    if request is not None:
+        details["content_capture"] = request.get("_content_capture")
+    try:
+        with call_details(details):
+            safe_call(
+                _record_responses if responses else _record,
+                interaction,
+                result,
+                requested_model,
+                started,
+                request,
+            )
+    finally:
+        release_call_capture(details)
     if ephemeral:
         safe_call(interaction.end)
     return result
@@ -466,6 +505,22 @@ def _prepare(
         safe_call(
             _record_response_tool_results if responses else _record_chat_tool_results, interaction, request
         )  # results of earlier tool calls
+    if interaction is not None:
+        from ._call_content import _Pass
+        from ._core import call_details
+
+        capture = _Pass()
+        with call_details({"content_capture": capture}):
+            captured = request_input(
+                interaction, _responses_input_messages if responses else _chat_input_messages, request
+            )
+        request = {
+            k: v
+            for k, v in request.items()
+            if k not in {"messages", "input", "instructions", "system", "contents", "message"}
+        }
+        request["_captured_input_messages"] = captured
+        request["_content_capture"] = capture
     model = request.get("model")
     requested_model = model if isinstance(model, str) else None
     return _Prepared(kwargs, interaction, ephemeral, requested_model, stream, injected, request)
@@ -503,6 +558,7 @@ def _wrap(original: Any, analytics: AnalyticsClient | None, responses: bool = Fa
                     interaction, _responses_input_messages if responses else _chat_input_messages, request
                 ),
             )
+            release_call_capture({"content_capture": request.pop("_content_capture", None)})
             raise
         finally:
             _inside_call.reset(token)
@@ -526,6 +582,7 @@ def _wrap(original: Any, analytics: AnalyticsClient | None, responses: bool = Fa
                             request,
                         ),
                     )
+                    release_call_capture({"content_capture": request.pop("_content_capture", None)})
                     raise
                 finally:
                     _inside_call.reset(token)

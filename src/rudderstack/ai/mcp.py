@@ -38,7 +38,7 @@ import uuid
 import weakref
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, TypedDict, cast
 
 from ._bounded import BoundedDict, limits
@@ -227,6 +227,7 @@ _PENDING_TTL_S = 3600.0
 _LISTING_REFRESH_S = 60.0
 
 _monotonic = time.monotonic  # patched by tests
+_wall = time.time  # patched by tests
 
 
 def _now() -> float:
@@ -1072,6 +1073,10 @@ class _ResponseCapture:
     allows: Callable[[], bool] | None = None
     context: contextvars.Context | None = None
     holder: _ResponseHolder | None = None
+    result_jobs: list[Callable[[bool], None]] = field(default_factory=list)
+    successful: bool = False
+    wire: Mapping[str, Any] | None = None
+    delivered: Mapping[str, Any] | None = None  # the result the client received, while result jobs run
 
     def claim(self, request_id: Any, dispatch: Any) -> bool:
         with self.lock:
@@ -1104,6 +1109,7 @@ class _ResponseCapture:
             try:
                 result = _mapping(getattr(response, "result", None))
                 error = getattr(response, "error", None)
+                self.wire = result if result and error is None else None
                 self.text = _error_text(
                     error=(
                         {
@@ -1199,9 +1205,11 @@ class _ResponseCapture:
                     if holder.task is not None:
                         _hold_tasks.discard(holder.task)
                         holder.task = None
-            props, allows, text = self.props, self.allows, self.text
+            jobs, self.result_jobs = self.result_jobs, []
+            self.successful = successful
+            props, allows, text, wire = self.props, self.allows, self.text, self.wire
             ctx, self.context = self.context, None
-            self.props = self.allows = self.dispatch = self.writer = self.text = None
+            self.props = self.allows = self.dispatch = self.writer = self.text = self.wire = None
             pending, self.pending = self.pending, []
             self.emitting = bool(pending)
         error: BaseException | None = None
@@ -1217,6 +1225,11 @@ class _ResponseCapture:
                         holder.trio_token.run_sync_soon(holder.done.set)
             if release is not None:
                 release()
+            self.text = text if successful else None
+            self.delivered = wire if successful else None
+            for job in jobs:
+                job(successful)
+            self.text = self.delivered = None
             if props is not None and successful and text is not None:
 
                 def redact() -> str | None:
@@ -1254,15 +1267,66 @@ _response: contextvars.ContextVar[_ResponseCapture | None] = contextvars.Context
 )
 
 
+_delivering: contextvars.ContextVar[_ResponseCapture | None] = contextvars.ContextVar(
+    "mcp_delivering", default=None
+)
+
+
+@contextlib.contextmanager
+def delivering(capture: _ResponseCapture | None) -> Any:
+    """While a response goes down the stream stack, the stream end it reaches reports what it carries."""
+    token = _delivering.set(capture)
+    try:
+        yield
+    finally:
+        _delivering.reset(token)
+
+
+def _install_delivery_observer() -> None:
+    """Observe the response at the memory stream every MCP transport ends in.
+
+    A layer below the SDK (an app's send wrapper) may replace the response; what reaches this end is
+    what the client receives.
+    """
+    anyio: Any = importlib.import_module("anyio.streams.memory")
+    cls = anyio.MemoryObjectSendStream
+    send_nowait = cls.send_nowait
+    if getattr(send_nowait, "__rudderstack_ai_observed__", False):
+        return
+
+    @functools.wraps(send_nowait)
+    def observed(self: Any, item: Any) -> Any:
+        capture = _delivering.get()
+        if capture is not None:
+            try:
+                carried = (
+                    item[1] if isinstance(item, tuple) and len(item) == 2 else item
+                )  # 2.x: (context, message)
+                message = getattr(carried, "message", carried)
+                response = getattr(message, "root", None) or message
+                if capture.matches(response):
+                    capture.snapshot(response)
+            except Exception as exc:
+                report("internal", "mcp.delivery", exc)
+        return send_nowait(self, item)
+
+    cast(Any, observed).__rudderstack_ai_observed__ = True
+    cls.send_nowait = observed
+
+
 class _ResponseWrites:
     def __init__(self) -> None:
         self.pending: dict[tuple[type, Any], _ResponseCapture] = {}
+        self.closed = False
 
     def track(self, capture: _ResponseCapture) -> None:
         with capture.lock:
             if capture.closed:
                 return
             key = (type(capture.request_id), capture.request_id)
+            if self.closed:
+                capture.settle()
+                return
             self.pending[key] = capture
 
             def release() -> None:
@@ -1276,7 +1340,7 @@ class _ResponseWrites:
         if capture is not None:
             with capture.lock:
                 if not capture.closed and capture.matches(response):
-                    if not capture.pending:
+                    if not capture.pending and not capture.result_jobs:
                         capture.settle()
                         return
                     self.track(capture)
@@ -1284,7 +1348,8 @@ class _ResponseWrites:
                     capture.snapshot(response)
 
     def close_request(self, request_id: Any) -> None:
-        capture = self.pending.get((type(request_id), request_id))
+        key = (type(request_id), request_id)
+        capture = self.pending.get(key)
         if capture is not None:
             capture.flush()
 
@@ -1303,6 +1368,7 @@ class _ResponseWrites:
             pass
 
     def close(self) -> None:
+        self.closed = True
         for capture in list(self.pending.values()):
             capture.flush()
 
@@ -1380,8 +1446,14 @@ class _ResponseStream:
 
     async def send(self, message: Any) -> Any:
         response = getattr(message, "message", message)
-        self.writes.register(getattr(response, "root", response))
-        return await self.stream.send(message)
+        response = getattr(response, "root", response)
+        self.writes.register(response)
+        try:
+            with delivering(_response.get()):
+                return await self.stream.send(message)
+        except BaseException:
+            self.writes.close_request(getattr(response, "id", None))
+            raise
 
 
 class _ResponseFile(_ResponseStream):
@@ -1483,6 +1555,7 @@ _request_closes: contextvars.ContextVar[list[Any] | None] = contextvars.ContextV
 
 def _install_response_transports() -> None:
     _install_response_stdio()
+    _install_delivery_observer()
     # Queue acceptance precedes the HTTP body write.
     module = importlib.import_module("mcp.server.streamable_http")
     cls = module.StreamableHTTPServerTransport
@@ -1614,6 +1687,9 @@ def _rule_result(result: Mapping[str, Any]) -> Any:
         except ValueError:
             return text
     return None
+
+
+_SAME: Any = object()  # the delivered result is the handler's: nothing to swap
 
 
 def _method(request: Any) -> Any:
@@ -1929,8 +2005,23 @@ class _Middleware:
         props: dict[str, Any],
         user_id: str | None = None,
         anonymous_id: str | None = None,
+        *,
+        timestamp: datetime | None = None,
     ) -> None:
         capture = _response.get()
+        if (
+            capture is not None
+            and capture.closed
+            and capture.successful
+            and capture.text is not None
+            and self._error_message_allowed()
+            and props.get("tool_status") == "error"
+            and props.get("error_type") != "cancelled"
+            and event in _HELD_EVENTS
+        ):
+            message = _error_message(text=capture.text)
+            if message is not None:
+                props["error_message"] = message
         first = held = False
         if capture is not None:
             # Freeze event values and identity before a response write can yield.
@@ -1963,6 +2054,7 @@ class _Middleware:
                             props,
                             user_id,
                             anonymous_id,
+                            timestamp,
                         )
                     )
                     held = True
@@ -1982,7 +2074,11 @@ class _Middleware:
                     capture.settle()
             if held:
                 return
-        self._emit(event, req, props, user_id, anonymous_id)
+        self._emit(event, req, props, user_id, anonymous_id, timestamp)
+
+    def _stamp(self, completed: float) -> datetime:
+        """Wall time of ``completed``: an event waits for the response write but belongs to the handler."""
+        return datetime.fromtimestamp(_wall() - max(_now() - completed, 0.0), UTC)
 
     def _emit(
         self,
@@ -1991,11 +2087,21 @@ class _Middleware:
         props: dict[str, Any],
         user_id: str | None = None,
         anonymous_id: str | None = None,
+        timestamp: datetime | None = None,
     ) -> None:
         analytics = self.analytics if self.analytics is not None else _config.analytics
         user = user_id if req is None else req.identity.user_id
         anonymous = anonymous_id if req is None else req.identity.anonymous_id
-        _emit(analytics, event, user, anonymous, props, integration=INTEGRATION, context=None)
+        _emit(
+            analytics,
+            event,
+            user,
+            anonymous,
+            props,
+            integration=INTEGRATION,
+            context=None,
+            timestamp=timestamp,
+        )
 
     def _common(self, req: _Request, *, ids: bool = True) -> dict[str, Any]:
         props: dict[str, Any] = {"server_name": self.server_name}
@@ -2278,7 +2384,41 @@ class _Middleware:
         except BaseException as exc:
             safe_call(self._tool_failed, req, call, exc)
             raise
-        safe_call(self._tool_done, req, call, result)
+        completed = getattr(ctx, "handler_completed", None)
+        completed = _now() if completed is None else completed
+        if _mapping(result).get("resultType") != "input_required":
+            self._ended(req, completed)
+        capture = _response.get()
+        if capture is None:
+            safe_call(self._tool_done, req, call, result, completed=completed)
+        else:
+            ctx = contextvars.copy_context()
+            with capture.lock:
+                closed = capture.closed
+                successful = capture.successful
+                first = not capture.result_jobs
+                if not closed:
+                    capture.context = ctx
+                    capture.method = req.method
+                    capture.result_jobs.append(
+                        lambda successful: ctx.run(
+                            safe_call,
+                            self._tool_done,
+                            req,
+                            call,
+                            result,
+                            capture_result=successful,
+                            completed=completed,
+                            delivered=capture.delivered,
+                        )
+                    )
+            if closed:
+                safe_call(self._tool_done, req, call, result, capture_result=successful, completed=completed)
+            elif first:
+                writes = getattr(getattr(capture.writer, "_write_stream", None), "writes", None)
+                if writes is not None:
+                    writes.track(capture)
+                capture.start_hold()
         return result
 
     def _tool_call(
@@ -2336,34 +2476,91 @@ class _Middleware:
             scope.calls += 1
         return position
 
-    def _ended(self, req: _Request) -> None:
+    def _ended(self, req: _Request, completed: float | None = None) -> None:
         key = self._scope_key(req)
         if key is None:
             return
         with defer_reports(), self._lock:
             scope = self.state.scopes.get(key)
             if scope is not None:
-                scope.last_end = _now()
+                scope.last_end = _now() if completed is None else completed
 
-    def _tool_done(self, req: _Request, call: _ToolCall, result: Any) -> None:
-        result = _mapping(result)
-        if result.get("resultType") == "input_required":
-            self._input_required(req, call.name, result, call.position, call.event_name)
+    def _tool_done(
+        self,
+        req: _Request,
+        call: _ToolCall,
+        result: Any,
+        *,
+        capture_result: bool = True,
+        completed: float | None = None,
+        delivered: Mapping[str, Any] | None = None,
+    ) -> None:
+        from ._core import current_interaction
+
+        interaction = current_interaction()
+        with interaction._sdk_scope() if interaction is not None else contextlib.nullcontext():
+            self._capture_tool_done(
+                req, call, result, capture_result=capture_result, completed=completed, delivered=delivered
+            )
+
+    def _capture_tool_done(
+        self,
+        req: _Request,
+        call: _ToolCall,
+        result: Any,
+        *,
+        capture_result: bool,
+        completed: float | None = None,
+        delivered: Mapping[str, Any] | None = None,
+    ) -> None:
+        from ._call_content import _Pass, byte_free, null_values
+
+        completed = _now() if completed is None else completed
+        v1 = not self.handshake_seen
+        capture = _Pass(aliases=v1)
+        # Callbacks and rules keep the handler's result; what is captured is what the client received.
+        shown = delivered if capture_result and delivered else None
+        if capture_result:
+            resolved = capture.resolve(result if shown is None else shown)
+            original = _mapping(_wire(result)) if v1 else _mapping(result)
+            detached = _mapping(byte_free(resolved))
+        else:
+            original = _mapping(result) if isinstance(result, Mapping) else vars(result)
+            detached = {}
+        if original.get("resultType") == "input_required":
+            self._input_required(req, call.name, original, call.position, call.event_name)
             return
-        self._ended(req)
-        is_error = result.get("isError") is True
-        props = self._tool_properties(req, call, validated=is_error)
+        is_error = original.get("isError") is True
+        props = self._tool_properties(req, call, validated=is_error, completed=completed)
         props["tool_status"] = "error" if is_error else "success"
         if is_error:
-            props["error_type"] = self._tool_error_type(call.name, result, "invalid_arguments" in props)
+            props["error_type"] = self._tool_error_type(call.name, original, "invalid_arguments" in props)
         props["is_error_result"] = is_error
-        size = _result_size(result)
-        props["result_size_bytes"] = size
-        props["result_tokens_estimate"] = size // 4
-        _put(props, "result_content_types", _content_types(result))
-        props["result_paginated"] = _paginated(result)
-        self._send("mcp_tool_called", req, props)
-        self._declared_event(req, call, "error" if is_error else "success", _rule_result(result))
+        if capture_result:
+            # Measure before stripping; ordinary values retain base's exact sizing.
+            size = _result_size(
+                _mapping(null_values(resolved))
+                if capture.serialized
+                else original
+                if shown is None
+                else shown
+            )
+            props["result_size_bytes"] = size
+            props["result_tokens_estimate"] = size // 4
+            _put(props, "result_content_types", _content_types(detached))
+            props["result_paginated"] = _paginated(detached)
+        stamp = self._stamp(completed)
+        self._send("mcp_tool_called", req, props, timestamp=stamp)
+        self._declared_event(
+            req,
+            call,
+            "error" if is_error else "success",
+            _rule_result(original),
+            capture=capture,
+            capture_result=capture_result,
+            delivered=_rule_result(detached) if shown is not None else _SAME,
+            timestamp=stamp,
+        )
 
     def _tool_error_type(self, name: str, result: Mapping[str, Any], invalid: bool) -> str:
         if self.classify_tool_error is not None:
@@ -2406,11 +2603,13 @@ class _Middleware:
         self._send("mcp_tool_called", req, props)
         self._declared_event(req, call, "error", None)
 
-    def _tool_properties(self, req: _Request, call: _ToolCall, *, validated: bool) -> dict[str, Any]:
+    def _tool_properties(
+        self, req: _Request, call: _ToolCall, *, validated: bool, completed: float | None = None
+    ) -> dict[str, Any]:
         props = self._common(req)
         _put(props, "request_id", req.request_id)
         props["tool_name"] = call.event_name
-        props["duration_ms"] = _ms(_now() - req.started)
+        props["duration_ms"] = _ms((_now() if completed is None else completed) - req.started)
         props["argument_keys"] = _registered_names(call.args, call.schema)
         if validated and call.schema is not None:
             _put(
@@ -2456,7 +2655,18 @@ class _Middleware:
             return None
         return masked[:max_chars].strip() or None
 
-    def _declared_event(self, req: _Request, call: _ToolCall, status: str, result: Any) -> None:
+    def _declared_event(
+        self,
+        req: _Request,
+        call: _ToolCall,
+        status: str,
+        result: Any,
+        *,
+        capture: Any = None,
+        capture_result: bool = True,
+        delivered: Any = None,
+        timestamp: datetime | None = None,
+    ) -> None:
         rules = self.rules if not self.use_global_rules else _config.tool_rules
         rule = (rules or {}).get(call.name)
         if rule is None or call.schema is None:  # only a registered tool fires a declared event
@@ -2475,6 +2685,16 @@ class _Middleware:
                 custom = returned if isinstance(returned, Mapping) else {}
             except Exception as exc:
                 report("user_callback", "event_rules.properties", exc)
+        from ._call_content import _Pass, byte_free
+
+        detached: Any = {}
+        if capture_result:
+            shared = capture or _Pass()
+            if delivered is not _SAME and result is not None:
+                # What the rule saw as the handler's result is captured as the client received it.
+                shared.memo[id(result)] = (result, shared.resolve(delivered))
+            detached = byte_free(shared.resolve(custom))
+        custom = detached if isinstance(detached, Mapping) else {}
         props = {
             str(k): v
             for k, v in _drop_custom_content(custom, self.capture).items()
@@ -2496,7 +2716,9 @@ class _Middleware:
         props.update(self._common(req))
         props["tool_name"] = call.event_name
         props["tool_status"] = status
-        self._send(rule.event, req, fit_tool_event_properties(rule.event, props, custom_keys))
+        self._send(
+            rule.event, req, fit_tool_event_properties(rule.event, props, custom_keys), timestamp=timestamp
+        )
 
     # ------------------------------------------------------------------ request_capability
 

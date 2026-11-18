@@ -18,12 +18,14 @@ from types import SimpleNamespace
 from typing import Any, Literal, cast
 
 from . import _span_registry
-from ._call_content import strip_binary
+from ._call_content import _Pass, byte_free, capture_attributes, capture_value
 from ._capture import SpanKinds, resolve_capture
 from ._span_normalized import span_delivery_core, span_message
+from ._span_otlp import TOOL_SPAN_MARKER_KEYS, admits_attribute, is_tool_span, span_kinds
 from ._version import __version__
 
 Operation = Literal["execute_tool", "retrieval", "invoke_agent"]
+_SCOPE_NAME = "rudderstack-ai"  # the instrumentation scope of every SDK span
 _resolving: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "rudderstack_ai_resolving_span", default=False
 )
@@ -251,6 +253,11 @@ class SpanHandle:
                 _pending_wrappers.pop(self.span_id, None)
 
 
+def _capture_context(interaction: Any, value: Any) -> Any:
+    with interaction._sdk_scope() if interaction is not None else contextlib.nullcontext():
+        return capture_value(value)
+
+
 def _destination(interaction: Any) -> Any:
     """Identity, analytics client and message context a span started now would be sent with."""
     from ._core import AIContext, _config, _cookie_identity, _cookie_user, current_context
@@ -267,7 +274,9 @@ def _destination(interaction: Any) -> Any:
             else scope.anonymous_id or cookie.anonymous_id,
         },
         analytics=interaction.analytics if interaction else scope.analytics or _config.analytics,
-        track_context=strip_binary(interaction._track_context if interaction else scope.context),
+        track_context=_capture_context(
+            interaction, interaction._track_context if interaction else scope.context
+        ),
     )
 
 
@@ -296,6 +305,7 @@ def _begin(
     allow_ended_interaction: bool = False,
     owner: Any = None,
     innermost: bool = False,
+    destination: dict[str, Any] | None = None,
 ) -> SpanHandle:
     from ._core import _config, tracking_suppressed
 
@@ -340,7 +350,7 @@ def _begin(
         parent_span_id=owner.parent_span_id if owner is not None else parent.span_id if parent else None,
         parent=active,
         attributes={},
-        **_destination_fields(interaction),
+        **(destination or _destination_fields(interaction)),
     )
 
 
@@ -363,11 +373,18 @@ def _destination_fields(interaction: Any) -> dict[str, Any]:
 
 
 def _admit(
-    interaction: Any, started_ns: int, name: str, attributes: dict[str, Any]
+    interaction: Any,
+    started_ns: int,
+    name: str,
+    attributes: dict[str, Any],
+    destination: dict[str, Any],
 ) -> Callable[[str, str, str | None], dict[str, Any] | None]:
     """The admitted core of the SDK span about to start under the given trace, span and parent IDs."""
 
     def admit(trace_id: str, span_id: str, parent_span_id: str | None) -> dict[str, Any] | None:
+        # Admission can retry with new IDs. Its context belongs to this span-start report.
+        if not destination:
+            destination.update(_destination_fields(interaction))
         probe = SpanHandle(
             trace_id=trace_id,
             span_id=span_id,
@@ -375,7 +392,7 @@ def _admit(
             started_ns=started_ns,
             name=name,
             attributes=attributes,
-            **_destination_fields(interaction),
+            **destination,
         )
         return probe.delivery_core if _can_send(probe) else None
 
@@ -408,13 +425,28 @@ def begin_wrapper(
     }
     # The first SDK call takes the enclosing model-call span's IDs; the app's span is never touched.
     # Spans off: no lookup and no OpenTelemetry import, as on main.
+    destination: dict[str, Any] = {}
     owner = (
-        safe_call(otel_call_context, interaction, None, _admit(interaction, started_ns, name, attributes))
+        safe_call(
+            otel_call_context,
+            interaction,
+            None,
+            _admit(interaction, started_ns, name, attributes, destination),
+        )
         if _config.emit_spans
         else None
     )
     handle = (
-        safe_call(_begin, interaction, started_ns, wrapper=True, owner=owner, innermost=True) or SpanHandle()
+        safe_call(
+            _begin,
+            interaction,
+            started_ns,
+            wrapper=True,
+            owner=owner,
+            innermost=True,
+            destination=destination,
+        )
+        or SpanHandle()
     )
     if handle.span_id:
         handle.call = True
@@ -722,6 +754,25 @@ def _finish_wrapper(
     handle._end(handle.error or error, failed=error is not None, content_masked=True)
 
 
+def _captured(handle: SpanHandle) -> dict[str, Any]:
+    """The attributes the export keeps, captured in one pass: a dropped value never reaches a serializer.
+
+    Tool-span markers are captured first, so admission classifies the span by their serialized values,
+    as the export does.
+    """
+    attributes = handle.attributes or {}
+    capture = _Pass()
+    markers = capture_attributes({k: v for k, v in attributes.items() if k in TOOL_SPAN_MARKER_KEYS}, capture)
+    kinds, tool_span = span_kinds(handle.capture_kinds), is_tool_span(markers)
+    rest = {
+        k: v
+        for k, v in attributes.items()
+        if k not in TOOL_SPAN_MARKER_KEYS and admits_attribute(k, kinds, _SCOPE_NAME, tool_span)
+    }
+    captured = {**markers, **capture_attributes(rest, capture)}
+    return {k: captured[k] for k in attributes if k in captured}
+
+
 def _send(handle: SpanHandle, error: Any, failed: bool, content_masked: bool) -> None:
     from ._core import note_client
 
@@ -731,6 +782,8 @@ def _send(handle: SpanHandle, error: Any, failed: bool, content_masked: bool) ->
     suppressed = _suppressed(handle)
     end = max(handle.started_ns, handle.finished_ns if handle.finished_ns is not None else time.time_ns())
     try:
+        with handle.interaction._sdk_scope() if handle.interaction is not None else contextlib.nullcontext():
+            handle.attributes = _captured(handle)
         normalized, end = _normalized(handle, error, failed)
         message = span_message(
             normalized,
@@ -774,9 +827,8 @@ def _completion_attributes(attributes: dict[str, Any]) -> dict[str, Any]:
     """Each attribute read and made portable on its own; one that raises is left out."""
     out = {}
     for key, value in attributes.items():
-        plain = _read(functools.partial(strip_binary, value))
-        if plain is not None:
-            out[key] = plain
+        plain = _read(functools.partial(byte_free, value))
+        out[key] = plain
     return out
 
 
@@ -910,7 +962,7 @@ def _normalized(handle: SpanHandle, error: Any, failed: bool) -> tuple[Any, int]
         links=[],
         resource=SimpleNamespace(attributes={}),
         instrumentation_scope=SimpleNamespace(
-            name="rudderstack-ai",
+            name=_SCOPE_NAME,
             version=__version__,
         ),
     )
@@ -1073,9 +1125,12 @@ def begin_integration(
             "gen_ai.operation.name": operation,
             "rudderstack.span_source": "integration",
         }
+        destination: dict[str, Any] = {}
         owner = (
             otel_call_context(
-                interaction, None if root else parent, _admit(interaction, started, name, initial)
+                interaction,
+                None if root else parent,
+                _admit(interaction, started, name, initial, destination),
             )
             if operation == "chat"
             else None
@@ -1087,6 +1142,7 @@ def begin_integration(
                 wrapper=False,
                 allow_ended_interaction=allow_ended_interaction,
                 owner=owner,
+                destination=destination,
             )
         if not handle.span_id:
             return None

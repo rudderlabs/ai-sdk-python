@@ -16,6 +16,7 @@ Pass :func:`rudderstack_mcp_tool_meta` as an MCP server's ``tool_meta_resolver``
 from __future__ import annotations
 
 import asyncio
+import functools
 import inspect
 import logging
 import re
@@ -39,12 +40,15 @@ from . import _core
 from ._agents_spans import AgentsIntegrationSpans
 from ._bounded import BoundedDict, BoundedSet
 from ._call_content import (
+    Projection,
     audio_mime,
     blob_part,
+    capture_value,
     file_ref_part,
     message,
     messages,
     other_part,
+    projected_fields,
     reasoning_part,
     response_of,
     text_part,
@@ -65,7 +69,7 @@ from ._core import (
     was_recorded,
 )
 from ._errors import guard, guarded, report
-from ._intercept import get, parse_arguments
+from ._intercept import get, parse_arguments, shown_child
 from ._mcp_meta import mcp_meta
 from ._tool_results import parse_tool_output, tool_result_outcome
 from .openai import server_tool_calls
@@ -196,6 +200,17 @@ def _tool_name(item: Any) -> str | None:
 
 def _tool_calls(output: Any) -> list[Any]:
     return [item for item in output or [] if str(get(item, "type") or "").endswith("_call")]
+
+
+def _shown_arguments(item: Any, position: int, response: Any) -> Any:
+    """``item``'s arguments as the response's serializers show it; ``None`` for an item left out."""
+    shown = shown_child(
+        _tool_calls(get(response, "output")),
+        item,
+        position,
+        lambda i: _text(get(i, "call_id")) or _text(get(i, "id")),
+    )
+    return parse_arguments(get(shown, "arguments") or get(shown, "input"))
 
 
 def _outcome(error: BaseException) -> tuple[str, str]:
@@ -406,9 +421,7 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         self.hooks = hooks
         self._in_flight: BoundedDict[tuple[int, int], Any] = BoundedDict("openai-agents.inFlight")
         self._llm_starts: BoundedDict[tuple[int, int], int] = BoundedDict("openai-agents.llmStarts")
-        self._llm_inputs: BoundedDict[tuple[int, int], list[dict[str, Any]]] = BoundedDict(
-            "openai-agents.llmInputs"
-        )
+        self._llm_inputs: BoundedDict[tuple[int, int], Any] = BoundedDict("openai-agents.llmInputs")
         self._tool_starts: BoundedDict[str, int] = BoundedDict("openai-agents.toolStarts")
 
     async def _forward(self, name: str, *args: Any) -> None:
@@ -423,9 +436,12 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
             _put_bounded(self._llm_starts, (id(context), id(agent)), time.time_ns())
             if self.interaction.captures_call_content:
                 # What the model is sent: the Agents SDK passes it after any call_model_input_filter.
-                _put_bounded(
-                    self._llm_inputs, (id(context), id(agent)), _response_input(system_prompt, input_items)
-                )
+                with self.interaction._sdk_scope():
+                    _put_bounded(
+                        self._llm_inputs,
+                        (id(context), id(agent)),
+                        capture_value([system_prompt, input_items], lambda v: _response_input(*v)),
+                    )
             self.interaction.resume()
             self.interaction.flush_prompt()
         try:
@@ -468,7 +484,7 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
             integration=INTEGRATION,
             server_tool_calls=server_tool_calls(get(response, "output")),
             **(
-                {"input_messages": input_messages, **_call_output(response)}
+                {"input_messages": input_messages, **projected_fields(response, _call_output)}
                 if self.interaction.captures_call_content
                 else {}
             ),
@@ -479,6 +495,10 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
                 tool_call_ids=[_text(get(item, "call_id")) or _text(get(item, "id")) for item in tools],
                 tool_names=[_tool_name(item) for item in tools],
                 tool_args=[parse_arguments(get(item, "arguments") or get(item, "input")) for item in tools],
+                _capture_args=[
+                    Projection(response, functools.partial(_shown_arguments, item, position))
+                    for position, item in enumerate(tools)
+                ],
                 agent_name=agent_name,
             )
 
@@ -504,6 +524,7 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
                     tool_call_ids=[call_id],
                     tool_names=[_text(get(context, "tool_name")) or _text(get(tool, "name"))],
                     tool_args=[parse_arguments(get(context, "tool_arguments"))],
+                    _capture_args=[Projection(context, lambda c: parse_arguments(get(c, "tool_arguments")))],
                     agent_name=_text(get(agent, "name")),
                 )
         await self._forward("on_tool_start", context, agent, tool)
@@ -532,7 +553,10 @@ class RudderStackRunHooks(RunHooksBase[Any, Any]):
         """Per-call content of a call that failed: what it sent, and what its terminal response held."""
         if not self.interaction.captures_call_content:
             return {}
-        return {"input_messages": input_messages, **(_call_output(response) if response is not None else {})}
+        return {
+            "input_messages": input_messages,
+            **(projected_fields(response, _call_output) if response is not None else {}),
+        }
 
     def fail_in_flight(self, error: BaseException) -> bool:
         """Record the model calls the run raised during, unless a wrapped client already did.
@@ -716,13 +740,17 @@ class RudderStackAgentsTraceProcessor(TracingProcessor):
         if interaction.captures_call_content:
             # The span holds the request (only with sensitive trace data on) and what came back.
             sent = (
-                _response_input(None, get(data, "input"))
+                Projection(get(data, "input"), lambda v: _response_input(None, v))
                 if kind == "response"
-                else _chat_input(get(data, "input"))
+                else Projection(get(data, "input"), _chat_input)
             )
             content = {
                 "input_messages": sent or None,
-                **(_call_output(response) if kind == "response" else _chat_output(get(data, "output"))),
+                **(
+                    projected_fields(response, _call_output)
+                    if kind == "response"
+                    else projected_fields(get(data, "output"), _chat_output)
+                ),
             }
         interaction.record_call(
             provider=run.provider,

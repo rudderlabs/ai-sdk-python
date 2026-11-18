@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from ._call_content import strip_binary
+from ._call_content import byte_free as strip_binary
 from ._capture import SpanKinds
 from ._redact import mask_value
 from ._span_content import (
@@ -32,6 +32,27 @@ _TOOL_SPAN_MARKERS = (
 )
 _ERROR_KEYS = frozenset({"exception.message", "exception.stacktrace", "error.message"})
 """Error text keeps the messages kind even on a tool span."""
+
+
+TOOL_SPAN_MARKER_KEYS = frozenset(key for key, _ in _TOOL_SPAN_MARKERS)
+
+
+def is_tool_span(attributes: Mapping[str, Any]) -> bool:
+    """A tool-execution span: its message content is the tool's arguments and result (tool_calls kind)."""
+    return any(attributes.get(key) == value for key, value in _TOOL_SPAN_MARKERS)
+
+
+def admits_attribute(key: str, kinds: SpanKinds, scope_name: str | None, tool_span: bool) -> bool:
+    """Whether :func:`encode_span` can export a span's own attribute ``key`` under ``kinds``.
+
+    SDK spans check it before capture, so a value the export drops never runs an app serializer.
+    """
+    if is_never_exported(key):
+        return kinds.http and key in _HTTP_KEYS
+    if not is_content_attribute(key, scope_name):
+        return True
+    tool_kind = key in _TOOL_CALL_KEYS or (tool_span and key not in _ERROR_KEYS)
+    return kinds.tool_calls if tool_kind else kinds.messages
 
 
 def span_kinds(capture_content: bool | SpanKinds) -> SpanKinds:
@@ -104,8 +125,7 @@ def encode_span(
     # A tool-execution span: its message content is the tool's arguments and result (tool_calls kind).
     # Markers: GenAI semconv (also Pydantic AI v3+ and Eve), OpenInference, Traceloop, the Vercel AI SDK
     # (ai.toolCall spans) and LangSmith's OTel exporter.
-    own = getattr(span, "attributes", None) or {}
-    tool_span = any(own.get(key) == value for key, value in _TOOL_SPAN_MARKERS)
+    tool_span = is_tool_span(getattr(span, "attributes", None) or {})
 
     def attributes(raw: Any, all_content: bool = False, tool_scope: bool = False) -> list[JsonDict]:
         out = []

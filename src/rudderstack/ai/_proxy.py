@@ -151,6 +151,9 @@ class _StreamProxyBase:
         try:
             self._finish_once(status, exc)
         finally:
+            from ._call_content import release_call_capture
+
+            release_call_capture(getattr(self._observer, "details", None) or {})
             with self._completion_lock:
                 self._done = True
                 self._finishing = False

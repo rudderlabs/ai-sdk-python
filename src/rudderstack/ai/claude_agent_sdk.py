@@ -67,7 +67,10 @@ from claude_agent_sdk.types import (
 from . import _core
 from ._bounded import BoundedDict, BoundedSet, limits
 from ._call_content import (
+    Projection,
+    _Pass,
     blob_part,
+    capture_value,
     file_ref_part,
     other_part,
     reasoning_part,
@@ -265,6 +268,11 @@ def _block_type(block: Any) -> str | None:
         "ToolResultBlock": "tool_result",
         "ServerToolResultBlock": "advisor_tool_result",
     }.get(type(block).__name__)
+
+
+def _block_projection(block: Any) -> Projection:
+    kind = _block_type(block)
+    return Projection(block, lambda v: {**v, "type": kind} if isinstance(v, dict) else v)
 
 
 def _source_part(modality: str, block: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -785,7 +793,7 @@ class _Recorder:
 
     # ------------------------------------------------------------ the message stream
 
-    def observe(self, interaction: Interaction, message: Any) -> None:
+    def observe(self, interaction: Interaction, message: Any, capture: _Pass | None = None) -> None:
         if isinstance(message, UserMessage):
             # A detached call is still running; its result arrives in a later turn. An MCP tool's
             # tool_use_result is its content list, not a mapping.
@@ -793,7 +801,16 @@ class _Recorder:
             if interaction.captures_call_content and not detail.get("detachedToolCall"):
                 thread = self._thread(message.parent_tool_use_id)
                 self._commit(thread)
-                thread.history.extend(_user_messages(message.content))
+                with interaction._sdk_scope():
+                    thread.history.extend(
+                        capture_value(
+                            [_block_projection(b) for b in message.content],
+                            _user_messages,
+                            capture=capture,
+                        )
+                        if isinstance(message.content, list)
+                        else _user_messages(message.content)
+                    )
             if isinstance(message.content, list) and not detail.get("detachedToolCall"):
                 # A finished subagent's result names the model it ran on; its calls are not streamed.
                 resolved = detail.get("resolvedModel")
@@ -853,7 +870,9 @@ class _Recorder:
             seen["outputTokens"] = max(seen["outputTokens"], _int(get(message.usage, "output_tokens")))
         draft = self.drafts.get(message_id) if message_id else None
         if draft is not None:
-            _draft_blocks(draft, message.content)
+            with interaction._sdk_scope():
+                resolved = capture_value([_block_projection(b) for b in message.content], capture=capture)
+                _draft_blocks(draft, resolved)
         if message.parent_tool_use_id is not None:
             self.subagents_resolved.add(message.parent_tool_use_id)
             if message_id:
@@ -868,6 +887,7 @@ class _Recorder:
                     tool_call_ids=[tool_call_id],
                     tool_names=[name],
                     tool_args=[inputs],
+                    _capture_args=[Projection(block, lambda v: get(v, "input"))],
                     agent_name=agent_name,
                     mcp_servers=[_string(getattr(block, "server_name", None))],
                     parent_tool=parent_tool,
@@ -1800,13 +1820,14 @@ async def _track_run(
             elif isinstance(message, ResultMessage):
                 pending_prompts = max(0, pending_prompts - 1)
                 turn_open = pending_prompts > 0
+            capture = _Pass()  # one serializer run per value, whether it feeds the span or the call event
             if integration_spans:
                 if interaction is not None:
-                    integration_spans.observe(interaction, message)
+                    integration_spans.observe(interaction, message, capture)
                 else:
                     safe_call(integration_spans.settle_task, message)
             if interaction is not None:
-                safe_call(recorder.observe, interaction, message)
+                safe_call(recorder.observe, interaction, message, capture)
                 if isinstance(message, ResultMessage):
                     run_failed = _status(message)[0] != "success"
                     safe_call(recorder.record, interaction, message)
