@@ -8,11 +8,13 @@ Mirrors ``src/core/call-content.ts`` and ``genai-messages.ts`` of the Node.js SD
 
 from __future__ import annotations
 
+import contextvars
 import copy
+import inspect
 import json
 import logging
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import fields, is_dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -47,6 +49,7 @@ def _bytes(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str).encode())
 
 
+_NULL: Any = object()  # serializer null, including failure; preserves an argument placeholder
 _DROP: Any = object()  # a value that is not sent: native bytes, a cycle, too deep, or a map with odd keys
 MAX_DEPTH = 64
 _BYTES = (bytes, bytearray, memoryview)
@@ -82,28 +85,225 @@ def _key(value: Any) -> str | None:
     return None
 
 
-def _binary_exclude(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
-    """Pydantic exclusion tree: drop buffers and unsafe edges before JSON serialization."""
-    if isinstance(value, _BYTES) or id(value) in path or depth >= MAX_DEPTH:
-        return True
-    inner = path | {id(value)}
-    entries: Iterable[tuple[Any, Any]]
-    if isinstance(value, Mapping):
-        entries = value.items()
-    elif isinstance(value, list | tuple):
-        entries = enumerate(value)
-    elif isinstance(value, set | frozenset):
-        # Pydantic cannot exclude individual set elements during JSON serialization.
-        return any(_binary_exclude(v, inner, depth + 1) for v in value)
-    elif is_dataclass(value) and not isinstance(value, type):
-        entries = ((f.name, getattr(value, f.name)) for f in fields(value))
-    elif isinstance(getattr(type(value), "model_fields", None), Mapping) or isinstance(
-        getattr(type(value), "__fields__", None), Mapping
-    ):
-        entries = {**vars(value), **(getattr(value, "__pydantic_extra__", None) or {})}.items()
-    else:
-        return {}
-    return {k: excluded for k, v in entries if (excluded := _binary_exclude(v, inner, depth + 1))}
+class Projection:
+    """Defer a content projection until the report's capture point."""
+
+    def __init__(self, value: Any, project: Callable[[Any], Any], *, fallback: Any = _DROP) -> None:
+        self.value, self.project, self.fallback = value, project, fallback
+
+
+class _RunningSerializer:
+    """A re-entry marker that expires even in contexts copied by app code."""
+
+    def __init__(self, key: int) -> None:
+        self.key, self.active = key, True
+
+
+_running: contextvars.ContextVar[tuple[_RunningSerializer, ...]] = contextvars.ContextVar(
+    "capture_serializers", default=()
+)
+
+
+class _Pass:
+    """Identity memo owned only by this synchronous report; never stored on an interaction."""
+
+    def __init__(self, *, aliases: bool = False, portable: bool = True) -> None:
+        self.aliases = aliases
+        self.portable = portable
+        self.memo: dict[int, tuple[Any, Any]] = {}
+        self.path: set[int] = set()
+        self.serialized: set[int] = set()
+
+    def resolve(self, value: Any, depth: int = 0) -> Any:
+        try:
+            return self._resolve(value, depth)
+        except BaseException as exc:
+            from ._errors import report
+
+            report("internal", "content.capture", exc)
+            self.serialized.add(id(value))
+            self.memo[id(value)] = (value, _NULL)
+            return _NULL
+
+    def _resolve(self, value: Any, depth: int = 0) -> Any:
+        if value is _NULL:
+            return _NULL
+        if id(value) in self.memo:
+            return self.memo[id(value)][1]
+        if isinstance(value, Projection):
+            resolved = self.resolve(value.value, depth)
+            projected = (
+                value.fallback
+                if value.fallback is not _DROP and id(value.value) not in self.serialized
+                else value.project(resolved)
+            )
+            return self.resolve(projected, depth)
+        if value is None or isinstance(value, str | bool | int | float | bytes | bytearray | memoryview):
+            return value
+        if isinstance(value, datetime | date | time | Decimal):
+            return value
+        key = id(value)
+        if any(marker.key == key and marker.active for marker in _running.get()):
+            return _NULL
+        if key in self.path or depth >= MAX_DEPTH:
+            return _DROP
+        if key in self.memo:
+            return self.memo[key][1]
+        self.path.add(key)
+        try:
+            dump = getattr(value, "model_dump", None)
+            legacy = not callable(dump) and isinstance(getattr(type(value), "__fields__", None), Mapping)
+            if callable(dump) or legacy:
+                self.serialized.update(self.path)
+                marker = _RunningSerializer(key)
+                token = _running.set((*_running.get(), marker))
+                try:
+                    options: dict[str, Any] = {"by_alias": True, "exclude_none": True} if self.aliases else {}
+                    if callable(dump):
+                        options.update(mode="python", warnings=False)
+                        try:
+                            parameters: Mapping[str, inspect.Parameter] = inspect.signature(dump).parameters
+                        except (ValueError, TypeError):
+                            parameters = {}
+                        if parameters and not any(p.kind == p.VAR_KEYWORD for p in parameters.values()):
+                            options = {k: v for k, v in options.items() if k in parameters}
+                        elif not parameters:
+                            options = {}
+                        state = dump(**options)
+                    else:
+                        state = value.dict(**options)
+                    resolved = self.resolve(state, depth)
+                    if resolved is _DROP or resolved is None:
+                        resolved = _NULL
+                except BaseException:
+                    resolved = _NULL
+                finally:
+                    marker.active = False
+                    _running.reset(token)
+            elif isinstance(value, Mapping):
+                resolved = {}
+                for k, v in value.items():
+                    if not self.portable and (isinstance(k, bool) or not isinstance(k, str | int)):
+                        return _DROP
+                    key_text = _key(k) if self.portable else str(k)
+                    if key_text is None:
+                        continue
+                    item = self.resolve(v, depth + 1)
+                    if item is not _DROP:
+                        resolved[key_text] = item
+            elif isinstance(value, Sequence | set | frozenset):
+                resolved = []
+                for v in value:
+                    item = self.resolve(v, depth + 1)
+                    if item is not _DROP:
+                        resolved.append(item)
+                    elif (
+                        self.portable
+                        and not isinstance(v, _BYTES)
+                        and id(v) not in self.path
+                        and depth + 1 < MAX_DEPTH
+                    ):
+                        resolved.append(None)
+            else:
+                state = _object_state(value)
+                resolved = self.resolve(state, depth) if state is not _DROP else _DROP
+            self.memo[key] = (value, resolved)
+            return resolved
+        finally:
+            self.path.remove(key)
+
+
+def capture_value(value: Any, project: Callable[[Any], Any] | None = None) -> Any:
+    """Serialize once per identity, project, then detach and strip bytes in one report."""
+    resolved = _Pass().resolve(value)
+    if resolved is _DROP:
+        return None
+    if project is not None:
+        resolved = project(resolved)
+    return byte_free(resolved)
+
+
+def capture_attributes(attributes: Mapping[str, Any]) -> dict[str, Any]:
+    """Capture a span's roots together; a hostile native attribute leaves only its own key out."""
+    capture = _Pass()
+    out = {}
+    for key, value in attributes.items():
+        try:
+            resolved = capture.resolve(value)
+            if resolved is not _DROP:
+                out[key] = byte_free(resolved)
+        except Exception:
+            logger.debug("rudderstack.ai: span attribute could not be captured", exc_info=True)
+    return out
+
+
+def projected_fields(value: Any, project: Callable[[Any], Mapping[str, Any]]) -> dict[str, Any]:
+    """Read call output fields from one resolved source at the capture point."""
+
+    def field(key: str) -> Projection:
+        return Projection(value, lambda resolved: project(resolved).get(key))
+
+    return {key: field(key) for key in ("output_text", "output_tool_calls")}
+
+
+def capture_properties(
+    properties: Any,
+    result: Any,
+    has_result: bool,
+    *,
+    arguments: Any = _DROP,
+    captured_arguments: Any = None,
+    projected_result: Any = _DROP,
+    stored_result: Any = _DROP,
+) -> tuple[Any, int | None]:
+    """Detach a rule's output and measure its result using the same pass."""
+    capture = _Pass()
+    if arguments is not _DROP and arguments is not None and (not has_result or arguments is not result):
+        capture.memo[id(arguments)] = (arguments, captured_arguments)
+    source = result if projected_result is _DROP else projected_result
+    if stored_result is not _DROP and result is not None:
+        capture.memo[id(result)] = (result, stored_result[0])
+    resolved = capture.resolve(source) if has_result else None
+    if projected_result is not _DROP and result is not None:
+        capture.memo[id(result)] = (result, resolved)
+    # Named tool input is a sink of the argument report, even when a tool returns its argument object.
+    if type(properties) is dict and arguments is result and has_result:
+        properties = {
+            k: captured_arguments if v is arguments and k in {"input", "arguments", "tool_input"} else v
+            for k, v in properties.items()
+        }
+    custom = capture.resolve(properties)
+    unchanged = projected_result is _DROP or (
+        isinstance(projected_result, Projection) and id(projected_result.value) not in capture.serialized
+    )
+    if unchanged and stored_result is _DROP and id(result) not in capture.serialized:
+        resolved = result  # Preserve base sizing for values without app serializers.
+    size = None
+    if has_result:
+        try:
+            text = (
+                resolved
+                if isinstance(resolved, str)
+                else json.dumps(null_values(resolved), ensure_ascii=False, separators=(",", ":"))
+            )
+            size = len(text.encode("utf-8"))
+        except Exception:
+            logger.debug("rudderstack.ai: tool result size could not be measured", exc_info=True)
+    if stored_result is not _DROP:
+        size = stored_result[1]
+    detached = byte_free(custom)
+    return detached if isinstance(detached, Mapping) else {}, size
+
+
+def null_values(value: Any) -> Any:
+    """Replace internal null markers without changing JSON-mode bytes and dates."""
+    if value is _NULL:
+        return None
+    if isinstance(value, dict):
+        return {k: null_values(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [null_values(v) for v in value]
+    return value
 
 
 def _object_state(value: Any) -> Any:
@@ -115,12 +315,6 @@ def _object_state(value: Any) -> Any:
         for cls in type(value).__mro__
     ):
         return "**********" if len(value) else ""
-    if isinstance(getattr(type(value), "model_fields", None), Mapping):
-        return value.model_dump(mode="python", exclude=_binary_exclude(value))
-    if isinstance(getattr(type(value), "__fields__", None), Mapping):
-        # Python mode preserves native byte leaves for the shared binary stripper without
-        # invoking json_encoders on objects whose native fields may contain bytes.
-        return value.dict(exclude=_binary_exclude(value))
     if is_dataclass(value) and not isinstance(value, type):
         return {f.name: getattr(value, f.name) for f in fields(value)}
     state = dict(vars(value)) if hasattr(value, "__dict__") else {}
@@ -129,6 +323,10 @@ def _object_state(value: Any) -> Any:
         declared = getattr(cls, "__slots__", ())
         slots.update((declared,) if isinstance(declared, str) else declared)
     slots.difference_update(("__dict__", "__weakref__"))
+    if not isinstance(getattr(type(value), "model_fields", None), Mapping) and isinstance(
+        getattr(type(value), "__fields__", None), Mapping
+    ):
+        slots.discard("__fields_set__")  # Pydantic v1 bookkeeping, never a public model field.
     for slot in sorted(slots):
         if hasattr(value, slot) and not slot.startswith("__pydantic_"):
             state[slot] = getattr(value, slot)
@@ -137,6 +335,8 @@ def _object_state(value: Any) -> Any:
 
 def _plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
     """Portable container tree: byte buffers and cyclic edges never become text."""
+    if value is _NULL:
+        return None
     if value is None or isinstance(value, str | bool | int | float):
         return value
     if isinstance(value, datetime | date | time):
@@ -185,6 +385,8 @@ def _product_plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 
     value that contains itself, anything nested deeper than :data:`MAX_DEPTH`, and a mapping with a key
     that is neither a string nor an integer (an integer key becomes its decimal string).
     """
+    if value is _NULL:
+        return None
     if value is None or isinstance(value, str | bool | int | float):
         return value
     if isinstance(value, _BYTES):
@@ -228,6 +430,10 @@ def _product_is_bytes(v: Any) -> bool:
 
 
 def _product_strip_binary(value: Any) -> Any:
+    return _product_strip_tree(strip_binary(value))
+
+
+def _product_strip_tree(value: Any) -> Any:
     """Removes inline binary from any value.
 
     Byte arrays are deleted (from their object or list), a ``data:`` URI string becomes
@@ -239,13 +445,13 @@ def _product_strip_binary(value: Any) -> Any:
         uri = _DATA_URI.match(value)
         return f"data:{uri[1] or ''}" if uri else value
     if isinstance(value, list | tuple):
-        return [_product_strip_binary(v) for v in value if not _product_is_bytes(v)]
+        return [_product_strip_tree(v) for v in value if not _product_is_bytes(v)]
     if isinstance(value, dict):
         media = any(k in _MEDIA_KEYS for k in value) or (
             isinstance(value.get("type"), str) and value["type"] in _MEDIA_TYPES
         )
         return {
-            k: _product_strip_binary(v)
+            k: _product_strip_tree(v)
             for k, v in value.items()
             if not _product_is_bytes(v) and not (media and k in _PAYLOAD_KEYS)
         }
@@ -321,7 +527,7 @@ def _is_bytes(v: Any) -> bool:
     return False
 
 
-def strip_binary(value: Any) -> Any:
+def byte_free(value: Any) -> Any:
     """Remove native buffers, cyclic edges, media payloads and data URI bodies."""
 
     def walk(v: Any) -> Any:
@@ -342,6 +548,11 @@ def strip_binary(value: Any) -> Any:
         return v
 
     return walk(_plain_or_none(value))
+
+
+def strip_binary(value: Any) -> Any:
+    """Capture a standalone value; telemetry reports should capture all their roots together."""
+    return capture_value(value)
 
 
 def _well_formed(messages: Any) -> list[GenAiMessage]:
@@ -374,7 +585,7 @@ def _tool_calls_of(
             continue
         arguments = plain(t.get("arguments"))
         if arguments is None:
-            calls.append({"name": t["name"]})
+            calls.append({"name": t["name"], **({"arguments": None} if t.get("arguments") is _NULL else {})})
         else:
             parsed = plain(parse_tool_value(arguments))  # parsed JSON is capped too
             calls.append({"name": t["name"], **({} if parsed is None else {"arguments": parsed})})
@@ -382,7 +593,13 @@ def _tool_calls_of(
 
 
 def capture_call_content(
-    input_messages: Any, output_text: Any, output_tool_calls: Any, mask: Callable[[str], str | None]
+    input_messages: Any,
+    output_text: Any,
+    output_tool_calls: Any,
+    mask: Callable[[str], str | None],
+    *,
+    resolved_content: Callable[[Any, Any], None] | None = None,
+    store: bool = True,
 ) -> CallContent | None:
     """The call's content as it will be sent.
 
@@ -391,6 +608,22 @@ def capture_call_content(
     """
     from ._core import _config
 
+    capture = _Pass(portable=_config.emit_spans)
+
+    def resolve(value: Any) -> Any:
+        try:
+            return capture.resolve(value)
+        except Exception:
+            logger.debug("rudderstack.ai: content field could not be captured", exc_info=True)
+            return None
+
+    input_messages, output_text, output_tool_calls = map(
+        resolve, (input_messages, output_text, output_tool_calls)
+    )
+    if resolved_content is not None:
+        resolved_content(input_messages, output_text)
+    if not store:
+        return None
     plain = _plain_or_none if _config.emit_spans else _product_plain_or_none
     strip = strip_binary if _config.emit_spans else _product_strip_binary
     content: CallContent = {}
