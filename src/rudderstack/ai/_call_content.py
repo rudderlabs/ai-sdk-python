@@ -105,7 +105,7 @@ _running: contextvars.ContextVar[tuple[_RunningSerializer, ...]] = contextvars.C
 
 
 class _Pass:
-    """Identity memo owned only by this synchronous report; never stored on an interaction."""
+    """Identity memo owned by one report, including a provider call's handoff and completion."""
 
     def __init__(self, *, aliases: bool = False, portable: bool = True) -> None:
         self.aliases = aliases
@@ -113,6 +113,11 @@ class _Pass:
         self.memo: dict[int, tuple[Any, Any]] = {}
         self.path: set[int] = set()
         self.serialized: set[int] = set()
+
+    def clear(self) -> None:
+        """Release the app identities and detached outputs when the report completes."""
+        self.memo.clear()
+        self.serialized.clear()
 
     def resolve(self, value: Any, depth: int = 0) -> Any:
         try:
@@ -213,9 +218,18 @@ class _Pass:
             self.path.remove(key)
 
 
-def capture_value(value: Any, project: Callable[[Any], Any] | None = None) -> Any:
+def release_call_capture(details: dict[str, Any]) -> None:
+    """Drop a provider report's handoff memo, including references held by scope copies."""
+    capture = details.pop("content_capture", None)
+    if capture is not None:
+        capture.clear()
+
+
+def capture_value(
+    value: Any, project: Callable[[Any], Any] | None = None, *, capture: _Pass | None = None
+) -> Any:
     """Serialize once per identity, project, then detach and strip bytes in one report."""
-    resolved = _Pass().resolve(value)
+    resolved = (capture or _Pass()).resolve(value)
     if resolved is _DROP:
         return None
     if project is not None:
@@ -606,9 +620,10 @@ def capture_call_content(
     Strings past the masking cap are shortened, then every string is masked like ``prompt_text``. A field
     with a withheld string (hook failure) is left out whole.
     """
-    from ._core import _config
+    from ._core import _call_details, _config
 
-    capture = _Pass(portable=_config.emit_spans)
+    capture: _Pass = (_call_details.get() or {}).get("content_capture") or _Pass(portable=_config.emit_spans)
+    capture.portable = _config.emit_spans
 
     def resolve(value: Any) -> Any:
         try:

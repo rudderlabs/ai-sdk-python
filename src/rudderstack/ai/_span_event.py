@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from ._call_content import strip_binary
+from ._call_content import byte_free as strip_binary
 
 if TYPE_CHECKING:
     from .tracing._types import Identity

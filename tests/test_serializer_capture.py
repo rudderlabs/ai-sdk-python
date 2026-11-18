@@ -569,8 +569,6 @@ def call_value(analytics):
         )
         if c["id"]
         in {
-            "N1-provider-call-spans-false",
-            "N1-provider-call-spans-true",
             "L3-pause-in-process",
             "L3-pause-json-restore",
         }
@@ -1126,6 +1124,20 @@ def exercise_fixture(case, analytics, monkeypatch):
             assert before == expected["decoded"]["before_pause"]
             assert analytics.one("looked_up")["properties"]["captured"] == expected["decoded"]["after_resume"]
             assert counts == pending_counts == ["python"]
+            if setup["handoff"] == "json_restore":
+                # JSON restore drops pending arguments; an in-process resume keeps them for the rule.
+                kept_counts = []
+                kept = start_interaction(user_id="u", emit_prompt=False)
+                kept.record_tool_call(
+                    tool_call_ids=["t2"],
+                    tool_names=["lookup"],
+                    tool_args=[build_descriptor(setup["pending_tool_value"], kept_counts)],
+                )
+                kept.pause()
+                kept.resume()
+                kept.end()
+                assert kept_counts == ["python"]
+                assert analytics.named("looked_up")[-1]["properties"]["captured"] == before
         elif scenario == "separate_tool_reports":
             configure(
                 event_rules={

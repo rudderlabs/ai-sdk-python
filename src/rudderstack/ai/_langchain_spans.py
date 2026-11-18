@@ -95,7 +95,15 @@ def finish(handle: _span.SpanHandle | None, info: Any, name: str, args: Any) -> 
             "gen_ai.usage.output_tokens": usage.get("output_tokens", tokens.get("completion_tokens")),
         }
         if info.interaction.captures_span_content:
-            attrs["gen_ai.output.messages"] = getattr(generation, "text", None)
+            from ._call_content import _Pass, capture_value
+            from ._intercept import get
+
+            # The call event reads this pass too: the generation's serializer runs once.
+            info.capture = capture = _Pass()
+            with info.interaction._sdk_scope():
+                attrs["gen_ai.output.messages"] = capture_value(
+                    generation, lambda v: get(v, "text"), capture=capture
+                )
     elif info.interaction.captures_span_content and name.endswith("_end"):
         attrs["gen_ai.output.messages"] = args[0]
     handle.set_attributes(attrs)

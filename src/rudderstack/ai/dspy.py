@@ -15,6 +15,7 @@ from typing import Any
 
 from . import _core
 from ._bounded import BoundedDict
+from ._call_content import capture_value
 from ._core import Interaction, current_interaction, safe_call
 from ._redact import mask_value
 from ._tool_results import tool_result_outcome
@@ -88,7 +89,12 @@ class _Tools:
         name = getattr(instance, "name", None)
         raw_args = inputs.get("kwargs")
         record_id = "span:dspy:" + call_id
-        args = mask_value(raw_args, _core.redact_text) if interaction.capture_content else None
+        with interaction._sdk_scope():
+            args = (
+                capture_value(raw_args, lambda r: mask_value(r, _core.redact_text))
+                if interaction.capture_content
+                else None
+            )
         # Requests retain arguments for tool rules even with capture disabled.
         # Compare those to execution inputs before masking; retain no extra content.
         with interaction._lock:
@@ -104,16 +110,18 @@ class _Tools:
             matched = matches[0] if len(matches) == 1 else None
             if matched is not None and matched.call_id:
                 record_id = matched.call_id
+                matched.span_matched = True  # reserved here: recording happens outside the lock
             interaction.note_integration("dspy")
-            interaction.record_tool_call(
-                tool_call_ids=[record_id],
-                tool_names=[name],
-                tool_args=[args],
-                # Ambiguous executions get their own outcome, never a guessed ID.
-                span=not pending or matched is not None,
-                started_ns=time.time_ns(),
-                _replace_args=True,
-            )
+        interaction.record_tool_call(
+            tool_call_ids=[record_id],
+            tool_names=[name],
+            tool_args=[args],
+            _capture_args=[args],
+            # Ambiguous executions get their own outcome, never a guessed ID.
+            span=not pending or matched is not None,
+            started_ns=time.time_ns(),
+            _replace_args=True,
+        )
         with _lock:
             self.starts[call_id] = (weakref.ref(interaction), threading.get_ident(), started, record_id)
 
@@ -139,7 +147,8 @@ class _Tools:
             result=outputs,
         )
         if interaction.capture_content:
-            outcome["result"] = mask_value(outputs, _core.redact_text)
+            with interaction._sdk_scope():
+                outcome["result"] = capture_value(outputs, lambda r: mask_value(r, _core.redact_text))
         else:
             outcome.pop("result", None)
         interaction.record_tool_result(start[3], **outcome)

@@ -18,10 +18,12 @@ counted in ``cached_input_tokens``.
 from __future__ import annotations
 
 import copy
+import functools
 from collections.abc import Callable
 from typing import Any, cast
 
 from ._call_content import (
+    Projection,
     blob_part,
     file_ref_part,
     messages,
@@ -45,6 +47,8 @@ from ._intercept import (
     get,
     parse_arguments,
     request_input,
+    shown_arguments,
+    shown_child,
     tool_result_value,
 )
 from ._proxy import ClientProxy, Interceptor, Path
@@ -192,16 +196,30 @@ def _record_message(provider: str) -> Any:
         text = "".join(get(b, "text") or "" for b in content if get(b, "type") == "text")
         interaction._note_answer(text)
         captured: dict[str, Any] = {}
-        if interaction.captures_wrapper_content:
+        if interaction.captures_wrapper_content or interaction._wants_text:
             captured = {
                 "input_messages": request_input(interaction, _input_messages, request)
                 if isinstance(request, dict)
                 else None,
-                "output_text": text or None,
-                "output_tool_calls": tool_calls(
-                    [{"name": get(b, "name"), "args": get(b, "input")} for b in tool_uses]
-                )
-                or None,
+                "output_text": Projection(
+                    message,
+                    lambda m: (
+                        "".join(
+                            get(b, "text") or "" for b in get(m, "content") or [] if get(b, "type") == "text"
+                        )
+                        or None
+                    ),
+                ),
+                "output_tool_calls": Projection(
+                    message,
+                    lambda m: tool_calls(
+                        [
+                            {"name": get(b, "name"), "args": get(b, "input")}
+                            for b in get(m, "content") or []
+                            if get(b, "type") in _TOOL_BLOCKS
+                        ]
+                    ),
+                ),
             }
         interaction.record_call(
             provider=provider,
@@ -226,10 +244,20 @@ def _record_message(provider: str) -> Any:
                 tool_call_ids=[get(block, "id") for block in tool_uses],
                 tool_names=[get(block, "name") for block in tool_uses],
                 tool_args=[get(block, "input") for block in tool_uses],
+                _capture_args=[
+                    Projection(message, functools.partial(_shown_tool_input, block, position))
+                    for position, block in enumerate(tool_uses)
+                ],
                 mcp_servers=[_mcp_server(block) for block in tool_uses],
             )
 
     return on_response
+
+
+def _shown_tool_input(block: Any, position: int, message: Any) -> Any:
+    """``block``'s input as the message's serializers show it; ``None`` for a block left out."""
+    shown = [b for b in get(message, "content") or [] if get(b, "type") in _TOOL_BLOCKS]
+    return get(shown_child(shown, block, position, lambda b: get(b, "id")), "input")
 
 
 def _record_tool_results(interaction: Interaction, kwargs: dict[str, Any]) -> None:
@@ -248,6 +276,9 @@ def _record_tool_results(interaction: Interaction, kwargs: dict[str, Any]) -> No
                     result["result"] = tool_result_value(content)
                 interaction.record_tool_result(
                     get(block, "tool_use_id"),
+                    _capture_result=Projection(
+                        block, lambda b: tool_result_value(get(b, "content")), fallback=result.get("result")
+                    ),
                     **tool_result_outcome(
                         result_parsed=True,
                         error=get(block, "is_error") is True,
@@ -266,6 +297,7 @@ class _MessagesStreamObserver(BaseStreamObserver):
         self.cache_write_1h = 0
         self.stopped = False
         self.input_json: dict[Any, list[str]] = {}  # content block index -> streamed tool input
+        self.shown_json: dict[Any, list[str]] = {}  # the same, as the delta's serializer shows it
         self.tool_positions: dict[Any, int] = {}  # content block index -> position in tool_call_ids
 
     def _update_usage(self, usage: Any) -> None:
@@ -308,14 +340,18 @@ class _MessagesStreamObserver(BaseStreamObserver):
                 self.tool_call_ids.append(get(block, "id"))
                 self.tool_names.append(get(block, "name"))
                 self.tool_args.append(get(block, "input"))
+                self.tool_shown[len(self.tool_args) - 1] = get(self.shown(block), "input")
                 self.mcp_servers.append(_mcp_server(block))
         elif kind == "content_block_delta":
             self.note_first_token()
             delta = get(chunk, "delta")
             if get(delta, "type") == "text_delta":
-                self.add_text(get(delta, "text") or "")
+                self.add_text(get(self.shown(delta), "text"))
             elif get(delta, "type") == "input_json_delta":
                 self.input_json.setdefault(get(chunk, "index"), []).append(get(delta, "partial_json") or "")
+                self.shown_json.setdefault(get(chunk, "index"), []).append(
+                    get(self.shown(delta), "partial_json") or ""
+                )
         elif kind == "message_delta":
             usage = get(chunk, "usage")
             if usage is not None:
@@ -329,6 +365,9 @@ class _MessagesStreamObserver(BaseStreamObserver):
         for index, parts in self.input_json.items():
             if index in self.tool_positions and "".join(parts):
                 self.tool_args[self.tool_positions[index]] = parse_arguments("".join(parts))
+                self.tool_shown[self.tool_positions[index]] = shown_arguments(
+                    self.shown_json.get(index, parts)
+                )
         if status is None and not self.stopped:
             # The stream ended cleanly but without message_stop: a truncated response.
             self.interaction.record_call(
@@ -354,6 +393,7 @@ class _MessagesStreamObserver(BaseStreamObserver):
                     tool_call_ids=self.tool_call_ids,
                     tool_names=self.tool_names,
                     tool_args=self.tool_args,
+                    _capture_args=self.capture_args(),
                     mcp_servers=self.mcp_servers,
                 )
             if self.ephemeral:

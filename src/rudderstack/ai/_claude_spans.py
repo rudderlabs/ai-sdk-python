@@ -8,8 +8,18 @@ from weakref import WeakKeyDictionary
 
 from . import _span
 from ._bounded import BoundedDict, BoundedSet
+from ._call_content import _DROP, _Pass, null_values
 from ._core import Interaction, safe_call
 from ._intercept import get
+
+
+def _shown(interaction: Interaction, capture: _Pass, holder: Any, field: str | None = None) -> Any:
+    """What the app's serializers show of ``holder`` (or of its ``field``), from the message's one pass."""
+    with interaction._sdk_scope():
+        resolved = null_values(capture.resolve(holder))
+    if resolved is _DROP:
+        return None
+    return resolved if field is None else get(resolved, field)
 
 
 class ClaudeIntegrationSpans:
@@ -45,10 +55,11 @@ class ClaudeIntegrationSpans:
         if detach:
             detach()
 
-    def observe(self, interaction: Interaction, message: Any) -> None:
-        safe_call(self._observe, interaction, message)
+    def observe(self, interaction: Interaction, message: Any, capture: _Pass | None = None) -> None:
+        """``capture`` is the message's pass, shared with the call event built from the same blocks."""
+        safe_call(self._observe, interaction, message, capture or _Pass())
 
-    def _observe(self, interaction: Interaction, message: Any) -> None:
+    def _observe(self, interaction: Interaction, message: Any, capture: _Pass) -> None:
         self.settle_task(message)
         root = self.start(interaction)
         if root is None:
@@ -89,7 +100,7 @@ class ClaudeIntegrationSpans:
                         "gen_ai.usage.input_tokens": get(usage, "input_tokens"),
                         "gen_ai.usage.output_tokens": get(usage, "output_tokens"),
                         **(
-                            {"gen_ai.output.messages": get(data, "content")}
+                            {"gen_ai.output.messages": _shown(interaction, capture, get(data, "content"))}
                             if interaction.captures_span_content
                             else {}
                         ),
@@ -120,7 +131,7 @@ class ClaudeIntegrationSpans:
                         "gen_ai.tool.name": tool_name,
                         **({"gen_ai.agent.name": get(tool_input, "subagent_type")} if agent else {}),
                         **(
-                            {"gen_ai.tool.call.arguments": tool_input}
+                            {"gen_ai.tool.call.arguments": _shown(interaction, capture, block, "input")}
                             if interaction.captures_span_content
                             else {}
                         ),
@@ -151,7 +162,9 @@ class ClaudeIntegrationSpans:
                                 model.detach_from_interaction()
                     continue
                 if tool and interaction.captures_span_content:
-                    tool.set_attributes({"gen_ai.tool.call.result": get(block, "content")})
+                    tool.set_attributes(
+                        {"gen_ai.tool.call.result": _shown(interaction, capture, block, "content")}
+                    )
                 resolved = get(detail, "resolvedModel") or get(detail, "resolved_model")
                 usage = get(detail, "usage")
                 if tool and tool.attributes["gen_ai.operation.name"] == "invoke_agent" and resolved and usage:
@@ -172,7 +185,7 @@ class ClaudeIntegrationSpans:
                                 "gen_ai.usage.input_tokens": get(usage, "input_tokens"),
                                 "gen_ai.usage.output_tokens": get(usage, "output_tokens"),
                                 **(
-                                    {"gen_ai.output.messages": get(block, "content")}
+                                    {"gen_ai.output.messages": _shown(interaction, capture, block, "content")}
                                     if interaction.captures_span_content
                                     else {}
                                 ),

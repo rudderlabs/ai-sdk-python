@@ -9,12 +9,15 @@ as reasoning tokens, so input + output equals Google's total and nothing is pric
 
 from __future__ import annotations
 
+import copy
+import functools
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, cast
 
 from ._call_content import (
+    Projection,
     blob_part,
     message,
     messages,
@@ -28,7 +31,7 @@ from ._call_content import (
     uri_part,
 )
 from ._core import AnalyticsClient, Interaction, _call_details, safe_call
-from ._intercept import BaseStreamObserver, build_interceptor, get
+from ._intercept import BaseStreamObserver, build_interceptor, get, shown_child
 from ._providers import gemini_finish_reason
 from ._proxy import ClientProxy, Interceptor, Path
 from ._tool_results import tool_result_outcome
@@ -140,6 +143,12 @@ def _function_call(part: Any) -> Any:
     return _field(part, "function_call", "functionCall")
 
 
+def _function_response_value(response: Any) -> Any:
+    body = get(response, "response") or {}
+    error = get(body, "error")
+    return error if error is not None else (get(body, "output") if "output" in body else body)
+
+
 def _record_function_responses(interaction: Interaction, parts: Iterable[Any]) -> None:
     """A function response's outcome: Google's convention is an ``error`` key for a failure."""
     for part in parts:
@@ -152,6 +161,7 @@ def _record_function_responses(interaction: Interaction, parts: Iterable[Any]) -
         interaction.record_tool_result(
             get(response, "id"),
             _tool_name=get(response, "name"),
+            _capture_result=Projection(response, _function_response_value),
             **tool_result_outcome(
                 error=error is not None,
                 result=error if error is not None else (output if "output" in body else body),
@@ -176,10 +186,10 @@ _PART_META = {"thought", "thought_signature", "video_metadata", "media_resolutio
 def _part_kind(part: Any) -> str | None:
     """The first set field of a part nothing above maps, camelCase as Node reports it."""
     if isinstance(part, dict):
-        keys = list(part)
+        keys = [k for k, v in part.items() if v is not None]
     else:
-        dump = getattr(part, "model_dump", None)
-        keys = list(dump(exclude_none=True)) if callable(dump) else []
+        fields = getattr(type(part), "model_fields", {})
+        keys = [k for k in fields if get(part, k) is not None]
     for key in keys:
         snake = "".join(f"_{c.lower()}" if c.isupper() else c for c in key)
         if snake not in _PART_META:
@@ -269,10 +279,18 @@ def _note_input(interaction: Interaction, kwargs: dict[str, Any], chat: Any = No
     system = _field(config, "system_instruction", "systemInstruction")
     history: Any = None
     if chat is not None:  # a chat sends its curated history before the new message
-        history = chat.get_history(curated=True)
+        history = list(chat.get_history(curated=True))
         if system is None:
             system = _field(get(chat, "_config"), "system_instruction", "systemInstruction")
-    details["input_messages"] = _input_messages(system, history, _request(kwargs))
+    from ._call_content import _Pass, capture_value
+
+    with interaction._sdk_scope():
+        capture = _Pass()
+        if "wrapper_span" in details or "invocation_span" in details:
+            details["content_capture"] = capture
+        details["input_messages"] = capture_value(
+            [system, history, _request(kwargs)], lambda v: _input_messages(*v), capture=capture
+        )
 
 
 def _request(kwargs: dict[str, Any]) -> Any:
@@ -323,17 +341,33 @@ def _record_response(
             (get(call, "id"), get(call, "name"), get(call, "args"))
             if (call := _function_call(part)) is not None
             else (None, CODE_EXECUTION, None)
-            for part in [*(p for call, _ in turns for p in _parts(call)), *parts]
-            if _function_call(part) is not None or _executable_code(part) is not None
+            for part in _call_parts(turns, parts)
         ]
+
+        def shown_args(part: Any, position: int, shown: Any) -> Any:
+            """``part``'s call arguments as the response's serializers show it; ``None`` if left out."""
+            found = shown_child(
+                _call_parts(afc_turns(shown), _response_parts(shown)), part, position, _call_id
+            )
+            return get(_function_call(found), "args")
+
         recorded = interaction.record_call(
-            output_text=_text(parts) or None,
+            output_text=Projection(response, lambda r: _text(_response_parts(r)) or None),
             # With automatic function calling: the final text and every call it made.
-            output_tool_calls=(
-                tool_calls([{"name": c[1], "args": c[2]} for c in calls])
-                if calls and interaction.captures_wrapper_content
-                else None
-            ),
+            output_tool_calls=Projection(
+                response,
+                lambda r: tool_calls(
+                    [
+                        {"name": get(c, "name"), "args": get(c, "args")}
+                        if (c := _function_call(p)) is not None
+                        else {"name": CODE_EXECUTION}
+                        for p in [*(p for call, _ in afc_turns(r) for p in _parts(call)), *_response_parts(r)]
+                        if _function_call(p) is not None or _executable_code(p) is not None
+                    ]
+                ),
+            )
+            if interaction.captures_wrapper_content
+            else None,
             provider=provider,
             model=_field(response, "model_version", "modelVersion") or requested_model,
             requested_model=requested_model,
@@ -355,6 +389,10 @@ def _record_response(
                 tool_call_ids=[c[0] for c in calls],
                 tool_names=[c[1] for c in calls],
                 tool_args=[c[2] for c in calls],
+                _capture_args=[
+                    Projection(response, functools.partial(shown_args, part, position))
+                    for position, part in enumerate(_call_parts(turns, parts))
+                ],
             )
         for _, result in turns:
             _record_function_responses(interaction, _parts(result))
@@ -439,10 +477,11 @@ class _GoogleStreamObserver(BaseStreamObserver):
             call = _function_call(part)
             if text or call is not None:
                 self.note_first_token()
+            shown = self.shown(part) if text or call is not None else part  # one serializer pass per part
             if text and not get(part, "thought"):
-                self.add_text(text)
+                self.add_text(get(shown, "text"))
             if call is not None:
-                self._note_call(call)
+                self._note_call(call, _function_call(shown))
             elif _executable_code(part) is not None:
                 self.tool_call_ids.append(None)
                 self.tool_names.append(CODE_EXECUTION)
@@ -486,12 +525,12 @@ class _GoogleStreamObserver(BaseStreamObserver):
             self.call_count += 1  # automatic function calling's next request is the one that failed
         super().finish(status, exc)
 
-    def _note_call(self, call: Any) -> None:
+    def _note_call(self, call: Any, shown: Any = None) -> None:
         """Vertex can stream one call's arguments over several parts (``will_continue``).
 
         The parts after the first carry no name and continue it; every other part is its own call.
+        ``shown`` is the call as its part's serializers show it; its arguments are assembled separately.
         """
-        args = get(call, "args")
         if self._open is not None and not get(call, "name"):
             index = self._open
         else:
@@ -501,15 +540,38 @@ class _GoogleStreamObserver(BaseStreamObserver):
             self.tool_args.append(None)
         self.tool_call_ids[index] = self.tool_call_ids[index] or get(call, "id")
         self.tool_names[index] = self.tool_names[index] or get(call, "name")
-        partials = _field(call, "partial_args", "partialArgs")
-        if args is None and partials:
-            prior = self.tool_args[index]
-            args = prior if isinstance(prior, dict) else {}
-            for partial in partials:
-                _apply_partial_arg(args, partial)
+        args = _assembled_args(call, self.tool_args[index])
         if args is not None:
             self.tool_args[index] = args
+            self.tool_shown[index] = _assembled_args(shown, self.tool_shown.get(index))
         self._open = index if _field(call, "will_continue", "willContinue") else None
+
+
+def _call_parts(turns: list[tuple[Any, Any]], parts: list[Any]) -> list[Any]:
+    """The parts that record a tool call: automatic function calling's turns first, then the response's."""
+    return [
+        p
+        for p in [*(p for call, _ in turns for p in _parts(call)), *parts]
+        if _function_call(p) is not None or _executable_code(p) is not None
+    ]
+
+
+def _call_id(part: Any) -> Any:
+    return get(_function_call(part), "id")
+
+
+def _assembled_args(call: Any, prior: Any) -> Any:
+    """A call's ``args``, or its ``partial_args`` applied to a copy of the arguments assembled so far.
+
+    Never mutates ``prior``: the native and captured accumulators, and the app's response, may share it.
+    """
+    args = get(call, "args")
+    partials = _field(call, "partial_args", "partialArgs")
+    if args is None and isinstance(partials, list | tuple) and partials:
+        args = copy.deepcopy(prior) if isinstance(prior, dict) else {}
+        for partial in partials:
+            _apply_partial_arg(args, partial)
+    return args
 
 
 def _make_observer(

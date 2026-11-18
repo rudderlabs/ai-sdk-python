@@ -220,6 +220,6 @@ def _mask_tree(value: object, mask: Callable[[str], str | None]) -> object:
 
 def mask_value(value: object, mask: Callable[[str], str | None]) -> object:
     """Mask a portable, binary-free tree, without following self references."""
-    from ._call_content import strip_binary
+    from ._call_content import byte_free as strip_binary
 
     return _mask_tree(strip_binary(value), mask)

@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from ._call_content import strip_binary
+from ._call_content import byte_free as strip_binary
 from ._capture import SpanKinds
 from ._redact import mask_value
 from ._span_content import (
