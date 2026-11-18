@@ -17,7 +17,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any, cast
 
 from ._core import Interaction, logger, safe_call
-from ._span import finish_wrapper, wrapper_details
+from ._span import completion_scope, finish_wrapper, wrapper_details
 
 Path = tuple[str, ...]
 Interceptor = Callable[[Callable[..., Any]], Callable[..., Any]]
@@ -133,6 +133,7 @@ class _StreamProxyBase:
         self._owner_task: asyncio.Task[Any] | None = None
         self._interaction = interaction
         handle = (getattr(observer, "details", None) or {}).get("wrapper_span")
+        self._span_handle = handle
         if handle is not None and handle.span_id:
             self._completion_lock = handle.completion_lock
             handle.pending_completion = self.finish_cancelled
@@ -144,11 +145,16 @@ class _StreamProxyBase:
             if self._done or self._finishing:
                 return
             self._finishing = True
-            try:
-                self._finish_once(status, exc)
-            finally:
+            # Reserve span reporting before untracking or invoking observer callbacks.
+            completion = completion_scope(self._span_handle)
+            completion.__enter__()
+        try:
+            self._finish_once(status, exc)
+        finally:
+            with self._completion_lock:
                 self._done = True
                 self._finishing = False
+            completion.__exit__(None, None, None)
 
     def _finish_once(self, status: str | None, exc: BaseException | None = None) -> None:
         if not self._done:

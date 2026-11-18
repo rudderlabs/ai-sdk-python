@@ -117,6 +117,12 @@ def _otel_parent() -> Any:
     return None
 
 
+def _idle_event() -> threading.Event:
+    event = threading.Event()
+    event.set()
+    return event
+
+
 @dataclass
 class SpanHandle:
     """Manual span handle; IDs are empty when emission is disabled.
@@ -150,6 +156,7 @@ class SpanHandle:
     pending_completion: Callable[[], None] | None = None
     completion_lock: Any = field(default_factory=threading.RLock, repr=False, compare=False)
     completion_depth: int = 0
+    _completion_idle: threading.Event | None = field(default=None, repr=False, compare=False)
     sending: bool = False
     integration_span: SpanHandle | None = None
     finished_ns: int | None = None
@@ -165,6 +172,14 @@ class SpanHandle:
     """This call covers an inner OTel model-call span that every RudderStack processor drops."""
     delivery_core: dict[str, Any] | None = None
     """The message core admitted before suppression; an oversized completion sheds around it."""
+
+    @property
+    def completion_idle(self) -> threading.Event:
+        """Allocate completion coordination when used; disabled spans never need it."""
+        with self.completion_lock:
+            if self._completion_idle is None:
+                self._completion_idle = _idle_event()
+            return self._completion_idle
 
     def set_attributes(self, attributes: dict[str, Any]) -> None:
         """Add attributes while retaining the operation and source chosen at entry."""
@@ -207,29 +222,33 @@ class SpanHandle:
             if not self.span_id or self.ended or self.sending:
                 return
             self.sending = True
-            try:
-                if self.integration_span is not None:
-                    self.integration_span.set_attributes(self.attributes or {})
-                    if content_masked:
-                        self.integration_span.masked_content_keys.update(
-                            k
-                            for k in ("gen_ai.input.messages", "gen_ai.output.messages")
-                            if k in (self.attributes or {})
-                        )
-                else:
-                    safe_call(_send, self, error, failed, content_masked)
-            finally:
+            self.completion_idle.clear()
+            self.pending_completion = None
+        try:
+            if self.integration_span is not None:
+                self.integration_span.set_attributes(self.attributes or {})
+                if content_masked:
+                    self.integration_span.masked_content_keys.update(
+                        k
+                        for k in ("gen_ai.input.messages", "gen_ai.output.messages")
+                        if k in (self.attributes or {})
+                    )
+            else:
+                safe_call(_send, self, error, failed, content_masked)
+        finally:
+            with self.completion_lock:
                 self.ended = True
                 self.sending = False
-                self.pending_completion = None
-                if (
-                    self.interaction
-                    and (self.attributes or {}).get("rudderstack.span_source") == "integration"
-                    and self.integration_span is None
-                ):
-                    safe_call(self.interaction.untrack_stream, self)
-                with _pending_lock:
-                    _pending_wrappers.pop(self.span_id, None)
+                if not self.completion_depth:
+                    self.completion_idle.set()
+            if (
+                self.interaction
+                and (self.attributes or {}).get("rudderstack.span_source") == "integration"
+                and self.integration_span is None
+            ):
+                safe_call(self.interaction.untrack_stream, self)
+            with _pending_lock:
+                _pending_wrappers.pop(self.span_id, None)
 
 
 def _destination(interaction: Any) -> Any:
@@ -373,7 +392,13 @@ def begin_wrapper(
     newest: SpanHandle | None = safe_call(_innermost, interaction)
     active = (newest.integration_span or newest) if newest is not None else None
     if active is not None and _is_integration_chat(active):
-        return replace(active, integration_span=active, completion_lock=threading.RLock())
+        return replace(
+            active,
+            integration_span=active,
+            completion_lock=threading.RLock(),
+            _completion_idle=None,
+            completion_depth=0,
+        )
     name = f"chat {model}" if model else "chat"
     attributes = {
         "gen_ai.operation.name": "chat",
@@ -563,21 +588,24 @@ def otel_call_context(
         return None
 
 
-def finish_pending_wrappers() -> None:
+def finish_pending_wrappers(*, wait: bool = False) -> None:
     """Settle every still-pending invocation as unread/cancelled without touching its body."""
     with _pending_lock:
         pending = list(_pending_wrappers.values())
     from ._core import safe_call
 
     for handle in pending:
+        if wait:
+            handle.completion_idle.wait()
         with handle.completion_lock:
             # Another thread's completion has finished before this lock is acquired.
             # A callback reentering on this thread must leave its own completion alone.
             if handle.ended or handle.completion_depth:
                 continue
-            if handle.pending_completion is not None:
-                safe_call(handle.pending_completion)
-            handle._end("cancelled", failed=True)
+            pending_completion = handle.pending_completion
+        if pending_completion is not None:
+            safe_call(pending_completion)
+        handle._end("cancelled", failed=True)
 
 
 @contextlib.contextmanager
@@ -607,16 +635,20 @@ def wrapper_details(details: dict[str, Any] | None, *, completion: bool = False)
 
 @contextlib.contextmanager
 def completion_scope(handle: SpanHandle | None) -> Any:
-    """Serialize reporting, span mutation and flush settlement for one invocation."""
-    if handle is None:
+    """Mark active completion so flush cannot cancel it; callbacks run without a lock."""
+    if handle is None or not handle.span_id:
         yield
         return
     with handle.completion_lock:
         handle.completion_depth += 1
-        try:
-            yield
-        finally:
+        handle.completion_idle.clear()
+    try:
+        yield
+    finally:
+        with handle.completion_lock:
             handle.completion_depth -= 1
+            if not handle.completion_depth and not handle.sending:
+                handle.completion_idle.set()
 
 
 def finish_wrapper(

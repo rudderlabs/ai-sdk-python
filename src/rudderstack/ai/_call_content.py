@@ -12,7 +12,7 @@ import copy
 import json
 import logging
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import fields, is_dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -82,6 +82,59 @@ def _key(value: Any) -> str | None:
     return None
 
 
+def _binary_exclude(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
+    """Pydantic exclusion tree: drop buffers and unsafe edges before JSON serialization."""
+    if isinstance(value, _BYTES) or id(value) in path or depth >= MAX_DEPTH:
+        return True
+    inner = path | {id(value)}
+    entries: Iterable[tuple[Any, Any]]
+    if isinstance(value, Mapping):
+        entries = value.items()
+    elif isinstance(value, list | tuple):
+        entries = enumerate(value)
+    elif isinstance(value, set | frozenset):
+        # Pydantic cannot exclude individual set elements during JSON serialization.
+        return any(_binary_exclude(v, inner, depth + 1) for v in value)
+    elif is_dataclass(value) and not isinstance(value, type):
+        entries = ((f.name, getattr(value, f.name)) for f in fields(value))
+    elif isinstance(getattr(type(value), "model_fields", None), Mapping) or isinstance(
+        getattr(type(value), "__fields__", None), Mapping
+    ):
+        entries = {**vars(value), **(getattr(value, "__pydantic_extra__", None) or {})}.items()
+    else:
+        return {}
+    return {k: excluded for k, v in entries if (excluded := _binary_exclude(v, inner, depth + 1))}
+
+
+def _object_state(value: Any) -> Any:
+    """Respect Pydantic's public representation; read native fields of other objects."""
+    if callable(value):
+        return _DROP
+    if any(
+        cls.__name__ in ("SecretStr", "SecretBytes") and cls.__module__.startswith("pydantic.")
+        for cls in type(value).__mro__
+    ):
+        return "**********" if len(value) else ""
+    if isinstance(getattr(type(value), "model_fields", None), Mapping):
+        return value.model_dump(mode="python", exclude=_binary_exclude(value))
+    if isinstance(getattr(type(value), "__fields__", None), Mapping):
+        # Python mode preserves native byte leaves for the shared binary stripper without
+        # invoking json_encoders on objects whose native fields may contain bytes.
+        return value.dict(exclude=_binary_exclude(value))
+    if is_dataclass(value) and not isinstance(value, type):
+        return {f.name: getattr(value, f.name) for f in fields(value)}
+    state = dict(vars(value)) if hasattr(value, "__dict__") else {}
+    slots: set[str] = set()
+    for cls in type(value).__mro__:
+        declared = getattr(cls, "__slots__", ())
+        slots.update((declared,) if isinstance(declared, str) else declared)
+    slots.difference_update(("__dict__", "__weakref__"))
+    for slot in sorted(slots):
+        if hasattr(value, slot) and not slot.startswith("__pydantic_"):
+            state[slot] = getattr(value, slot)
+    return state if state or hasattr(value, "__dict__") or slots else _DROP
+
+
 def _plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
     """Portable container tree: byte buffers and cyclic edges never become text."""
     if value is None or isinstance(value, str | bool | int | float):
@@ -116,17 +169,8 @@ def _plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> An
             elif depth + 1 < MAX_DEPTH:
                 out_list.append(None)
         return out_list
-    if is_dataclass(value) and not isinstance(value, type):
-        return _plain({f.name: getattr(value, f.name) for f in fields(value)}, inner, depth)
-    dump = getattr(value, "model_dump", None)
-    if callable(dump):
-        try:
-            return _plain(dump(), inner, depth)
-        except Exception:
-            return _DROP
-    if not callable(value) and hasattr(value, "__dict__"):
-        return _plain(vars(value), inner, depth)
-    return _DROP
+    state = _object_state(value)
+    return _plain(state, inner, depth) if state is not _DROP else _DROP
 
 
 def _plain_or_none(value: Any) -> Any:
@@ -135,7 +179,7 @@ def _plain_or_none(value: Any) -> Any:
 
 
 def _product_plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
-    """JSON-compatible copy: provider SDK objects become dicts, anything else its string.
+    """JSON-compatible copy: typed containers become dicts; unsupported objects are omitted.
 
     Left out (:data:`_DROP`; a mapping or list simply loses the entry): native bytes at any depth, a
     value that contains itself, anything nested deeper than :data:`MAX_DEPTH`, and a mapping with a key
@@ -157,17 +201,14 @@ def _product_plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 
             if plain is not _DROP:
                 out[str(k)] = plain
         return out
-    if isinstance(value, Sequence):
+    if isinstance(value, Sequence | set | frozenset):
         return [v for v in (_product_plain(item, inner, depth + 1) for item in value) if v is not _DROP]
-    dump = getattr(value, "model_dump", None)
-    if callable(dump):
-        try:
-            return _product_plain(
-                dump(), inner, depth + 1
-            )  # python mode keeps bytes as bytes: dropped, not decoded
-        except Exception:  # noqa: S110 - not dumpable: fall back to its string
-            pass
-    return str(value)
+    state = _object_state(value)
+    if state is not _DROP:
+        return _product_plain(state, inner, depth)
+    if isinstance(value, datetime | date | time | Decimal):
+        return str(value)
+    return _DROP
 
 
 def _product_plain_or_none(value: Any) -> Any:

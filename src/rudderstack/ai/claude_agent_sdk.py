@@ -449,10 +449,16 @@ def _recency(model: str) -> tuple[str, str]:
     return (match.group(1).replace("-", "") if match else "", canonical)
 
 
+def _covers(alias: str, model: str) -> bool:
+    """An alias stands for any deployed ID of its family; a dated ID only for its own snapshot."""
+    snapshot = _recency(alias)[0]
+    return _model_ids_match(alias, model) and (not snapshot or snapshot == _recency(model)[0])
+
+
 def _matching_model_id(alias: str, seen: set[str]) -> str | None:
     if alias in seen:
         return alias
-    matches = sorted((model for model in seen if _model_ids_match(alias, model)), key=_recency)
+    matches = sorted((model for model in seen if _covers(alias, model)), key=_recency)
     return matches[-1] if matches else None
 
 
@@ -500,9 +506,10 @@ class _Counts(BoundedDict[str, int]):
         for model, n in initial.items():
             self.add(model, n)
 
-    def add(self, model: str, count: int = 1) -> None:
+    def add(self, model: str, count: int = 1, *, streamed: bool = False) -> None:
         """Count each deployed ID separately for pricing and credit hooks."""
-        self.models[model] = model
+        if streamed:  # only an assistant message names an API model ID
+            self.models[model] = model
         self[model] += count
 
     def clear(self) -> None:
@@ -705,6 +712,8 @@ class _Recorder:
         self.standalone = standalone or calls_by_model is None  # a result without its message stream
         self.calls = _Counts(calls_by_model or {})
         self.seen: BoundedSet[str] = BoundedSet("claude-agent-sdk.seenMessages")
+        # Assistant API IDs stay known for this stream across results, as in Node.js.
+        self.api_models: BoundedSet[str] = BoundedSet("claude-agent-sdk.apiModels")
         self.empty_calls = 0
         self.main_model: str | None = None
         self.session_id: str | None = None  # the stream's session, from its messages and results
@@ -805,6 +814,8 @@ class _Recorder:
             return
         self.session_id = _string(getattr(message, "session_id", None)) or self.session_id
         parent_tool_use_id = message.parent_tool_use_id
+        if message.model:
+            self.api_models.add(message.model)
         if parent_tool_use_id is None:
             self.main_model = message.model or self.main_model
         # The launching call's subagent_type, else the message's own (newer SDKs may expose it).
@@ -822,7 +833,7 @@ class _Recorder:
         # One API response can arrive as several AssistantMessages (one per content block).
         if message_id and message_id not in self.seen:
             self.seen.add(message_id)
-            self.calls.add(message.model)
+            self.calls.add(message.model, streamed=True)
             usage = {field: _int(get(message.usage, key)) for key, field in _USAGE_KEYS.items()}
             if message.usage is None:
                 usage["usage_known"] = False
@@ -958,21 +969,34 @@ class _Recorder:
 
     def _api_model(self, alias: str, primary_model: str | None = None) -> str:
         """The CLI keys model_usage by alias (``claude-haiku-4-5``): report the API's model ID instead."""
-        seen = set(self.calls.models.values()) | {m for m in (self.main_model, primary_model) if m}
+        seen = set(self.api_models) | {m for m in (self.main_model, primary_model) if m}
         return _api_model_id(alias, seen)
+
+    def _main_row(self, model_usage: Mapping[str, Any], main: str) -> str | None:
+        """The main model's ``model_usage`` key: its own, its alias, else its family's costliest."""
+        if main in model_usage:
+            return main
+        return next(
+            (a for a in model_usage if self._api_model(a, main) == main),
+            max(
+                (a for a in model_usage if _model_ids_match(a, main)),
+                key=lambda a: _number(get(model_usage[a], "costUSD")),
+                default=None,
+            ),
+        )
 
     def _is_internal_row(self, alias: str, primary_model: str | None = None) -> bool:
         """A ``model_usage`` row is the CLI's own bookkeeping call (e.g. its small-model haiku call).
 
-        True when this turn's stream shows no assistant message and no subagent on that model.
+        True when this stream has shown no assistant message and no current subagent on that model.
         Unknowable while a subagent's model is unknown, or without a stream: then every row is kept.
         """
         if self.standalone or not self.calls:
             return False
         if any(launch not in self.subagents_resolved for launch in self.subagent_launches):
             return False
-        seen = set(self.calls.models.values()) | {m for m in (self.main_model, primary_model) if m}
-        if _matching_model_id(alias, seen) is not None:
+        seen = set(self.api_models) | {m for m in (self.main_model, primary_model) if m}
+        if any(_model_ids_match(alias, model) for model in seen):
             return False
         return not any(_model_ids_match(alias, model) for model in self.subagent_models)
 
@@ -1026,10 +1050,8 @@ class _Recorder:
         first = next((call for call in calls if call[1]), None)
         if first is None or any(call[2].get("usage_known") is False for call in calls):
             return False
-        row = next(
-            (row for alias, row in model_usage.items() if self._api_model(alias) == self.main_model),
-            None,
-        )
+        alias = self._main_row(model_usage, first[0])
+        row = model_usage.get(alias) if alias else None
         if row is None:
             return False
         keys = ("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
@@ -1086,16 +1108,7 @@ class _Recorder:
     ) -> None:
         main = primary_model or self.main_model
         top = max(model_usage, key=lambda a: _number(get(model_usage[a], "costUSD")), default=None)
-        primary_alias = (
-            (main if main in model_usage else None)
-            or next((a for a in model_usage if self._api_model(a, main) == main), None)
-            or next(
-                (a for a in model_usage if _model_ids_match(self._api_model(a, main), main)),
-                top,
-            )
-            if main
-            else top
-        )
+        primary_alias = (main and self._main_row(model_usage, main)) or top
         if self.baseline_pending:
             self.baseline_pending = False
             if primary_alias and not self._includes_baseline(result, primary_alias, model_usage):
@@ -1106,6 +1119,11 @@ class _Recorder:
             self.calls = _Counts({self._api_model(primary_alias, main): turns})
         stop_reason = get(result, "stop_reason")
         groups, _ = self._message_groups(result)
+        # Node visits first-seen model IDs, then each model's groups in first-seen order.
+        by_model: dict[str, list[_Group]] = {}
+        for group in groups:
+            by_model.setdefault(group.model, []).append(group)
+        groups = [group for same_model in by_model.values() for group in same_model]
         models = sorted(model_usage.items(), key=lambda kv: kv[0] == primary_alias)
         observed_by_alias: dict[str, list[_Group]] = {}
         for group in groups:
@@ -1117,12 +1135,19 @@ class _Recorder:
                 alias = next((a for a, _ in models if _model_ids_match(a, group.model)), None)
             if alias is not None:
                 observed_by_alias.setdefault(alias, []).append(group)
+
+        def api_model(alias: str) -> str:
+            model = self._api_model(alias, main)
+            # Without a stream nothing ties a row to another row's ID: each row is its own deployed ID.
+            return alias if self.standalone and model != alias and model in model_usage else model
+
+        rows: list[tuple[str, str, Any, dict[str, Any], list[_Group] | None]] = []
         # The main model's call is recorded last and carries the result's stop reason.
         for alias, usage in models:
             # The primary row is never dropped, whatever its alias looks like.
             if alias != primary_alias and self._is_internal_row(alias, main):
                 continue
-            model = self._api_model(alias, main)
+            model = api_model(alias)
             now, before = _totals(usage), self.previous.get(alias)
             # A counter that went down means the session was reset (e.g. /clear): start over.
             reset = (
@@ -1147,11 +1172,29 @@ class _Recorder:
             if not (_tokens(delta) or delta["cost"]):
                 continue  # restored from the transcript: no call this turn
             observed = observed_by_alias.get(alias)
-            if observed:
-                ordered = sorted(_split_model_totals(observed, delta), key=lambda g: g.main)
-                extras = _allocate_main_loop_extras(
-                    [g for g in ordered if g.main] if alias == primary_alias else [], result
-                )
+            ordered = sorted(_split_model_totals(observed, delta), key=lambda g: g.main) if observed else None
+            rows.append((alias, model, usage, delta, ordered))
+        # Turn extras cover the whole main loop, whichever deployed-ID rows its calls landed in.
+        main_groups = [g for *_, ordered in rows for g in ordered or [] if g.main]
+        # No main-loop call observed (a standalone result): the main model's family rows share them.
+        family: dict[str, _Group] = {}
+        if not main_groups and primary_alias:
+            for alias, model, _, delta, ordered in rows:
+                if ordered is None and _model_ids_match(alias, primary_alias):
+                    family[alias] = _Group(
+                        model,
+                        True,
+                        None,
+                        input=round_half_up(delta["input"]),
+                        output=round_half_up(delta["output"]),
+                        cache_read=round_half_up(delta["cache_read"]),
+                        cache_write=round_half_up(delta["cache_write"]),
+                        calls=1,
+                    )
+                    main_groups.append(family[alias])
+        extras = _allocate_main_loop_extras(main_groups, result)
+        for alias, model, usage, delta, ordered in rows:
+            if ordered:
                 weights = [_price_weight(g) for g in ordered]
                 total_weight = sum(weights)
                 # The model's thinking tokens follow each group's output tokens.
@@ -1210,10 +1253,11 @@ class _Recorder:
                 cache_write_tokens=cache_write,
                 # SDK-reported cost wins over registered prices
                 cost_usd=None if delta["cost"] is None else round_cost(delta["cost"]),
-                call_count=self.calls.get(model, 1),
+                # counts are per usage key; a standalone main row's is under the ID it is reported as
+                call_count=self.calls.get(alias) or self.calls.get(model, 1),
                 agent_name=self.agent_name,
                 finish_reason=stop_reason if alias == primary_alias else None,
-                **(_main_loop_extras(result) if alias == primary_alias else {}),
+                **(extras[id(family[alias])] if alias in family else {}),
             )
         if not model_usage:
             # No per-model data (older or crashed runs): fall back to the main-loop usage.
@@ -1242,11 +1286,11 @@ class _Recorder:
                 usage_known=any(_number(get(usage, key)) for key in _USAGE_KEYS),
                 **_main_loop_extras(result),
             )
-        primary = main or (self._api_model(top) if top else None)
+        primary = main or (api_model(top) if top else None)
         if primary:
-            primary_row = next(
-                (u for a, u in model_usage.items() if self._api_model(a, main) == primary), None
-            )
+            primary_row = next((u for a, u in model_usage.items() if api_model(a) == primary), None)
+            if primary_row is None and primary_alias and _model_ids_match(primary_alias, primary):
+                primary_row = model_usage[primary_alias]  # only the family is known: the row chosen for it
             self._select_primary(interaction, primary, self._provider(get(primary_row, "provider"), primary))
 
     def _record_from_messages(
@@ -1261,17 +1305,14 @@ class _Recorder:
         primary = self.main_model
         groups, main = self._message_groups(result)
         extras = _allocate_main_loop_extras([g for g in groups if g.main], result)
-        providers = {
-            _canonical_model_base(self._api_model(a)): get(u, "provider") for a, u in model_usage.items()
-        }
+        # Keyed by deployed ID: dated IDs of one family can run on different providers.
+        providers = {self._api_model(a): get(u, "provider") for a, u in model_usage.items()}
         stop_reason = get(result, "stop_reason")
         for group in sorted(groups, key=lambda g: g is main):
             _record_group(
                 interaction,
                 {
-                    "provider": self._provider(
-                        providers.get(_canonical_model_base(group.model)), group.model
-                    ),
+                    "provider": self._provider(providers.get(group.model), group.model),
                     "model": group.model,
                     "input_tokens": group.input + group.cache_read + group.cache_write,
                     "output_tokens": group.output,
@@ -1285,9 +1326,7 @@ class _Recorder:
                 group,
             )
         if primary:
-            self._select_primary(
-                interaction, primary, self._provider(providers.get(_canonical_model_base(primary)), primary)
-            )
+            self._select_primary(interaction, primary, self._provider(providers.get(primary), primary))
 
     def _message_groups(self, result: Any) -> tuple[list[_Group], _Group | None]:
         """This turn's messages by agent, loop and model; the main loop's tokens from ``result.usage``."""
@@ -1447,7 +1486,8 @@ def record_claude_result(
     Args:
         result: The final ``ResultMessage`` of a run.
         interaction: Interaction to report into.
-        calls_by_model: Number of API calls per model, when known (``tracked_query`` counts them).
+        calls_by_model: Number of API calls per ``model_usage`` key, when known. Defaults to
+            ``num_turns`` for the main model's row and 1 for the others.
         primary_model: Model of the main agent. Defaults to the model that cost the most.
         usage_baseline: :func:`usage_snapshot` of the session's previous turn (or that
             ``ResultMessage``). Its usage and cost are subtracted, so the event covers this turn only.
@@ -1748,6 +1788,7 @@ async def _track_run(
         if integration_spans:
             safe_call(integration_spans.start, outer)
         safe_call(outer.resume)  # the query is the work starting again after a pause
+    consumer_error = False
     try:
         async for message in messages:
             interaction = (turns[0] if turns else None) if owned else outer
@@ -1778,7 +1819,13 @@ async def _track_run(
                     else:
                         safe_call(interaction._note_answer, get(message, "result"))
                         safe_call(_conclude, interaction, message, False)
-            yield message
+            try:
+                yield message
+            except GeneratorExit:
+                raise
+            except BaseException:
+                consumer_error = True
+                raise
     except GeneratorExit:
         run_unfinished[0] = bool(turns) if owned else turn_open
         if integration_spans:
@@ -1795,9 +1842,14 @@ async def _track_run(
         raise
     except BaseException as exc:
         run_failed = True
-        status, error_type = "error", "api_error"
+        status: ResponseStatus = "error"
+        error_type = "api_error"
         with guard("claude_agent_sdk.stream_error"):  # the user's exception is re-raised whatever happens
-            status, error_type = status_for_exception(exc), error_type_for_exception(exc)
+            status, error_type = (
+                ("error", "app_error")
+                if consumer_error and status_for_exception(exc) != "cancelled"
+                else (status_for_exception(exc), error_type_for_exception(exc))
+            )
             # The SDK's own failure, not app code: an enclosing ai_interaction keeps this error_type.
             mark_recorded(exc)
         if integration_spans:

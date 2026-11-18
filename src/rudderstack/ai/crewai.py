@@ -15,6 +15,7 @@ import inspect
 import re
 import sys
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 from weakref import WeakKeyDictionary
@@ -367,11 +368,7 @@ def _handle_event(source: Any, event: Any) -> None:
                 data["result"] = event.output
         elif kind in ("tool_usage_error", "tool_failure_detected"):
             data.update(error=True, error_type=_error(get(event, "error")))
-    with _lock:
-        _record(
-            event.event_id,
-            _Event(interaction, int(event.timestamp.timestamp() * 1_000_000_000), kind, data),
-        )
+    _record(event.event_id, _Event(interaction, int(event.timestamp.timestamp() * 1_000_000_000), kind, data))
 
 
 def _input(provider: str, value: Any) -> list[dict[str, Any]]:
@@ -407,6 +404,15 @@ def _usage(usage: dict[str, Any] | None, provider: str) -> dict[str, Any]:
 
 
 def _record(event_id: str, pending: _Event) -> None:
+    """Settle pairing state, then report outside the event-bus lock."""
+    actions: list[Callable[[], Any]] = []
+    with _lock:
+        _settle_record(event_id, pending, actions)
+    for action in actions:
+        action()
+
+
+def _settle_record(event_id: str, pending: _Event, actions: list[Callable[[], Any]]) -> None:
     """Record accounting immediately; only start/pairing metadata may be evicted."""
     i, kind, d = pending.interaction, pending.kind, pending.data
     if i.ended:
@@ -414,9 +420,10 @@ def _record(event_id: str, pending: _Event) -> None:
     state = _run_states.setdefault(i, _RunState())
     key = d.get("call_id") or ""
     if kind == "llm_call_started":
-        state.starts[key] = (pending.timestamp, d.get("content", {}))
+        cap = state.starts.set_silent(key, (pending.timestamp, d.get("content", {})))
+        actions.append(functools.partial(state.starts.report_eviction, cap))
         if d.get("prompt"):
-            safe_call(i._note_request, d["prompt"])
+            actions.append(functools.partial(safe_call, i._note_request, d["prompt"]))
     elif kind in ("llm_call_completed", "llm_call_failed"):
         started, input_content = state.starts.pop(key, (None, {}))
         reason = d.get("finish_reason")
@@ -429,61 +436,75 @@ def _record(event_id: str, pending: _Event) -> None:
             "content_filtered": "content_filter",
         }.get(reason, reason)
         reason = gemini_finish_reason(reason)
-        safe_call(
-            i.record_call,
-            provider=d["provider"],
-            model=d["model"],
-            response_id=d.get("response_id"),
-            finish_reason=reason,
-            agent_name=d.get("agent_name"),
-            error_type=d.get("error_type"),
-            started_ns=started,
-            ended_ns=pending.timestamp,
-            integration=INTEGRATION,
-            **d.get("usage_fields", {"usage_known": False}),
-            **d.get("content", input_content),
+        actions.append(
+            functools.partial(
+                safe_call,
+                i.record_call,
+                provider=d["provider"],
+                model=d["model"],
+                response_id=d.get("response_id"),
+                finish_reason=reason,
+                agent_name=d.get("agent_name"),
+                error_type=d.get("error_type"),
+                started_ns=started,
+                ended_ns=pending.timestamp,
+                integration=INTEGRATION,
+                **d.get("usage_fields", {"usage_known": False}),
+                **d.get("content", input_content),
+            )
         )
         for call in d.get("requested_tools", []):
-            safe_call(
-                i.record_tool_call,
-                tool_call_ids=[call["id"] or f"crewai:request:{event_id}:{call['name']}"],
-                tool_names=[call["name"]],
-                tool_args=[call["args"]],
-                agent_name=d.get("agent_name"),
+            actions.append(
+                functools.partial(
+                    safe_call,
+                    i.record_tool_call,
+                    tool_call_ids=[call["id"] or f"crewai:request:{event_id}:{call['name']}"],
+                    tool_names=[call["name"]],
+                    tool_args=[call["args"]],
+                    agent_name=d.get("agent_name"),
+                )
             )
         if d.get("answer"):
-            safe_call(i._note_answer, d["answer"])
+            actions.append(functools.partial(safe_call, i._note_answer, d["answer"]))
     elif kind.startswith(("tool_usage", "tool_failure")):
         tool_key = (d.get("agent_key") or d["source_key"], d["tool_name"])
         tool_id = d.get("started_event_id") or state.tools.get(tool_key) or event_id
         tool_id = "span:crewai:" + tool_id.removeprefix("span:crewai:")
         if kind == "tool_usage_started":
-            state.tools[tool_key] = tool_id
-            state.tool_starts[tool_id] = pending.timestamp
-        safe_call(
-            i.record_tool_call,
-            tool_call_ids=[tool_id],
-            tool_names=[d["tool_name"]],
-            tool_args=[d.get("tool_args")],
-            agent_name=d.get("agent_name"),
-            span=True,
-            started_ns=pending.timestamp,
+            cap = state.tools.set_silent(tool_key, tool_id)
+            actions.append(functools.partial(state.tools.report_eviction, cap))
+            cap = state.tool_starts.set_silent(tool_id, pending.timestamp)
+            actions.append(functools.partial(state.tool_starts.report_eviction, cap))
+        actions.append(
+            functools.partial(
+                safe_call,
+                i.record_tool_call,
+                tool_call_ids=[tool_id],
+                tool_names=[d["tool_name"]],
+                tool_args=[d.get("tool_args")],
+                agent_name=d.get("agent_name"),
+                span=True,
+                started_ns=pending.timestamp,
+            )
         )
         if kind != "tool_usage_started":
             duration = d.get("duration_ms")
             if kind == "tool_usage_error" and duration is None and tool_id in state.tool_starts:
                 duration = max(0, (pending.timestamp - state.tool_starts[tool_id]) / 1_000_000)
             # Cache hits are successful logical uses, with zero execution time.
-            safe_call(
-                i.record_tool_result,
-                tool_id,
-                error=d.get("error"),
-                error_type=d.get("error_type"),
-                duration_ms=0 if d.get("from_cache") else duration,
-                **({"result": d["result"]} if "result" in d else {}),
+            actions.append(
+                functools.partial(
+                    safe_call,
+                    i.record_tool_result,
+                    tool_id,
+                    error=d.get("error"),
+                    error_type=d.get("error_type"),
+                    duration_ms=0 if d.get("from_cache") else duration,
+                    **({"result": d["result"]} if "result" in d else {}),
+                )
             )
     elif d.get("answer"):
-        safe_call(i._note_answer, d["answer"])
+        actions.append(functools.partial(safe_call, i._note_answer, d["answer"]))
 
 
 def _observe_emit(original: Any) -> Any:

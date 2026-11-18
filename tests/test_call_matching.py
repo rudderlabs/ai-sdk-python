@@ -1,7 +1,6 @@
 """Twin-report regressions shared with Go's call_matching_test.go."""
 
 import json
-import threading
 
 import pytest
 
@@ -22,48 +21,28 @@ def report(interaction, *, span=False, **fields):
 
 
 @pytest.mark.parametrize("response_id", [None, "same-response"])
-def test_twin_removed_by_another_threads_pause_during_credits_hook(analytics, response_id):
-    hook_entered = threading.Event()
-    pause_done = threading.Event()
+def test_twin_preserved_by_refused_credits_callback_pause(analytics, response_id):
     hook_calls = []
-    pauses = []
+    errors = []
 
     def credits(call):
         hook_calls.append(call.input_tokens)
-        hook_entered.set()
-        if not pause_done.wait(5):
-            raise RuntimeError("pause did not complete while the credits hook waited")
+        assert interaction.pause() is None
+        assert not interaction.paused
         return 7
 
-    configure(emit_llm_calls=True, credits=credits)
+    configure(emit_llm_calls=True, credits=credits, on_error=lambda _e, info: errors.append(info))
     with ai_interaction(user_id="u") as interaction:
         assert report(interaction, span=True, usage_known=False, response_id=response_id)
-
-        def pause():
-            if hook_entered.wait(5):
-                pauses.append(interaction.pause())
-            pause_done.set()
-
-        thread = threading.Thread(target=pause)
-        thread.start()
-        try:
-            accepted = report(interaction, input_tokens=100, response_id=response_id)
-        finally:
-            thread.join(timeout=5)
-        assert not thread.is_alive()
-        assert len(pauses) == 1 and pauses[0] is not None
-        assert accepted
+        assert report(interaction, input_tokens=100, response_id=response_id)
         assert not interaction.paused
-
     responses = [event["properties"] for event in analytics.named("ai_response_received")]
-    assert [props["response_status"] for props in responses] == ["paused", "success"]
-    assert [props["total_input_tokens"] for props in responses] == [0, 100]
-    assert sum(props.get("total_credits", 0) for props in responses) == 7
-    assert responses[1]["llm_call_count"] == 1
-    assert responses[1]["usage_breakdown"][0]["credits"] == 7
-    calls = [event["properties"] for event in analytics.named("ai_llm_response_received")]
-    assert sum(call["input_tokens"] for call in calls) == 100
-    assert sum(call.get("credits", 0) for call in calls) == 7
+    assert len(responses) == 1
+    assert responses[0]["total_input_tokens"] == 100
+    assert responses[0]["total_credits"] == 7
+    assert responses[0]["llm_call_count"] == 1
+    assert errors[0]["kind"] == "pause_refused"
+    assert errors[0]["reason"] == "in_callback"
     assert hook_calls == [100]
 
 

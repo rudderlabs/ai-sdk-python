@@ -59,7 +59,7 @@ from ._core import (
     redact_text,
     safe_call,
 )
-from ._errors import guard, guarded, report, report_sdk
+from ._errors import defer_reports, guard, guarded, report, report_sdk
 from ._pricing import round_half_up
 from ._redact import has_sensitive
 
@@ -905,7 +905,7 @@ _states_lock = threading.Lock()
 
 
 def _state_for(name: str) -> _ServerState:
-    with _states_lock:
+    with defer_reports(), _states_lock:
         state = _states.get(name)
         if state is None:
             state = _ServerState()
@@ -1770,7 +1770,7 @@ class _Middleware:
         return result
 
     def _initialize_receipt(self) -> _InitializeReceipt:
-        with self._lock:
+        with defer_reports(), self._lock:
             self.state.initialize_sequence += 1
             started = _now()
             return _InitializeReceipt(
@@ -1835,7 +1835,7 @@ class _Middleware:
             who = (identity.oauth_client_id, identity.state_user or identity.anonymous_id)
             key = self._key(identity, *who)
             if self.window > 0 and any(who):
-                with self._lock:
+                with defer_reports(), self._lock:
                     found = self.state.clients.get(key)
                     # Retain expired entries' order until bounded eviction, so a delayed
                     # initialize cannot replace a newer one even after its TTL expires.
@@ -2021,7 +2021,7 @@ class _Middleware:
             req.identity.state_user or req.identity.anonymous_id,
         )
         now = _now()
-        with self._lock:
+        with defer_reports(), self._lock:
             last = self.state.seen.get(key)
             if last is not None and now - last < self.window:
                 return
@@ -2048,7 +2048,7 @@ class _Middleware:
         name, version = _client_label(info.get("name")), _client_label(info.get("version"))
         if initialize is None or not initialize.remember or not any(who) or not (name or version):
             return
-        with self._lock:
+        with defer_reports(), self._lock:
             previous = self.state.clients.get(key)
             if previous is not None and previous.sequence >= initialize.sequence:
                 return
@@ -2323,7 +2323,7 @@ class _Middleware:
         if key is None:  # a minted interaction_id: no scope to count in
             return None
         digest = (name, _args_hash(args))
-        with self._lock:
+        with defer_reports(), self._lock:
             scope = self.state.scopes.get(key)
             if scope is None:
                 scope = _Scope()
@@ -2340,7 +2340,7 @@ class _Middleware:
         key = self._scope_key(req)
         if key is None:
             return
-        with self._lock:
+        with defer_reports(), self._lock:
             scope = self.state.scopes.get(key)
             if scope is not None:
                 scope.last_end = _now()
@@ -2693,7 +2693,7 @@ class _Middleware:
         for key, request in _mapping(result.get("inputRequests")).items():
             if _mapping(request).get("method") == "elicitation/create":
                 pending = _Pending(_now(), req.request_id, tool_name, position)
-                with self._lock:
+                with defer_reports(), self._lock:
                     self.state.add_pending(self._pending_key(req, name, str(key), state), pending)
 
     def _pending_key(self, req: _Request, name: str, key: str, state: Any) -> str:
@@ -2710,7 +2710,7 @@ class _Middleware:
             action = _mapping(response).get("action")
             if action not in _ELICITATION_ACTIONS:
                 continue
-            with self._lock:
+            with defer_reports(), self._lock:
                 pending = self.state.pending.pop(self._pending_key(req, name, str(key), state))
             if pending is not None and _now() - pending.at > _PENDING_TTL_S:
                 pending = None  # expired: as if this process never saw it

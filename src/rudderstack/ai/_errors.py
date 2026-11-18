@@ -7,18 +7,21 @@ or credentials); only the SDK's own :class:`RudderStackAIError` prints its messa
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import functools
 import logging
 import threading
 import time
 from collections.abc import Callable, Iterator
-from typing import Any, Literal, TypedDict, TypeVar, cast
+from typing import Any, Literal, NotRequired, TypedDict, TypeVar, cast
 
 logger = logging.getLogger("rudderstack.ai")
 
 ErrorKind = Literal[
     "internal",
     "user_callback",
+    "credits_unstable",
+    "pause_refused",
     "limit_reached",
     "redaction_timeout",
     "flush_timeout",
@@ -26,7 +29,8 @@ ErrorKind = Literal[
     "client_outdated",
 ]
 """What failed: ``internal`` (an SDK bug or a value it could not handle), ``user_callback`` (your redact,
-classifier, evaluator or event-rule function raised), ``limit_reached`` (a memory cap refused or dropped
+classifier, evaluator or event-rule function raised), ``credits_unstable`` (pricing changed during
+all three credits attempts), ``limit_reached`` (a memory cap refused or dropped
 data), ``redaction_timeout``, ``flush_timeout`` (a flush or shutdown gave up waiting), ``flush_failed``
 (your RudderStack client's own ``flush()`` raised: the error is your client's, passed on unchanged) and
 ``client_outdated`` (the RudderStack client is too old)."""
@@ -37,6 +41,7 @@ class ErrorInfo(TypedDict):
 
     kind: ErrorKind
     where: str
+    reason: NotRequired[str]
 
 
 OnError = Callable[[BaseException, ErrorInfo], Any]
@@ -67,7 +72,37 @@ def set_handler(handler: OnError | None) -> None:
         _warned.clear()
 
 
-def report(kind: ErrorKind, where: str, error: BaseException) -> None:
+_deferred: contextvars.ContextVar[list[tuple[ErrorKind, str, BaseException, str | None]] | None] = (
+    contextvars.ContextVar("rudderstack_ai_deferred_notices", default=None)
+)
+
+
+@contextlib.contextmanager
+def defer_reports() -> Iterator[None]:
+    """Detach notices during state mutation and deliver after the enclosing SDK lock is released."""
+    if _deferred.get() is not None:
+        yield
+        return
+    notices: list[tuple[ErrorKind, str, BaseException, str | None]] = []
+    token = _deferred.set(notices)
+    try:
+        yield
+    finally:
+        _deferred.reset(token)
+        for kind, where, error, reason in notices:
+            report(kind, where, error, reason=reason)
+
+
+def report(kind: ErrorKind, where: str, error: BaseException, *, reason: str | None = None) -> None:
+    """Detach a contained failure during locked mutation, otherwise deliver it immediately."""
+    notices = _deferred.get()
+    if notices is not None:
+        notices.append((kind, where, error, reason))
+        return
+    _deliver_report(kind, where, error, reason=reason)
+
+
+def _deliver_report(kind: ErrorKind, where: str, error: BaseException, *, reason: str | None = None) -> None:
     """Report a contained failure: to ``on_error`` (rate-limited per kind), else one warning per kind.
 
     Never raises.
@@ -99,8 +134,19 @@ def report(kind: ErrorKind, where: str, error: BaseException) -> None:
 
             details = dict(_call_details.get() or {})
             details.pop("wrapper_span", None)
-            with call_details(details):
-                handler(error, {"kind": kind, "where": where})
+            from ._callbacks import callback_sequence, caller, error_callback_entry, error_caller
+
+            token = error_caller.set(caller())
+            entry_token = error_callback_entry.set(next(callback_sequence))
+            try:
+                with call_details(details):
+                    info: ErrorInfo = {"kind": kind, "where": where}
+                    if reason is not None:
+                        info["reason"] = reason
+                    handler(error, info)
+            finally:
+                error_caller.reset(token)
+                error_callback_entry.reset(entry_token)
         except Exception as exc:
             logger.debug("rudderstack.ai: on_error raised (%s); ignored", type(exc).__name__)
     except Exception:  # noqa: S110 - reporting must never be the failure
