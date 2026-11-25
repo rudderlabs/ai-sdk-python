@@ -4104,6 +4104,9 @@ class Interaction:
         )
         if "error_type" in outcome:
             props["error_type"] = outcome["error_type"]
+        # A vendor failure merged after the outcome froze still reports its category.
+        if call.output_error and call.error_type == "api_error":
+            props["error_type"] = "api_error"
         if call.mcp_server:
             props["mcp_server"] = call.mcp_server
             if "mcp_server" in custom_keys:
