@@ -19,7 +19,6 @@ tools, content and streamed events; inner completion bridges are excluded.
 
 from __future__ import annotations
 
-import asyncio
 import contextvars
 import functools
 import importlib
@@ -34,6 +33,7 @@ from types import ModuleType
 from typing import Any, Protocol, cast
 
 from ._call_content import Projection, release_call_capture
+from ._callbacks import caller as _call_owner
 from ._core import AnalyticsClient, Interaction, resolve_interaction_for_call, safe_call
 from ._errors import report
 from ._intercept import (
@@ -103,14 +103,6 @@ _FALLBACKS = "litellm.litellm_core_utils.fallback_utils"
 def _fallback_attempt() -> bool:
     caller = sys._getframe(2)  # the wrapper's caller
     return caller.f_globals.get("__name__") == _FALLBACKS
-
-
-def _call_owner() -> tuple[int, Any]:
-    try:
-        task = asyncio.current_task()
-    except RuntimeError:
-        task = None
-    return threading.get_ident(), task
 
 
 def _inner_call() -> bool:
@@ -505,7 +497,6 @@ def _prepare(
         safe_call(
             _record_response_tool_results if responses else _record_chat_tool_results, interaction, request
         )  # results of earlier tool calls
-    if interaction is not None:
         from ._call_content import _Pass
         from ._core import call_details
 

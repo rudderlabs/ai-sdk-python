@@ -364,7 +364,7 @@ def _interceptor(analytics: AnalyticsClient | None, *, stream: bool) -> Intercep
             details = dict(_call_details.get() or {})
             details["forced_tool_name"] = forced_tool_name(kwargs)
             details["content_capture"] = capture
-            if input_messages is not None and details is not None:
+            if input_messages is not None:
                 details["input_messages"] = input_messages  # read by record_call, error path included
             if not _config.emit_spans:
                 model = kwargs.get("modelId")

@@ -160,28 +160,27 @@ class _StreamProxyBase:
             completion.__exit__(None, None, None)
 
     def _finish_once(self, status: str | None, exc: BaseException | None = None) -> None:
-        if not self._done:
-            handle = (getattr(self._observer, "details", None) or {}).get("wrapper_span")
-            cancelled = status == "cancelled" or isinstance(exc, asyncio.CancelledError)
-            if (
-                handle is not None
-                and handle.span_id
-                and cancelled
-                and safe_call(getattr(self._observer, "stream_complete", lambda: False))
-            ):
-                status, exc = None, None
-            if self._owner_task is not None:
-                self._owner_task.remove_done_callback(self._task_done)
-                self._owner_task = None
-            if self._interaction is not None:
-                safe_call(self._interaction.untrack_stream, self)
-            details = getattr(self._observer, "details", None) or {}
-            with wrapper_details(details, completion=True):
-                safe_call(self._observer.finish, status, exc)
-            handle = details.get("wrapper_span")
-            if handle is not None and not handle.ended:
-                safe_call(self._finish_span, handle)
-                handle._end("span_capture_error", failed=True)
+        handle = (getattr(self._observer, "details", None) or {}).get("wrapper_span")
+        cancelled = status == "cancelled" or isinstance(exc, asyncio.CancelledError)
+        if (
+            handle is not None
+            and handle.span_id
+            and cancelled
+            and safe_call(getattr(self._observer, "stream_complete", lambda: False))
+        ):
+            status, exc = None, None
+        if self._owner_task is not None:
+            self._owner_task.remove_done_callback(self._task_done)
+            self._owner_task = None
+        if self._interaction is not None:
+            safe_call(self._interaction.untrack_stream, self)
+        details = getattr(self._observer, "details", None) or {}
+        with wrapper_details(details, completion=True):
+            safe_call(self._observer.finish, status, exc)
+        handle = details.get("wrapper_span")
+        if handle is not None and not handle.ended:
+            safe_call(self._finish_span, handle)
+            handle._end("span_capture_error", failed=True)
 
     def _task_done(self, task: asyncio.Task[Any]) -> None:
         self._owner_task = None

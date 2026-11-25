@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import functools
 import inspect
-import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -120,12 +119,7 @@ def request_messages(kwargs: dict[str, Any]) -> Any:
 
 def parse_arguments(raw: Any) -> Any:
     """Tool call arguments as sent by the model: a JSON string is decoded, anything else kept."""
-    if not isinstance(raw, str):
-        return raw
-    try:
-        return json.loads(raw)
-    except (ValueError, RecursionError):  # RecursionError: deeply nested input
-        return raw
+    return parse_tool_output(raw)
 
 
 def shown_arguments(pieces: list[Any]) -> Any:

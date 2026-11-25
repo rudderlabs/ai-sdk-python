@@ -419,6 +419,4 @@ CreditsFn = Callable[[CreditCall], float | None]
 
 def credits_of(value: Any) -> float | None:
     """Return a finite nonnegative credit amount, preserving explicit zero."""
-    if isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
-        return float(value)
-    return None
+    return float(value) if _valid(value) else None
