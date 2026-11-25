@@ -59,7 +59,7 @@ CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs these on every 
 
 CI also runs:
 
-- The unit tests on Python 3.12, 3.13 and 3.14, and with the lowest and the highest versions the extras' ranges allow (`uv pip install --resolution lowest-direct` / `highest`). Reproduce the lowest run with:
+- The unit tests on Python 3.14. Pushes to main and release PRs also run them on 3.12 and 3.13, and with the lowest and the highest versions the extras' ranges allow (`uv pip install --resolution lowest-direct` / `highest`). Reproduce the lowest run with:
 
   ```bash
   uv venv .venv-lowest
