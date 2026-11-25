@@ -1133,7 +1133,7 @@ class RequestState:
 
 def valid_surface(surface: Any) -> str | None:
     """``surface`` when it is a spec value; otherwise ``None``, with a warning for a set one."""
-    if surface is None or surface == "" or surface in _SURFACES:
+    if surface is None or surface == "" or (isinstance(surface, str) and surface in _SURFACES):
         return cast("str | None", surface or None)
     _warn_emit("invalid_surface", "invalid surface of type %s; not sent", _debug.value_type_name(surface))
     return None
@@ -4959,7 +4959,7 @@ class Interaction:
         *,
         sdk_reason: str | None = None,
     ) -> dict[str, Any] | None:
-        if status is not None and status not in _RESPONSE_STATUSES:
+        if status is not None and not (isinstance(status, str) and status in _RESPONSE_STATUSES):
             _warn_emit(
                 "invalid_status",
                 "invalid status of type %s; derived from the calls instead",

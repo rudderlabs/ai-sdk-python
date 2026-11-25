@@ -44,3 +44,11 @@ def test_a_non_string_action_type_drops_the_action(analytics, caplog):
     track_action(RuntimeError("card 4111 declined"), interaction_id="i", conversation_id="c")  # type: ignore[arg-type]
     assert analytics.events == []
     assert "action_type of type RuntimeError is not a string" in caplog.text
+
+
+def test_an_unhashable_surface_or_status_is_ignored_not_fatal(analytics):
+    start_interaction(user_id="u", surface=["web"]).end()  # type: ignore[arg-type]
+    start_interaction(user_id="u").end(status={"s": "x"})  # type: ignore[arg-type]
+    first, second = (e["properties"] for e in analytics.named("ai_response_received"))
+    assert "surface" not in first
+    assert second["response_status"] == "success"
