@@ -45,7 +45,7 @@ from ._capture import (
 )
 from ._classify import Classifier
 from ._cookies import CookieIdentity, CookieSource, cookie_header, read_identity, rudderstack_cookies
-from ._errors import OnError, RudderStackAIError, guarded, report, report_sdk, set_handler
+from ._errors import OnError, RudderStackAIError, guard, guarded, report, report_sdk, set_handler
 from ._json_safe import client_safe
 from ._pricing import (
     CreditCall,
@@ -1966,13 +1966,6 @@ def _sweep_open(force: bool = False) -> None:
     )
 
 
-def _sweep_open_guarded() -> None:
-    try:
-        _sweep_open()
-    except Exception as exc:
-        report("internal", "interaction.end", exc)
-
-
 def _register_interaction(interaction: Interaction, *, restored: bool) -> bool:
     """Admit atomically; a restore takes a paused slot only when its identity match is unique."""
     global _next_owner_order
@@ -2797,8 +2790,6 @@ class Interaction:
         fallback_used: bool | None,
         byok: bool | None,
         credits: float | None,
-        error_type: str | None,
-        call_count: int,
     ) -> None:
         """Enrich and reprice a retained response without replacing its usage. Lock held."""
         details = _call_details.get() or {}
@@ -3040,8 +3031,6 @@ class Interaction:
                                     fallback_used,
                                     byok,
                                     credits,
-                                    error_type,
-                                    call_count,
                                 )
                             break
                     if duplicate is None:
@@ -4954,7 +4943,8 @@ class Interaction:
             self._ending = self._ended = True
             self._unregister()
             return None
-        _sweep_open_guarded()  # the TTL check also runs on ends (at most once a second)
+        with guard("interaction.end"):  # the TTL check also runs on ends (at most once a second)
+            _sweep_open()
         return props
 
     def _end(
@@ -6503,7 +6493,7 @@ def track_classification(
     try:
         ctx = _ctx_var.get() or AIContext()
         conversation_id = conversation_id or ctx.conversation_id
-        if not _non_empty_str(interaction_id) or not _non_empty_str(conversation_id):
+        if not _text_or_none(interaction_id) or not _text_or_none(conversation_id):
             _classify.warn_once(
                 "track_classification.ids",
                 "ai_interaction_classified dropped: interaction_id and conversation_id required",
@@ -6576,10 +6566,6 @@ def track_classification(
         )
     except Exception as exc:
         report("internal", "track_classification", exc)
-
-
-def _non_empty_str(value: Any) -> bool:
-    return isinstance(value, str) and bool(value)
 
 
 def _non_negative_number(value: Any) -> bool:
