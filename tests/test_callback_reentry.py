@@ -9,7 +9,7 @@ import pytest
 from rudderstack.ai import configure, start_interaction
 from rudderstack.ai._core import _Failures, note_client, remembered_clients
 from rudderstack.ai._span import begin_wrapper, completion_scope, finish_pending_wrappers
-from test_sdk6111_review117 import Recorder
+from test_paused_call_delivery import Recorder
 
 
 def reenter(action, progress):

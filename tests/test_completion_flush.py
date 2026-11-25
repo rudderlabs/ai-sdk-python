@@ -9,7 +9,7 @@ import pytest
 from rudderstack.ai import configure, flush, start_interaction
 from rudderstack.ai._proxy import AsyncStreamProxy, StreamObserver, SyncStreamProxy
 from rudderstack.ai._span import begin_wrapper
-from test_sdk6111_review117 import Recorder
+from test_paused_call_delivery import Recorder
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])

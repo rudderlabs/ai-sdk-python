@@ -6,7 +6,7 @@ import pytest
 
 from rudderstack.ai import ToolRule, ai_interaction, configure, flush, start_interaction
 from test_google_genai import MODEL, as_sse, client, reply
-from test_serializer_round2_threads import HIDDEN, VISIBLE, Hiding, chat_call
+from test_serializer_classifier_views import HIDDEN, VISIBLE, Hiding, chat_call
 
 RUNS: list[str] = []
 

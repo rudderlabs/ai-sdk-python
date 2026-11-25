@@ -5,7 +5,7 @@ import json
 import pytest
 
 from rudderstack.ai import configure, start_interaction
-from test_sdk6111_review117 import MODES, WINDOW, Recorder, pending
+from test_paused_call_delivery import MODES, WINDOW, Recorder, pending
 
 
 @pytest.mark.parametrize(

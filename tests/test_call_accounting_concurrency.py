@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from rudderstack.ai import configure, start_interaction
-from test_sdk_6111 import review_pending
+from test_pending_call_accounting import review_pending
 
 CALL = {
     "provider": "openai",
