@@ -715,7 +715,7 @@ class _SessionTracker:
         start = turn.state.starts.get(start_id) if start_id else None
         model = start.model if start is not None else self._model
         turn.state.request_seen = True
-        if start is None and not model:
+        if not model:
             warn_once(
                 "claude-managed-agents-model",
                 "claude-managed-agents: pass `session` or `model` to track_session_events; "

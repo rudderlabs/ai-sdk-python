@@ -7,6 +7,7 @@ replaced); the other streams feed the fixture's events as dicts.
 import asyncio
 import contextlib
 import json
+import logging
 import threading
 import time
 from collections.abc import AsyncIterator, Iterator
@@ -22,6 +23,7 @@ import pytest
 
 import rudderstack.ai
 from rudderstack.ai import (
+    _classify,
     ai_context,
     ai_interaction,
     claude_managed_agents,
@@ -176,9 +178,17 @@ def stable(scenario: dict[str, Any], properties: dict[str, Any]) -> dict[str, An
 
 
 @pytest.mark.parametrize("name", list(SCENARIOS))
-def test_fixture(analytics, name):
+def test_fixture(analytics, caplog, name):
     scenario = SCENARIOS[name]
+    # Warn-once keys the scenario must warn under, once each, with a fragment of the warning's text.
+    for warning in scenario.get("warnings", []):
+        _classify._warned.discard(warning["key"])
     run(scenario)
+    for warning in scenario.get("warnings", []):
+        warned = [
+            r for r in caplog.records if r.levelno == logging.WARNING and warning["text"] in r.getMessage()
+        ]
+        assert len(warned) == 1, warning["key"]
     events = analytics.events
     assert analytics.integrations() == ["claude-managed-agents"] * len(events)
     assert [e["event"] for e in events] == [e["event"] for e in scenario["expected"]]
