@@ -1017,6 +1017,10 @@ def _error_text(
     return text if isinstance(text, str) else None
 
 
+# JavaScript's String.prototype.trim(): Unicode White_Space without NEL (U+0085), plus the BOM.
+_JS_TRIM = _WHITE_SPACE.replace("\u0085", "") + "\ufeff"
+
+
 def _error_message(
     *,
     result: Mapping[str, Any] | None = None,
@@ -1029,7 +1033,7 @@ def _error_message(
     if text is None:
         return None
     # This source uses JavaScript trim(), rather than the Unicode White_Space context labels use.
-    trimmed = text.strip(_WHITE_SPACE.replace("\u0085", "") + "\ufeff")
+    trimmed = text.strip(_JS_TRIM)
     if not trimmed:
         return None
     masked = redact_text(trimmed)
@@ -2697,9 +2701,11 @@ class _Middleware:
     @staticmethod
     def _masked(text: Any, max_chars: int = TEXT_MAX_CHARS) -> str | None:
         """Agent-written text: masked, capped, withheld when it still looks sensitive."""
-        if not isinstance(text, str) or not text.strip():
+        text = text.strip(_JS_TRIM) if isinstance(text, str) else ""
+        if not text:
             return None
-        masked = redact_text(text.strip()[: max_chars * 10])
+        # No pre-cut: text over 32,000 code points is withheld without scanning (mask_builtin, has_sensitive).
+        masked = redact_text(text)
         if masked is None or has_sensitive(masked):
             return None
         return _cut_unexposed(masked, max_chars)
