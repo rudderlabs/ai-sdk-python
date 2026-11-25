@@ -2536,6 +2536,93 @@ async def test_blocking_split_replies(analytics, owner, kind, order, end):
     _blocking_counted_once(analytics)
 
 
+# An approved call runs only after the reconnect: its result there keeps its outcome and time,
+# as an app reply does.
+@pytest.mark.parametrize("owner", ["adapter", "interaction"])
+@pytest.mark.parametrize("kind", _REPLY_PAIRS)
+@pytest.mark.parametrize("order", ["forward", "reverse"])
+@pytest.mark.parametrize("end", ["clean", "closed", "failed"])
+async def test_blocking_results_after_split_replies_keep_their_outcome(analytics, owner, kind, order, end):
+    rudderstack.ai.configure(tool_breakdown=True, limits=None)
+    kinds = kind.split("+")
+    first, second = (0, 1) if order == "forward" else (1, 0)
+
+    def at(ms: int) -> str:
+        return f"2026-11-16T10:00:{ms // 1000:02d}.{ms % 1000:03d}Z"
+
+    def timed(event: dict[str, Any], ms: int) -> dict[str, Any]:
+        return {**event, "processed_at": at(ms)}
+
+    # An app reply is the call's error result; a confirmation lets the agent run it later.
+    def answer(i: int, ms: int) -> dict[str, Any]:
+        reply = _blocking_reply(kinds[i], f"tool-{i}")
+        return timed(reply if kinds[i] == "confirmation" else {**reply, "is_error": True}, ms)
+
+    ran = [
+        timed(
+            {"type": "agent.tool_result", "id": f"ran-{i}", "tool_use_id": f"tool-{i}", "is_error": True},
+            1500,
+        )
+        for i, k in enumerate(kinds)
+        if k == "confirmation"
+    ]
+    with ai_interaction(user_id="u") if owner == "interaction" else contextlib.nullcontext():
+        initial = [timed(e, 100 if "tool_use" in e["type"] else 0) for e in _blocking_opening(kinds)]
+        await _blocking_stream([*initial, answer(first, 600)], end)
+        await _blocking_stream(
+            [
+                answer(second, 1000),
+                timed({"type": "session.status_running", "id": "running"}, 1100),
+                *ran,
+                timed(
+                    {"type": "session.status_idle", "id": "done", "stop_reason": {"type": "end_turn"}}, 1600
+                ),
+            ]
+        )
+    _blocking_counted_once(analytics)
+    breakdown = [
+        t for e in analytics.named("ai_response_received") for t in e["properties"].get("tool_breakdown", [])
+    ]
+    for i in (0, 1):
+        reply_at = 600 if i == first else 1000
+        assert [
+            (t["call_count"], t.get("error_count"), t.get("duration_ms"))
+            for t in breakdown
+            if t["tool_name"] == f"tool_{i}"
+        ] == [(1, 1, (1500 if kinds[i] == "confirmation" else reply_at) - 100)], f"tool_{i}"
+
+
+# A reconnect that missed the session-wide transition still reads the threads' own statuses.
+@pytest.mark.parametrize("owner", ["adapter", "interaction"])
+@pytest.mark.parametrize("kind", ["session.thread_status_running", "session.thread_status_rescheduled"])
+@pytest.mark.parametrize("thread", ["child", "primary"])
+async def test_blocking_thread_status_is_resumption_evidence(analytics, owner, kind, thread):
+    rudderstack.ai.configure(tool_breakdown=True, limits=None)
+    with ai_interaction(user_id="u") if owner == "interaction" else contextlib.nullcontext():
+        initial = _blocking_opening(["custom", "custom"])
+        initial[2]["session_thread_id"] = "child"
+        await _blocking_stream([*initial, _blocking_reply("custom", "tool-0")])
+        # tool-1 was answered while disconnected; the session went on running.
+        await _blocking_stream(
+            [
+                {
+                    "type": kind,
+                    "id": "thread-status",
+                    "session_thread_id": "child" if thread == "child" else "sthr_main",
+                }
+            ]
+        )
+        if owner == "interaction":
+            carried = _blocking_carried(owner)
+            assert carried is not None
+            assert carried.state.waiting is None
+            assert len(carried.state.outstanding) == 0
+    assert len(claude_managed_agents._paused_turns) == 0
+    statuses = [e["properties"]["response_status"] for e in analytics.named("ai_response_received")]
+    assert statuses[-1] == "cancelled"
+    assert ("paused" in statuses) == (owner == "adapter")
+
+
 @pytest.mark.parametrize("owner", ["adapter", "interaction"])
 @pytest.mark.parametrize("kind", _REPLY_PAIRS)
 @pytest.mark.parametrize("extra", ["duplicate", "unrelated", "second idle", "empty reconnect"])
@@ -2615,6 +2702,8 @@ def test_blocking_all_replies_clear_waiting_without_running(analytics, kind):
     [
         "session.status_running",
         "session.status_rescheduled",
+        "session.thread_status_running",
+        "session.thread_status_rescheduled",
         "agent.thinking",
         "span.model_request_start",
         "event_start",
@@ -2628,6 +2717,8 @@ async def test_blocking_resumed_work_clears_wait_on_reconnect(analytics, kind):
     tracker.observe(
         {"type": kind, "event": {"id": "preview", "type": "agent.message"}}
         if kind == "event_start"
+        else {"type": kind, "session_thread_id": "sthr_main"}
+        if kind.startswith("session.thread_")
         else {"type": kind}
     )
     # A running status may defer opening until the next event.
@@ -2689,7 +2780,15 @@ def test_blocking_preserves_outstanding_calls_without_resumption_evidence(analyt
 
 @pytest.mark.parametrize("kind", _REPLY_KINDS)
 @pytest.mark.parametrize(
-    "evidence", ["agent.tool_use", "agent.thinking", "span.model_request_start", "event_start"]
+    "evidence",
+    [
+        "agent.tool_use",
+        "agent.thinking",
+        "span.model_request_start",
+        "event_start",
+        "session.thread_status_running",
+        "session.thread_status_rescheduled",
+    ],
 )
 async def test_blocking_child_resumption(analytics, kind, evidence):
     rudderstack.ai.configure(limits=None)

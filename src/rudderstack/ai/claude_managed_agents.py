@@ -399,6 +399,11 @@ class _SessionTracker:
                     self._turn.last_at = at  # the turn runs at least to this event, even if it is the last
             elif self._running_owner is None:
                 self._running(at)
+        elif kind in ("session.thread_status_running", "session.thread_status_rescheduled"):
+            # A thread running again resumes the session's turn (a reconnect can miss the session's own
+            # status), but never starts one: a child can run outside the primary's turns.
+            if self._turn is not None or self._has_carried_state() or self._running_owner is not None:
+                self._open(kind, at)
         elif kind in _TURN_EVENTS:
             self._open(kind, at)  # only a turn in progress sends these: they start it
         elif kind == "span.outcome_evaluation_start":
@@ -616,7 +621,13 @@ class _SessionTracker:
         # App replies settle only their own ID; agent work is evidence the session resumed.
         if (
             running
-            or kind in ("session.status_running", "session.status_rescheduled")
+            or kind
+            in (
+                "session.status_running",
+                "session.status_rescheduled",
+                "session.thread_status_running",
+                "session.thread_status_rescheduled",
+            )
             or kind.startswith("agent.")
             or kind == "span.model_request_start"
         ):
@@ -1062,12 +1073,12 @@ class _SessionTracker:
     ) -> None:
         if status != "paused":
             self._resuming(turn)
-        # Tools still waiting on the app carry over to the segment that resumes the pause.
+        # Tools still waiting on the app or on their result (an approved call runs after the pause)
+        # carry over to the segment that resumes the pause, where that result settles them.
         carry: set[str] = set()
         if status == "paused" and turn.borrowed is None:
             for key, tool in turn.state.tools.items():
-                reason = turn.state.blocking.get(key)
-                if not tool.settled and reason:
+                if not tool.settled and tool.id is not None:
                     carry.add(key)
         local = self._clock(end_at)
         interaction = self._flush(turn, local, True, frozenset(carry))
