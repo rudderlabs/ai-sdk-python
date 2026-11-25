@@ -1185,7 +1185,8 @@ def test_busy_many_captures(local_analytics, monkeypatch, backend, request_index
         try:
             while not armed:
                 await anyio.lowlevel.checkpoint()
-            await original_wait(holder, time.monotonic() + 0.03)
+            # Expires inside the 0.65 s block below, with room for a slow runner before the block starts.
+            await original_wait(holder, time.monotonic() + 0.3)
         finally:
             holder.settle()
 
