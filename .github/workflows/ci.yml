@@ -8,8 +8,7 @@ on:
     types: ['opened', 'reopened', 'synchronize']
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -17,6 +16,8 @@ concurrency:
 
 env:
   UV_VERSION: '0.12.24'
+  # uv-managed CPython (latest patch), not the ARC image's system Python 3.12.3.
+  UV_PYTHON_PREFERENCE: only-managed
   FORCE_COLOR: '1'
   OTEL_COLLECTOR_IMAGE: otel/opentelemetry-collector:0.162.0@sha256:310a800ad69ee430e7c541796852a242c9c7db97aaad4daa5ccf843c525fbdb2
 
@@ -25,7 +26,10 @@ env:
 jobs:
   lint:
     name: Lint, format and type check
-    runs-on: ubuntu-latest
+    runs-on: arc-amd64
+    timeout-minutes: 10
+    permissions:
+      contents: read # actions/checkout
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
@@ -38,7 +42,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.2.0 (newest release on the org allow-list)
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: ${{ env.UV_VERSION }}
           python-version: '3.12'
@@ -61,11 +65,15 @@ jobs:
 
   test:
     name: Unit tests (Python ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    runs-on: arc-amd64
+    timeout-minutes: 30
+    permissions:
+      contents: read # actions/checkout
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.12', '3.13', '3.14']
+        # PRs test the latest Python; release PRs, main and manual runs test every supported version.
+        python-version: ${{ fromJSON((github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--branches--main')) && '["3.12", "3.13", "3.14"]' || '["3.14"]') }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
@@ -78,7 +86,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.2.0 (newest release on the org allow-list)
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: ${{ env.UV_VERSION }}
           python-version: ${{ matrix.python-version }}
@@ -88,10 +96,10 @@ jobs:
         run: uv sync --locked --all-extras --no-extra litellm --no-extra all --no-extra crewai
 
       - name: Test with coverage
-        run: uv run --no-sync pytest --cov --cov-report=term --cov-report=xml
+        run: uv run --no-sync pytest -n auto --dist worksteal --cov --cov-report=term --cov-report=xml
 
       - name: Upload coverage report
-        if: matrix.python-version == '3.12'
+        if: matrix.python-version == '3.14'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-xml
@@ -101,9 +109,14 @@ jobs:
   extras:
     # The extras are ranges: test both ends. Lowest leaves out the test-only frameworks
     # (LangGraph, Deep Agents), whose own floors would lift langchain-core above ours.
-    # all leaves out tracing, so the first two add it; the last entry runs without OpenTelemetry.
+    # all leaves out tracing, so both entries add it.
     name: Extras [${{ matrix.extras }}] at ${{ matrix.resolution }} versions (Python ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    # Release PRs, main and manual runs only.
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--branches--main')
+    runs-on: arc-amd64
+    timeout-minutes: 30
+    permissions:
+      contents: read # actions/checkout
     strategy:
       fail-fast: false
       matrix:
@@ -116,10 +129,6 @@ jobs:
             python-version: '3.14'
             groups: --group test --group frameworks --group pydantic-ai
             extras: all,tracing
-          - resolution: highest
-            python-version: '3.12'
-            groups: --group test --group frameworks
-            extras: openai,anthropic,bedrock,google-genai,langchain,claude-agent-sdk,openai-agents,litellm
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
@@ -132,7 +141,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.2.0 (newest release on the org allow-list)
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: ${{ env.UV_VERSION }}
           python-version: ${{ matrix.python-version }}
@@ -152,11 +161,18 @@ jobs:
         run: uv pip list --python .venv-extras | grep -Ei '^(openai|openai-agents|anthropic|litellm|boto3|botocore|google-genai|langchain-core|claude-agent-sdk|langgraph|deepagents|mcp|opentelemetry-(api|sdk|exporter-otlp-proto-common)|protobuf) '
 
       - name: Test
-        run: .venv-extras/bin/python -m pytest
+        run: .venv-extras/bin/python -m pytest -n auto --dist worksteal
 
-  build:
-    name: Build and check distributions
-    runs-on: ubuntu-latest
+  no-otel:
+    # The only job without OpenTelemetry installed, so it runs on every PR too, there on the latest Python.
+    name: Extras without OpenTelemetry at highest versions (Python ${{ matrix.python-version }})
+    runs-on: arc-amd64
+    timeout-minutes: 30
+    permissions:
+      contents: read # actions/checkout
+    strategy:
+      matrix:
+        python-version: ${{ fromJSON((github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--branches--main')) && '["3.12"]' || '["3.14"]') }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
@@ -169,7 +185,44 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.2.0 (newest release on the org allow-list)
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install the package with highest provider versions
+        # Not the lockfile: resolve the extras' ranges fresh.
+        run: |
+          uv venv .venv-extras
+          uv pip install --python .venv-extras --resolution highest \
+            -e ".[openai,anthropic,bedrock,google-genai,langchain,claude-agent-sdk,openai-agents,litellm]" \
+            --group test --group frameworks
+
+      - name: Show resolved provider versions
+        run: uv pip list --python .venv-extras | grep -Ei '^(openai|openai-agents|anthropic|litellm|boto3|botocore|google-genai|langchain-core|claude-agent-sdk|langgraph|deepagents|mcp|opentelemetry-(api|sdk|exporter-otlp-proto-common)|protobuf) '
+
+      - name: Test
+        run: .venv-extras/bin/python -m pytest -n auto --dist worksteal
+
+  build:
+    name: Build and check distributions
+    runs-on: arc-amd64
+    timeout-minutes: 10
+    permissions:
+      contents: read # actions/checkout
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: ${{ env.UV_VERSION }}
           python-version: '3.12'
@@ -191,7 +244,10 @@ jobs:
 
   examples:
     name: Example apps end to end (mock LLM APIs and data plane, real OTLP collector)
-    runs-on: ubuntu-latest
+    runs-on: arc-amd64
+    timeout-minutes: 20
+    permissions:
+      contents: read # actions/checkout
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
@@ -210,7 +266,7 @@ jobs:
             "$OTEL_COLLECTOR_IMAGE"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.2.0 (newest release on the org allow-list)
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: ${{ env.UV_VERSION }}
           python-version: '3.12'
@@ -242,8 +298,10 @@ jobs:
 
   examples-local-models:
     name: Examples against ${{ matrix.tier }}
-    runs-on: ubuntu-latest
+    runs-on: arc-amd64
     timeout-minutes: 20
+    permissions:
+      contents: read # actions/checkout
     strategy:
       fail-fast: false
       matrix:
@@ -296,7 +354,10 @@ jobs:
 
   conformance:
     name: Cross-SDK conformance fixture
-    runs-on: ubuntu-latest
+    runs-on: arc-amd64
+    timeout-minutes: 15
+    permissions:
+      contents: read # actions/checkout
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
@@ -309,7 +370,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.2.0 (newest release on the org allow-list)
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: ${{ env.UV_VERSION }}
           python-version: '3.12'
@@ -336,7 +397,10 @@ jobs:
     # LiteLLM 1.83.1+ requires openai<3: its tests run on their own dependency group (openai 2).
     # No conformance scenario drives the LiteLLM SDK; the proxy ones use the OpenAI client.
     name: LiteLLM SDK (unit tests and example, openai 2)
-    runs-on: ubuntu-latest
+    runs-on: arc-amd64
+    timeout-minutes: 10
+    permissions:
+      contents: read # actions/checkout
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
@@ -349,7 +413,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.2.0 (newest release on the org allow-list)
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: ${{ env.UV_VERSION }}
           python-version: '3.12'
@@ -371,7 +435,10 @@ jobs:
   crewai:
     # CrewAI requires OpenAI 2, MCP 1 and Pydantic <2.13.
     name: CrewAI (native providers and event bus)
-    runs-on: ubuntu-latest
+    runs-on: arc-amd64
+    timeout-minutes: 10
+    permissions:
+      contents: read # actions/checkout
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
@@ -384,7 +451,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.2.0 (newest release on the org allow-list)
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: ${{ env.UV_VERSION }}
           python-version: '3.12'
@@ -403,7 +470,10 @@ jobs:
 
   dspy:
     name: DSPy (${{ matrix.group }})
-    runs-on: ubuntu-latest
+    runs-on: arc-amd64
+    timeout-minutes: 10
+    permissions:
+      contents: read # actions/checkout
     strategy:
       fail-fast: false
       matrix:
@@ -422,7 +492,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.2.0 (newest release on the org allow-list)
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: ${{ env.UV_VERSION }}
           python-version: '3.12'
@@ -441,7 +511,10 @@ jobs:
   mcp-v1:
     # The workspace locks mcp 2.x; the 1.x line (FastMCP) runs on its own dependency group.
     name: MCP 1.x (unit tests and FastMCP example, mcp 1.30.0)
-    runs-on: ubuntu-latest
+    runs-on: arc-amd64
+    timeout-minutes: 10
+    permissions:
+      contents: read # actions/checkout
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
@@ -454,7 +527,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.2.0 (newest release on the org allow-list)
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: ${{ env.UV_VERSION }}
           python-version: '3.12'

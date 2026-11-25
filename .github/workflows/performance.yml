@@ -19,13 +19,15 @@ permissions: {}
 
 env:
   UV_VERSION: '0.12.24'
+  # uv-managed CPython (latest patch), not the ARC image's system Python 3.12.3.
+  UV_PYTHON_PREFERENCE: only-managed
   FORCE_COLOR: '1'
 
 jobs:
   bench:
     # Timings vary too much on shared runners to gate on; the numbers go to the job summary.
     name: Benchmarks
-    runs-on: ubuntu-latest
+    runs-on: arc-amd64
     timeout-minutes: 30
     permissions:
       contents: read # actions/checkout
@@ -41,7 +43,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.2.0 (newest release on the org allow-list)
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: ${{ env.UV_VERSION }}
           python-version: '3.12'
@@ -65,7 +67,7 @@ jobs:
 
   load:
     name: Load test
-    runs-on: ubuntu-latest
+    runs-on: arc-amd64
     timeout-minutes: 20
     permissions:
       contents: read # actions/checkout
@@ -84,7 +86,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.2.0 (newest release on the org allow-list)
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: ${{ env.UV_VERSION }}
           python-version: '3.12'

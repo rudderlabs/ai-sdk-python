@@ -11,17 +11,21 @@ on:
   schedule:
     - cron: '0 7 * * *' # nightly at 07:00 UTC
 
-permissions:
-  contents: read
+permissions: {}
 
 env:
   UV_VERSION: '0.12.24'
+  # uv-managed CPython (latest patch), not the ARC image's system Python 3.12.3.
+  UV_PYTHON_PREFERENCE: only-managed
 
 jobs:
   live:
     name: Examples against live APIs
-    runs-on: ubuntu-latest
+    runs-on: arc-amd64
+    timeout-minutes: 20
     environment: live-examples
+    permissions:
+      contents: read # actions/checkout
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
@@ -34,7 +38,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.2.0 (newest release on the org allow-list)
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: ${{ env.UV_VERSION }}
           python-version: '3.12'
