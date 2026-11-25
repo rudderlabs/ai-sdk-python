@@ -503,8 +503,6 @@ def _settle_record(event_id: str, pending: _Event, actions: list[Callable[[], An
                     **({"result": d["result"]} if "result" in d else {}),
                 )
             )
-    elif d.get("answer"):
-        actions.append(functools.partial(safe_call, i._note_answer, d["answer"]))
 
 
 def _observe_emit(original: Any) -> Any:

@@ -389,7 +389,7 @@ class _Group:
     msgs: list[_Msg] = field(default_factory=list)  # the calls this group adds up, in order
 
 
-def _price_weight(group: _Group) -> float:
+def _price_weight(group: _Group | _Msg) -> float:
     return (
         group.input * _PRICE_WEIGHTS["input"]
         + group.cache_read * _PRICE_WEIGHTS["cache_read"]
@@ -606,10 +606,6 @@ def _tokens(totals: Mapping[str, Any]) -> float:
 
 def _usage_tokens(usage: Any) -> float:
     return sum(_number(get(usage, key)) for key in _USAGE_KEYS)
-
-
-def _input_side(usage: Any) -> float:
-    return sum(_number(get(usage, key)) for key in _USAGE_KEYS if key != "output_tokens")
 
 
 # Runs stopped at a cap: incomplete, not failed.
@@ -1426,13 +1422,7 @@ def _record_group(interaction: Interaction, call: dict[str, Any], group: _Group)
     reasoning = call.get("reasoning_tokens")
     thinking = None if reasoning is None else _allocate(reasoning, output, even)
     one_hour = _allocate(call.get("cache_write_1h_tokens") or 0, cache_write, even)
-    weights = [
-        c.input * _PRICE_WEIGHTS["input"]
-        + c.cache_read * _PRICE_WEIGHTS["cache_read"]
-        + c.cache_write * _PRICE_WEIGHTS["cache_write"]
-        + c.output * _PRICE_WEIGHTS["output"]
-        for c in calls
-    ]
+    weights = [_price_weight(c) for c in calls]
     total_weight = sum(weights)
     cost = call.get("cost_usd")
     allocated = 0.0

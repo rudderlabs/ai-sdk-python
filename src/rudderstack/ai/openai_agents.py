@@ -22,7 +22,7 @@ import logging
 import re
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, TypedDict, cast
 
 from agents import Agent, Runner, RunResult, RunResultStreaming, add_trace_processor
@@ -389,8 +389,6 @@ class _Run:
 
     provider: str
     hooks: RudderStackRunHooks | None = None
-    in_flight: dict[tuple[int, int], Any] = field(default_factory=dict)
-    tool_starts: dict[str, int] = field(default_factory=dict)
 
 
 # Strong keys: a _Run's hooks hold its interaction, so weak keys never let go. Bounded (oldest go), and
