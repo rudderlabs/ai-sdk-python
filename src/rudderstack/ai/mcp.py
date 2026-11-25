@@ -43,6 +43,7 @@ from typing import Any, Literal, TypedDict, cast
 
 from ._bounded import BoundedDict, limits
 from ._capture import CaptureContent, ResolvedCapture, capture_content_of, resolve_capture
+from ._classify import _field
 from ._core import (
     _TOOL_EVENT_RESERVED,
     AnalyticsClient,
@@ -3284,10 +3285,6 @@ def wrap_mcp_event_sender[F: Callable[..., Any]](server: Any, sender: F) -> F:
         return result
 
     return deliver  # type: ignore[return-value]
-
-
-def _field(value: Any, key: str) -> Any:
-    return value.get(key) if isinstance(value, Mapping) else getattr(value, key, None)
 
 
 def _delivered(server: Any, delivery: Any, result: Any) -> None:
