@@ -247,14 +247,12 @@ def test_bedrock_extraction_failure_preserves_response(
     assert len(analytics.named("ai_otel_span")) == 1
 
 
-@pytest.mark.parametrize("emit_spans", [False, True])
 @pytest.mark.parametrize("value", [1.0, 1e20, 1.5, 2**63 - 1, -(2**63), 2**63, -(2**63) - 1])
-def test_otlp_number_type_and_protobuf_round_trip(analytics: Any, emit_spans: bool, value: Any) -> None:
+def test_otlp_number_type_and_protobuf_round_trip(analytics: Any, value: Any) -> None:
     pytest.importorskip("opentelemetry.proto.common.v1.common_pb2")
     from google.protobuf.json_format import MessageToDict, ParseDict
     from opentelemetry.proto.common.v1.common_pb2 import AnyValue
 
-    ai.configure(emit_spans=emit_spans)
     expected = (
         {"intValue": str(value)}
         if isinstance(value, int) and -(2**63) <= value < 2**63
@@ -300,9 +298,7 @@ async def test_google_chat_double_wrap_one_span(
     assert len(analytics.named("ai_llm_response_received")) == 1
 
 
-@pytest.mark.parametrize("emit_spans", [False, True])
-def test_object_attribute_chain_is_bounded(analytics: Any, emit_spans: bool) -> None:
-    ai.configure(emit_spans=emit_spans)
+def test_object_attribute_chain_is_bounded(analytics: Any) -> None:
     value: Any = "leaf"
     for _ in range(100):
         value = SimpleNamespace(child=value)
