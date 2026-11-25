@@ -182,7 +182,9 @@ def classifier_from(value: Any) -> Classifier | None:
     else:
         if value.client is None:
             raise ValueError("needs a client (an Anthropic or OpenAI client) or a classify function")
-        client = _unwrap(value.client)
+        from ._proxy import unwrap  # Local import avoids the _core cycle.
+
+        client = unwrap(value.client)
         if not _is_openai(client) and not callable(
             getattr(getattr(client, "messages", None), "create", None)
         ):
@@ -364,15 +366,11 @@ def _is_openai(client: Any) -> bool:
     return callable(getattr(getattr(getattr(client, "chat", None), "completions", None), "create", None))
 
 
-def _unwrap(client: Any) -> Any:
-    from ._proxy import unwrap  # _proxy imports _core, which imports this module
-
-    return unwrap(client)
-
-
 def _create(classifier: Classifier, turn: Turn) -> tuple[Callable[..., Any], dict[str, Any], str]:
     """The provider call: a wrapped client is unwrapped, and its own retries are off."""
-    client = _unwrap(classifier.client)
+    from ._proxy import unwrap  # Local import avoids the _core cycle.
+
+    client = unwrap(classifier.client)
     with_options = getattr(client, "with_options", None)
     if callable(with_options):
         client = with_options(max_retries=0, timeout=classifier.timeout_ms / 1000)
@@ -719,7 +717,9 @@ def is_async(classifier: Classifier) -> bool:
         return inspect.iscoroutinefunction(classify) or inspect.iscoroutinefunction(
             getattr(classify, "__call__", None)  # noqa: B004 - an async callable object
         )
-    client = _unwrap(classifier.client)
+    from ._proxy import unwrap  # Local import avoids the _core cycle.
+
+    client = unwrap(classifier.client)
     create = client.chat.completions.create if _is_openai(client) else client.messages.create
     return inspect.iscoroutinefunction(inspect.unwrap(create))  # SDK methods are decorated
 
