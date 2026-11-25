@@ -204,6 +204,47 @@ jobs:
       - name: Test
         run: .venv-extras/bin/python -m pytest -n auto --dist worksteal
 
+  audit:
+    # High or critical advisories in each extra's locked dependencies, the Node SDK's check:security threshold.
+    name: Dependency vulnerability audit
+    runs-on: arc-amd64
+    timeout-minutes: 10
+    permissions:
+      contents: read # actions/checkout
+    env:
+      # Bump both together, from the release's osv-scanner_SHA256SUMS.
+      OSV_SCANNER_VERSION: 2.7.1
+      OSV_SCANNER_SHA256: fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: '3.14'
+
+      - name: Install osv-scanner
+        run: |
+          dir="$RUNNER_TEMP/osv-scanner"
+          mkdir -p "$dir"
+          curl --fail --show-error --silent --location --output "$dir/osv-scanner" \
+            "https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_amd64"
+          echo "${OSV_SCANNER_SHA256}  $dir/osv-scanner" | sha256sum --check
+          chmod +x "$dir/osv-scanner"
+          echo "$dir" >> "$GITHUB_PATH"
+
+      - name: Audit each extra's locked dependencies
+        run: uv run --no-project scripts/check_security.py
+
   build:
     name: Build and check distributions
     runs-on: arc-amd64
