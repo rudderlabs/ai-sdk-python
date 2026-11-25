@@ -2768,6 +2768,71 @@ async def test_blocking_results_after_a_json_restore_settle_their_tool(analytics
     assert [(t["tool_name"], t["call_count"], t.get("error_count")) for t in breakdown] == [("tool_0", 1, 1)]
 
 
+# System context goes with the turn it is sent with and reaches the stream before that turn's
+# prompt: it opens no turn, so the prompt keeps its text.
+_SYSTEM = {"type": "system.message", "id": "system", "content": [{"type": "text", "text": "Answer briefly."}]}
+
+
+@pytest.mark.parametrize(
+    "first", [True, False], ids=["before the running statuses", "after the running statuses"]
+)
+async def test_blocking_a_system_message_leaves_the_prompt_its_text(analytics, first):
+    rudderstack.ai.configure(limits=None, capture_content=True)
+    running, thread, *rest = _recorded("session.thread_status_running", "one")
+    await _blocking_stream(
+        [*([_SYSTEM, running, thread] if first else [running, thread, _SYSTEM]), *rest, _end_turn("one")]
+    )
+    rudderstack.ai.flush()
+    prompts = [e["properties"].get("prompt_text") for e in analytics.named("ai_user_prompt_created")]
+    assert prompts == ["one prompt"]
+    (response,) = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert (response["response_status"], response["llm_call_count"]) == ("success", 1)
+
+
+async def test_blocking_a_system_message_alone_opens_no_answer(analytics):
+    rudderstack.ai.configure(limits=None)
+    await _blocking_stream([_SYSTEM])
+    rudderstack.ai.flush()
+    assert analytics.events == []
+
+
+async def test_blocking_a_system_message_before_a_prompt_after_a_pause_leaves_the_paused_answer_to_end(
+    analytics,
+):
+    rudderstack.ai.configure(limits=None, capture_content=True)
+    await _blocking_stream(_blocking_opening(["custom"]))
+    await _blocking_stream([_SYSTEM, *_recorded("session.thread_status_running", "two"), _end_turn("two")])
+    rudderstack.ai.flush()
+    responses = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert [r["response_status"] for r in responses] == ["paused", "cancelled", "success"]
+    assert len({r["interaction_id"] for r in responses}) == 2
+    assert analytics.named("ai_user_prompt_created")[-1]["properties"]["prompt_text"] == "two prompt"
+
+
+# While the session waits, system context trails a tool result in the same request.
+async def test_blocking_a_system_message_that_trails_a_tool_result_continues_the_paused_answer(analytics):
+    rudderstack.ai.configure(limits=None)
+    await _blocking_stream(_blocking_opening(["custom"]))
+    await _blocking_stream(
+        [
+            _blocking_reply("custom", "tool-0"),
+            _SYSTEM,
+            {"type": "session.status_running", "id": "two-running"},
+            {
+                "type": "span.model_request_end",
+                "id": "two-model",
+                "model_usage": {"input_tokens": 10, "output_tokens": 2},
+            },
+            _end_turn("two"),
+        ]
+    )
+    rudderstack.ai.flush()
+    responses = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert [r["response_status"] for r in responses] == ["paused", "success"]
+    assert len({r["interaction_id"] for r in responses}) == 1
+    assert len(analytics.named("ai_user_prompt_created")) == 1
+
+
 # A subagent's call can arrive after the idle that lists it: it is the call the session waits on,
 # not evidence that it runs again, and the pause takes its reason.
 @pytest.mark.parametrize("owner", ["adapter", "interaction"])

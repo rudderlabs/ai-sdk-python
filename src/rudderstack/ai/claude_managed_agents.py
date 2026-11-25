@@ -79,7 +79,6 @@ _TURN_EVENTS = frozenset(
         "agent.thread_message_received",
         "agent.thread_message_sent",
         "span.outcome_evaluation_ongoing",
-        "system.message",
     }
 )
 
@@ -413,6 +412,11 @@ class _SessionTracker:
                 self._running(at)
         elif kind in _TURN_EVENTS:
             self._open(kind, at)  # only a turn in progress sends these: they start it
+        elif kind == "system.message":
+            # System context goes with the turn it is sent with and reaches the stream before that
+            # turn's prompt: it advances an open turn but opens none.
+            if self._turn is not None:
+                self._open(kind, at)
         elif kind == "span.outcome_evaluation_start":
             turn = self._open(kind, at)
             if event_id is not None:
