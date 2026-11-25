@@ -153,7 +153,7 @@ async def test_mcp_tools_call() -> None:
 
         async def call(client: Client) -> Any:
             # A new interaction ID per call, as from an agent answering many users.
-            meta = {"com.rudderstack/interaction_id": f"bench-{next(n)}"}
+            meta = {"com.rudderstack/interaction_id": f"00000000-0000-4000-8000-{next(n):012d}"}
             return await client.call_tool("lookup_order", {"order": "A-1"}, meta=meta)  # type: ignore[arg-type]
 
         scenario = Scenario(
