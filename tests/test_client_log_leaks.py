@@ -188,6 +188,17 @@ def test_a_container_is_read_once_for_the_client(analytics, monkeypatch, caplog,
     assert "8812" not in _logged(caplog)
 
 
+class NoItemsDict(dict):  # type: ignore[type-arg]
+    def items(self) -> Any:
+        raise TypeError("no items")
+
+
+def test_a_value_failing_with_type_error_loses_only_its_key(analytics):
+    # clean() catches a TypeError per key, so only that key goes, not the event.
+    start_interaction(user_id="u", context={"traits": {"bad": NoItemsDict(a=1), "plan": "pro"}}).end()
+    assert analytics.one("ai_response_received")["context"]["traits"] == {"plan": "pro"}
+
+
 def test_an_unencodable_value_is_dropped_where_the_client_drops_it(analytics, caplog):
     bad = RuntimeError(SECRET)
     start_interaction(user_id="u").end(

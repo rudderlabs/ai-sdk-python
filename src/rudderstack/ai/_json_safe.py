@@ -54,7 +54,11 @@ def _clean(value: Any, dropped: list[Any]) -> Any:
     if isinstance(value, dict):
         out = {}
         for k, v in value.items():
-            if (c := _clean(v, dropped)) is _DROP:
+            try:
+                c = _clean(v, dropped)
+            except TypeError:  # clean() drops just this key on a TypeError, keeping the event
+                c = _DROP
+            if c is _DROP:
                 dropped.append(k)
             else:
                 out[k] = c
