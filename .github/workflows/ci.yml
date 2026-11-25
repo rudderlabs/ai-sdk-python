@@ -72,8 +72,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # PRs test the latest Python; release PRs, main and manual runs test every supported version.
-        python-version: ${{ fromJSON((github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--branches--main')) && '["3.12", "3.13", "3.14"]' || '["3.14"]') }}
+        # PRs test the latest Python; release PRs, main and manual runs test every supported version,
+        # plus 3.12.3 (Ubuntu 24.04's system Python), whose compiler bugs 3.12.4 fixed (gh-119395).
+        python-version: ${{ fromJSON((github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--branches--main')) && '["3.12.3", "3.12", "3.13", "3.14"]' || '["3.14"]') }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
