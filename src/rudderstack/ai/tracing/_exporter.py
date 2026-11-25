@@ -20,6 +20,7 @@ from .._core import (
     note_client,
 )
 from .._errors import report
+from .._json_safe import client_safe
 from .._span_normalized import span_message
 from . import _tree
 from ._event import (
@@ -209,8 +210,8 @@ class RudderStackSpanExporter(SpanExporter):
                     user_id=message.get("userId"),
                     anonymous_id=message["anonymousId"],
                     event=message["event"],
-                    properties=message["properties"],
-                    context=message["context"],
+                    properties=client_safe(message["event"], message["properties"]),
+                    context=client_safe(message["event"], message["context"]),
                     # Millisecond precision, as the Node.js SDK sends it.
                     timestamp=datetime.fromtimestamp(
                         (span.end_time or span.start_time or 0) // _NS_PER_MS / 1e3, UTC

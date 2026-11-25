@@ -46,6 +46,7 @@ from ._capture import (
 from ._classify import Classifier
 from ._cookies import CookieIdentity, CookieSource, cookie_header, read_identity, rudderstack_cookies
 from ._errors import OnError, RudderStackAIError, guarded, report, report_sdk, set_handler
+from ._json_safe import client_safe
 from ._pricing import (
     CreditCall,
     CreditsFn,
@@ -1082,8 +1083,8 @@ def _emit(
             user_id=user_id,
             anonymous_id=anonymous_id,
             event=event,
-            properties=fit_properties(event, sampled),
-            context=wrapper_context(integration, context),
+            properties=client_safe(event, fit_properties(event, sampled)),
+            context=client_safe(event, wrapper_context(integration, context)),
             **kwargs,
         )
     except Exception as exc:
