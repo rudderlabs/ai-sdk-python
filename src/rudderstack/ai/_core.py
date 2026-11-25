@@ -2159,6 +2159,11 @@ class Interaction:
         integration: The first adapter that reported into this interaction.
     """
 
+    # Set on a run only once it resumes or is backdated: one more attribute per run would grow every
+    # interaction's __dict__ past its next resize.
+    _last_pause_ms: float = 0.0  # the latest pause's length: how much _backdate may take from paused time
+    _beyond_pause_ms: float = 0.0  # how far _backdate moved the segment start back beyond that pause
+
     def __init__(
         self,
         *,
@@ -2378,8 +2383,6 @@ class Interaction:
         self._paused_properties: dict[str, Any] | None = None
         self._pause_count = 0
         self._paused_ms = 0.0
-        self._last_pause_ms = 0.0  # the latest pause's length: how much _backdate may take from paused time
-        self._beyond_pause_ms = 0.0  # how far _backdate moved the segment start back beyond that pause
         self._resumed = False  # continued from a ``resume`` snapshot
 
     def __repr__(self) -> str:
