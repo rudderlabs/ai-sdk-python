@@ -49,9 +49,12 @@ def _clean(value: Any, dropped: list[Any]) -> Any:
         return _clean(value.value, dropped)
     try:
         # Decoded here, once, as ``clean()`` would: the client gets the result, never the object.
-        return value.decode("utf-8", "strict")
+        decoded = value.decode("utf-8", "strict")
     except (AttributeError, TypeError):
         return _DROP
+    # The client cleans what it is handed, so the result is cleaned too. An object that decodes to
+    # itself fails to serialize in the client, which raises: reported by type, never logged.
+    return decoded if decoded is value else _clean(decoded, dropped)
 
 
 def client_safe(event: str, fields: dict[str, Any]) -> dict[str, Any]:
