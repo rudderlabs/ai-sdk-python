@@ -2623,6 +2623,53 @@ async def test_blocking_thread_status_is_resumption_evidence(analytics, owner, k
     assert ("paused" in statuses) == (owner == "adapter")
 
 
+def _recorded(kind: str, p: str) -> list[dict[str, Any]]:
+    """A turn's start in the recorded order: session running, primary thread running, then the prompt."""
+    return [
+        {"type": "session.status_running", "id": f"{p}-running"},
+        {"type": kind, "id": f"{p}-thread", "session_thread_id": "sthr_main"},
+        {"type": "user.message", "id": f"{p}-prompt", "content": [{"type": "text", "text": f"{p} prompt"}]},
+        {
+            "type": "span.model_request_end",
+            "id": f"{p}-model",
+            "model_usage": {"input_tokens": 10, "output_tokens": 2},
+        },
+    ]
+
+
+def _end_turn(p: str) -> dict[str, Any]:
+    return {"type": "session.status_idle", "id": f"{p}-done", "stop_reason": {"type": "end_turn"}}
+
+
+@pytest.mark.parametrize("kind", ["session.thread_status_running", "session.thread_status_rescheduled"])
+async def test_blocking_thread_status_before_the_prompt_leaves_the_prompt_to_the_evaluator(analytics, kind):
+    prompts: list[str | None] = []
+
+    def evaluator(turn: Any) -> list[Any]:
+        prompts.append(turn.prompt)
+        return []
+
+    rudderstack.ai.configure(limits=None, evaluator=evaluator)
+    await _blocking_stream([*_recorded(kind, "one"), _end_turn("one")])
+    assert rudderstack.ai.flush(5)
+    assert prompts == ["one prompt"]
+
+
+@pytest.mark.parametrize("kind", ["session.thread_status_running", "session.thread_status_rescheduled"])
+async def test_blocking_thread_status_before_a_new_prompt_leaves_a_cancelled_caller_turn_behind(
+    analytics, kind
+):
+    rudderstack.ai.configure(limits=None)
+    with ai_interaction(user_id="u"):
+        await _blocking_stream(
+            [*_recorded(kind, "one"), {"type": "user.interrupt", "id": "one-interrupt"}, _end_turn("one")]
+        )
+        await _blocking_stream([*_recorded(kind, "two"), _end_turn("two")])
+    rudderstack.ai.flush()
+    (response,) = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert (response["response_status"], response["llm_call_count"]) == ("success", 2)
+
+
 @pytest.mark.parametrize("owner", ["adapter", "interaction"])
 @pytest.mark.parametrize("kind", _REPLY_PAIRS)
 @pytest.mark.parametrize("extra", ["duplicate", "unrelated", "second idle", "empty reconnect"])

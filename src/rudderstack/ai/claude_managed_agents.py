@@ -400,10 +400,14 @@ class _SessionTracker:
             elif self._running_owner is None:
                 self._running(at)
         elif kind in ("session.thread_status_running", "session.thread_status_rescheduled"):
-            # A thread running again resumes the session's turn (a reconnect can miss the session's own
-            # status), but never starts one: a child can run outside the primary's turns.
-            if self._turn is not None or self._has_carried_state() or self._running_owner is not None:
-                self._open(kind, at)
+            # A thread running again resumes a waiting turn as the session's status does (a reconnect can
+            # miss that one), but opens none: the turn opens with its next event, such as its prompt.
+            if self._turn is not None:
+                self._resuming(self._turn)
+                if at is not None:
+                    self._turn.last_at = at
+            elif self._running_owner is None and self._has_carried_state():
+                self._running(at)
         elif kind in _TURN_EVENTS:
             self._open(kind, at)  # only a turn in progress sends these: they start it
         elif kind == "span.outcome_evaluation_start":
@@ -621,13 +625,7 @@ class _SessionTracker:
         # App replies settle only their own ID; agent work is evidence the session resumed.
         if (
             running
-            or kind
-            in (
-                "session.status_running",
-                "session.status_rescheduled",
-                "session.thread_status_running",
-                "session.thread_status_rescheduled",
-            )
+            or kind in ("session.status_running", "session.status_rescheduled")
             or kind.startswith("agent.")
             or kind == "span.model_request_start"
         ):
