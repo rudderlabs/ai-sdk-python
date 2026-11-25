@@ -534,6 +534,8 @@ async def test_declared_callback_properties_are_cleaned_and_canonical(wrapped):
         "invalid-arguments": "jane.doe@acme.com",
         "Client_Title": "\u0007bad\n  jane.doe@acme.com",
         "clientVersion": "x" * 100,
+        "clientname": "rule-agent",
+        "CLIENTVERSION": "9.9.9",
         "toolName": "forged",
         "RequestId": "forged-id",
         "keep_me": 1,
@@ -552,7 +554,8 @@ async def test_declared_callback_properties_are_cleaned_and_canonical(wrapped):
     assert event["client_title"] == "bad [email]"
     assert event["request_id"] == "42" and event["tool_name"] == "echo" and event["keep_me"] == 1
     assert not {"argumentKeys", "invalid-arguments", "Client_Title", "toolName", "RequestId"} & set(event)
-    assert "client_version" not in event or event["client_version"] != "x" * 100
+    # Reserved, whatever the spelling: the request sent no client, so none is sent.
+    assert "client_name" not in event and "client_version" not in event
     assert "jane.doe" not in str(event)
 
 

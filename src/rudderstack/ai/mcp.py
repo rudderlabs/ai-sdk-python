@@ -2760,12 +2760,9 @@ class _Middleware:
                 props["request_id"] = req.request_id  # the actual request's, never the callback's
             elif canonical in ("argument_keys", "invalid_arguments"):
                 props[canonical] = _declared_names(value, call.schema)
-            elif canonical.startswith("client_"):
-                _put(
-                    props,
-                    canonical,
-                    (_client_version if canonical == "client_version" else _client_text)(value),
-                )
+            elif canonical == "client_title":
+                _put(props, canonical, _client_text(value))
+            # client_name and client_version are reserved in every spelling: only the request's own are sent.
         custom_keys = list(props)
         props.update(self._common(req))
         props["tool_name"] = call.event_name
