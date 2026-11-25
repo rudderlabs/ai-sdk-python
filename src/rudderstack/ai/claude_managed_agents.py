@@ -813,7 +813,16 @@ class _SessionTracker:
             return
         # A tool already recorded into the answer (past the call cap, or in the caller's interaction).
         interaction = turn.interaction if turn.interaction is not None else turn.borrowed
-        if tool_id not in turn.state.recorded or interaction is None:
+        if interaction is None:
+            return
+        if tool_id not in turn.state.recorded:
+            # The caller's interaction can hold it without this turn's record (restored from its JSON
+            # snapshot): the core settles a tool it holds under that ID and ignores any other.
+            if turn.borrowed is not None:
+                if error_type:
+                    turn.borrowed.record_tool_result(tool_id, error=True, error_type=error_type)
+                else:
+                    turn.borrowed.record_tool_result(tool_id, **_result_outcome(event))
             return
         started = turn.state.recorded.pop(tool_id, None)
         duration = max(0, at - started) if started is not None and at is not None else None
@@ -1095,7 +1104,7 @@ class _SessionTracker:
             interaction.note_outcome(status, error_type, pause_reason)  # type: ignore[arg-type]
             # Every unfinished turn carries whole state, even an interrupt or blocking alone.
             if self._session_id is not None:
-                if unfinished or status in ("paused", "cancelled"):
+                if unfinished or status == "paused":
                     _borrowed_turns[self._session_id] = _OpenBorrowedTurn(interaction, turn.state)
                 else:
                     _borrowed_turns.pop(self._session_id, None)

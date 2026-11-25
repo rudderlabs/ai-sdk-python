@@ -140,8 +140,29 @@ def run(scenario: dict[str, Any]) -> None:
     options: dict[str, Any] = {"user_id": "user_1"}
     if "session" not in opts or opts["session"] is not None:
         options["session"] = FIXTURE["session"]
-    for stream in scenario["streams"]:
-        consume(stream, options)
+    if opts.get("caller") != "interaction":
+        for stream in scenario["streams"]:
+            consume(stream, options)
+        rudderstack.ai.flush()
+        return
+    # Every stream is read inside one caller interaction, ended without a status after the last.
+    streams = list(scenario["streams"])
+    resume: dict[str, Any] | None = None
+    while streams:
+        opened = (
+            {"resume": resume}
+            if resume is not None
+            else {"user_id": "user_1", "conversation_id": FIXTURE["session"].get("id")}
+        )
+        with ai_interaction(**opened) as caller:
+            resume = None
+            while streams:
+                stream = streams.pop(0)
+                consume(stream, options)
+                # The caller pauses its interaction and restores it from the JSON snapshot.
+                if stream.get("caller") == "pause_restore":
+                    resume = json.loads(json.dumps(caller.pause()))
+                    break
     rudderstack.ai.flush()
 
 
@@ -2669,6 +2690,72 @@ async def test_blocking_thread_status_before_a_new_prompt_leaves_a_cancelled_cal
     rudderstack.ai.flush()
     (response,) = [e["properties"] for e in analytics.named("ai_response_received")]
     assert (response["response_status"], response["llm_call_count"]) == ("success", 2)
+
+
+# A turn that finished cancelled is over: the next turn starts fresh, also when its stream opened
+# after its prompt was sent, so it has no prompt echo.
+@pytest.mark.parametrize("statuses", [True, False], ids=["running statuses first", "a call first"])
+async def test_blocking_a_finished_interrupted_caller_turn_leaves_the_next_one_alone(analytics, statuses):
+    rudderstack.ai.configure(limits=None)
+    with ai_interaction(user_id="u"):
+        await _blocking_stream(
+            [
+                *_recorded("session.thread_status_running", "one"),
+                {"type": "user.interrupt", "id": "one-interrupt"},
+                _end_turn("one"),
+            ]
+        )
+        await _blocking_stream(
+            [
+                *(_recorded("session.thread_status_running", "two")[:2] if statuses else []),
+                {
+                    "type": "span.model_request_end",
+                    "id": "two-model",
+                    "model_usage": {"input_tokens": 10, "output_tokens": 2},
+                },
+                _end_turn("two"),
+            ]
+        )
+    rudderstack.ai.flush()
+    (response,) = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert (response["response_status"], response["llm_call_count"]) == ("success", 2)
+
+
+# A caller that restores its paused interaction from JSON (in this process or another) has none of
+# the adapter's own record of its tools; their results still settle them in its interaction.
+@pytest.mark.parametrize("kind", ["custom", "tool", "confirmation", "deny"])
+@pytest.mark.parametrize("where", ["same process", "another process"])
+async def test_blocking_results_after_a_json_restore_settle_their_tool(analytics, where, kind):
+    rudderstack.ai.configure(tool_breakdown=True, limits=None)
+    with ai_interaction(user_id="u") as caller:
+        await _blocking_stream(_blocking_opening(["confirmation" if kind == "deny" else kind]))
+        snapshot = caller.pause()
+    if where == "another process":
+        _clear_sessions()
+    restored = json.loads(json.dumps(snapshot))
+    if kind == "deny":
+        answer = {"type": "user.tool_confirmation", "id": "deny-0", "tool_use_id": "tool-0", "result": "deny"}
+    elif kind == "confirmation":
+        answer = _blocking_reply("confirmation", "tool-0")
+    else:
+        answer = {**_blocking_reply(kind, "tool-0"), "is_error": True}
+    ran = {"type": "agent.tool_result", "id": "ran-0", "tool_use_id": "tool-0", "is_error": True}
+    with ai_interaction(resume=restored):
+        await _blocking_stream(
+            [
+                answer,
+                # A result for a tool the interaction never had changes nothing.
+                {**_blocking_reply("custom", "tool-9"), "is_error": True},
+                {"type": "session.status_running", "id": "running"},
+                *([ran] if kind == "confirmation" else []),
+                _end_turn("restored"),
+            ]
+        )
+    rudderstack.ai.flush()
+    responses = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert [r["response_status"] for r in responses] == ["paused", "success"]
+    breakdown = [t for r in responses for t in r.get("tool_breakdown", [])]
+    assert [(t["tool_name"], t["call_count"], t.get("error_count")) for t in breakdown] == [("tool_0", 1, 1)]
 
 
 @pytest.mark.parametrize("owner", ["adapter", "interaction"])
