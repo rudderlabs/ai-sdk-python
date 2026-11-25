@@ -225,6 +225,10 @@ Limits:
 To keep one answer across reconnects, read the session inside `ai_interaction`.
 
 - After a cancelled caller-owned turn, synthetic late replies can pause it again; end with an explicit final status before replaying.
+- A paused answer holds a `limits.max_open_interactions` slot until it ends or the process exits, also when its turn never continues in this process: an approval left unanswered, a next stream read by another instance, a stream without `session`. To end one, answer or deny its waiting calls, or send a new prompt, and read the session's next stream here through `track_session_events` / `atrack_session_events`; a stream that ends the session ends it too. Inside `ai_interaction` the answer is yours to end.
+- Once every waiting call is answered the turn no longer waits: a stream that ends before the session runs again ends it `cancelled`, and the results of the approved calls go to a new answer.
+- A thread status that a later reconnect replays from history, after an earlier stream skipped it, resumes a paused answer. Read history on every reconnect or on none.
+- A stream that carries only a subagent's preview events, with no event from the primary thread, opens an answer that ends `cancelled`.
 - Stream options must be readable without raising; a custom mapping getter that raises can escape when the stream is wrapped.
 - Only the session's primary thread is recorded. Subagent and dynamic workflow threads report their model requests and tools on their own thread streams, so their tokens, cost and tools are missing ([SDK-6918](https://linear.app/rudderstack/issue/SDK-6918)). A subagent thread is known by `session.thread_created` or a cross-posted agent event naming it, and the app's answer to a subagent's tool by the tool's ID; up to `limits.max_map_entries` of each are kept.
 - The stream does not report thinking tokens (no `reasoning_tokens`), time to first token, finish reasons, or the session's runtime and web search fees, which appear only in the session's cent-rounded `usage.list_cost`.
