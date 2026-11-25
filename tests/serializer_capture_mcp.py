@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import BaseModel, field_serializer
 
+from join_ids import ia
 from rudderstack.ai import ToolRule, _mcp_v1
 from rudderstack.ai import mcp as m
 
@@ -54,7 +55,7 @@ class _Params:
         return {
             "name": "lookup",
             "arguments": {},
-            "_meta": {"com.rudderstack/interaction_id": "fixture-scope"},
+            "_meta": {"com.rudderstack/interaction_id": ia("fixture-scope")},
         }
 
 

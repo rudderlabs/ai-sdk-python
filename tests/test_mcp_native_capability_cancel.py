@@ -14,6 +14,7 @@ from typing import Any
 import anyio
 import pytest
 
+from join_ids import ia
 from rudderstack.ai import mcp as rmcp
 
 pytest.importorskip("mcp")
@@ -78,7 +79,7 @@ async def _connect(server: Any):
 
 
 async def _call(session: Any, name: str) -> None:
-    meta = {INTERACTION: "native-cancel"}
+    meta = {INTERACTION: ia("native-cancel")}
     params = types.CallToolRequestParams(name=name, arguments={}, _meta=meta)
     await session.send_request(
         types.CallToolRequest(**({"method": "tools/call"} if V1 else {}), params=params), types.CallToolResult

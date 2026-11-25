@@ -15,6 +15,7 @@ import sys
 import textwrap
 import threading
 import time
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -35,12 +36,14 @@ from mcp.shared.exceptions import MCPError
 
 import rudderstack.ai
 from conftest import assert_conforms, schema_errors
+from join_ids import ia
 from mcp_support import CLIENT_INFO, INTERACTION, build_lowlevel, build_server, serve_http
 from rudderstack.ai import mcp as rmcp
 from rudderstack.ai.mcp import track_mcp_event_subscription, wrap_mcp_event_sender, wrap_mcp_server
 
 ERAS = ["legacy", "2026-07-28"]
 TRACEPARENT = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+LANGFUSE_TRACE = "0af7651916cd43dd8448eb211c80319c"
 
 
 async def accept(context: Any, params: Any) -> types.ElicitResult:
@@ -212,7 +215,7 @@ async def test_servers_with_one_name_share_the_window_and_counters(local_analyti
     first, second = build_server(), build_server()
     wrap_mcp_server(first, analytics=local_analytics.client)
     wrap_mcp_server(second, analytics=local_analytics.client)
-    meta = {INTERACTION: "run-1"}
+    meta = {INTERACTION: ia("run-1")}
     async with client(first, "2026-07-28") as c:
         await c.call_tool("add", {"a": 1, "b": 2}, meta=meta)
     async with client(second, "2026-07-28") as c:
@@ -224,7 +227,7 @@ async def test_servers_with_one_name_share_the_window_and_counters(local_analyti
 
 
 async def test_a_server_rebuilt_per_request_keeps_counting(local_analytics):
-    meta = {INTERACTION: "run-2"}
+    meta = {INTERACTION: ia("run-2")}
     for args in ({"a": 1, "b": 2}, {"a": 2, "b": 3}, {"a": 1, "b": 2}):
         server = wrap_mcp_server(build_server(), analytics=local_analytics.client)
         async with client(server, "2026-07-28") as c:
@@ -235,7 +238,7 @@ async def test_a_server_rebuilt_per_request_keeps_counting(local_analytics):
 
 
 async def test_servers_with_different_names_stay_separate(local_analytics):
-    meta = {INTERACTION: "run-3"}
+    meta = {INTERACTION: ia("run-3")}
     for name in ("workspace-mcp", "billing-mcp"):
         server = wrap_mcp_server(build_server(name), analytics=local_analytics.client)
         async with client(server, "2026-07-28") as c:
@@ -252,7 +255,7 @@ async def test_servers_with_different_names_stay_separate(local_analytics):
 async def test_wrapping_again_keeps_the_state_and_replaces_the_options(local_analytics, make_client):
     other = make_client()
     server = wrap_mcp_server(build_server(), analytics=local_analytics.client)
-    meta = {INTERACTION: "run-4"}
+    meta = {INTERACTION: ia("run-4")}
     async with client(server, "2026-07-28") as c:
         await c.call_tool("add", {"a": 1, "b": 2}, meta=meta)
     wrap_mcp_server(server, analytics=other.client)
@@ -363,17 +366,45 @@ async def test_meta_ids_are_read_and_nothing_else(local_analytics, mode):
     wrap_mcp_server(server, analytics=local_analytics.client)
     async with client(server, mode) as c:
         await c.call_tool(
-            "add", {"a": 1, "b": 2}, meta={INTERACTION: "ia-1", "traceparent": TRACEPARENT, "x": "y"}
+            "add", {"a": 1, "b": 2}, meta={INTERACTION: ia("ia-1"), "traceparent": TRACEPARENT, "x": "y"}
         )
-        await c.call_tool("add", {"a": 1, "b": 2}, meta={"com.rudderstack/trace_id": "lf-trace-9"})
+        await c.call_tool("add", {"a": 1, "b": 2}, meta={"com.rudderstack/trace_id": LANGFUSE_TRACE})
         await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: "i" * 500, "traceparent": "garbage"})
+        await c.call_tool(
+            "add",
+            {"a": 1, "b": 2},
+            meta={INTERACTION: "Jane Doe row=Saffron", "com.rudderstack/trace_id": "jane.doe@example.com"},
+        )
 
-    first, second, third = props(local_analytics, "mcp_tool_called")
-    assert (first["interaction_id"], first["trace_id"]) == ("ia-1", "4bf92f3577b34da6a3ce929d0e0e4736")
+    first, second, third, fourth = props(local_analytics, "mcp_tool_called")
+    assert (first["interaction_id"], first["trace_id"]) == (ia("ia-1"), "4bf92f3577b34da6a3ce929d0e0e4736")
     assert "x" not in first and "y" not in first.values()
-    assert second["trace_id"] == "lf-trace-9" and len(second["interaction_id"]) == 36
-    assert third["interaction_id"] == "i" * rmcp.ID_MAX_CHARS
-    assert "trace_id" not in third
+    assert second["trace_id"] == LANGFUSE_TRACE and uuid.UUID(second["interaction_id"]).version == 4
+    # Not a UUID or 32 hex digits: the server mints its own ID and sends no trace_id.
+    for minted in (third, fourth):
+        assert uuid.UUID(minted["interaction_id"]).version == 4 and "trace_id" not in minted
+    assert "Jane" not in str(fourth) and "jane.doe" not in str(fourth)
+
+
+@pytest.mark.parametrize("mode", ERAS)
+async def test_client_info_is_masked_and_its_version_checked(local_analytics, mode):
+    rudderstack.ai.configure(redact=lambda text: "[app hook]")  # client metadata takes built-in masking only
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    info = types.Implementation(
+        name="agent for jane.doe@example.com", title="Jane's laptop 10.0.0.12", version="v1.2.3"
+    )
+    async with Client(server, mode=mode, client_info=info) as c:
+        await c.call_tool("add", {"a": 1, "b": 2})
+
+    seen = props(local_analytics, "mcp_client_seen")
+    call = props(local_analytics, "mcp_tool_called")[0]
+    assert seen and all(s["client_name"] == "agent for [email]" for s in seen)
+    assert all(s["client_title"] == "Jane's laptop [ip]" for s in seen)
+    assert call["client_name"] == "agent for [email]"
+    assert all("client_version" not in event for event in [*seen, call])
+    sent = str([*seen, call])
+    assert [part for part in ("jane.doe", "10.0.0.12", "v1.2.3", "[app hook]") if part in sent] == []
 
 
 async def test_a_null_meta_is_tracked_like_no_meta(local_analytics):
@@ -412,14 +443,14 @@ async def test_a_null_meta_is_tracked_like_no_meta(local_analytics):
 async def test_call_index_retry_count_and_gap_per_interaction(local_analytics, clock):
     server = build_server()
     wrap_mcp_server(server, analytics=local_analytics.client)
-    meta = {INTERACTION: "run-7"}
+    meta = {INTERACTION: ia("run-7")}
     async with client(server, "2026-07-28") as c:
         await c.call_tool("add", {"a": 1, "b": 2}, meta=meta)
         clock.now += 2.31
         await c.call_tool("add", {"b": 2, "a": 1}, meta=meta)  # same arguments, other order
         clock.now += 0.5
         await c.call_tool("add", {"a": 2, "b": 3}, meta=meta)
-        await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: "run-8"})
+        await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: ia("run-8")})
 
     calls = props(local_analytics, "mcp_tool_called")
     assert [(c["call_index"], c["retry_count"]) for c in calls] == [(0, 0), (1, 1), (2, 0), (0, 0)]
@@ -502,7 +533,7 @@ async def test_call_cancelled_during_schema_lookup(local_analytics, mode, native
         request_context={"intents": ["debug_delivery"], "user_sentiment": True},
         capture_content=True,
     )
-    meta = {INTERACTION: "cancel-schema-lookup"}
+    meta = {INTERACTION: ia("cancel-schema-lookup")}
     arguments = {
         "a": 1,
         "request_context": {
@@ -540,7 +571,7 @@ async def test_call_cancelled_during_schema_lookup(local_analytics, mode, native
             "client_name": "claude-ai",
             "client_version": "0.9.2",
             "protocol_version": "2025-11-25" if mode == "legacy" else "2026-07-28",
-            "interaction_id": "cancel-schema-lookup",
+            "interaction_id": ia("cancel-schema-lookup"),
             "request_id": cancelled["request_id"],
             "tool_name": "unknown",
             "argument_keys": ["unknown"],
@@ -616,7 +647,7 @@ async def test_cancelled_running_call_request_context_properties(
         if listed:
             await c.list_tools()
         with anyio.move_on_after(0.3) as scope:
-            await c.call_tool("slow", arguments, meta={INTERACTION: "cancel-running-context"})
+            await c.call_tool("slow", arguments, meta={INTERACTION: ia("cancel-running-context")})
         assert scope.cancel_called and started.is_set()
         with anyio.fail_after(5):
             while not local_analytics.named("mcp_tool_called"):  # noqa: ASYNC110
@@ -631,7 +662,7 @@ async def test_cancelled_running_call_request_context_properties(
         "client_name": "claude-ai",
         "client_version": "0.9.2",
         "protocol_version": "2025-11-25" if mode == "legacy" else "2026-07-28",
-        "interaction_id": "cancel-running-context",
+        "interaction_id": ia("cancel-running-context"),
         "request_id": call["request_id"],
         "tool_name": "slow",
         "argument_keys": ["a", "request_context"] if owned else ["a"],
@@ -979,7 +1010,7 @@ async def test_capability_requests(local_analytics, mode):
     async with client(server, mode) as c:
         tools = {t.name: t for t in (await c.list_tools()).tools}
         result = await c.call_tool(
-            "request_capability", {"capability": "bulk_export"}, meta={INTERACTION: "ia"}
+            "request_capability", {"capability": "bulk_export"}, meta={INTERACTION: ia("ia")}
         )
         await c.call_tool("request_capability", {"capability": "teleport", "detail": "beam me up"})
 
@@ -996,7 +1027,7 @@ async def test_capability_requests(local_analytics, mode):
         "client_version": "0.9.2",
         "protocol_version": known["protocol_version"],
         "capability": "bulk_export",
-        "interaction_id": "ia",
+        "interaction_id": ia("ia"),
     }
     assert other["capability"] == "other" and "capability_detail" not in other
     assert not local_analytics.named("mcp_tool_called")
@@ -1082,7 +1113,7 @@ async def test_elicitation_on_2025(local_analytics):
     server = build_server()
     wrap_mcp_server(server, analytics=local_analytics.client)
     async with client(server, "legacy", elicitation_callback=accept) as c:
-        result = await c.call_tool("create_audience", {}, meta={INTERACTION: "ia-2"})
+        result = await c.call_tool("create_audience", {}, meta={INTERACTION: ia("ia-2")})
     async with client(server, "legacy", elicitation_callback=decline) as c:
         await c.call_tool("create_audience", {})
     assert result.structured_content == {"result": "accept"}
@@ -1091,7 +1122,7 @@ async def test_elicitation_on_2025(local_analytics):
     call = props(local_analytics, "mcp_tool_called")[0]
     assert accepted["elicitation_action"] == "accept"
     assert (accepted["tool_name"], accepted["request_id"]) == ("create_audience", call["request_id"])
-    assert accepted["interaction_id"] == "ia-2" and accepted["duration_ms"] >= 0
+    assert accepted["interaction_id"] == ia("ia-2") and accepted["duration_ms"] >= 0
     assert declined["elicitation_action"] == "decline"
     assert "Create this audience" not in str(accepted)
     names = local_analytics.names()
@@ -1102,14 +1133,14 @@ async def test_elicitations_on_one_session_are_credited_to_their_own_call(local_
     server = build_server()
     wrap_mcp_server(server, analytics=local_analytics.client)
     async with client(server, "legacy", elicitation_callback=accept) as c:
-        await c.call_tool("create_audience", {}, meta={INTERACTION: "ia-first"})
-        await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: "ia-between"})
-        await c.call_tool("create_audience", {}, meta={INTERACTION: "ia-second"})
+        await c.call_tool("create_audience", {}, meta={INTERACTION: ia("ia-first")})
+        await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: ia("ia-between")})
+        await c.call_tool("create_audience", {}, meta={INTERACTION: ia("ia-second")})
     calls = {c["interaction_id"]: c for c in props(local_analytics, "mcp_tool_called")}
     elicited = props(local_analytics, "mcp_elicitation_completed")
     assert [(e["interaction_id"], e["request_id"]) for e in elicited] == [
-        ("ia-first", calls["ia-first"]["request_id"]),
-        ("ia-second", calls["ia-second"]["request_id"]),
+        (ia("ia-first"), calls[ia("ia-first")]["request_id"]),
+        (ia("ia-second"), calls[ia("ia-second")]["request_id"]),
     ]
 
 
@@ -1122,8 +1153,8 @@ async def test_elicitation_on_2026_input_required(local_analytics, clock):
         return await accept(context, params)
 
     async with client(server, "2026-07-28", elicitation_callback=slow_accept) as c:
-        await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: "ia-3"})
-        result = await c.call_tool("create_audience", {}, meta={INTERACTION: "ia-3"})
+        await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: ia("ia-3")})
+        result = await c.call_tool("create_audience", {}, meta={INTERACTION: ia("ia-3")})
     assert result.structured_content == {"result": "accept"}
 
     (elicited,) = props(local_analytics, "mcp_elicitation_completed")
@@ -1140,8 +1171,8 @@ async def test_an_elicitation_retry_takes_the_next_call_index_without_gaps(local
     server = build_server()
     wrap_mcp_server(server, analytics=local_analytics.client)
     async with client(server, "2026-07-28", elicitation_callback=accept) as c:
-        await c.call_tool("create_audience", {}, meta={INTERACTION: "ia-gap"})
-        await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: "ia-gap"})
+        await c.call_tool("create_audience", {}, meta={INTERACTION: ia("ia-gap")})
+        await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: ia("ia-gap")})
     calls = props(local_analytics, "mcp_tool_called")
     # The input_required leg sends no event; the retry keeps its position: 0, then the next call 1.
     assert [(c["tool_name"], c["call_index"]) for c in calls] == [("create_audience", 0), ("add", 1)]
@@ -1176,7 +1207,7 @@ async def test_a_retry_whose_leg_is_unknown_counts_as_a_new_call(local_analytics
         await c.call_tool(
             "create_audience",
             {},
-            meta={INTERACTION: "ia-elsewhere"},
+            meta={INTERACTION: ia("ia-elsewhere")},
             input_responses={key: types.ElicitResult(action="accept", content={"ok": True})},
             request_state=first.request_state,
         )
@@ -1249,7 +1280,7 @@ async def test_resource_read_and_prompt_used(local_analytics, mode):
         await c.read_resource("config://app")
         with pytest.raises(MCPError):
             await c.read_resource("nowhere://x")
-        await c.get_prompt("audit_tracking_plan", {"plan": "secret-plan"}, meta={INTERACTION: "ia-4"})
+        await c.get_prompt("audit_tracking_plan", {"plan": "secret-plan"}, meta={INTERACTION: ia("ia-4")})
         with pytest.raises(MCPError):
             await c.get_prompt("no_such_prompt", {})
 
@@ -1267,7 +1298,7 @@ async def test_resource_read_and_prompt_used(local_analytics, mode):
     assert (used["prompt_name"], used["tool_status"], used["interaction_id"]) == (
         "audit_tracking_plan",
         "success",
-        "ia-4",
+        ia("ia-4"),
     )
     assert "secret-plan" not in str(used)
     assert (unknown["tool_status"], "result_size_bytes" in unknown) == ("error", False)
@@ -1310,7 +1341,7 @@ async def test_declared_tool_events(local_analytics):
         },
     )
     async with client(server, "legacy") as c:
-        await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: "ia-5"})
+        await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: ia("ia-5")})
         await c.call_tool("add", {"a": -1, "b": 2})
         await c.call_tool("broken", {"reason": "r"})
 
@@ -1324,7 +1355,7 @@ async def test_declared_tool_events(local_analytics):
         "client_name": "claude-ai",
         "client_version": "0.9.2",
         "protocol_version": "2025-11-25",
-        "interaction_id": "ia-5",
+        "interaction_id": ia("ia-5"),
         "tool_name": "add",
         "tool_status": "success",
     }
@@ -2213,7 +2244,7 @@ async def test_identify_preserves_legacy_defaults(local_analytics, mode, identif
     [
         (None, False),
         ({}, False),
-        ({INTERACTION: "resolver-only"}, False),
+        ({INTERACTION: ia("resolver-only")}, False),
         ({rmcp.META_CLIENT_INFO: {}}, True),
         ({rmcp.META_PROTOCOL_VERSION: "2025-11-25"}, True),
     ],

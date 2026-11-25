@@ -29,8 +29,8 @@ def test_client_from_user_agent(case):
 def test_products_match_shared_fixture():
     assert FIXTURE["products"] == rmcp._USER_AGENT_CLIENTS
     assert set(FIXTURE["versionless_products"]) == rmcp._USER_AGENT_VERSIONLESS
-    assert rmcp._USER_AGENT_VERSION.pattern == FIXTURE["version_pattern"]
-    assert rmcp._USER_AGENT_VERSION.flags == re.UNICODE  # no flags beyond the str default
+    assert rmcp._CLIENT_VERSION.pattern == FIXTURE["version_pattern"]
+    assert rmcp._CLIENT_VERSION.flags == re.UNICODE  # no flags beyond the str default
 
 
 @pytest.mark.parametrize(
@@ -112,7 +112,7 @@ async def test_app_fallback_wins(local_analytics):
 @pytest.mark.parametrize("label", ["name", "version"])
 async def test_earlier_client_sources_win(local_analytics, source, label):
     options = {}
-    info = {label: "known"}
+    info = {label: "7.1.0"}
     if source == "resolver":
         options["resolve_client"] = lambda ctx: info
     if source == "remembered":
@@ -130,9 +130,9 @@ async def test_earlier_client_sources_win(local_analytics, source, label):
     assert (req.client_name, req.client_version) == (
         ("initial", "1")
         if source == "remembered"
-        else ("known", None)
+        else ("7.1.0", None)
         if label == "name"
-        else (None, "known")
+        else (None, "7.1.0")
     )
 
 
@@ -288,7 +288,7 @@ async def test_unnamed_callback_keeps_title_only_session(local_analytics, callba
 async def test_title_only_request_keeps_earlier_client_source(local_analytics, title_source, source, label):
     resolver_calls = []
     fallback_calls = []
-    info = {label: "known"}
+    info = {label: "7.1.0"}
     mw = installed(
         build(
             local_analytics,
@@ -306,7 +306,7 @@ async def test_title_only_request_keeps_earlier_client_source(local_analytics, t
     ctx.request.headers["user-agent"] = "Cursor/1.7.4"
 
     req = await mw._request(ctx)
-    assert (req.client_name, req.client_version) == (("known", None) if label == "name" else (None, "known"))
+    assert (req.client_name, req.client_version) == (("7.1.0", None) if label == "name" else (None, "7.1.0"))
     assert req.client_title == "Request title"
     assert resolver_calls == ([ctx] if source == "resolver" else [])
     assert fallback_calls == []
@@ -350,7 +350,7 @@ async def test_title_only_http_meta_keeps_title_in_events(local_analytics, sourc
     options = {}
     if source != "user-agent":
         callback = "resolve_client" if source == "resolver" else "client_info_fallback"
-        options[callback] = lambda ctx: {"name": "known", "version": "2", "title": "Callback title"}
+        options[callback] = lambda ctx: {"name": "7.1.0", "version": "2", "title": "Callback title"}
     await call(
         local_analytics,
         "Cursor/1.7.4",
@@ -360,7 +360,7 @@ async def test_title_only_http_meta_keeps_title_in_events(local_analytics, sourc
     for event in ("mcp_tool_called", "mcp_client_seen"):
         props = local_analytics.one(event)["properties"]
         assert (props["client_name"], props["client_version"]) == (
-            ("Cursor", "1.7.4") if source == "user-agent" else ("known", "2")
+            ("Cursor", "1.7.4") if source == "user-agent" else ("7.1.0", "2")
         )
         if event == "mcp_client_seen":
             assert props["client_title"] == "Request title"
