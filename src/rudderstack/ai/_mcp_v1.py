@@ -1,13 +1,8 @@
-"""``mcp`` 1.x (``FastMCP`` and the low-level ``Server``): the v2 middleware, run around the 1.x handlers.
+"""``mcp`` 1.x (``FastMCP`` and low-level ``Server``): v2 middleware around request handlers.
 
-The 1.x line has no middleware, so each request handler the server looks up runs through
-:class:`_V1Middleware`, which sends the same events with the same options as on 2.x. 1.x serves the
-handshake protocol versions only (2025-06-18 and 2025-11-25 among them), never the stateless 2026-07-28 one.
-Its ``initialize`` never reaches a handler: runs observe its response through the streams to remember
-the client; stateful runs still report client-seen off the session at the first request after it.
-
-Nothing here imports ``mcp`` until a 1.x server is wrapped, and then through ``_v1``: the type checker
-sees ``mcp`` 2.x, whose modules differ.
+Only handshake protocols are supported, never stateless 2026-07-28. Initialization bypasses handlers;
+its response is observed through streams to remember clients, while stateful runs report client-seen
+on the first request. Imports are lazy and untyped through ``_v1`` because the type checker sees 2.x.
 """
 
 from __future__ import annotations
@@ -43,7 +38,6 @@ _TRACKED = {"tools/call", "resources/read", "prompts/get"}
 
 
 def _v1(module: str) -> Any:
-    """An ``mcp`` 1.x module, untyped."""
     return importlib.import_module(module)
 
 

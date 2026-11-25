@@ -57,7 +57,7 @@ class AIContextMiddleware:
         self.app = app
 
     async def __call__(self, scope: _Scope, receive: Any, send: Any) -> None:
-        """Run the request inside :func:`~rudderstack.ai.ai_context`; other scopes pass through."""
+        """Pass non-HTTP/WebSocket scopes through unchanged."""
         if scope.get("type") not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
@@ -89,7 +89,7 @@ class DjangoAIContextMiddleware:
             inspect.markcoroutinefunction(self)  # Django then awaits this middleware
 
     def __call__(self, request: Any) -> Any:
-        """Run the request inside :func:`~rudderstack.ai.ai_context`."""
+        """Preserve sync and async view results and exceptions."""
         if self._async:
             return self._acall(request)
         with _request("middleware.django", lambda: ai_context(request=request)):

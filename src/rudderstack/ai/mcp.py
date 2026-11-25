@@ -264,9 +264,6 @@ def _wire(value: Any) -> Any:
     return value
 
 
-# --------------------------------------------------------------------------- options
-
-
 class ClientInfo(TypedDict, total=False):
     """Client name and version returned by ``resolve_client`` or ``client_info_fallback``."""
 
@@ -352,9 +349,6 @@ def _feedback_options(value: FeedbackRequestOptions | None) -> tuple[str, ...] |
     if set(value) - {"capabilities"}:
         raise ValueError('feedback_requests takes {"capabilities": [...]}')
     return _labels("feedback_requests['capabilities']", value.get("capabilities", []))
-
-
-# --------------------------------------------------------------------------- per-request facts
 
 
 @dataclass
@@ -706,9 +700,6 @@ def _access_token(request: Any) -> Any:
     return token
 
 
-# --------------------------------------------------------------------------- in-memory state
-
-
 class _Lru[K, V]:
     """A mapping within ``limits.max_map_entries``: the least recently used entry goes first (reported)."""
 
@@ -758,9 +749,6 @@ class _Pending:
     request_id: str | None
     tool_name: str | None
     position: _Position | None
-
-
-# --------------------------------------------------------------------------- the listing cache
 
 
 # ``fetch(method, api, key)``: one page of the server's own listing ("tools/list", "list_tools", "tools").
@@ -968,9 +956,6 @@ def _is_mcp_server(server: Any) -> bool:
     except Exception:
         return False
     return isinstance(server, MCPServer)
-
-
-# --------------------------------------------------------------------------- result facts
 
 
 def _result_size(result: Mapping[str, Any]) -> int:
@@ -1754,9 +1739,6 @@ def _args_hash(args: Mapping[str, Any]) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-# --------------------------------------------------------------------------- the middleware
-
-
 @dataclass
 class _ToolCall:
     name: str
@@ -1852,8 +1834,6 @@ class _Middleware:
             logger.debug("rudderstack.ai: could not read %s", method, exc_info=True)
             return []
 
-    # ------------------------------------------------------------------ entry
-
     async def __call__(self, ctx: Any, call_next: Callable[[Any], Awaitable[Any]]) -> Any:
         capture = _response.get()
         # mcp 2.x keeps the request's dispatch context on the per-request session.
@@ -1928,7 +1908,6 @@ class _Middleware:
             )
             version = getattr(ctx, "protocol_version", None)
         identity = await self._identity(request, ctx)
-        # Client metadata is valid on every request, including the handshake protocols.
         candidates = (
             params.get("clientInfo") if ctx.method == "initialize" else None,
             meta.get(META_CLIENT_INFO),
@@ -2049,8 +2028,6 @@ class _Middleware:
         if isinstance(found.get("token_scopes"), Sequence) and not isinstance(found["token_scopes"], str):
             identity.token_scopes = _names(found["token_scopes"])
         return identity
-
-    # ------------------------------------------------------------------ emission
 
     def _send(
         self,
@@ -2198,8 +2175,6 @@ class _Middleware:
         _put(props, "country", req.identity.country)
         self._send("mcp_client_seen", req, props)
 
-    # ------------------------------------------------------------------ initialize (2025-11-25 and earlier)
-
     def _remember_client(self, req: _Request) -> None:
         initialize = req.initialize_receipt
         who = (req.identity.oauth_client_id, req.identity.state_user or req.identity.anonymous_id)
@@ -2225,8 +2200,6 @@ class _Middleware:
             )
             self._client_seen(req, _cap(_mapping(result).get("protocolVersion")))
         return result
-
-    # ------------------------------------------------------------------ tools/list
 
     async def _tools_list(self, ctx: Any, call_next: Callable[[Any], Awaitable[Any]], req: _Request) -> Any:
         result = await call_next(ctx)
@@ -2368,8 +2341,6 @@ class _Middleware:
             "annotations": {**FEEDBACK_ANNOTATIONS, "openWorldHint": feedback},
         }
 
-    # ------------------------------------------------------------------ tools/call
-
     def _registered_tool(self, name: str) -> tuple[bool, Mapping[str, Any] | None] | None:
         """``(registered, input schema)`` from the server's own tool registry; ``None`` without one.
 
@@ -2395,7 +2366,6 @@ class _Middleware:
         return registered[0] if registered is not None else name in self.listing._tools
 
     def _owns_request_context(self, name: str) -> bool:
-        # MCPServer (2.x) and FastMCP (1.x) both expose their current tools through this registry.
         manager = getattr(self.server, "_tool_manager", None)
         if manager is not None:
             tool = manager.get_tool(name)
@@ -2490,8 +2460,7 @@ class _Middleware:
             raw = args.pop(REQUEST_CONTEXT)
             context = raw if isinstance(raw, Mapping) else None
             ctx = replace(ctx, params={**req.params, "arguments": args})
-        # A 2026-07-28 retry with the client's answers continues its first request at that position;
-        # one whose first request this process never saw is counted as a new call.
+        # Count a continuation as a new call only when this process never saw its first request.
         continuation = "inputResponses" in req.params or "requestState" in req.params
         event_name = name if schema is not None else "unknown"
         position = self._answered(req, name, event_name) if continuation else None
@@ -2777,8 +2746,6 @@ class _Middleware:
             rule.event, req, fit_tool_event_properties(rule.event, props, custom_keys), timestamp=timestamp
         )
 
-    # ------------------------------------------------------------------ request_capability
-
     def _capability_requested(self, req: _Request) -> dict[str, Any]:
         safe_call(self._send_capability, req)
         result: dict[str, Any] = {
@@ -2802,8 +2769,6 @@ class _Middleware:
         if capability == "other" and self.capture.feedback_text:
             _put(props, "capability_detail", self._masked(args.get("detail")))
         self._send("mcp_capability_requested", req, props)
-
-    # ------------------------------------------------------------------ submit_feedback
 
     async def _feedback_submitted(self, ctx: Any, req: _Request) -> dict[str, Any]:
         args = _mapping(req.params.get("arguments"))
@@ -2865,8 +2830,6 @@ class _Middleware:
             _put(props, "feedback_text", self._masked(args.get("feedback"), FEEDBACK_MAX_CHARS))
         self._send("mcp_feedback_submitted", req, props)
 
-    # ------------------------------------------------------------------ resources/read, prompts/get
-
     async def _resource_or_prompt(
         self, ctx: Any, call_next: Callable[[Any], Awaitable[Any]], req: _Request
     ) -> Any:
@@ -2919,8 +2882,6 @@ class _Middleware:
         if result is not None:
             props["result_size_bytes"] = _result_size(_mapping(result))
         self._send("mcp_resource_read" if resource else "mcp_prompt_used", req, props)
-
-    # ------------------------------------------------------------------ elicitation
 
     @guarded("mcp.watch_elicitation")
     def _watch_elicitation(self, ctx: Any, req: _Request, tool_name: str | None) -> None:
@@ -3024,14 +2985,11 @@ class _Middleware:
             props["error_type"] = kind
         self._send("mcp_elicitation_completed", req, props)
 
-    # ------------------------------------------------------------------ MCP Events (experimental)
-
     def identity_for(self, auth: Any) -> _Identity:
         """The identity of an MCP Events call: the token's, then a synchronous ``identify``'s."""
         identity = _Identity(auth_method="none" if auth is None else "oauth")
         if auth is not None:
             identity.set_id("user_id", getattr(auth, "subject", None))
-        # Called without a token too, as for requests (and as Node and Go do).
         if self.identify is not None:
             try:
                 found = self.identify(auth, None) if self.identify_context else self.identify(auth)
@@ -3136,8 +3094,6 @@ _asking: contextvars.ContextVar[tuple[_Middleware, _Request, str | None]] = cont
 # Sent with the change itself, not repeated on the later expired change.
 _SUBSCRIPTION_ONLY = frozenset({"ttl_ms", "resumed_from_cursor", "history_truncated", "failure_reason"})
 
-
-# --------------------------------------------------------------------------- public API
 
 _events_warned: set[str] = set()
 

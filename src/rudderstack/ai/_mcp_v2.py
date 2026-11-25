@@ -1,18 +1,10 @@
-"""``mcp`` 2.x: observe the final JSON-RPC response of each tracked request, for ``error_message``.
+"""``mcp`` 2.x: observe final JSON-RPC responses for ``error_message``, matched by request ID.
 
-Server middleware can still replace an error after the SDK's middleware sees it, so a failed request's
-event waits for the response the client receives, matched by request id. Two private paths write them:
-
-- the stream path (stdio, SSE, stateful Streamable HTTP, in-memory): ``JSONRPCDispatcher._handle_request``
-  runs one request in its own task and answers it through ``JSONRPCDispatcher._write``;
-- the modern (2026-07-28) Streamable HTTP entry: ``_streamable_http_modern.handle_modern_request`` (also
-  bound in ``streamable_http_manager``) builds the response with ``_to_jsonrpc_response``; the event goes
-  out after the final ASGI body write.
-
-Each request installs a :class:`_ResponseCapture` in the task's context; the middleware runs inline in that
-task and holds its failure event there. Events always go out when the request ends, without
-``error_message`` if no response was seen. A path whose private names are missing is left alone, and the
-field stays out on it.
+Streams use ``JSONRPCDispatcher._handle_request`` and ``JSONRPCDispatcher._write``. Modern HTTP uses
+``_streamable_http_modern.handle_modern_request`` (also bound in ``streamable_http_manager``) and
+``_to_jsonrpc_response``; events wait for the final ASGI body write because middleware can replace errors.
+Task-local ``_ResponseCapture`` holds failure events until request end, omitting ``error_message``
+when no response was seen. Paths with missing private hooks are left alone and omit the field.
 """
 
 from __future__ import annotations
@@ -182,7 +174,6 @@ def _install_modern() -> None:
 
     setattr(observed_request, _PATCHED, True)
     setattr(observed_response, _PATCHED, True)
-    # Private names, checked above.
     setattr(module, "_to_jsonrpc_response", observed_response)  # noqa: B010
     setattr(module, "handle_modern_request", observed_request)  # noqa: B010
     setattr(manager, "handle_modern_request", observed_request)  # noqa: B010
