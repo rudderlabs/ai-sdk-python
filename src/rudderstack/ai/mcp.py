@@ -2702,8 +2702,7 @@ class _Middleware:
         masked = redact_text(text.strip()[: max_chars * 10])
         if masked is None or has_sensitive(masked):
             return None
-        cut = masked[:max_chars].strip()
-        return cut if cut and not has_sensitive(cut) else None  # a cut can expose a pattern
+        return _cut_unexposed(masked, max_chars)
 
     def _declared_event(
         self,
