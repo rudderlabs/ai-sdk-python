@@ -416,7 +416,7 @@ rudderstack.ai.configure(
         "client": anthropic.Anthropic(),  # or AsyncAnthropic, OpenAI, AsyncOpenAI: your key, your provider
         "model": "claude-haiku-4-5",
         "intents": ["refund_request", "order_status", "bug_report"],
-        "outcomes": ["resolved", "partial", "unresolved", "escalated", "unclear"],  # optional; the default
+        "outcomes": ["resolved", "partial", "unresolved", "escalated", "unsupported", "unclear"],  # optional; the default
         "intent_summary": False,  # optional: a one-sentence masked summary
         "timeout_ms": 5000,  # optional
     }
@@ -453,7 +453,7 @@ A rule is an event name or a `ToolRule` (or a mapping with `event`, `properties`
 
 ### Multi-agent
 
-`usage_breakdown` has one entry per agent, provider, served model and differing requested model, and `tool_breakdown` one per agent, MCP server, tool and parent tool, so the same model or tool used by several agents stays apart. Agents are named by:
+`usage_breakdown` has one entry per agent, call purpose, provider, served model, differing requested model and service tier, and `tool_breakdown` one per agent, MCP server, tool and parent tool, so the same model or tool used by several agents stays apart. Agents are named by:
 
 - LangChain / LangGraph: `agent_name` / `lc_agent_name` run metadata (Deep Agents subagents set it), an `agent:<name>` tag, the parent run's agent, the handler's `agent_name`, else the root run's name (a LangGraph graph or Deep Agents agent).
 - Claude Agent SDK: a subagent's calls and tools take the `subagent_type` of the `Task` / `Agent` call that launched it, and its tools carry that call's name as `parent_tool`; calls and tools without a derived subagent name use the run's `agent_name`, when supplied. Each model's tokens and cost still add up to the SDK's `modelUsage`: a subagent's answer, which is not streamed, counts from its tool result's usage; when the streamed messages still fall short, the main loop keeps the result's own usage and the subagents share the rest, and a model's cost is split between its agents by Claude's price ratios.
@@ -573,7 +573,7 @@ signal.signal(signal.SIGTERM, lambda *_: rudderstack.ai.shutdown())  # or in you
 
 Every event carries `conversation_id`, `interaction_id`, `feature` and `surface` (where the user met the AI: `web`, `slack`, `api`...; set it on `ai_context` or the interaction) when set, and `context.wrapperLibrary` with the integration and `specVersion`. Property tables, sample payloads, cost rules and warehouse column types: [docs/events.md](https://github.com/rudderlabs/ai-sdk-python/blob/main/docs/events.md). Load [`spec/rudderstack-catalog/`](https://github.com/rudderlabs/ai-sdk-python/blob/main/spec/rudderstack-catalog) as a tracking plan before the first events arrive, so cost columns are created as decimals.
 
-Every event's `properties` stay within 30,000 serialized bytes, since RudderStack rejects an event over 32 KiB. An event over that budget first shortens a call's `input_messages` (oldest after the system prompt), then loses its captured text (`output_text`, `output_tool_calls`, `response_text`, `prompt_text`, `action_details.feedback_text`), then `tool_breakdown` and `usage_breakdown` entries from the end, so its metrics still arrive; a declared tool event (chat or MCP) is sent without its `properties()` output.
+Every event's `properties` stay within 30,000 serialized bytes, since RudderStack rejects an event over 32 KiB. An event over that budget first drops `output_text` and `output_tool_calls` that overflow without the input, then shortens a call's `input_messages` (oldest after the system prompt), then loses its captured text (`output_text`, `output_tool_calls`, `response_text`, `prompt_text`, `action_details.feedback_text`), then `tool_breakdown` and `usage_breakdown` entries from the end, so its metrics still arrive; a declared tool event (chat or MCP) is sent without its `properties()` output.
 
 ## Configuration
 
@@ -669,7 +669,7 @@ def on_error(error: BaseException, info: rudderstack.ai.ErrorInfo) -> None:
 rudderstack.ai.configure(on_error=on_error)  # at most one call per kind per minute
 ```
 
-Kinds: `internal` (an SDK bug or a value it could not handle), `user_callback` (your `redact`, classifier, evaluator, event-rule or `identify` function raised; the documented fallback is used), `limit_reached` (a memory cap or the client's queue dropped data), `redaction_timeout`, `flush_timeout`, `flush_failed` (your RudderStack client's own `flush()` raised; the error passed is your client's, unchanged) and `client_outdated`. A hook that raises is ignored.
+Kinds: `internal` (an SDK bug or a value it could not handle), `user_callback` (your `redact`, classifier, evaluator, event-rule or `identify` function raised; the documented fallback is used), `credits_unstable` (pricing changed during all three credits attempts), `pause_refused` (the interaction is unchanged; optional `reason` is `in_callback` or `pricing_in_flight`), `limit_reached` (a memory cap or the client's queue dropped data), `redaction_timeout`, `flush_timeout`, `flush_failed` (your RudderStack client's own `flush()` raised; the error passed is your client's, unchanged) and `client_outdated`. A hook that raises is ignored.
 
 ## Compatibility
 

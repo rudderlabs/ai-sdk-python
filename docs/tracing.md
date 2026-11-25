@@ -225,7 +225,7 @@ Agent.instrument_all(InstrumentationSettings(include_content=False))
 agent = Agent("anthropic:claude-haiku-4-5", tools=[lookup_weather])
 ```
 
-Keep `include_content=False`: Pydantic AI's default puts the conversation and answer on its agent spans (`pydantic_ai.all_messages`, `final_result`), which the SDK's content controls don't mask. Disable the Anthropic SDK's own spans before creating clients to avoid overlapping instrumentation. Pass the same conversation ID to Pydantic AI and the interaction:
+Keep `include_content=False`: Pydantic AI's default puts the conversation and answer on its agent spans (`pydantic_ai.all_messages`, `final_result`), which the SDK's content controls strip or mask. Disable the Anthropic SDK's own spans before creating clients to avoid overlapping instrumentation. Pass the same conversation ID to Pydantic AI and the interaction:
 
 ```python
 with ai_interaction(user_id=user_id, conversation_id=chat_id):
@@ -252,7 +252,7 @@ tracing = register_tracing(analytics, product_events=True)
 agent = Agent(name="weather", model=LiteLlm(model="anthropic/claude-haiku-4-5"), tools=[lookup_weather])
 ```
 
-Set `ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=false` before ADK starts tracing: with the legacy telemetry schema (`ADK_TELEMETRY_SCHEMA_VERSION_OPT_IN=1`), ADK otherwise puts prompts and responses on its spans, which the SDK's content controls don't mask. Use the ADK session's ID as `conversation_id`, because native spans already carry it. After creating the session and runner:
+Set `ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=false` before ADK starts tracing: with the legacy telemetry schema (`ADK_TELEMETRY_SCHEMA_VERSION_OPT_IN=1`), ADK otherwise puts prompts and responses on its spans, which the SDK's content controls strip or mask. Use the ADK session's ID as `conversation_id`, because native spans already carry it. After creating the session and runner:
 
 ```python
 with ai_interaction(user_id=user_id, conversation_id=session.id):
@@ -324,7 +324,7 @@ It also drops the span status description and `exception.message` / `exception.s
 
 Pydantic AI's `metadata` (run metadata your app passes) and `gen_ai.agent.description` (written by your app) are exported as they are; keep personal data out of them.
 
-With content capture on, every string in these attributes and events is masked like `prompt_text` (same patterns and `redact` hook); a value the hook withholds removes its attribute. Request headers (`ai.request.headers.*`, `http.request.header.*`, `http.response.header.*`), client addresses (`client.address`, `network.peer.address`, `http.client_ip`, `net.peer.ip`), user agents (`user_agent.original`, `http.user_agent`) and URLs (`url.full`, `url.path`, `url.query`, `http.url`, `http.target`; `http.route` is kept) are never exported, also on the HTTP spans `export_all_spans` sends. Identity attributes are never removed; everything else your instrumentation records is exported, so use `filter` or a span processor to drop anything else sensitive.
+With content capture on, every string in these attributes and events is masked like `prompt_text` (same patterns and `redact` hook); a value the hook withholds removes its attribute. Request headers (`ai.request.headers.*`, `http.request.header.*`, `http.response.header.*`), client addresses (`client.address`, `network.peer.address`, `http.client_ip`, `net.peer.ip`), user agents (`user_agent.original`, `http.user_agent`) and URL queries (`url.query`) are never exported. URLs (`url.full`, `url.path`, `http.url`, `http.target`) are kept and masked only with `capture_content={"spans": {"http": True}}`; query strings and fragments are removed (`http.route` is kept), also on the HTTP spans `export_all_spans` sends. Identity attributes are never removed; everything else your instrumentation records is exported, so use `filter` or a span processor to drop anything else sensitive.
 
 ## Size limits
 

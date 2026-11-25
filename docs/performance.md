@@ -67,7 +67,7 @@ To deliver more, raise `thread` or `upload_size` (a batch stops growing once it 
 | Event properties | 30,000 serialized bytes | fixed ([details](events.md)) |
 | RudderStack client queue | 10,000 events | the client's `max_queue_size` |
 
-What happens at each cap is in [`Limits`](api.md); an event over the size budget loses its captured text first ([events](events.md)). Nothing is raised into your code. An interaction leaves nothing behind once it ends; MCP keeps a few entries per session or interaction (call positions and argument hashes for `retry_count`), up to `max_map_entries` per map.
+What happens at each cap is in [`Limits`](api.md); an event over the size budget drops outputs that overflow without the input before trimming input and remaining captured text ([events](events.md)). Nothing is raised into your code. An interaction leaves nothing behind once it ends; MCP keeps a few entries per session or interaction (call positions and argument hashes for `retry_count`), up to `max_map_entries` per map.
 
 ## Property tests
 

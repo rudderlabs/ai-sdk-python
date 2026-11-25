@@ -2,7 +2,7 @@
 
 All events are RudderStack `track` calls. The JSON Schema is [`spec/ai-events-v0.4.schema.json`](../spec/ai-events-v0.4.schema.json); [`spec/rudderstack-catalog/`](../spec/rudderstack-catalog) holds the same events as a RudderStack data catalog and tracking plan. Conformance is pinned by [`spec/fixtures/conformance-v0.4.json`](../spec/fixtures/conformance-v0.4.json).
 
-Every event's `properties` stay within 30,000 serialized bytes, since RudderStack rejects an event over 32 KiB. An event over that budget first shortens a call's `input_messages` (oldest after the system prompt), then loses its captured text (`output_text`, `output_tool_calls`, `response_text`, `prompt_text`, `action_details.feedback_text`), then `tool_breakdown` and `usage_breakdown` entries from the end, so its metrics still arrive. A [declared tool event](#declared-tool-events) over it (on chat integrations or an MCP server) is sent without its `properties()` output. The budget covers the `mcp_*` events too.
+Every event's `properties` stay within 30,000 serialized bytes, since RudderStack rejects an event over 32 KiB. An event over that budget first drops `output_text` and `output_tool_calls` that overflow without the input, then shortens a call's `input_messages` (oldest after the system prompt), then loses its captured text (`output_text`, `output_tool_calls`, `response_text`, `prompt_text`, `action_details.feedback_text`), then `tool_breakdown` and `usage_breakdown` entries from the end, so its metrics still arrive. A [declared tool event](#declared-tool-events) over it (on chat integrations or an MCP server) is sent without its `properties()` output. The budget covers the `mcp_*` events too.
 
 - [Common properties](#common-properties)
 - [`ai_user_prompt_created`](#ai_user_prompt_created)
@@ -22,7 +22,7 @@ Every event's `properties` stay within 30,000 serialized bytes, since RudderStac
 
 ## Common properties
 
-Every event has `conversation_id` and `interaction_id`, plus `feature` and `surface` when set. IDs the SDK mints are UUID v4 strings; IDs you pass are used as given. With `one_shot=True` and no explicit or context `conversation_id`, a one-shot feature uses its `interaction_id` as `conversation_id`. The default still mints a separate conversation ID. Optional properties are sent only when set, never as `null` or an empty value. The schema's `source`, `prompt_source`, `suggestion_id`, `prompt_length`, `agent_name` and `mode` (on the prompt), `context_item_count`, `context_item_types`, `client_error_kind` and `time_to_first_render_ms` belong to client copies of the events, sent by a web or mobile app; the SDK never sends them. Client-only events (assistant, conversation, suggestion, feedback-request, agent-selection and limit events, and tool events for tools the client runs) are in [`spec/ai-client-events-v0.2.schema.json`](../spec/ai-client-events-v0.2.schema.json).
+Every event has `conversation_id` and `interaction_id`, plus `feature` and `surface` when set. IDs the SDK mints are UUID v4 strings; IDs you pass are used as given. With `one_shot=True` and no explicit or context `conversation_id`, a one-shot feature uses its `interaction_id` as `conversation_id`. The default still mints a separate conversation ID. Optional properties are sent only when set, never as `null` or an empty value, except unknown `provider` and `model` on `ai_llm_response_received`, which are `null`. The schema's `source`, `prompt_source`, `suggestion_id`, `prompt_length`, `agent_name` and `mode` (on the prompt), `context_item_count`, `context_item_types`, `client_error_kind` and `time_to_first_render_ms` belong to client copies of the events, sent by a web or mobile app; the SDK never sends them. Client-only events (assistant, conversation, suggestion, feedback-request, agent-selection and limit events, and tool events for tools the client runs) are in [`spec/ai-client-events-v0.2.schema.json`](../spec/ai-client-events-v0.2.schema.json).
 
 An event kept by [sampling](../README.md#sampling) also carries `sample_rate`, `ai_*` and `mcp_*` alike.
 
@@ -116,7 +116,7 @@ One per answer. Example: an OpenAI tool loop with two model calls, priced with a
 | `total_cache_write_tokens` | Cache writes. This is additive detail; writes remain included in `total_input_tokens`. |
 | `total_reasoning_tokens` | The reasoning or thinking tokens the provider reported: OpenAI `reasoning_tokens` (Chat Completions and Responses, OpenAI-compatible gateways and LiteLLM when they send it, the OpenAI Agents SDK), Gemini `thoughts_token_count`, Anthropic `output_tokens_details.thinking_tokens` (extended thinking), Claude Agent SDK `modelUsage` `thinkingTokens`, and LangChain's reasoning counts. Part of the output tokens, so totals and cost already include them. A reported `0` is sent; a call without a separate count (Anthropic without `thinking_tokens`, Bedrock, a Claude Agent SDK CLI that does not record it) has no field: the SDK never estimates one. Sums the calls that reported one. `usage_breakdown` entries and `ai_llm_response_received` carry `reasoning_tokens` by the same rule. |
 | `total_cost_usd` | Sum of the priced calls; sent only when every successful call was priced. See [Cost](#cost). |
-| `usage_breakdown` | One entry per agent, provider, model, requested model and service tier. `call_count`, the token fields and `cost_usd` sum to the matching totals; `error_count` counts failed calls, retries included. Entries also carry `requested_model` (the model the app asked for, when a router or fallback served another one; not for a dated version of it), `service_tier`, `cache_write_1h_tokens` (Anthropic one-hour cache writes), `server_tool_call_count` and `server_tool_cost_usd` when there are any (see [Cost](#cost)); `ai_llm_response_received` carries the same per call. How agents are named: [multi-agent](../README.md#multi-agent). |
+| `usage_breakdown` | One entry per agent, call purpose, provider, model, requested model and service tier. `call_count`, the token fields and `cost_usd` sum to the matching totals; `error_count` counts failed calls, retries included. Entries also carry `requested_model` (the model the app asked for, when a router or fallback served another one; not for a dated version of it), `service_tier`, `cache_write_1h_tokens` (Anthropic one-hour cache writes), `server_tool_call_count` and `server_tool_cost_usd` when there are any (see [Cost](#cost)); `ai_llm_response_received` carries the same per call. How agents are named: [multi-agent](../README.md#multi-agent). |
 | `tool_breakdown` | Opt-in; see below. |
 | `intent`, `outcome`, `trace_id` | Set by your app (`set_intent()`, `set_outcome()`, `set_trace_id()`), free-form strings. `trace_id` is sent only when you pass one (`trace_id=`, `set_trace_id()`) or opt in to taking it from spans with the [tracing span processor](tracing.md#joined-to-the-product-events)'s `link_trace_id=True`. A value you pass always wins. |
 | `response_text` | Content capture only, masked. |
@@ -165,11 +165,11 @@ With `configure(tool_breakdown=True)` (or `ai_interaction(tool_breakdown=True)` 
 
 | Integration | Failure observed | Duration observed |
 | --- | --- | --- |
-| OpenAI | no (tool messages carry no error flag) | no (your app runs the tools) |
+| OpenAI | yes: top-level boolean `successful: false` ([tool output failures](integrations.md#tool-output-failures)) | no (your app runs the tools) |
 | Anthropic | yes: `tool_result.is_error` in the next request of the same answer | no |
 | Bedrock Converse | yes: `toolResult.status` `error` in the next request of the same answer | no |
 | Google Gen AI | yes: a `function_response` with an `error` key in the next request of the same answer | no |
-| LiteLLM | no (tool messages carry no error flag) | no (your app runs the tools) |
+| LiteLLM | yes: top-level boolean `successful: false` ([tool output failures](integrations.md#tool-output-failures)) | no (your app runs the tools) |
 | LangChain, LangGraph, Deep Agents | yes: `on_tool_error` or a `ToolMessage` with `status="error"` | yes |
 | Claude Agent SDK | yes for client tools (`tool_result.is_error`) | yes for client tools |
 | OpenAI Agents SDK | yes for local function tools (the SDK's default failure output) | yes for local function tools |
@@ -235,7 +235,7 @@ Sent by the [intent classifier](../README.md#intent-classification), after `ai_r
 | Property | Value |
 | --- | --- |
 | `intent` | One of the configured `intents`, else `other`. |
-| `outcome` | One of `outcomes` (default `resolved`, `partial`, `unresolved`, `escalated`, `unclear`), else `unclear`. |
+| `outcome` | One of `outcomes` (default `resolved`, `partial`, `unresolved`, `escalated`, `unsupported`, `unclear`), else `unclear`. |
 | `intent_summary` | Opt-in: one sentence of at most 25 words and 280 characters on what the user tried to do, masked, withheld when it still matches a sensitive pattern. Treat it as personal data. |
 | `classifier` | `model` or `custom` (your `classify` function). |
 | `classifier_model`, `classifier_duration_ms` | The classifier's own model and latency. |
@@ -372,7 +372,7 @@ Events you name in `configure(event_rules=...)`. Each call of a named tool sends
 | --- | --- |
 | `tool_name` | The tool's name. |
 | `tool_call_id` | The provider's tool call ID, when the call has one. |
-| `tool_status` | `success`, `error` or `unknown` (what each integration observes: see [`tool_breakdown`](#tool_breakdown)). |
+| `tool_status` | `success`, `error`, `denied` or `unknown` (what each integration observes: see [`tool_breakdown`](#tool_breakdown)). |
 | `tool_duration_ms` | Measured execution time, rounded; only when measured. |
 | `agent_name` | The agent that made the call, when known. |
 | envelope | `conversation_id`, `interaction_id`, `feature`, `trigger`, run fields, identity and `context`, like the standard events. |
