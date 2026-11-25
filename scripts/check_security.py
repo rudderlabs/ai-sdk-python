@@ -29,26 +29,34 @@ EXPORT = [
     "--no-hashes", "--no-header", "--no-annotate", "--format", "requirements-txt",
 ]  # fmt: skip
 
-# Advisories with no usable fix. A skip matches the exact advisory, package and locked version, and the fixed
-# versions OSV listed when it was added: once OSV lists a different fix, the skip stops applying.
+# Advisories this lock can't avoid yet. A skip matches the package, its locked version, the exact alias
+# group osv-scanner reports (so an unrelated advisory joining the group isn't hidden) and the fixed versions
+# OSV lists across that group when the skip was added: once a fix appears or changes, the skip stops applying.
 _CHROMADB = (
-    "crewai extra only (crewai depends on chromadb); no patched chromadb release exists. "
-    "Remove once one does and the lock moves to it."
+    "crewai extra only: the crewai test group pins crewai 1.15.39, which requires chromadb, and chromadb has "
+    "no patched release. Remove once that group moves to crewai 1.15.42 or later, where chromadb is optional."
 )
+_CHROMADB_GROUPS = [
+    ["GHSA-f4j7-r4q5-qw2c", "PYSEC-2026-311"],
+    ["GHSA-36p7-vc44-83pf", "PYSEC-2026-3814"],
+    ["GHSA-2wm9-hf6c-p5cr", "PYSEC-2026-3813"],
+    ["GHSA-xph7-9rjv-w5fr", "PYSEC-2026-3815"],
+]
 SKIPS: list[dict[str, Any]] = [
-    {"id": "GHSA-f4j7-r4q5-qw2c", "package": "chromadb", "version": "1.5.9", "fixed": [], "note": _CHROMADB},
-    {"id": "GHSA-36p7-vc44-83pf", "package": "chromadb", "version": "1.5.9", "fixed": [], "note": _CHROMADB},
-    {"id": "GHSA-2wm9-hf6c-p5cr", "package": "chromadb", "version": "1.5.9", "fixed": [], "note": _CHROMADB},
-    {"id": "GHSA-xph7-9rjv-w5fr", "package": "chromadb", "version": "1.5.9", "fixed": [], "note": _CHROMADB},
+    *(
+        {"ids": ids, "package": "chromadb", "version": "1.5.9", "fixed": [], "note": _CHROMADB}
+        for ids in _CHROMADB_GROUPS
+    ),
     {
-        "id": "GHSA-v4x8-3wr5-3wq8",
+        "ids": ["GHSA-v4x8-3wr5-3wq8"],
         "package": "filelock",
         "version": "3.32.7",
         "fixed": ["4.2.1"],
         "note": (
-            "Locked only for Python 3.15+ in the crewai resolution, where litellm 1.105.3 (crewai's litellm "
-            "extra allows only 1.105.x) requires filelock<4; Python 3.12 to 3.14 lock filelock 4.2.4. "
-            "Remove once crewai allows a litellm that permits filelock 4.2.1 or later."
+            "Locked only for Python 3.15+ in the crewai resolution, where the crewai test group's "
+            "litellm 1.105.3 pin (the only litellm crewai's litellm extra allows) requires filelock<4; "
+            "Python 3.12 to 3.14 lock filelock 4.2.4. Remove once crewai allows a litellm that permits "
+            "filelock 4.2.1 or later and that group moves to it."
         ),
     },
 ]
@@ -102,9 +110,11 @@ def skip_for(package: str, version: str, group: dict[str, Any], records: list[di
     group_records = [record for record in records if record.get("id") in group["ids"]]
     fixed = sorted({version for record in group_records for version in fixed_versions(record, package)})
     for skip in SKIPS:
-        if skip["package"] != package or skip["version"] != version or skip["id"] not in group["ids"]:
+        if (skip["package"], skip["version"]) != (package, version) or sorted(skip["ids"]) != sorted(
+            group["ids"]
+        ):
             continue
-        if any(record.get("id") == skip["id"] for record in group_records) and fixed == sorted(skip["fixed"]):
+        if fixed == sorted(skip["fixed"]):
             return skip
     return None
 
@@ -140,7 +150,9 @@ def findings(report: Any, extra_of: dict[str, str]) -> tuple[list[dict[str, Any]
                     continue
                 skip = skip_for(package, version, group, records)
                 if skip is not None:
-                    messages.add(f"{skip['id']} was skipped for {package} {version}: {skip['note']}")
+                    messages.add(
+                        f"{', '.join(skip['ids'])} was skipped for {package} {version}: {skip['note']}"
+                    )
                     continue
                 ids = tuple(sorted(group["ids"]))
                 summary = next((r.get("summary", "") for r in records if r.get("id") in ids), "")
@@ -172,13 +184,17 @@ def main() -> int:
                 if result.returncode != 0:
                     raise RuntimeError(f"uv export --extra {extra} failed: {result.stderr.strip()}")
                 extra_of[str(path.resolve())] = extra
-            command = ["osv-scanner", "scan", "source", "--format", "json"]
+            # The exports are complete pinned lists: no transitive resolution through deps.dev.
+            command = ["osv-scanner", "scan", "source", "--format", "json", "--no-resolve"]
             for path_name in extra_of:
                 command += ["--lockfile", path_name]
-            scan = subprocess.run(command, capture_output=True, text=True)  # noqa: S603 - fixed argv, no shell
+            scan = subprocess.run(command, capture_output=True, text=True)  # noqa: S603 - fixed argv
             # 0: no advisories, 1: advisories found; anything else is a scanner error.
             if scan.returncode not in (0, 1):
                 raise RuntimeError(f"osv-scanner exited {scan.returncode}: {scan.stderr.strip()}")
+            # It exits 1 whenever it finds advisories, even when it also logged a failed extraction.
+            if "Error during extraction" in scan.stderr:
+                raise RuntimeError(f"osv-scanner reported an error: {scan.stderr.strip()}")
             blocking, messages = findings(json.loads(scan.stdout), extra_of)
     except (OSError, ValueError, RuntimeError) as error:
         print(f"Security audit failed: {error}", file=sys.stderr)
