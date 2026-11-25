@@ -135,11 +135,9 @@ def what_changes(before: list[dict[str, Any]], after: list[dict[str, Any]], out:
         elif not na:
             status = "removed"
         else:
-            # Compare every occurrence in capture order; a change in a later turn counts too.
             diff: list[str] = []
             pair = (by_b[name][0], by_a[name][0])
-            # equal occurrences pair first, whatever their order (concurrent jobs finish in any order);
-            # the rest pair in capture order, and unmatched ones with the other side's first occurrence
+            # Pair equal occurrences first, then capture order; unmatched ones use the other's first.
             rest_b, rest_a = list(by_b[name]), []
             for m in by_a[name]:
                 twin = next((i for i, o in enumerate(rest_b) if _fields(o) == _fields(m)), None)

@@ -410,9 +410,7 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
         for c in by_interaction.values()
     )
 
-    # feedback types with a server endpoint, per (feature, surface): planned
-    # ([[feature:]surface:]action_type), or sent by the server on that feature's turns on that surface;
-    # others are browser-only
+    # Infer server feedback by exact turn scope; planned scopes may use wildcards, others are browser-only.
     def turn_scope(iid: str) -> tuple[str | None, str | None]:
         feature = features.get(iid) or client_features.get(iid)
         surface = surfaces.get(iid) or client_surfaces.get(iid)
