@@ -22,7 +22,7 @@ Every event's `properties` stay within 30,000 serialized bytes, since RudderStac
 
 ## Common properties
 
-Every event has `conversation_id` and `interaction_id`, plus `feature` and `surface` when set. IDs the SDK mints are UUID v4 strings; IDs you pass are used as given. With `one_shot=True` and no explicit or context `conversation_id`, a one-shot feature uses its `interaction_id` as `conversation_id`. The default still mints a separate conversation ID. Optional properties are sent only when set, never as `null` or an empty value, except unknown `provider` and `model` on `ai_llm_response_received`, which are `null`. The schema's `source`, `prompt_source`, `suggestion_id`, `prompt_length`, `agent_name` and `mode` (on the prompt), `context_item_count`, `context_item_types`, `client_error_kind` and `time_to_first_render_ms` belong to client copies of the events, sent by a web or mobile app; the SDK never sends them. Client-only events (assistant, conversation, suggestion, feedback-request, agent-selection and limit events, and tool events for tools the client runs) are in [`spec/ai-client-events-v0.2.schema.json`](../spec/ai-client-events-v0.2.schema.json).
+Every event has `conversation_id` and `interaction_id`, plus `feature` and `surface` when set. IDs the SDK mints are UUID v4 strings; IDs you pass are used as given. One-shot conversation IDs follow the [interaction lifecycle](api.md#interaction-lifecycle). Optional properties are sent only when set, never as `null` or an empty value, except unknown `provider` and `model` on `ai_llm_response_received` and in `ai_response_received.usage_breakdown[]`, which are `null`. The schema's `source`, `prompt_source`, `suggestion_id`, `prompt_length`, `agent_name` and `mode` (on the prompt), `context_item_count`, `context_item_types`, `client_error_kind` and `time_to_first_render_ms` belong to client copies of the events, sent by a web or mobile app; the SDK never sends them. Client-only events (assistant, conversation, suggestion, feedback-request, agent-selection and limit events, and tool events for tools the client runs) are in [`spec/ai-client-events-v0.2.schema.json`](../spec/ai-client-events-v0.2.schema.json).
 
 An event kept by [sampling](events.md#sampling) also carries `sample_rate`, `ai_*` and `mcp_*` alike.
 
@@ -221,6 +221,8 @@ def feedback(user_id: str, chat_id: str, interaction_id: str, thumbs_up: bool) -
 
 ## `ai_interaction_classified`
 
+Classifier and evaluator callbacks receive a copied turn; their work is scheduled after response publication.
+
 ```python
 import anthropic
 
@@ -376,7 +378,7 @@ Off by default (`configure(emit_llm_calls=True)`). One per model call, for debug
 - Masking is the same as `prompt_text` (built-ins, then your `redact` hook) on every string in messages and tool arguments. A string over 32,000 code points is shortened first (`input_truncated` true); if the hook fails or drops a string, the whole field (`input_messages` with `input_truncated`, `output_text` or `output_tool_calls`) is left out.
 - Size: the event stays within 30,000 bytes. Over it, `output_text` and `output_tool_calls` that fit nowhere go first; then the oldest messages after the leading system messages are dropped (the last message always stays), then the longest string loses its tail; `input_truncated` is true. Calls folded past `max_calls_per_interaction` send no content. Tool results and media remove native bytes: native byte buffers are removed from nested containers after app serializers run (including native object/model fields); cyclic edges are omitted, `data:` URIs become `data:<media type>` and base64 payloads of media objects are dropped; media is `image`, `audio`, `video` or `document`, with `file` parts for provider-held file IDs. A pending call in a pause snapshot keeps its `call_index` and `span_id`; restoring it never replays the span.
 
-A call reported twice (a repeated response ID, or the same call from a wrapper and a span) is sent once. When the other report arrives after the call's event was sent, totals and `usage_breakdown` merge it, but the sent event is not updated. The Claude Agent SDK reports usage per model, not per call; with captured call content it sends one event per assistant message, otherwise one per model group ([capture details](integrations.md#claude-agent-sdk)).
+A call reported twice (a repeated response ID, or the same call from a wrapper and a span) is sent once. When the other report arrives after the call's event was sent, totals and `usage_breakdown` merge it, but the sent event is not updated. The Claude Agent SDK reports usage per model, not per call; with `emit_llm_calls` and `capture_content`, it sends one event per assistant message, otherwise one per model group. Per-event tokens and event counts differ, while totals, `llm_call_count` and `ai_response_received` stay the same.
 
 ## Declared tool events
 
@@ -433,8 +435,6 @@ Every event carries `context.wrapperLibrary` next to the RudderStack client's `c
 `integration` is the first integration that reported into the interaction: `openai`, `anthropic`, `bedrock`, `google-genai`, `langchain`, `claude-agent-sdk`, `openai-agents`, `litellm`, `mcp` (MCP server events), `tracing` (calls from spans), or `manual` (`track_action`, `track_score`, hand-recorded calls). A library built on top of this one can set its own tag with `context={"wrapperLibrary": {...}}`; it is nested as `wrapperLibrary.wrapperLibrary`. A `context` given to an interaction or `track_action` replaces the `ai_context` one for those events.
 
 ## Cost
-
-**Prices** match a model exactly or followed by a version suffix (`-2025-04-14`, `-20251001`, `-0613`, `-v2`, `:0`, `@20241022`, `-latest`): `gpt-4o` prices `gpt-4o-2024-08-06`, never `gpt-4o-mini`. A price can also carry `tier_multipliers` (by `service_tier`), `long_context` rates and `server_tool_per_call` fees ([Cost](events.md#cost)).
 
 No price table ships with the package. Cost is resolved in this order:
 
@@ -514,19 +514,17 @@ The mapping applies to calls with provider `azure.ai.openai` and only to the pri
 
 ### Tool breakdown
 
+See [`tool_breakdown`](#tool_breakdown) for fields and examples.
+
 ### Multi-agent
 
 `usage_breakdown` has one entry per agent, call purpose, provider, served model, differing requested model and service tier, and `tool_breakdown` one per agent, MCP server, tool and parent tool, so the same model or tool used by several agents stays apart. Agents are named by:
 
+- LangChain / LangGraph: `agent_name` / `lc_agent_name` run metadata (Deep Agents subagents set it), an `agent:<name>` tag, the parent run's agent, the handler's `agent_name`, else the root run's name (a LangGraph graph or Deep Agents agent).
+- Claude Agent SDK: a subagent's calls and tools take the `subagent_type` of the `Task` / `Agent` call that launched it, and its tools carry that call's name as `parent_tool`; calls and tools without a derived subagent name use the run's `agent_name`, when supplied. Each model's tokens and cost still add up to the SDK's `modelUsage`: a subagent's answer, which is not streamed, counts from its tool result's usage; when the streamed messages still fall short, the main loop keeps the result's own usage and the subagents share the rest, and a model's cost is split between its agents by Claude's price ratios.
+- `record_call` and `record_tool_call`: the `agent_name` you pass.
+
 Every `usage_breakdown` entry has `cache_write_tokens` (summed in `total_cache_write_tokens`) and `error_count` (failed calls, retries included). Nested `ai_task`s report separately; roll a run tree up by `parent_interaction_id` ([query](events.md#nested-task-rollups)).
-
-## Credits publication
-
-Credits retries preserve the newest retained call usage and metadata when a hook re-enters and matches a twin. The published credits belong to that same usage and metadata.
-
-Classifier/evaluator: Turn copied, work scheduled after response publication.
-
-Credit/pricing: Callable pricing hooks run outside `_lock`.
 
 ## App usage limits
 
@@ -534,6 +532,8 @@ Credit/pricing: Callable pricing hooks run outside `_lock`.
 Provider rate limits remain `error_type="rate_limit"`.
 
 ## Credits
+
+Credits retries preserve the newest retained call usage and metadata when a hook re-enters and matches a twin. The published credits belong to that same usage and metadata. Credit/pricing hooks run outside SDK bookkeeping locks.
 
 `configure(credits=price_call)` accepts a function taking `CreditCall` and returning a finite
 nonnegative amount or `None`. It runs after USD pricing for successful calls with known usage.
@@ -558,6 +558,8 @@ The credits hook must be side-effect free and idempotent: it can run more than o
 
 Paused answers are unsampled by default. With `sample_rates`, kept events carry `sample_rate`; every segment and JSON restore uses the same draw on `interaction_id`. Configure resumed workers with the same rates.
 
+Each call replaces the previous rates (`None` clears them).
+
 `sample_rates` cuts the volume of high-frequency events, such as `ai_llm_response_received` and `mcp_tool_called`, at the source:
 
 ```python
@@ -568,6 +570,6 @@ rudderstack.ai.configure(sample_rates={"ai_llm_response_received": 0.1, "mcp_too
 - **The stamp.** A kept event carries `sample_rate` (`0.1`); weight each row by `1 / sample_rate` to estimate totals. Events without a rate below 1 carry none.
 - **The default.** Events you do not list are all sent. Leave `ai_response_received` out: cost totals, answer counts and the client/server gap need every answer, and its `llm_call_count`, `tool_call_count` and token totals still count the calls whose own events were sampled out. You can list it; then every metric built on it is an estimate.
 - **Scope.** It applies to the events the SDK sends through `track` (product, declared tool and MCP events). `ai_otel_span` events from tracing follow your OpenTelemetry sampler and the processor's `filter`.
-- **Validation.** Rates replace the previous ones; `None` clears them. A non-numeric rate raises `TypeError`; a rate outside 0 to 1 or an empty event name raises `ValueError`; either way nothing changes.
+- **Validation.** A non-numeric rate raises `TypeError`; a rate outside 0 to 1 or an empty event name raises `ValueError`; either way nothing changes.
 
 Sampling runs before the event reaches your RudderStack client, so it works with any client version. A `before_enqueue` hook on the client (where your rudder-sdk-python version has one) still sees every event the SDK sends, `sample_rate` included, and stays the place for app-wide drop and edit rules. A hook that drops some of the sampled events itself makes `sample_rate` overstate what arrived: sample in `sample_rates`, not in the hook.

@@ -208,7 +208,7 @@ response = mangum_handler(event, context)
 rudderstack.ai.flush()
 ```
 
-`flush()` waits for pending classifications and evaluations, then drains every RudderStack client the SDK has used (the configured one and those passed to contexts, interactions, wrappers and tracing) until its queue is empty, all within one deadline: 10 seconds, or `flush(timeout=...)`. It never raises, never ends open interactions, and returns `False` (reported as `flush_timeout`) when the deadline came first, so a data plane that never answers cannot hang the handler. Because it drains your client's queue, your own `client.flush()` afterwards has nothing left to fail on: when your client's `flush()` raises, the SDK passes your client's error, unchanged, to `on_error` as `flush_failed` (from `flush()`, `shutdown()`, `ai_task` and `tracing.force_flush()`, including an error raised after the deadline), and `flush()`, `shutdown()` and `force_flush()` return `False`, so handle flush errors there ([Troubleshooting](api.md#troubleshooting)). rudder-sdk-python reports delivery errors to its own `on_error` as before. With tracing, also call `tracing.force_flush()` (or use `processor="simple"`), since spans wait in the span processor's batch.
+Flush waits for in-flight terminal span reporting within its deadline. `flush()` returns `True` when everything finished in time and no client's `flush()` raised, else `False`. It waits for pending classifications and evaluations, then drains every RudderStack client the SDK has used (the configured one and those passed to contexts, interactions, wrappers and tracing) until its queue is empty, all within one deadline: 10 seconds, or `flush(timeout=...)`. It never raises, never ends open interactions, and returns `False` (reported as `flush_timeout`) when the deadline came first, so a data plane that never answers cannot hang the handler. Because it drains your client's queue, your own `client.flush()` afterwards has nothing left to fail on: when your client's `flush()` raises, the SDK passes your client's error, unchanged, to `on_error` as `flush_failed` (from `flush()`, `shutdown()`, `ai_task` and `tracing.force_flush()`, including an error raised after the deadline), and `flush()`, `shutdown()` and `force_flush()` return `False`, so handle flush errors there ([Troubleshooting](api.md#troubleshooting)). rudder-sdk-python reports delivery errors to its own `on_error` as before. With tracing, also call `tracing.force_flush()` (or use `processor="simple"`), since spans wait in the span processor's batch.
 
 A non-chained `ai_task` flushes for you: its classification (when opted in) and the flush share a 2 second deadline (`ai_task(..., flush={"timeout": 5})` changes it), and a plain `with` inside a running event loop flushes on a thread without waiting.
 
@@ -248,6 +248,8 @@ See [limits](#functions-and-types), [delivery](performance.md#delivery) and [ove
 
 `configure()` changes only the options you pass; `None` clears `analytics`, `event_rules`, `classifier`, `evaluator` and `azure_deployment_models`, and restores the default `redact`. See [Cost](events.md#cost) for prices.
 
+`limits` is a `Limits` or a mapping of some of its fields, merged into the current ones (`None` restores the defaults); each must be a positive integer.
+
 ## Troubleshooting
 
 | Symptom | Cause |
@@ -273,7 +275,7 @@ def on_error(error: BaseException, info: rudderstack.ai.ErrorInfo) -> None:
 rudderstack.ai.configure(on_error=on_error)  # at most one call per kind per minute
 ```
 
-Kinds: `internal` (an SDK bug or a value it could not handle), `user_callback` (your `redact`, classifier, evaluator, event-rule or `identify` function raised; the documented fallback is used), `credits_unstable` (pricing changed during all three credits attempts), `pause_refused` (the interaction is unchanged; optional `reason` is `in_callback` or `pricing_in_flight`), `limit_reached` (a memory cap or the client's queue dropped data), `redaction_timeout`, `flush_timeout`, `flush_failed` (your RudderStack client's own `flush()` raised; the error passed is your client's, unchanged) and `client_outdated`. A hook that raises is ignored.
+Kinds: `internal` (an SDK bug or a value it could not handle), `user_callback` (your `redact`, classifier, evaluator, event-rule or `identify` function raised; the documented fallback is used), `credits_unstable` (pricing changed during all three credits attempts), `pause_refused` (the interaction is unchanged; optional `reason` is `in_callback` or `pricing_in_flight`), `limit_reached` (a memory cap or the client's queue dropped data), `redaction_timeout`, `flush_timeout`, `flush_failed` (your RudderStack client's own `flush()` raised; the error passed is your client's, unchanged) and `client_outdated`. `RudderStackAIError` is the error passed for a problem without an exception of its own. A hook that raises is ignored.
 
 ## Tracking guarantees
 
@@ -304,5 +306,3 @@ User hooks and analytics client methods run after the SDK releases its bookkeepi
 | Name | Signature |
 | --- | --- |
 | `rudderstack.ai.middleware` | `AIContextMiddleware(app)` (ASGI), `DjangoAIContextMiddleware(get_response)`, `init_flask(app)` (returns `app`) |
-
-`limits` is a `Limits` or a mapping of some of its fields, merged into the current ones (`None` restores the defaults); each must be a positive integer.

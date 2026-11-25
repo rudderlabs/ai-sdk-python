@@ -96,7 +96,7 @@ uv run main.py
 
 ## Run
 
-From the example folder, after `uv sync --all-packages --all-extras --no-extra litellm --no-extra all` at the repository root:
+From the example folder, after `uv sync --locked --all-packages --all-extras --no-extra litellm --no-extra all --no-extra crewai` at the repository root:
 
 ```bash
 cp .env.example .env

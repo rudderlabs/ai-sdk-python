@@ -14,7 +14,7 @@ The researcher is a compiled subagent (`{"name", "description", "runnable": crea
 
 ## Run
 
-From the repository root (`uv sync --all-packages --all-extras` once):
+From the repository root (`uv sync --locked --all-packages --all-extras --no-extra litellm --no-extra all --no-extra crewai` once):
 
 ```bash
 cd examples/deep-agents

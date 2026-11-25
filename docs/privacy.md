@@ -2,7 +2,7 @@
 
 ## Capture policy
 
-**Sent by default:** IDs (`userId`, `anonymousId`, `conversation_id`, `interaction_id`), the fields you set (`feature`, `intent`, `outcome`, run fields), models, providers, token counts, cost, latency, status, error categories, tool names and counts. **Never sent:** prompt, answer and feedback text (unless content capture is on), tool arguments and results, request headers, any cookie other than the three above, traits or emails.
+**Sent by default:** IDs (`userId`, `anonymousId`, `conversation_id`, `interaction_id`), the fields you set (`feature`, `intent`, `outcome`, run fields), models, providers, token counts, cost, latency, status, error categories, tool names and counts. **Omitted by default:** prompt, answer and feedback text, tool arguments and results; these follow the capture policy below. **Never sent:** request headers, cookies other than those in the [identity cookie table](api.md#identity), traits or emails.
 
 **Content capture.** `configure(capture_content=True)` adds `prompt_text`, `response_text` and `action_details.feedback_text`, and, with `emit_llm_calls`, each call's `input_messages`, `output_text` and `output_tool_calls`; `ai_interaction(capture_content=True)` turns it on for one interaction. `prompt_text` comes from `ai_interaction(prompt_text=...)` or the `tracked_query` prompt; `response_text` from `interaction.end(response_text=...)` or the Claude Agent SDK result. Treat captured text as personal data. With capture off, content-named custom properties are dropped regardless of camelCase, PascalCase, hyphens, spaces or casing; unrelated properties such as `promptLength` are kept. SDK-owned names are reserved under the same normalization even with capture on.
 
@@ -55,17 +55,21 @@ rudderstack.ai.configure(redact=False)  # opt out of masking entirely
 
 A hook that raises or returns a non-string drops the field, so unmasked text is never sent. `redact=None` restores the default. The patterns follow the shared fixture ([`spec/fixtures/redaction-v0.1.json`](../spec/fixtures/redaction-v0.1.json)).
 
-## Serialization callbacks
-
-JSON serialization hooks: Event encoding outside `_lock`.
-
 ## Serialization
 
-Capture accepts any callable `model_dump`, including duck-typed objects. Pydantic v2 uses `model_dump(mode="python", warnings=False)` and v1 uses `.dict()`. Serialization runs before byte stripping, so `@field_serializer` on bytes, bytearray, memoryview and nested byte fields can return text. Raw bytes in the result are stripped; serializer text, including base64 or hex, follows the existing masking and capture controls, with spans on or off. Content capture uses Python-mode serializers; MCP v1 callback conversion also invokes JSON-mode serializers.
+Capture accepts any callable `model_dump`, including duck-typed objects. Pydantic v2 uses `model_dump(mode="python", warnings=False)` and v1 uses `.dict()`; `Field(exclude=True)` values are omitted and `SecretStr` / `SecretBytes` values are masked. Serialization runs before byte stripping, so `@field_serializer` on bytes, bytearray, memoryview and nested byte fields can return text. Raw bytes in the result are stripped; serializer text, including base64 or hex, follows the existing masking and capture controls, with spans on or off. Content capture uses Python-mode serializers; MCP v1 callback conversion also invokes JSON-mode serializers.
 
-Each serializer runs once per value per report: a provider call, tool call or result, manual span, or MCP response. Repeated references in that report share a pass; events, spans and sizes reuse its detached output, so a LangChain or Claude Agent SDK model span and its call event run it once. Streamed chunks run once each as they arrive. OpenAI Agents spans and call events come from separate callbacks, so each runs the serializer for its own report. Pause keeps detached rule outcomes when base includes them; snapshots continue omitting already-sent call and tool content. Later reports serialize the value again and see its current state. Reports retain no new references to app objects. A failing serializer, a failure walking its output, or re-entry while it runs produces JSON `null` for a nested value. A top-level field that does not permit null, including `input_messages`, `output_text` and `output_tool_calls`, is omitted; its fields are never walked and the event is still sent without surfacing an exception to the app.
+Each serializer runs once per value per report: a provider call, tool call or result, manual span, or MCP response. Repeated references in that report share a pass; events, spans and sizes reuse its detached output, so a LangChain or Claude Agent SDK model span and its call event run it once. Streamed chunks run once each as they arrive. OpenAI Agents spans and call events come from separate callbacks, so each runs the serializer for its own report.
 
-Callbacks, rules, error classification, request controls and app return values keep base's inputs. Provider content projections and classifier/evaluator text read the resolved view. Manual span attributes at End and span context at start use capture even with content capture off; OTel attribute paths keep their existing byte stripping. Capture runs outside SDK locks inside the existing callback guard: Pause is refused from callbacks; Python's existing End behavior remains.
+`Interaction.pause()` keeps detached rule outcomes already retained by the interaction; snapshots continue omitting already-sent call and tool content. Later reports serialize the value again and see its current state. Reports retain no new references to app objects.
+
+A failing serializer, a failure walking its output, or re-entry while it runs produces JSON `null` for a nested value. A top-level field that does not permit null, including `input_messages`, `output_text` and `output_tool_calls`, is omitted; its fields are never walked and the event is still sent without surfacing an exception to the app.
+
+Callbacks, rules, error classification, request controls and app return values keep their original inputs.
+
+Provider content projections and classifier/evaluator text read the resolved view. Manual span attributes at end and span context at start use capture even with content capture off; OTel attribute paths keep their existing byte stripping.
+
+Capture runs outside SDK locks inside the callback guard; event encoding also runs outside those locks. `Interaction.pause()` is refused from callbacks; callbacks can still call `Interaction.end()`.
 
 Known restore limit: JSON restore drops captured content from calls still waiting for a twin; in-process resume retains it.
 
@@ -75,7 +79,7 @@ Known counter limits: serializers an app serializer calls itself, including nest
 
 Python platform limits: UTC datetimes always serialize with millisecond precision and `Z`, regardless of `emit_spans`, in captured product-event content and spans. Python naive datetimes, non-UTC offsets, dates and times retain `isoformat()`. Dicts collapse equal keys such as `True` and `1` before capture and require hashable keys; the SDK cannot reconstruct lost entries. A custom `Mapping` preserving those entries retains both as `"true"` and `"1"`. Python floats use OTLP `doubleValue`, including integral floats; integers use `intValue` within the signed 64-bit range and `doubleValue` outside it, regardless of `emit_spans`.
 
-Bytes nested in mappings, lists, tuples, sets, dataclasses and objects are stripped; primitive mapping keys are stringified, other keys dropped, sets become arrays, cyclic edges are omitted, and unsupported array items become null placeholders. Ordinary numeric dictionaries remain dictionaries. Pydantic models use Python-mode serialization on both spans-on and spans-off content paths (`model_dump(mode="python", warnings=False)` for v2, `.dict()` for v1-style models): `Field(exclude=True)` values are omitted and `SecretStr` / `SecretBytes` values are masked.
+Bytes nested in mappings, lists, tuples, sets, dataclasses and objects are stripped; primitive mapping keys are stringified, other keys dropped, sets become arrays, cyclic edges are omitted, and unsupported array items become null placeholders. Ordinary numeric dictionaries remain dictionaries. See [Serialization](#serialization) for Pydantic models.
 
 ## Span privacy
 

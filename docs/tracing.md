@@ -211,7 +211,7 @@ register_price(
 
 ### Pydantic AI
 
-Use [Pydantic AI's native instrumentation](https://ai.pydantic.dev/logfire/#using-an-alternative-observability-backend); no separate instrumentor is needed.
+Use [Pydantic AI's native instrumentation](https://pydantic.dev/docs/ai/integrations/logfire/#alternative-observability-backends); no separate instrumentor is needed.
 
 ```sh
 pip install "rudderstack-ai[tracing]==0.13.0" "pydantic-ai-slim[anthropic]==2.68.0" "anthropic==2.8.0"
