@@ -392,14 +392,14 @@ def check(messages: list[dict[str, Any]], schemas: "Schemas", opts: Options, out
             action = props.get("action_type")
             if name == "ai_user_action" and isinstance(action, str):
                 actions[iid]["client" if is_client else "server"][action] += 1
-            if not is_client and props.get("surface") and name in TURN_EVENTS:  # not later feedback
-                surfaces[iid] = props["surface"]
-            if is_client and props.get("surface"):
-                client_surfaces.setdefault(iid, props["surface"])
-            if not is_client and props.get("feature") and name in TURN_EVENTS:
-                features[iid] = props["feature"]
-            if is_client and props.get("feature"):
-                client_features.setdefault(iid, props["feature"])
+            for key, server_values, client_values in (
+                ("surface", surfaces, client_surfaces),
+                ("feature", features, client_features),
+            ):
+                if not is_client and props.get(key) and name in TURN_EVENTS:  # not later feedback
+                    server_values[iid] = props[key]
+                if is_client and props.get(key):
+                    client_values.setdefault(iid, props[key])
             if name == "ai_response_received" and not is_client and (not paused or iid not in answers):
                 answers[iid] = props
 
