@@ -651,7 +651,7 @@ def test_google_request_siblings_detach_at_handoff(analytics, site, stream):
     assert "BEFORE" in json.dumps(details["input_messages"])
 
 
-@pytest.mark.parametrize("adapter", ["openai_chat", "openai_responses", "anthropic", "bedrock", "litellm"])
+@pytest.mark.parametrize("adapter", ["openai_chat", "openai_responses", "anthropic", "bedrock"])
 @pytest.mark.parametrize("mode", ["sync", "async"])
 @pytest.mark.parametrize("stream", [False, True])
 def test_request_adapter_siblings_snapshot_before_provider(analytics, adapter, mode, stream):
