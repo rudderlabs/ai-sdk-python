@@ -52,7 +52,7 @@ No API was removed. Events follow spec v0.3 (`context.wrapperLibrary.specVersion
 - **OpenAI Agents SDK:** a Responses API run cut off at the output-token limit is `incomplete` with `error_type: length` and keeps its last call's usage (was `api_error` without it). A response item reported `incomplete` is `finish_reason: length` (was `incomplete`), and a `failed` one is a failed call.
 - **MCP `_meta`:** `rudderstack_mcp_tool_meta()` sends `com.rudderstack/trace_id` when the interaction has a `trace_id`, and `traceparent` only when `link_trace_id=True` linked it and the active span is in that trace (before: `traceparent` whenever an OpenTelemetry span was active).
 - **Event size.** An event over the 30,000-byte properties budget is trimmed ([Events](events.md#common-properties)) instead of being sent whole and rejected by RudderStack; a declared tool event is sent without its `properties()` output.
-- `flush()`, `aflush()` and a non-chained `ai_task` wait at most 10 seconds for the RudderStack clients; `flush()` returns `False` when one did not finish.
+- `flush()` and `aflush()` wait at most 10 seconds for the RudderStack clients; a non-chained `ai_task` shares a 2-second deadline between classification and client flushing. `flush()` returns `False` when one did not finish.
 - The `all` extra no longer installs `tracing`: add `rudderstack-ai[tracing]` if you export spans.
 - Declared tool event names starting with `mcp_` are rejected, like `ai_`.
 - The classifier's default `outcomes` add `escalated`.
