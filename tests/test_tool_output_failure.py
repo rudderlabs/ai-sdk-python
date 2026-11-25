@@ -290,6 +290,35 @@ def test_failure_after_frozen_success_keeps_category(analytics, monkeypatch, res
     assert breakdown[0]["error_types"] == {"api_error": 1}
 
 
+def test_failure_while_paused_survives_second_snapshot(analytics, monkeypatch):
+    from rudderstack.ai import start_interaction
+    from rudderstack.ai._tool_results import tool_result_outcome
+
+    rudderstack.ai.configure(tool_breakdown=True, event_rules={"tools": {"lookup": "lookup_done"}})
+    interaction = start_interaction(user_id="u")
+    send = interaction._send
+
+    def deliver(event, props, timestamp=None):
+        send(event, props, timestamp)
+        if event == "ai_response_received" and props["response_status"] == "paused":
+            interaction.record_tool_call(tool_call_ids=["call-1"], tool_names=["lookup"])
+            interaction.record_tool_result(
+                "call-1", **tool_result_outcome(result={"successful": True}, error=False)
+            )
+
+    monkeypatch.setattr(interaction, "_send", deliver)
+    assert interaction.pause() is not None
+    monkeypatch.setattr(interaction, "_send", send)
+    interaction.record_tool_result("call-1", **tool_result_outcome(result={"successful": False}, error=False))
+    snapshot = interaction.pause()
+    assert snapshot["pending_tools"][0]["rule_outcome"]["error_type"] == "api_error"
+    interaction = start_interaction(resume=json.loads(json.dumps(snapshot)))
+    interaction.end()
+    event = analytics.one("lookup_done")["properties"]
+    assert event["tool_status"] == "error"
+    assert event["error_type"] == "api_error"
+
+
 @pytest.mark.parametrize("length", [65_536, 65_537, 10_000_000])
 @pytest.mark.parametrize("padding", [" ", "é"])
 def test_helper_parse_limit(monkeypatch, length, padding):
