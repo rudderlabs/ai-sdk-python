@@ -870,3 +870,48 @@ async def test_oauth_identity_on_all_request_events(local_analytics, feedback):
             assert properties["auth_method"] == "api_key"
             if event["event"] != "mcp_client_seen":
                 assert not {"token_scopes", "country"} & properties.keys()
+
+
+# SDK-6943: every client source goes through the shared client-info rules.
+SENT = {
+    "name": "agent for jane.doe@acme.com",
+    "version": "v1.2.3",
+    "title": "Jane's laptop jane.doe@acme.com",
+}
+
+
+@pytest.mark.parametrize("callback", ["resolve_client", "client_info_fallback"])
+async def test_callback_clients_are_checked(local_analytics, callback):
+    mw = installed(build(local_analytics, **{callback: lambda ctx: SENT}))
+    req = await mw._request(context("tools/call", {}))
+    assert (req.client_name, req.client_version) == ("agent for [email]", None)
+
+
+async def test_user_agent_version_is_checked(local_analytics):
+    mw = installed(build(local_analytics))
+    ctx = context("tools/call", {})
+    ctx.request.headers["user-agent"] = "Cursor/10.0.0.12"
+    req = await mw._request(ctx)
+    assert (req.client_name, req.client_version) == ("Cursor", None)
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["session-client", "title-only-session"])
+async def test_session_client_title_is_checked(local_analytics, named):
+    mw = installed(build(local_analytics))
+    ctx = context("tools/call", {})
+    info = {"name": "session-client", "title": SENT["title"]} if named else {"title": SENT["title"]}
+    ctx.session = SimpleNamespace(client_params=SimpleNamespace(clientInfo=info))
+    req = await mw._request(ctx)
+    assert req.client_title == "Jane's laptop [email]"
+
+
+async def test_remembered_client_is_stored_checked(local_analytics):
+    mw = installed(build(local_analytics))
+
+    async def handled(ctx):
+        return {"serverInfo": {"name": "remembered-mcp"}, "protocolVersion": "2025-11-25"}
+
+    await mw(context("initialize", {**INITIALIZE, "clientInfo": SENT}), handled)
+    req = await mw._request(context("tools/call", {}))
+    assert req.client_remembered
+    assert (req.client_name, req.client_version) == ("agent for [email]", None)
