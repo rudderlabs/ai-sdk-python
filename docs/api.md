@@ -347,6 +347,22 @@ Kinds: `internal` (an SDK bug or a value it could not handle), `user_callback` (
 
 ## Callback safety
 
+Interaction state publication must finish before application code runs. Pausing keeps its
+in-progress guard active through finalization, redaction, tool events and delivery. Calls
+accepted during finalization belong to the closing segment; calls accepted during delivery
+belong to the next segment. Each accepted call is emitted and counted once.
+
+See [Pauses and resumes](#pauses-and-resumes) for response-ID-dependent cross-pause deduplication.
+
+| Callback family | Python |
+| --- | --- |
+| Error handlers | Notice detached under `_lock`, reported outside it |
+| Redactors | Prompt/response masking outside `_lock` |
+| Adapter finalizers | Streams detached under `_lock`, finalized outside it |
+| Tool filters/properties | Fired flag set under `_lock`, hooks outside it |
+| Transport/delivery/flush | Prompt detached before `_send`; `track` and flush outside `_lock` |
+| Identity/trace/disconnect/error classification | Startup/request state or outside `_lock` |
+
 For approvals and human input, `task.pause(reason="approval")` emits a paused segment and returns a JSON snapshot. Restore it with `ai_task("job", resume=snapshot)` in another worker, or call `task.resume()` in process. The final segment includes `pause_count` and `total_paused_ms`. `configure(emit_task_started=True)` exposes newly started tasks. See [Pauses and resumes](api.md#pauses-and-resumes) and the [approval loop](../examples/approval-loop).
 
 `pause()` called from the same interaction's SDK callback on the same thread and asyncio task returns `None` and reports `pause_refused` with `reason: in_callback` to `on_error` (one warning without it). Credits/retries, analytics track, redactors, content getters/serializers, and event rules are covered. The interaction is unchanged and credits are kept; pause never raises. `on_error`, application/task code, and callbacks for other interactions may pause normally. Another thread waits on a condition for pricing, including retries/capture, for an internal 5 s bound; expiry refuses with `reason: pricing_in_flight`, leaving late credits in the open segment. Hooks are synchronous and there is no async pause API: an event-loop thread that would wait refuses immediately with `pricing_in_flight` so other tasks can progress.

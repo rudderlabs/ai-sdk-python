@@ -58,3 +58,9 @@ A hook that raises or returns a non-string drops the field, so unmasked text is 
 `rudderstack.ai.mask_text(text)` applies the built-ins to text you send yourself, such as a declared tool event's `properties`, which are sent as returned.
 
 - **Private by default.** Events carry IDs and metrics. Prompt, answer and feedback text are sent only when you turn on content capture, and are then masked.
+
+## Serialization callbacks
+
+| Callback family | Python |
+| --- | --- |
+| JSON serialization hooks | Event encoding outside `_lock` |

@@ -579,3 +579,15 @@ Sampling runs before the event reaches your RudderStack client, so it works with
 ## Credits publication
 
 Credits retries preserve the newest retained call usage and metadata when a hook re-enters and matches a twin. The published credits belong to that same usage and metadata. Snapshot outcome hints prefer canonical keys even when their value is null; legacy aliases are read only if the canonical key is absent.
+
+## Callback publication
+
+| Callback family | Python |
+| --- | --- |
+| Classifier/evaluator | Turn copied, work scheduled after response publication |
+
+## Credit callbacks
+
+| Callback family | Python |
+| --- | --- |
+| Credit/pricing | Callable pricing hooks run outside `_lock` |
