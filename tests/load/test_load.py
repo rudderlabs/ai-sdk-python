@@ -200,8 +200,9 @@ async def test_memory_stays_bounded_and_every_event_arrives() -> None:
 
         def warmup() -> None:
             nonlocal warm_blocks
-            # Drained, as at the end: queued events would inflate the baseline and hide growth.
-            client.flush()
+            # Counted as at the end, with the queue drained and the sessions open, so neither queued
+            # events nor session state hide growth.
+            assert rudderstack.ai.flush(timeout=60)
             warm_blocks = live_blocks()
 
         async with _sessions(servers) as sessions:
@@ -217,8 +218,8 @@ async def test_memory_stays_bounded_and_every_event_arrives() -> None:
             plane.failing = True
             phase2 = await phase(SECONDS / 2, sessions)
             plane.failing = False
-        recovered = rudderstack.ai.flush(timeout=60)
-        end_blocks = live_blocks()
+            recovered = rudderstack.ai.flush(timeout=60)
+            end_blocks = live_blocks()
         state = rmcp._states.get(SERVER)
         assert state is not None
         maps = {
@@ -286,10 +287,10 @@ async def test_memory_stays_bounded_and_every_event_arrives() -> None:
         assert errors["internal"] == 0, "no SDK step may fail"
         assert end_blocks <= warm_blocks * BLOCK_GROWTH + BLOCK_SLACK
     finally:
+        logging.getLogger("rudderstack").removeFilter(_hold_nothing)
         client.shutdown()
         plane.close()
         reset()
-        logging.getLogger("rudderstack").removeFilter(_hold_nothing)
 
 
 def _publish(summary: str) -> None:
