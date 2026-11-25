@@ -13,26 +13,28 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any
 
-_KEPT = (Decimal, str, bool, numbers.Number, datetime, date, type(None), bytes, bytearray)
+_KEPT = (Decimal, str, bool, numbers.Number, datetime, date, type(None))
+# Exact types only: a subclass's decode is the app's, so it goes through the guarded decode below.
+_BYTES = (bytes, bytearray)
+_CONTAINERS = (dict, list, tuple, set)
 _DROP = object()
 
 
 def _plain(value: Any) -> bool:
-    """Whether ``clean()`` takes ``value`` as it is, so nothing needs doing."""
-    if isinstance(value, _KEPT):
+    """Whether ``clean()`` takes ``value`` as it is, reading nothing the app defined."""
+    if isinstance(value, _KEPT) or type(value) in _BYTES:
         return True  # bytes with invalid UTF-8 raise out of ``clean()``: reported by type, never logged
-    if isinstance(value, dict):
+    if type(value) is dict:
         return all(_plain(v) for v in value.values())
-    if isinstance(value, (set, list, tuple)):
+    if type(value) in _CONTAINERS:
         return all(_plain(v) for v in value)
-    if isinstance(value, Enum):
-        return _plain(value.value)
+    # Anything else is copied by _clean, so the client reads that copy, not the app's object again.
     return False
 
 
 def _clean(value: Any, dropped: list[Any]) -> Any:
     """What ``clean()`` sends for ``value``, or ``_DROP`` where it drops (and logs) the key holding it."""
-    if isinstance(value, _KEPT):
+    if isinstance(value, _KEPT) or type(value) in _BYTES:
         return value
     if isinstance(value, dict):
         out = {}

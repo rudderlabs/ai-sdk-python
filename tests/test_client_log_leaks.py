@@ -55,6 +55,32 @@ class Proxy(Opaque):
         return lambda *_: Proxy()
 
 
+class NoDecoderBytes(bytes):
+    decode = None  # clean() fails on it with TypeError and logs its bytes
+
+
+class NoDecoderBytearray(bytearray):
+    decode = None
+
+
+class SecondReadDict(dict):  # type: ignore[type-arg]
+    """Plain text on its first read, an exception after: what was checked must be what is sent."""
+
+    def __init__(self) -> None:
+        super().__init__(note="kept")
+        self.reads = 0
+
+    def _read(self) -> dict[str, Any]:
+        self.reads += 1
+        return {"note": "kept" if self.reads == 1 else RuntimeError(SECRET)}
+
+    def items(self) -> Any:
+        return self._read().items()
+
+    def values(self) -> Any:
+        return self._read().values()
+
+
 def _logged(caplog: pytest.LogCaptureFixture) -> str:
     # The client's records at WARNING and above (its DEBUG prints every payload by design), and the SDK's.
     return "\n".join(
@@ -80,8 +106,28 @@ UNENCODABLE: dict[str, Callable[[Any], Any]] = {
 @pytest.mark.parametrize("slot", list(UNENCODABLE))
 @pytest.mark.parametrize(
     "bad",
-    [RuntimeError(SECRET), Opaque(), NoDecoder(), BadDecoder(), OnceDecoder(), DecodesToObject(), Proxy()],
-    ids=["exception", "object", "decode-none", "decode-raises", "decode-once", "decodes-to-object", "proxy"],
+    [
+        RuntimeError(SECRET),
+        Opaque(),
+        NoDecoder(),
+        BadDecoder(),
+        OnceDecoder(),
+        DecodesToObject(),
+        Proxy(),
+        NoDecoderBytes(SECRET.encode()),
+        NoDecoderBytearray(SECRET.encode()),
+    ],
+    ids=[
+        "exception",
+        "object",
+        "decode-none",
+        "decode-raises",
+        "decode-once",
+        "decodes-to-object",
+        "proxy",
+        "bytes-subclass",
+        "bytearray-subclass",
+    ],
 )
 def test_an_unencodable_value_never_reaches_the_clients_log(analytics, monkeypatch, caplog, slot, bad):
     monkeypatch.setenv("RUDDERSTACK_AI_DEBUG", "1")
@@ -89,6 +135,15 @@ def test_an_unencodable_value_never_reaches_the_clients_log(analytics, monkeypat
     UNENCODABLE[slot](bad)
     analytics.server.reset()  # a dropped ID leaves an event outside the spec; only the logs are under test
     assert SECRET not in _logged(caplog)
+    assert "8812" not in _logged(caplog)
+
+
+@pytest.mark.parametrize("slot", list(UNENCODABLE))
+def test_a_container_is_read_once_for_the_client(analytics, monkeypatch, caplog, slot):
+    monkeypatch.setenv("RUDDERSTACK_AI_DEBUG", "1")
+    caplog.set_level(logging.DEBUG, logger="rudderstack.ai")
+    UNENCODABLE[slot](SecondReadDict())
+    analytics.server.reset()
     assert "8812" not in _logged(caplog)
 
 
