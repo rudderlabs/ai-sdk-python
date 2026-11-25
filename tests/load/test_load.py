@@ -194,6 +194,8 @@ async def test_memory_stays_bounded_and_every_event_arrives() -> None:
 
         def warmup() -> None:
             nonlocal warm_blocks
+            # Drained, as at the end: queued events would inflate the baseline and hide growth.
+            client.flush()
             warm_blocks = live_blocks()
 
         async with _sessions(servers) as sessions:
@@ -204,6 +206,7 @@ async def test_memory_stays_bounded_and_every_event_arrives() -> None:
             events1 = sum(plane.counts.values())
             refused1 = sum(client.refused.values())
             client.refused.clear()
+            lost.clear()
 
             plane.failing = True
             phase2 = await phase(SECONDS / 2, sessions)
