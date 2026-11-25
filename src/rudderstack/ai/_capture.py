@@ -1,9 +1,8 @@
-"""Content capture policy: ``capture_content`` as a boolean or a per-feature mapping (SDK-6888).
+"""Content capture policy: booleans mean ``{"default": b}``; per-feature keys beat a level's default.
 
-Per key, a level's key beats its ``default``; a key not set falls through to the level above (global,
-then interaction, MCP wrapper or tracing exporter); nothing set is off. A boolean ``b`` is
-``{"default": b}``. ``intent_summary`` and ``spans.http`` count only where set. Masking and length
-caps always apply. ``spec/fixtures/capture-policy-v0.1.json`` fixes the rules for every SDK.
+Unset keys inherit from global to interaction, MCP wrapper or tracing exporter; unset everywhere is off.
+``intent_summary`` and ``spans.http`` require explicit keys. Masking and caps always apply.
+Shared rules: ``spec/fixtures/capture-policy-v0.1.json``.
 """
 
 from __future__ import annotations

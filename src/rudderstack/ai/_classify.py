@@ -197,8 +197,6 @@ def classifier_from(value: Any) -> Classifier | None:
     return replace(value, intents=intents, outcomes=outcomes or list(DEFAULT_OUTCOMES))
 
 
-# --------------------------------------------------------------------------- the turn
-
 _ROLES = {"human": "user", "ai": "assistant", "generic": "user"}
 
 
@@ -331,9 +329,6 @@ def classifier_prompt(turn: Turn, intent_summary: bool) -> tuple[str, str]:
     return "\n".join(lines), "\n".join(parts)
 
 
-# --------------------------------------------------------------------------- running a classification
-
-
 @dataclass
 class Labels:
     """A finished classification, before it becomes the event."""
@@ -405,8 +400,6 @@ def _count(value: Any) -> int:
     return int(value) if ok and value > 0 else 0
 
 
-# --------------------------------------------------------------------------- warnings
-
 _warned: set[str] = set()
 
 
@@ -452,9 +445,6 @@ def _finish[R](finish: Callable[[R], None], labels: R, what: str) -> None:
         finish(labels)
     except Exception as exc:
         report("internal", f"{_where(what)}.send", exc)
-
-
-# --------------------------------------------------------------------------- labels
 
 
 def _model_labels(classifier: Classifier, provider: str, reply: Any, started: float) -> Labels | None:
@@ -615,9 +605,6 @@ def event_properties(
     if labels.cost_usd is not None:
         props["classifier_cost_usd"] = labels.cost_usd
     return props
-
-
-# --------------------------------------------------------------------------- scheduling
 
 
 class _DaemonPool:

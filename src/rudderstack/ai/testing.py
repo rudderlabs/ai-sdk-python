@@ -38,8 +38,7 @@ class Recorder:
     def __init__(self, path: str = "events.jsonl") -> None:
         self.path = path
         self._lock = threading.Lock()
-        # a run that sends nothing (AI switch off, new install) still leaves a capture; never truncated, and a
-        # capture without a final line break gets one, so the next record starts its own line
+        # Create even empty captures without truncating; separate appended records with a line break.
         with open(path, "ab+") as f:
             f.seek(0, 2)
             if f.tell():
