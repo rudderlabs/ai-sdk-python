@@ -22,6 +22,15 @@ class Opaque:
     __repr__ = __str__
 
 
+class NoDecoder(Opaque):
+    decode = None  # present but not callable: clean() fails on it with TypeError
+
+
+class BadDecoder(Opaque):
+    def decode(self, *_: Any) -> str:
+        raise TypeError("no")
+
+
 def _logged(caplog: pytest.LogCaptureFixture) -> str:
     # The client's records at WARNING and above (its DEBUG prints every payload by design), and the SDK's.
     return "\n".join(
@@ -45,7 +54,11 @@ UNENCODABLE: dict[str, Callable[[Any], Any]] = {
 
 
 @pytest.mark.parametrize("slot", list(UNENCODABLE))
-@pytest.mark.parametrize("bad", [RuntimeError(SECRET), Opaque()], ids=["exception", "object"])
+@pytest.mark.parametrize(
+    "bad",
+    [RuntimeError(SECRET), Opaque(), NoDecoder(), BadDecoder()],
+    ids=["exception", "object", "decode-none", "decode-raises"],
+)
 def test_an_unencodable_value_never_reaches_the_clients_log(analytics, monkeypatch, caplog, slot, bad):
     monkeypatch.setenv("RUDDERSTACK_AI_DEBUG", "1")
     caplog.set_level(logging.DEBUG, logger="rudderstack.ai")

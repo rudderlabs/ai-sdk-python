@@ -24,10 +24,15 @@ def _encodable(value: Any) -> bool:
         return all(_encodable(v) for v in value)
     if isinstance(value, Enum):
         return _encodable(value.value)
+    if isinstance(value, (bytes, bytearray)):
+        return True  # invalid UTF-8 raises out of ``clean()``: reported by type, never logged
     try:
-        return hasattr(value, "decode")  # bytes; ``clean()`` raises TypeError for anything else
+        value.decode("utf-8", "strict")  # what ``clean()`` does with anything else
+    except (AttributeError, TypeError):
+        return False  # ``clean()`` drops the key and logs the value
     except Exception:
-        return False
+        return True  # raises out of ``clean()``: reported by type, never logged
+    return True
 
 
 def _unchanged(value: Any) -> bool:
