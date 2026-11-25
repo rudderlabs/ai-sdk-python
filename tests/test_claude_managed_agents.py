@@ -3623,6 +3623,9 @@ def test_bounds_carried_entries_and_every_turn_state_map_and_evicts_the_oldest(a
             entries[key] = None
         assert list(entries) == ["middle", "newest"]
         entries.clear()  # synthetic values must not be consumed by normal flush
+    for key in ("oldest", "middle", "newest"):
+        turn.state.answered.add(key)
+    assert list(turn.state.answered) == ["middle", "newest"]
     tracker.close()
     _clear_sessions()
     for borrowed in (False, True):
