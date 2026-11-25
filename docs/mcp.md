@@ -29,10 +29,12 @@ from rudderstack.ai.mcp import wrap_mcp_server
 server = MCPServer("workspace-mcp", version="1.4.0")
 # @server.tool() list_destinations, create_audience, ...
 
+
 def identify(auth):  # the verified AccessToken, or None over stdio
     if auth is None:
         return {}
     return {"user_id": auth.subject, "account_id": (auth.claims or {}).get("workspace_id")}
+
 
 wrap_mcp_server(
     server,
@@ -170,6 +172,7 @@ from rudderstack.ai.mcp import wrap_mcp_server
 RESOURCE_URL = "https://mcp.example.com/mcp"
 jwks = jwt.PyJWKClient("https://<your Clerk Frontend API>/.well-known/jwks.json")
 
+
 class ClerkVerifier(TokenVerifier):
     async def verify_token(self, token: str) -> AccessToken | None:
         try:
@@ -193,10 +196,12 @@ class ClerkVerifier(TokenVerifier):
             resource=RESOURCE_URL,
         )
 
+
 def identify(auth: AccessToken | None) -> dict[str, str | None]:
     if auth is None:
         return {}
     return {"user_id": auth.subject, "account_id": (auth.claims or {}).get("org_id")}
+
 
 wrap_mcp_server(server, analytics=rudder_analytics, identify=identify)
 ```
@@ -278,10 +283,12 @@ track_mcp_event_subscription(
     auth=access_token,  # or user_id= / account_id=
 )
 
+
 # Your webhook sender, wrapped: one mcp_event_delivered per finished delivery.
 async def post_with_retries(delivery):
     response = await send(delivery)  # your sender, retries included
     return {"http_status": response.status_code, "attempt_count": response.attempts}
+
 
 deliver = wrap_mcp_event_sender(server, post_with_retries)
 await deliver(

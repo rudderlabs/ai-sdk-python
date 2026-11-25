@@ -193,6 +193,7 @@ The RudderStack client sends events from a background queue. Before a short-live
 ```python
 import rudderstack.ai
 
+
 def handler(event: object, context: object) -> object:  # AWS Lambda
     try:
         return run_agent(event)
@@ -267,6 +268,7 @@ Tracking failures are contained: your call, your result and your exception are n
 ```python
 def on_error(error: BaseException, info: rudderstack.ai.ErrorInfo) -> None:
     metrics.increment("rudderstack_ai.error", tags={"kind": info["kind"], "where": info["where"]})
+
 
 rudderstack.ai.configure(on_error=on_error)  # at most one call per kind per minute
 ```

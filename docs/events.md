@@ -197,6 +197,7 @@ Drop the `GROUP BY` for the whole run's total. `parent_tool` in `tool_breakdown`
 ```python
 from rudderstack.ai import track_action
 
+
 def feedback(user_id: str, chat_id: str, interaction_id: str, thumbs_up: bool) -> None:
     track_action(
         "feedback_given",
@@ -228,7 +229,14 @@ rudderstack.ai.configure(
         "client": anthropic.Anthropic(),  # or AsyncAnthropic, OpenAI, AsyncOpenAI: your key, your provider
         "model": "claude-haiku-4-5",
         "intents": ["refund_request", "order_status", "bug_report"],
-        "outcomes": ["resolved", "partial", "unresolved", "escalated", "unsupported", "unclear"],  # optional; the default
+        "outcomes": [
+            "resolved",
+            "partial",
+            "unresolved",
+            "escalated",
+            "unsupported",
+            "unclear",
+        ],  # optional; the default
         "intent_summary": False,  # optional: a one-sentence masked summary
         "timeout_ms": 5000,  # optional
     }
@@ -326,8 +334,10 @@ One per score of an answer: from `configure(evaluator=...)` after each successfu
 ```python
 from rudderstack.ai import configure, track_score
 
+
 def judge(turn):  # an EvaluationTurn: prompt, answer, tool_names, history; sync or async
     return {"evaluation_name": "groundedness", "score_value": 0.9, "evaluator": "model"}
+
 
 configure(evaluator=judge)
 track_score(

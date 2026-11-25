@@ -58,7 +58,6 @@ def answer(user_id: str, chat_id: str, question: str) -> dict[str, str | None]:
         )
         interaction.set_outcome("resolved")
     return {"answer": reply.choices[0].message.content, "interaction_id": interaction.id}
-
 ```
 
 This sends `ai_user_prompt_created` and `ai_response_received` for the answer. Return

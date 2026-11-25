@@ -239,11 +239,13 @@ Claude model names in events use the family name: `us.anthropic.claude-haiku-4-5
 from claude_agent_sdk import ClaudeAgentOptions
 from rudderstack.ai.claude_agent_sdk import tracked_query
 
+
 def save_usage(snapshot):
     if snapshot is None:
         session.delete_usage()  # delete the persisted baseline after an unfinished run
     else:
         session.save_usage(snapshot)  # JSON-serialisable; save with the session ID
+
 
 async for message in tracked_query(
     prompt=question,
@@ -367,6 +369,7 @@ Python applications use the provider integrations above.
 from collections.abc import AsyncIterator
 
 from fastapi.responses import StreamingResponse
+
 
 @app.post("/chat")
 async def chat(body: ChatRequest) -> StreamingResponse:
