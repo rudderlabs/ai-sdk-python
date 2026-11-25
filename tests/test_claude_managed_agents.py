@@ -2833,6 +2833,54 @@ async def test_blocking_a_system_message_that_trails_a_tool_result_continues_the
     assert len(analytics.named("ai_user_prompt_created")) == 1
 
 
+# An app can answer a call as soon as its event arrives; the idle that lists it still follows,
+# and waits on nothing that was answered.
+@pytest.mark.parametrize("owner", ["adapter", "interaction"])
+@pytest.mark.parametrize("kind", _REPLY_KINDS)
+@pytest.mark.parametrize("thread", ["primary", "child"])
+@pytest.mark.parametrize("end", ["clean", "closed", "failed"])
+async def test_blocking_a_call_answered_before_its_idle_does_not_pause(analytics, owner, kind, thread, end):
+    rudderstack.ai.configure(limits=None)
+    events = _blocking_opening([kind])
+    if thread == "child":
+        events[2]["session_thread_id"] = "child"
+    listed = events.pop()
+    with ai_interaction(user_id="u") if owner == "interaction" else contextlib.nullcontext():
+        await _blocking_stream([*events, _blocking_reply(kind, "tool-0"), listed], end)
+        carried = claude_managed_agents._borrowed_turns.get(_BLOCKING_OPTIONS["session"]["id"])
+        assert carried is None or carried.state.waiting is None
+        assert carried is None or len(carried.state.outstanding) == 0
+    assert len(claude_managed_agents._paused_turns) == 0
+    rudderstack.ai.flush()
+    statuses = [e["properties"]["response_status"] for e in analytics.named("ai_response_received")]
+    assert "paused" not in statuses
+
+
+def test_blocking_an_idle_that_lists_an_answered_and_an_unanswered_call_waits_on_the_unanswered_one(
+    analytics,
+):
+    rudderstack.ai.configure(limits=None)
+    tracker = _blocking_tracker()
+    events = _blocking_opening(["custom", "confirmation"])
+    listed = events.pop()
+    for event in [*events, _blocking_reply("custom", "tool-0"), listed]:
+        tracker.observe(event)
+    assert tracker._turn is not None
+    assert tracker._turn.state.waiting == "approval"
+    assert list(tracker._turn.state.outstanding) == ["tool-1"]
+    tracker.close()
+
+
+def test_blocking_an_idle_that_lists_no_calls_still_waits_on_the_app(analytics):
+    rudderstack.ai.configure(limits=None)
+    tracker = _blocking_tracker()
+    for event in [*_blocking_opening([]), _blocking_idle([])]:
+        tracker.observe(event)
+    assert tracker._turn is not None
+    assert tracker._turn.state.waiting == "other"
+    tracker.close()
+
+
 # A subagent's call can arrive after the idle that lists it: it is the call the session waits on,
 # not evidence that it runs again, and the pause takes its reason.
 @pytest.mark.parametrize("owner", ["adapter", "interaction"])
@@ -3543,6 +3591,7 @@ def test_covers_every_real_opened_turn_field_with_state_or_the_explicit_stream_l
         "recorded",
         "waiting",
         "outstanding",
+        "answered",
         "blocking",
         "answer",
         "interrupted",

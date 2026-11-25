@@ -218,6 +218,8 @@ class _TurnState:
     waiting: str | None = None  # the session is idle waiting on the app (requires_action)
     # Blocking call ID -> pause reason, retained until its answer or resumption evidence.
     outstanding: BoundedDict[str, str] = field(default_factory=_bounded("claude-managed-agents.outstanding"))
+    # Calls the app answered: an idle that lists one afterwards does not wait on it.
+    answered: BoundedSet[str] = field(default_factory=lambda: BoundedSet("claude-managed-agents.answered"))
     blocking: BoundedDict[str, str] = field(default_factory=_bounded("claude-managed-agents.blocking"))
     answer: str | None = None
     interrupted: bool = False
@@ -653,8 +655,11 @@ class _SessionTracker:
         self._waiting_reason(turn)
 
     def _answered(self, turn: _Turn, tool_id: str | None) -> None:
-        """The app's reply releases only a call named by requires_action."""
-        if tool_id and tool_id in turn.state.outstanding:
+        """The app's reply releases only its own call, also one an idle lists after the reply."""
+        if not tool_id:
+            return
+        turn.state.answered.add(tool_id)
+        if tool_id in turn.state.outstanding:
             del turn.state.outstanding[tool_id]
             self._waiting_reason(turn)
 
@@ -877,17 +882,21 @@ class _SessionTracker:
         if turn is None:
             return
         if reason == "requires_action":
-            ids = stop.get("event_ids")
+            listed = stop.get("event_ids")
+            ids = listed if isinstance(listed, list) else []
             # A tool the session waits on is the app's to run or answer (a sandbox tool on a self-hosted
             # sandbox too): its result settles it after the pause.
-            for i in ids if isinstance(ids, list) else []:
+            for i in ids:
                 key = str(i)
+                # The app can answer a call before the idle lists it: nothing to wait on then.
+                if key in turn.state.answered:
+                    continue
                 if (key in turn.state.tools or key in turn.state.recorded) and key not in turn.state.blocking:
                     turn.state.blocking[key] = "deferred_tool"
                 turn.state.outstanding[key] = turn.state.blocking.get(key, "other")
             self._waiting_reason(turn)
-            # Even an idle without listed calls waits on the app until resumption evidence.
-            if turn.state.waiting is None:
+            # An idle without listed calls still waits on the app until resumption evidence.
+            if not ids and turn.state.waiting is None:
                 turn.state.waiting = "other"
             if at is not None:
                 turn.last_at = at
