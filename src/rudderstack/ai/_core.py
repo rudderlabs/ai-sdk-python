@@ -2142,6 +2142,7 @@ class Interaction:
         intent: App-set intent, e.g. ``refund_request``.
         outcome: App-set outcome, e.g. ``resolved``.
         trace_id: ID of the same interaction in a tracing tool.
+            MCP servers keep it from ``com.rudderstack/trace_id`` only as a UUID or 32 hex digits.
         trigger: ``user`` or ``system``.
         account_id: Customer, workspace or tenant the work is for.
         agent_version: App release or configuration version; falls back to ai_context.
@@ -5515,9 +5516,11 @@ def start_interaction(
         one_shot: Since v0.4. Use the interaction ID when no explicit/context conversation ID exists.
             Default: off.
         interaction_id: Use your own interaction ID instead of a generated one.
+            To join MCP server events, use a UUID or 32 hex digits: MCP servers ignore other shapes.
         feature: AI feature name. Falls back to :func:`ai_context`.
         intent: App-set intent, sent on the prompt and response events.
         trace_id: Tracing tool ID, sent on the response event.
+            MCP servers keep it from ``com.rudderstack/trace_id`` only as a UUID or 32 hex digits.
         analytics: RudderStack client for this interaction.
         capture_content: Override the global content capture setting; per key, unset keys follow it.
         integration: Adapter tag (``openai``...). Set by adapters. Deprecated: internal, removed in 1.0
@@ -5699,11 +5702,13 @@ def ai_interaction(
         feature: AI feature name.
         intent: App-set intent, sent on the prompt and response events.
         trace_id: Tracing tool ID, sent on the response event.
+            MCP servers keep it from ``com.rudderstack/trace_id`` only as a UUID or 32 hex digits.
         input_method: How the prompt was entered, e.g. ``text``.
         prompt_text: The prompt. Sent only with content capture on.
         emit_prompt: Send ``ai_user_prompt_created``; ``False`` when the block continues an earlier
             answer (e.g. resuming a LangGraph run paused at ``interrupt()``).
         interaction_id: Use your own interaction ID.
+            To join MCP server events, use a UUID or 32 hex digits: MCP servers ignore other shapes.
         analytics: RudderStack client for this interaction.
         capture_content: Override the global content capture setting; per key, unset keys follow it.
         context: ``context`` for this interaction's track calls, replacing the :func:`ai_context`
@@ -6151,9 +6156,11 @@ def ai_task(
         one_shot: Since v0.4. Use the interaction ID when no explicit/context conversation ID exists.
             Default: off.
         interaction_id: Use your own interaction ID.
+            To join MCP server events, use a UUID or 32 hex digits: MCP servers ignore other shapes.
         feature: AI feature name.
         intent: App-set intent.
         trace_id: Tracing tool ID.
+            MCP servers keep it from ``com.rudderstack/trace_id`` only as a UUID or 32 hex digits.
         analytics: RudderStack client for this run.
         capture_content: Override the global content capture setting; per key, unset keys follow it.
         context: ``context`` for this run's track calls, replacing the :func:`ai_context` one.
