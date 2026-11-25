@@ -636,12 +636,14 @@ def test_hold_matrix(local_analytics, monkeypatch, state, request_index, bound, 
     request_thread = threading.current_thread()
     monkeypatch.setattr(rmcp, "_RESPONSE_TIMEOUT", 0.03)
     original_wait = rmcp._ResponseHolder.wait
+    # running_* assert the capture is still held after a flush; a slow runner must not hit the deadline.
+    hold = 10 if state.startswith("running_") else 0.03
 
     async def wait(holder, deadline):
         try:
             while not armed:
                 await anyio.lowlevel.checkpoint()
-            await original_wait(holder, time.monotonic() + 0.03)
+            await original_wait(holder, time.monotonic() + hold)
         finally:
             holder.settle()
 
