@@ -1,7 +1,6 @@
-"""Per-call content (``input_messages``, ``output_tool_calls``) of a model-call span, for ``product_events``.
+"""Model-call span content for ``product_events``; core masks, caps and gates the result.
 
-Reads the span as the product-events code receives it; core masks, caps and gates the result. Mirrors
-``src/tracing/call-content.ts`` of the Node.js SDK.
+Shared mapping: Node.js SDK ``src/tracing/call-content.ts``.
 """
 
 from __future__ import annotations

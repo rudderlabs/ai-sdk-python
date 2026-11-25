@@ -2,8 +2,8 @@
 
 A finished LLM-call span tagged with an open interaction's ``rudderstack.interaction_id`` is recorded
 as a call on that interaction, as if a provider wrapper had reported it; a tool span counts a tool
-call. Spans outside an interaction produce no product events. Mirrors the Node.js SDK
-(``src/tracing/product-events.ts``); ``spec/fixtures/tracing-product-events-v0.1.json`` pins both.
+call. Spans outside an interaction produce no product events.
+``spec/fixtures/tracing-product-events-v0.1.json`` pins the cross-SDK mapping.
 """
 
 from __future__ import annotations
@@ -38,9 +38,7 @@ LLM_OPERATIONS = frozenset({"chat", "text_completion", "generate_content"})
 OPENLLMETRY_LLM_REQUEST_TYPES = frozenset({"chat", "completion"})
 """Older OpenLLMetry ``llm.request.type`` values of one model request."""
 
-# AI SDK v7 @ai-sdk/anthropic 4.0.89 / @ai-sdk/openai 4.0.103 src/*-provider.ts;
-# google.generative-ai is documented in spec/fixtures/providers-v0.1.json.
-# Only these API IDs are aliases: dotted semconv and unknown providers stay intact.
+# Only listed API IDs alias; other providers stay intact (spec/fixtures/providers-v0.1.json).
 API_PROVIDERS = {
     "anthropic.messages": "anthropic",
     "openai.chat": "openai",
@@ -104,7 +102,7 @@ def record_span(
     if interaction is None or not interaction.accepts_span_calls:
         logger.debug("span %r of an unknown or ended interaction (%s) ignored", span.name, interaction_id)
         return
-    # Like Node and Go, a tool-only interaction still reports through the processor's client.
+    # Tool-only interactions also report through the processor's client.
     interaction.adopt_analytics(analytics)
     if role == "tool":
         # Without a call ID the span's own ID keys the call: unique, so it is still always counted.
