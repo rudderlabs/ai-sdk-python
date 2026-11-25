@@ -1570,6 +1570,11 @@ _PENDING_TOOL_FIELDS = (
 )
 
 
+def _vendor_failure_merged(call: _ToolCall) -> bool:
+    """A vendor failure merged into the call, also after its rule outcome froze at pause."""
+    return call.output_error and call.error_type == "api_error"
+
+
 def _pending_record(value: _Call | _ToolCall, fields: tuple[tuple[str, str, str], ...]) -> dict[str, Any]:
     record = {key: v for key, field, _ in fields if (v := getattr(value, field)) is not None and v != ""}
     if isinstance(value, _Call):
@@ -4104,6 +4109,8 @@ class Interaction:
         )
         if "error_type" in outcome:
             props["error_type"] = outcome["error_type"]
+        if _vendor_failure_merged(call):
+            props["error_type"] = "api_error"
         if call.mcp_server:
             props["mcp_server"] = call.mcp_server
             if "mcp_server" in custom_keys:
@@ -4855,6 +4862,8 @@ class Interaction:
                     p["overflow"] = True
                 if tool.rule_outcome is not None:
                     p["rule_outcome"] = tool.rule_outcome
+                    if _vendor_failure_merged(tool):
+                        p["rule_outcome"] = {**tool.rule_outcome, "error_type": "api_error"}
                 pending_tools.append(p)
             snapshot["pending_tools"] = pending_tools
         return snapshot
