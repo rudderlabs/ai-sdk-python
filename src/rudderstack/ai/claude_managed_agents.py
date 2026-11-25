@@ -367,8 +367,9 @@ class _SessionTracker:
         ):
             # Cross-posted child tools do not count here, but the primary session can wait on them.
             # Child work advances the session and its clock, without recording that work here.
+            call = event_id if kind.startswith("agent.") and kind.endswith("tool_use") else None
             turn = (
-                self._open(kind, at)
+                self._open(kind, at, call)
                 if self._turn is not None or self._has_carried_state() or self._running_owner is not None
                 else None
             )
@@ -377,16 +378,18 @@ class _SessionTracker:
                 turn.state.blocking.pop(answered, None)
             # Cross-posted from a subagent thread (agent events, a known child's requests), or aimed
             # at one: not this thread's work. An unknown thread's request counts here, once.
-            if event_id is not None and kind.startswith("agent.") and kind.endswith("tool_use"):
-                _child_tools.add(self._scope + event_id)
+            if call is not None:
+                _child_tools.add(self._scope + call)
             if event_id is not None and (
                 kind == "agent.custom_tool_use" or event.get("evaluated_permission") == "ask"
             ):
                 if self._turn is None and (self._has_carried_state() or self._running_owner is not None):
-                    self._open(kind, at)
+                    self._open(kind, at, call)
                 if self._turn is not None:
-                    self._turn.state.blocking[event_id] = (
-                        "deferred_tool" if kind == "agent.custom_tool_use" else "approval"
+                    self._blocks(
+                        self._turn,
+                        event_id,
+                        "deferred_tool" if kind == "agent.custom_tool_use" else "approval",
                     )
             return
         if kind == "session.thread_created":
@@ -471,7 +474,7 @@ class _SessionTracker:
                 turn.state.answer = text
                 turn.state.request_text = (turn.state.request_text or "") + text
         elif kind in ("agent.tool_use", "agent.mcp_tool_use", "agent.custom_tool_use"):
-            self._tool(self._open(kind, at), kind, event, event_id, at)
+            self._tool(self._open(kind, at, event_id), kind, event, event_id, at)
         elif kind == "agent.tool_result":
             self._settle(self._open(kind, at), _str(event.get("tool_use_id")), event, at)
         elif kind == "agent.mcp_tool_result":
@@ -576,7 +579,8 @@ class _SessionTracker:
             turn.abandoned = True
         return turn
 
-    def _open(self, kind: str, at: int | None) -> _Turn:
+    def _open(self, kind: str, at: int | None, call: str | None = None) -> _Turn:
+        """Opens or continues the turn an event belongs to; ``call`` is the ID of a tool call event."""
         turn = self._turn
         running = self._running_owner is not None
         if turn is None:
@@ -622,17 +626,27 @@ class _SessionTracker:
             # A turn whose prompt was sent before this stream (initial_events) still has its prompt event.
             if kind not in _PROMPT_EVENTS:
                 self._send_prompt(turn)
-        # App replies settle only their own ID; agent work is evidence the session resumed.
+        # App replies settle only their own ID; agent work is evidence the session resumed, but a call
+        # the session waits on is not: its event can arrive after the idle that lists it.
+        awaited = call is not None and call in turn.state.outstanding
         if (
             running
             or kind in ("session.status_running", "session.status_rescheduled")
-            or kind.startswith("agent.")
+            or (kind.startswith("agent.") and not awaited)
             or kind == "span.model_request_start"
         ):
             self._resuming(turn)
         if at is not None:
             turn.last_at = at
         return turn
+
+    def _blocks(self, turn: _Turn, tool_id: str, reason: str) -> None:
+        """A call that waits on the app; one an idle already listed (its event came late) sets the reason."""
+        turn.state.blocking[tool_id] = reason
+        if tool_id not in turn.state.outstanding:
+            return
+        turn.state.outstanding[tool_id] = reason
+        self._waiting_reason(turn)
 
     def _answered(self, turn: _Turn, tool_id: str | None) -> None:
         """The app's reply releases only a call named by requires_action."""
@@ -773,9 +787,9 @@ class _SessionTracker:
         if event.get("evaluated_permission") == "deny":
             tool.error, tool.error_type, tool.settled = True, "denied", True
         elif event_id and kind == "agent.custom_tool_use":
-            turn.state.blocking[event_id] = "deferred_tool"
+            self._blocks(turn, event_id, "deferred_tool")
         elif event_id and event.get("evaluated_permission") == "ask":
-            turn.state.blocking[event_id] = "approval"
+            self._blocks(turn, event_id, "approval")
         key = event_id or f"{_LOCAL_KEY}{uuid.uuid4()}"
         # Flush before the bounded draft map would discard unrecorded work.
         if key not in turn.state.tools and len(turn.state.tools) >= limits().max_map_entries:

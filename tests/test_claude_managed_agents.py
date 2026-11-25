@@ -2768,6 +2768,76 @@ async def test_blocking_results_after_a_json_restore_settle_their_tool(analytics
     assert [(t["tool_name"], t["call_count"], t.get("error_count")) for t in breakdown] == [("tool_0", 1, 1)]
 
 
+# A subagent's call can arrive after the idle that lists it: it is the call the session waits on,
+# not evidence that it runs again, and the pause takes its reason.
+@pytest.mark.parametrize("owner", ["adapter", "interaction"])
+@pytest.mark.parametrize("kind", ["confirmation", "custom", "mcp"])
+@pytest.mark.parametrize("end", ["clean", "closed", "failed"])
+async def test_blocking_a_call_that_arrives_after_its_idle_keeps_the_wait(analytics, owner, kind, end):
+    rudderstack.ai.configure(limits=None)
+    call: dict[str, Any] = (
+        {"type": "agent.custom_tool_use", "id": "late", "name": "late_tool"}
+        if kind == "custom"
+        else {
+            "type": "agent.mcp_tool_use" if kind == "mcp" else "agent.tool_use",
+            "id": "late",
+            "name": "late_tool",
+            "evaluated_permission": "ask",
+        }
+    )
+    reason = "deferred_tool" if kind == "custom" else "approval"
+    with ai_interaction(user_id="u") if owner == "interaction" else contextlib.nullcontext():
+        await _blocking_stream(
+            [
+                *_recorded("session.thread_status_running", "one"),
+                {"type": "session.thread_created", "id": "child-created", "session_thread_id": "child"},
+                {
+                    "type": "session.thread_status_idle",
+                    "id": "child-idle",
+                    "session_thread_id": "child",
+                    "stop_reason": {"type": "requires_action", "event_ids": ["late"]},
+                },
+                _blocking_idle(["late"]),
+                {**call, "session_thread_id": "child"},
+            ],
+            end,
+        )
+        carried = _blocking_carried(owner)
+        assert carried is not None
+        assert carried.state.waiting == reason
+        assert list(carried.state.outstanding) == ["late"]
+        reply = (
+            {"type": "user.custom_tool_result", "id": "late-reply", "custom_tool_use_id": "late"}
+            if kind == "custom"
+            else {
+                "type": "user.tool_confirmation",
+                "id": "late-reply",
+                "tool_use_id": "late",
+                "result": "allow",
+            }
+        )
+        await _blocking_stream(
+            [
+                reply,
+                {"type": "session.status_running", "id": "two-running"},
+                {
+                    "type": "span.model_request_end",
+                    "id": "two-model",
+                    "model_usage": {"input_tokens": 10, "output_tokens": 2},
+                },
+                _end_turn("two"),
+            ]
+        )
+    rudderstack.ai.flush()
+    responses = [e["properties"] for e in analytics.named("ai_response_received")]
+    assert len({r["interaction_id"] for r in responses}) == 1
+    assert [(r["response_status"], r.get("pause_reason")) for r in responses] == (
+        [("paused", reason), ("success", None)] if owner == "adapter" else [("success", None)]
+    )
+    assert sum(r.get("llm_call_count", 0) for r in responses) == 2
+    assert len(analytics.named("ai_user_prompt_created")) == 1
+
+
 @pytest.mark.parametrize("owner", ["adapter", "interaction"])
 @pytest.mark.parametrize("kind", _REPLY_PAIRS)
 @pytest.mark.parametrize("extra", ["duplicate", "unrelated", "second idle", "empty reconnect"])
