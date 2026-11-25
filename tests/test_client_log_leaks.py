@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta, tzinfo
 from decimal import Decimal
 from enum import Enum
 from typing import Any, NamedTuple
@@ -230,7 +230,17 @@ def test_values_the_client_takes_are_sent_as_it_sends_them(analytics):
     assert props["when"] == "2020-01-02T00:00:00"
 
 
-def test_the_client_gets_a_datetime_subclass_as_text():
+class AppZone(tzinfo):
+    def utcoffset(self, _: Any) -> timedelta:
+        return timedelta(hours=1)
+
+
+@pytest.mark.parametrize(
+    "when",
+    [LaterDatetime(2020, 1, 1), datetime(2020, 1, 1, tzinfo=AppZone())],
+    ids=["datetime-subclass", "app-tzinfo"],
+)
+def test_the_client_gets_a_datetime_as_text_when_formatting_it_runs_app_code(when):
     # The client's serializer calls isoformat() again, where a raise is logged with its message.
     handed: list[Any] = []
 
@@ -242,8 +252,8 @@ def test_the_client_gets_a_datetime_subclass_as_text():
             pass
 
     configure(analytics=Client())
-    start_interaction(user_id="u").end(extra_properties={"when": LaterDatetime(2020, 1, 1)})
-    assert [type(w) for w in handed if w is not None] == [str]
+    start_interaction(user_id="u").end(extra_properties={"when": when})
+    assert handed[-1] == when.isoformat()
 
 
 def test_plain_fields_are_handed_over_as_they_are():

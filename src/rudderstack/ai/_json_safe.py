@@ -23,6 +23,8 @@ _DROP = object()
 
 def _kept(value: Any) -> bool:
     """Whether ``clean()`` takes ``value`` as it is without running app code on it."""
+    if type(value) is datetime and value.tzinfo is not None:
+        return False  # isoformat() calls its tzinfo, which can be the app's
     return type(value) in _CALLED or (isinstance(value, _KEPT) and not isinstance(value, _CALLED))
 
 
