@@ -109,7 +109,7 @@ jobs:
   extras:
     # The extras are ranges: test both ends. Lowest leaves out the test-only frameworks
     # (LangGraph, Deep Agents), whose own floors would lift langchain-core above ours.
-    # all leaves out tracing, so the first two add it; the last entry runs without OpenTelemetry.
+    # all leaves out tracing, so both entries add it.
     name: Extras [${{ matrix.extras }}] at ${{ matrix.resolution }} versions (Python ${{ matrix.python-version }})
     # Release PRs, main and manual runs only.
     if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--branches--main')
@@ -129,10 +129,6 @@ jobs:
             python-version: '3.14'
             groups: --group test --group frameworks --group pydantic-ai
             extras: all,tracing
-          - resolution: highest
-            python-version: '3.12'
-            groups: --group test --group frameworks
-            extras: openai,anthropic,bedrock,google-genai,langchain,claude-agent-sdk,openai-agents,litellm
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
@@ -160,6 +156,47 @@ jobs:
           uv venv .venv-extras
           # shellcheck disable=SC2086
           uv pip install --python .venv-extras --resolution "$RESOLUTION" -e ".[$EXTRAS]" $DEP_GROUPS
+
+      - name: Show resolved provider versions
+        run: uv pip list --python .venv-extras | grep -Ei '^(openai|openai-agents|anthropic|litellm|boto3|botocore|google-genai|langchain-core|claude-agent-sdk|langgraph|deepagents|mcp|opentelemetry-(api|sdk|exporter-otlp-proto-common)|protobuf) '
+
+      - name: Test
+        run: .venv-extras/bin/python -m pytest -n auto --dist worksteal
+
+  no-otel:
+    # The only job without OpenTelemetry installed, so it runs on every PR too, there on the latest Python.
+    name: Extras without OpenTelemetry at highest versions (Python ${{ matrix.python-version }})
+    runs-on: arc-amd64
+    timeout-minutes: 30
+    permissions:
+      contents: read # actions/checkout
+    strategy:
+      matrix:
+        python-version: ${{ fromJSON((github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--branches--main')) && '["3.12"]' || '["3.14"]') }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install the package with highest provider versions
+        # Not the lockfile: resolve the extras' ranges fresh.
+        run: |
+          uv venv .venv-extras
+          uv pip install --python .venv-extras --resolution highest \
+            -e ".[openai,anthropic,bedrock,google-genai,langchain,claude-agent-sdk,openai-agents,litellm]" \
+            --group test --group frameworks
 
       - name: Show resolved provider versions
         run: uv pip list --python .venv-extras | grep -Ei '^(openai|openai-agents|anthropic|litellm|boto3|botocore|google-genai|langchain-core|claude-agent-sdk|langgraph|deepagents|mcp|opentelemetry-(api|sdk|exporter-otlp-proto-common)|protobuf) '
