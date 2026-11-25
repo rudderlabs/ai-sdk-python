@@ -159,7 +159,7 @@ async def test_throwing_client_info_fallback_does_not_break_call(local_analytics
 async def test_known_client_skips_client_info_fallback(local_analytics, source, label):
     calls = []
     options = {"client_info_fallback": lambda ctx: calls.append(ctx) or {"name": "fallback"}}
-    info = {label: "known"}
+    info = {label: "7.1.0"}
     if source == "resolver":
         options["resolve_client"] = lambda ctx: info
     mw = installed(build(local_analytics, **options))
@@ -171,7 +171,7 @@ async def test_known_client_skips_client_info_fallback(local_analytics, source, 
     elif source == "session":
         ctx.session = SimpleNamespace(client_params=SimpleNamespace(clientInfo=info))
     req = await mw._request(ctx)
-    assert getattr(req, f"client_{label}") == "known"
+    assert getattr(req, f"client_{label}") == "7.1.0"
     assert calls == []
 
 
@@ -179,7 +179,7 @@ async def test_known_client_skips_client_info_fallback(local_analytics, source, 
 async def test_title_only_client_runs_client_info_fallback(local_analytics, source):
     calls = []
     resolver_calls = []
-    info = {"title": "known"}
+    info = {"title": "7.1.0"}
     options = {
         "client_info_fallback": lambda ctx: calls.append(ctx) or {"name": "fallback", "version": "2"},
         "resolve_client": lambda ctx: resolver_calls.append(ctx) or info,
@@ -195,7 +195,7 @@ async def test_title_only_client_runs_client_info_fallback(local_analytics, sour
     req = await mw._request(ctx)
     assert (req.client_name, req.client_title, req.client_version) == (
         "fallback",
-        "known" if source in ("initialize", "meta") else None,
+        "7.1.0" if source in ("initialize", "meta") else None,
         "2",
     )
     assert calls == [ctx]
@@ -210,7 +210,7 @@ async def test_version_only_client_keeps_attribution_with_remembered_client(
     await initialize(local_analytics)
     fallback_calls = []
     resolver_calls = []
-    info = {"version": "known"}
+    info = {"version": "7.1.0"}
     options = {"resolve_client": lambda ctx: resolver_calls.append(ctx) or info}
     if fallback_enabled:
         options["client_info_fallback"] = lambda ctx: (
@@ -227,12 +227,12 @@ async def test_version_only_client_keeps_attribution_with_remembered_client(
         return {"content": []}
 
     req = await mw._request(ctx)
-    assert (req.client_name, req.client_title, req.client_version) == (None, None, "known")
+    assert (req.client_name, req.client_title, req.client_version) == (None, None, "7.1.0")
     assert not req.client_remembered
     resolver_calls.clear()
     await mw(ctx, handled)
     props = local_analytics.one("mcp_tool_called")["properties"]
-    assert (props.get("client_name"), props.get("client_version")) == (None, "known")
+    assert (props.get("client_name"), props.get("client_version")) == (None, "7.1.0")
     assert fallback_calls == []
     assert resolver_calls == ([ctx] if source == "resolver" else [])
 
@@ -245,7 +245,7 @@ async def test_title_only_client_prefers_remembered_client_with_fallback(
     await initialize(local_analytics)
     fallback_calls = []
     resolver_calls = []
-    info = {"title": "known"}
+    info = {"title": "7.1.0"}
     options = {"resolve_client": lambda ctx: resolver_calls.append(ctx) or info}
     if fallback_enabled:
         options["client_info_fallback"] = lambda ctx: (
@@ -264,7 +264,7 @@ async def test_title_only_client_prefers_remembered_client_with_fallback(
     req = await mw._request(ctx)
     assert (req.client_name, req.client_title, req.client_version) == (
         "initial",
-        "known" if source == "meta" else None,
+        "7.1.0" if source == "meta" else None,
         "1",
     )
     assert req.client_remembered
@@ -276,7 +276,7 @@ async def test_title_only_client_prefers_remembered_client_with_fallback(
     assert resolver_calls == [ctx]
 
 
-@pytest.mark.parametrize("info", [{}, {"title": "known"}])
+@pytest.mark.parametrize("info", [{}, {"title": "7.1.0"}])
 async def test_blank_initialize_uses_fallback_despite_remembered_client(local_analytics, info):
     await initialize(local_analytics)
     calls = []

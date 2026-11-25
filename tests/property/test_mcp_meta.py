@@ -35,10 +35,14 @@ def hex_field(length: int) -> st.SearchStrategy[str]:
 traceparent = st.tuples(hex_field(32), hex_field(16), st.sampled_from(["00", "01"])).map(
     lambda t: (t[0], f"00-{t[0]}-{t[1]}-{t[2]}")
 )
-# IDs as an agent sends them: non-empty, no surrounding space, within the cap.
-ids = st.uuids().map(str) | st.text(min_size=1, max_size=rmcp.ID_MAX_CHARS).filter(
-    lambda s: s.strip() == s and s != ""
+# IDs as an agent sends them: a UUID or 32 hex digits, in either case (SDK-6943).
+ids = (
+    st.uuids().map(str)
+    | st.uuids().map(lambda u: str(u).upper())
+    | hex_field(32)
+    | hex_field(32).map(str.upper)
 )
+ID_SHAPE = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}|[0-9A-Fa-f]{32}")
 # Anything a client could put in `_meta`, sometimes with the keys the join reads. progressToken is a
 # typed MCP field: the MCP SDK itself rejects a request whose token is not a string or number.
 any_meta = st.builds(
@@ -47,8 +51,8 @@ any_meta = st.builds(
     st.fixed_dictionaries(
         {},
         optional={
-            INTERACTION_ID_META: ids | json_value,
-            TRACE_ID_META: hex_field(32) | json_value,
+            INTERACTION_ID_META: ids | st.text() | json_value,
+            TRACE_ID_META: ids | st.text() | json_value,
             "traceparent": traceparent.map(lambda t: t[1]) | st.text(),
         },
     ),
@@ -57,13 +61,13 @@ any_meta = st.builds(
 
 def join(meta: dict[str, Any]) -> tuple[str | None, str | None]:
     """``interaction_id`` and ``trace_id`` as ``wrap_mcp_server`` reads them from a request's ``_meta``."""
-    return rmcp._cap(meta.get(INTERACTION_ID_META)), rmcp._trace_id(meta)
+    return rmcp._join_id(meta.get(INTERACTION_ID_META)), rmcp._trace_id(meta)
 
 
 @given(any_meta)
-def test_join_returns_only_bounded_non_empty_ids(meta: dict[str, Any]) -> None:
+def test_join_returns_only_id_shaped_values(meta: dict[str, Any]) -> None:
     for value in join(meta):
-        assert value is None or (isinstance(value, str) and 0 < len(value) <= rmcp.ID_MAX_CHARS)
+        assert value is None or (ID_SHAPE.fullmatch(value) and value.strip("0-") != "")
 
 
 @given(st.text() | traceparent.map(lambda t: t[1]))

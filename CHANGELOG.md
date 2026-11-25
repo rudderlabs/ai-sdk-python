@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- SDK-6943: MCP events drop a client-supplied `_meta` `interaction_id` or `trace_id` that is not a UUID or 32 hex digits (the server mints its own `interaction_id`; send a UUID or 32-hex ID to join a client's interaction to the server's events), mask `client_name` and `client_title` with the built-in rules, and omit a `client_version` that does not match the version pattern or that the built-in masking would change (an IP, SSN, card number or phone).
+
 - MCP events now replace unregistered tool, prompt, argument and capability names and non-date protocol versions with `unknown`, sort argument names, send `request_id` as a decimal string, a `sha256:` hash of any non-empty string or `unknown`, clean declared-event callback properties, keep title-only client labels, and key all per-caller state (counters, client-seen windows, remembered and session clients, pending continuations, subscription timers) by server, raw account, raw user and raw session or interaction ID.
 
 - Release AI events spec v0.4.0 with the v0.4 server schema and conformance fixture; the migration checker accepts 0.3.0 and 0.4.0 captures. The client schema remains v0.2.

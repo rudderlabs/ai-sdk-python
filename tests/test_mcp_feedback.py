@@ -10,6 +10,7 @@ import pytest
 pytest.importorskip("mcp", reason="needs the mcp extra")
 
 import rudderstack.ai
+from join_ids import ia
 from rudderstack.ai import mcp as rmcp
 from rudderstack.ai.check import run
 
@@ -89,7 +90,7 @@ async def test_feedback_schema_and_success(local_analytics, feedback_server, mod
                 args["capability"] = " export "
             result = wire(
                 await c.call_tool(
-                    rmcp.FEEDBACK_TOOL, args, meta={"com.rudderstack/interaction_id": "feedback-ia"}
+                    rmcp.FEEDBACK_TOOL, args, meta={"com.rudderstack/interaction_id": ia("feedback-ia")}
                 )
             )
             assert result.get("isError", False) is False
@@ -105,7 +106,7 @@ async def test_feedback_schema_and_success(local_analytics, feedback_server, mod
     events = emitted(local_analytics)
     assert len(events) == 9
     for event in events[:7]:
-        assert event["interaction_id"] == "feedback-ia"
+        assert event["interaction_id"] == ia("feedback-ia")
         assert event["feedback_tool_name"] == rmcp.FEEDBACK_TOOL
         assert ("capability" in event) == (event["feedback_category"] == "feature_request")
         assert ("feedback_text" in event) == capture

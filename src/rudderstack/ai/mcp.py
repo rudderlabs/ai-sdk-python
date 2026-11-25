@@ -61,7 +61,7 @@ from ._core import (
 )
 from ._errors import defer_reports, guard, guarded, report, report_sdk
 from ._pricing import round_half_up
-from ._redact import has_sensitive
+from ._redact import has_sensitive, mask_builtin
 
 __all__ = [
     "ClientInfo",
@@ -159,7 +159,7 @@ META_AI_INVOCATION = "io.modelcontextprotocol/aiInvocation"
 META_CODEX_TURN = "x-codex-turn-metadata"
 
 ID_MAX_CHARS = 256
-"""Cap for opaque IDs read off the wire (interaction_id, trace_id, session ID)."""
+"""Cap for opaque IDs read off the wire (session ID, resource names, MCP Events IDs)."""
 LABEL_MAX_CHARS = 64
 """Cap for labels and for each name in a list (argument keys, scopes, capabilities)."""
 LIST_MAX_ITEMS = 100
@@ -540,11 +540,33 @@ def _caller_model(meta: Mapping[str, Any]) -> dict[str, str]:
     return {}
 
 
-def _client_label(value: Any) -> str | None:
+def _client_clean(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
     cleaned = "".join(char for char in value if unicodedata.category(char) != "Cc")
-    return " ".join(cleaned.split())[:LABEL_MAX_CHARS] or None
+    return " ".join(cleaned.split()) or None
+
+
+def _client_text(value: Any) -> str | None:
+    """A client name or title (shared client-info fixture): built-in masking only, then cut."""
+    cleaned = _client_clean(value)
+    if cleaned is None:
+        return None
+    masked = mask_builtin(cleaned)
+    if masked is None or has_sensitive(masked):
+        return None
+    return masked[:LABEL_MAX_CHARS]
+
+
+_CLIENT_VERSION = re.compile(r"^[0-9][0-9A-Za-z.+-]{0,31}$")
+
+
+def _client_version(value: Any) -> str | None:
+    """A client version (shared client-info fixture): version-shaped, and nothing the masking would change."""
+    cleaned = _client_clean(value)
+    if cleaned is None or not _CLIENT_VERSION.fullmatch(cleaned) or has_sensitive(cleaned):
+        return None
+    return cleaned
 
 
 def _client_result(found: Any) -> dict[str, Any]:
@@ -553,8 +575,14 @@ def _client_result(found: Any) -> dict[str, Any]:
     return {"name": value.get("name"), "version": value.get("version")}
 
 
+def _checked_client(found: Any) -> dict[str, Any]:
+    """A client source's name and version under the shared client-info rules, checked once per request."""
+    value = _mapping(found)
+    return {"name": _client_text(value.get("name")), "version": _client_version(value.get("version"))}
+
+
 def _has_client_label(info: Mapping[str, Any]) -> bool:
-    return any(_client_label(info.get(key)) for key in ("name", "version"))
+    return info.get("name") is not None or info.get("version") is not None
 
 
 # User-Agent product -> the client's own initialize name (shared User-Agent fixture).
@@ -572,7 +600,6 @@ _USER_AGENT_CLIENTS = {
 }
 # Products whose User-Agent version is their own, not the clientInfo version of the name they map to.
 _USER_AGENT_VERSIONLESS = frozenset({"devin-mcp-client"})
-_USER_AGENT_VERSION = re.compile(r"^[0-9][0-9A-Za-z.+-]{0,31}$")
 
 
 def _client_from_user_agent(user_agent: str | None) -> ClientInfo | None:
@@ -585,7 +612,7 @@ def _client_from_user_agent(user_agent: str | None) -> ClientInfo | None:
     name = _USER_AGENT_CLIENTS.get(key)
     if name is None:
         return {"name": "other"}
-    if key in _USER_AGENT_VERSIONLESS or not _USER_AGENT_VERSION.fullmatch(version):
+    if key in _USER_AGENT_VERSIONLESS or not _CLIENT_VERSION.fullmatch(version):
         return {"name": name}
     return {"name": name, "version": version}
 
@@ -612,7 +639,20 @@ def _trace_id(meta: Mapping[str, Any]) -> str | None:
             and match[3].strip("0")
         ):
             return match[2]
-    return _cap(meta.get(META_TRACE_ID))
+    return _join_id(meta.get(META_TRACE_ID))
+
+
+_JOIN_ID = re.compile(
+    r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|[0-9A-Fa-f]{32}"
+)
+
+
+def _join_id(value: Any) -> str | None:
+    """A client-supplied interaction or trace ID: a UUID or 32 hex digits, not all zeros (shared fixture)."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip(_WHITE_SPACE)
+    return value if _JOIN_ID.fullmatch(value) and value.strip("0-") else None
 
 
 def _transport(request: Any) -> str:
@@ -1886,25 +1926,27 @@ class _Middleware:
         title = None
         for raw in candidates[:2]:
             value = _mapping(raw)
-            if _has_client_label(value):
-                info = value
-                title = _client_label(value.get("title"))
+            checked = _checked_client(value)
+            if _has_client_label(checked):
+                info = checked
+                title = _client_text(value.get("title"))
                 break
             # Only the request's own title survives fallback name/version sources.
             if title is None:
-                title = _client_label(value.get("title"))
+                title = _client_text(value.get("title"))
         if not _has_client_label(info):
-            info = _mapping(candidates[2])
+            session_client = _mapping(candidates[2])
+            info = _checked_client(session_client)
             if _has_client_label(info) and title is None:
-                title = _client_label(info.get("title"))
+                title = _client_text(session_client.get("title"))
         if not _has_client_label(info) and self.resolve_client is not None:
             try:
-                info = _client_result(self.resolve_client(ctx))
+                info = _checked_client(_client_result(self.resolve_client(ctx)))
             # A synchronous callback can raise CancelledError only from another, cancelled future.
             except (Exception, asyncio.CancelledError) as exc:
                 report("user_callback", "mcp.resolve_client", exc)
         raw_interaction = meta.get(META_INTERACTION_ID)
-        interaction_id = _cap(raw_interaction)
+        interaction_id = _join_id(raw_interaction)
         connection = getattr(session, "_connection", None)  # the session ID before the response carries it
         remembered = False
         if ctx.method != "initialize" and not _has_client_label(info):
@@ -1916,29 +1958,29 @@ class _Middleware:
                     # Retain expired entries' order until bounded eviction, so a delayed
                     # initialize cannot replace a newer one even after its TTL expires.
                     if found is not None and _now() < found.expires_at:
-                        info = {"name": found.name, "version": found.version}
+                        info = {"name": found.name, "version": found.version}  # checked when stored
                         remembered = True
         if not _has_client_label(info) and self.client_info_fallback is not None:
             try:
-                info = _client_result(self.client_info_fallback(ctx))
+                info = _checked_client(_client_result(self.client_info_fallback(ctx)))
             # A synchronous callback can raise CancelledError only from another, cancelled future.
             except (Exception, asyncio.CancelledError) as exc:
                 report("user_callback", "mcp.client_info_fallback", exc)
         if not _has_client_label(info):
             ua_client = _client_from_user_agent(_header(request, "user-agent", raw=True))
             if ua_client is not None:
-                info = ua_client
+                info = _checked_client(ua_client)
         if not _has_client_label(info) and title is None:
             # Keep a title-only session only after every name/version source is exhausted.
-            title = _client_label(_mapping(candidates[2]).get("title"))
+            title = _client_text(_mapping(candidates[2]).get("title"))
         return _Request(
             method=ctx.method,
             request_id=_request_id(ctx.request_id),
             params=params,
             protocol_version=_protocol_version(version),
-            client_name=info.get("name") if remembered else _client_label(info.get("name")),
+            client_name=info.get("name"),
             client_title=title,
-            client_version=info.get("version") if remembered else _client_label(info.get("version")),
+            client_version=info.get("version"),
             client_capabilities=_capability_names(capabilities),
             transport=_transport(request),
             session_id=_header(request, "mcp-session-id") or _cap(getattr(connection, "session_id", None)),
@@ -2151,7 +2193,7 @@ class _Middleware:
         who = (req.identity.oauth_client_id, req.identity.state_user or req.identity.anonymous_id)
         key = self._key(req.identity, *who)
         info = _mapping(req.params.get("clientInfo"))
-        name, version = _client_label(info.get("name")), _client_label(info.get("version"))
+        name, version = _client_text(info.get("name")), _client_version(info.get("version"))
         if initialize is None or not initialize.remember or not any(who) or not (name or version):
             return
         with defer_reports(), self._lock:
@@ -2711,7 +2753,11 @@ class _Middleware:
             elif canonical in ("argument_keys", "invalid_arguments"):
                 props[canonical] = _declared_names(value, call.schema)
             elif canonical.startswith("client_"):
-                _put(props, canonical, _client_label(value))
+                _put(
+                    props,
+                    canonical,
+                    (_client_version if canonical == "client_version" else _client_text)(value),
+                )
         custom_keys = list(props)
         props.update(self._common(req))
         props["tool_name"] = call.event_name
@@ -3176,7 +3222,7 @@ def track_mcp_event_subscription(
     _put(props, "history_truncated", history_truncated)
     _put(props, "failure_reason", _cap(failure_reason, LABEL_MAX_CHARS))
     _put(props, "account_id", identity.account_id)
-    _put(props, "client_name", _client_label(client_name))
+    _put(props, "client_name", _client_text(client_name))
     _put(props, "mcp_session_id", _cap(mcp_session_id))
     safe_call(mw.subscription_changed, action, props, identity, ttl)
 

@@ -16,5 +16,8 @@ FIXTURE = json.loads((Path(__file__).parents[1] / "spec/fixtures/mcp-traceparent
 def test_meta_join_keys(case):
     # As _request reads them.
     meta = rmcp._mapping(case["meta"])
-    got = {"interaction_id": rmcp._cap(meta.get(rmcp.META_INTERACTION_ID)), "trace_id": rmcp._trace_id(meta)}
+    got = {
+        "interaction_id": rmcp._join_id(meta.get(rmcp.META_INTERACTION_ID)),
+        "trace_id": rmcp._trace_id(meta),
+    }
     assert {k: v for k, v in got.items() if v is not None} == case["expected"]

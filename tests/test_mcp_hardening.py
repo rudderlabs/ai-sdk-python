@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import reset
+from join_ids import ia
 from rudderstack.ai import mcp as rmcp
 
 
@@ -268,11 +269,12 @@ async def test_client_labels_cleaned_on_every_event_and_when_remembered(wrapped,
     mw._remember_client(req)
     mw._client_seen(req)
     seen = analytics.properties("mcp_client_seen")[0]
-    for key in ("client_name", "client_title", "client_version"):
+    for key in ("client_name", "client_title"):
         assert seen.get(key) == expected
         assert (key in seen) == (expected is not None)
+    assert "client_version" not in seen  # none of these is version-shaped
     req = await mw._request(context())
-    assert req.client_name == expected and req.client_version == expected
+    assert req.client_name == expected and req.client_version is None
     await mw(context(info=info), error_result)
     assert analytics.properties("mcp_tool_called")[0].get("client_name") == expected
 
@@ -296,7 +298,8 @@ async def test_counters_isolated_by_user_and_account(wrapped, scope, identities)
     for _ in identities:
         await mw(
             context(
-                session="shared" if scope == "session" else None, meta={rmcp.META_INTERACTION_ID: "shared"}
+                session="shared" if scope == "session" else None,
+                meta={rmcp.META_INTERACTION_ID: ia("shared")},
             ),
             error_result,
         )
@@ -406,10 +409,10 @@ def test_subscription_names_and_client_label_sanitized(wrapped):
         subscription_id="sub",
         event_name="update",
         arguments=["jane.doe@acme.com", "extra"],
-        client_name="\u0007bad\n  name",
+        client_name="\u0007bad\n  jane.doe@acme.com",
     )
     event = analytics.properties("mcp_event_subscription_changed")[0]
-    assert event["argument_keys"] == ["unknown"] and event["client_name"] == "bad name"
+    assert event["argument_keys"] == ["unknown"] and event["client_name"] == "bad [email]"
 
 
 # --------------------------------------------------------------------------- rules v2
@@ -529,7 +532,7 @@ async def test_declared_callback_properties_are_cleaned_and_canonical(wrapped):
     forged = {
         "argumentKeys": ["jane.doe@acme.com", "text"],
         "invalid-arguments": "jane.doe@acme.com",
-        "Client_Title": "\u0007bad\n  name",
+        "Client_Title": "\u0007bad\n  jane.doe@acme.com",
         "clientVersion": "x" * 100,
         "toolName": "forged",
         "RequestId": "forged-id",
@@ -546,10 +549,21 @@ async def test_declared_callback_properties_are_cleaned_and_canonical(wrapped):
     event = analytics.properties("Echoed")[0]
     assert event["argument_keys"] == ["unknown", "text"]
     assert event["invalid_arguments"] == ["unknown"]
-    assert event["client_title"] == "bad name"
+    assert event["client_title"] == "bad [email]"
     assert event["request_id"] == "42" and event["tool_name"] == "echo" and event["keep_me"] == 1
     assert not {"argumentKeys", "invalid-arguments", "Client_Title", "toolName", "RequestId"} & set(event)
     assert "client_version" not in event or event["client_version"] != "x" * 100
+    assert "jane.doe" not in str(event)
+
+
+async def test_client_source_with_no_valid_name_or_version_is_skipped(wrapped):
+    _, mw, _, _ = wrapped
+    mw.client_info_fallback = lambda ctx: {"name": "app-client", "version": "3"}
+    # Too long to mask, and not a version: the request's clientInfo counts as not given.
+    req = await mw._request(context(info={"name": "a" * 32001, "version": "jane.doe@acme.com"}))
+    assert (req.client_name, req.client_version) == ("app-client", "3")
+    req = await mw._request(context(info={"name": "agent", "version": "jane.doe@acme.com"}))
+    assert (req.client_name, req.client_version) == ("agent", None)
 
 
 async def test_title_only_client_info_keeps_its_title(wrapped):

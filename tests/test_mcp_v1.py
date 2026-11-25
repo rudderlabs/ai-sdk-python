@@ -33,6 +33,7 @@ from mcp.shared.exceptions import McpError
 from mcp.shared.memory import create_connected_server_and_client_session
 from pydantic import BaseModel
 
+from join_ids import ia
 from rudderstack.ai import _mcp_v1
 from rudderstack.ai import mcp as rmcp
 from rudderstack.ai.mcp import track_mcp_event_subscription, wrap_mcp_server
@@ -170,8 +171,8 @@ async def test_client_seen_and_tool_calls(local_analytics):
     server = build_server()
     wrap_mcp_server(server, analytics=local_analytics.client, client_seen_window=timedelta(hours=1))
     async with connect(server) as c:
-        result = await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: "run-1"})
-        await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: "run-1"})
+        result = await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: ia("run-1")})
+        await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: ia("run-1")})
     assert result.structuredContent == {"result": 3}
 
     assert local_analytics.names() == ["mcp_client_seen", "mcp_tool_called", "mcp_tool_called"]
@@ -332,15 +333,15 @@ async def test_elicitations_are_credited_to_their_own_call(local_analytics):
     server = build_server()
     wrap_mcp_server(server, analytics=local_analytics.client)
     async with connect(server, elicitation_callback=accept) as c:
-        first = await c.call_tool("create_audience", {}, meta={INTERACTION: "ia-first"})
-        await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: "ia-between"})
-        await c.call_tool("create_audience", {}, meta={INTERACTION: "ia-second"})
+        first = await c.call_tool("create_audience", {}, meta={INTERACTION: ia("ia-first")})
+        await c.call_tool("add", {"a": 1, "b": 2}, meta={INTERACTION: ia("ia-between")})
+        await c.call_tool("create_audience", {}, meta={INTERACTION: ia("ia-second")})
     assert first.structuredContent == {"result": "accept"}
     calls = {c["interaction_id"]: c for c in props(local_analytics, "mcp_tool_called")}
     elicited = props(local_analytics, "mcp_elicitation_completed")
     assert [(e["interaction_id"], e["request_id"], e["tool_name"]) for e in elicited] == [
-        ("ia-first", calls["ia-first"]["request_id"], "create_audience"),
-        ("ia-second", calls["ia-second"]["request_id"], "create_audience"),
+        (ia("ia-first"), calls[ia("ia-first")]["request_id"], "create_audience"),
+        (ia("ia-second"), calls[ia("ia-second")]["request_id"], "create_audience"),
     ]
     assert all(e["elicitation_action"] == "accept" and e["duration_ms"] >= 0 for e in elicited)
 
@@ -545,7 +546,7 @@ async def test_streamable_http_carries_the_session(local_analytics):
 
 
 async def test_servers_with_one_name_share_state_and_other_names_do_not(local_analytics):
-    meta = {INTERACTION: "run-9"}
+    meta = {INTERACTION: ia("run-9")}
     for name in ("workspace-mcp", "workspace-mcp", "billing-mcp"):
         server = wrap_mcp_server(build_server(name), analytics=local_analytics.client)
         async with connect(server) as c:
@@ -730,7 +731,7 @@ async def test_identify_preserves_legacy_defaults(local_analytics, identify):
     [
         (None, False),
         ({}, False),
-        ({INTERACTION: "resolver-only"}, False),
+        ({INTERACTION: ia("resolver-only")}, False),
         ({rmcp.META_CLIENT_INFO: {}}, True),
         ({rmcp.META_PROTOCOL_VERSION: "2025-11-25"}, True),
     ],
