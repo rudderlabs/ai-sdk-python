@@ -453,7 +453,7 @@ def _declared_names(value: Any, schema: Mapping[str, Any] | None) -> list[str]:
 
 
 _MAX_SAFE_INTEGER = 9007199254740991
-_PROTOCOL_VERSION = re.compile(r"\d{4}-\d{2}-\d{2}")
+_PROTOCOL_VERSION = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 # The capability names an MCP client can declare; anything else is sent as `unknown`.
 _CLIENT_CAPABILITIES = frozenset({"experimental", "sampling", "elicitation", "roots", "extensions", "tasks"})
 
@@ -535,6 +535,7 @@ def _caller_model(meta: Mapping[str, Any]) -> dict[str, str]:
             and _CALLER_MODEL.fullmatch(value) is not None
             and not lower.startswith(_CALLER_MODEL_UNKNOWN_PREFIXES)
             and not lower.endswith(_CALLER_MODEL_UNKNOWN_EXTENSIONS)
+            and not has_sensitive(value)
         )
         return {"caller_model": value if valid else "unknown", "caller_model_source": "client_metadata"}
     return {}
@@ -555,7 +556,13 @@ def _client_text(value: Any) -> str | None:
     masked = mask_builtin(cleaned)
     if masked is None or has_sensitive(masked):
         return None
-    return masked[:LABEL_MAX_CHARS]
+    return _cut_unexposed(masked, LABEL_MAX_CHARS)
+
+
+def _cut_unexposed(masked: str, max_chars: int) -> str | None:
+    """Cut masked text; ``None`` when the cut exposes a pattern the removed text kept from matching."""
+    cut = masked[:max_chars]
+    return None if has_sensitive(cut) else cut
 
 
 _CLIENT_VERSION = re.compile(r"^[0-9][0-9A-Za-z.+-]{0,31}$")
@@ -1028,7 +1035,7 @@ def _error_message(
     masked = redact_text(trimmed)
     if not masked or has_sensitive(masked):
         return None
-    return masked[:TEXT_MAX_CHARS] or None
+    return _cut_unexposed(masked, TEXT_MAX_CHARS) or None
 
 
 _RESPONSE_TIMEOUT = 10.0
@@ -2695,7 +2702,8 @@ class _Middleware:
         masked = redact_text(text.strip()[: max_chars * 10])
         if masked is None or has_sensitive(masked):
             return None
-        return masked[:max_chars].strip() or None
+        cut = masked[:max_chars].strip()
+        return cut if cut and not has_sensitive(cut) else None  # a cut can expose a pattern
 
     def _declared_event(
         self,

@@ -688,3 +688,17 @@ async def test_known_user_keeps_one_state_across_anonymous_ids(wrapped):
     for _ in range(2):
         await mw(context(session="shared"), error_result)
     assert [p["call_index"] for p in analytics.properties("mcp_tool_called")] == [0, 1]
+
+
+@pytest.mark.parametrize("max_chars", [rmcp.TEXT_MAX_CHARS, rmcp.FEEDBACK_MAX_CHARS])
+def test_agent_text_cut_never_exposes_a_pattern(max_chars):
+    # call_reason, capability_detail and feedback_text: the text past the cut kept the phone from matching.
+    head = "x" * (max_chars - 13)
+    assert rmcp._Middleware._masked(head + " 415-555-0100-9", max_chars) is None
+    assert rmcp._Middleware._masked(head + " 415-555-0100", max_chars + 10) == head + " [phone]"
+
+
+def test_protocol_version_takes_ascii_digits_only():
+    fullwidth = "".join(chr(0xFF10 + int(c)) if c.isdigit() else c for c in "2025-06-18")
+    assert rmcp._protocol_version("2025-06-18") == "2025-06-18"
+    assert rmcp._protocol_version(fullwidth) == "unknown"
