@@ -13,55 +13,55 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any
 
-_KEPT = (Decimal, str, bool, numbers.Number, datetime, date, type(None))
+_KEPT = (Decimal, str, bool, numbers.Number, datetime, date, type(None), bytes, bytearray)
+_DROP = object()
 
 
-def _encodable(value: Any) -> bool:
-    """Whether ``clean()`` keeps ``value`` rather than dropping the key that holds it."""
-    if isinstance(value, (*_KEPT, dict)):
-        return True
+def _plain(value: Any) -> bool:
+    """Whether ``clean()`` takes ``value`` as it is, so nothing needs doing."""
+    if isinstance(value, _KEPT):
+        return True  # bytes with invalid UTF-8 raise out of ``clean()``: reported by type, never logged
+    if isinstance(value, dict):
+        return all(_plain(v) for v in value.values())
     if isinstance(value, (set, list, tuple)):
-        return all(_encodable(v) for v in value)
+        return all(_plain(v) for v in value)
     if isinstance(value, Enum):
-        return _encodable(value.value)
-    if isinstance(value, (bytes, bytearray)):
-        return True  # invalid UTF-8 raises out of ``clean()``: reported by type, never logged
+        return _plain(value.value)
+    return False
+
+
+def _clean(value: Any, dropped: list[Any]) -> Any:
+    """What ``clean()`` sends for ``value``, or ``_DROP`` where it drops (and logs) the key holding it."""
+    if isinstance(value, _KEPT):
+        return value
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if (c := _clean(v, dropped)) is _DROP:
+                dropped.append(k)
+            else:
+                out[k] = c
+        return out
+    if isinstance(value, (set, list, tuple)):
+        items = [_clean(v, dropped) for v in value]
+        return _DROP if any(i is _DROP for i in items) else items
+    if isinstance(value, Enum):
+        return _clean(value.value, dropped)
     try:
-        value.decode("utf-8", "strict")  # what ``clean()`` does with anything else
+        # Decoded here, once, as ``clean()`` would: the client gets the result, never the object.
+        return value.decode("utf-8", "strict")
     except (AttributeError, TypeError):
-        return False  # ``clean()`` drops the key and logs the value
-    except Exception:
-        return True  # raises out of ``clean()``: reported by type, never logged
-    return True
-
-
-def _unchanged(value: Any) -> bool:
-    """Whether ``clean()`` drops nothing inside ``value``."""
-    if isinstance(value, dict):
-        return all(_encodable(v) and _unchanged(v) for v in value.values())
-    if isinstance(value, (set, list, tuple)):
-        return all(_unchanged(v) for v in value)
-    if isinstance(value, Enum):
-        return _unchanged(value.value)
-    return True
-
-
-def _strip(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {k: _strip(v) for k, v in value.items() if _encodable(v)}
-    if isinstance(value, (set, list, tuple)):
-        return [_strip(v) for v in value]  # ``clean()`` sends these as lists too
-    if isinstance(value, Enum):
-        return _strip(value.value)
-    return value
+        return _DROP
 
 
 def client_safe(event: str, fields: dict[str, Any]) -> dict[str, Any]:
-    """``fields`` without what the client would drop (and log); the same object when nothing goes."""
-    if _unchanged(fields):
+    """``fields`` without what the client would drop (and log); the same object when it is all plain."""
+    if _plain(fields):
         return fields
-    from ._core import _warn_emit
+    dropped: list[Any] = []
+    cleaned: dict[str, Any] = _clean(fields, dropped)
+    if dropped:
+        from ._core import _warn_emit
 
-    _warn_emit("unencodable_value", "%s had a value with no JSON form; left it out", event)
-    stripped: dict[str, Any] = _strip(fields)
-    return stripped
+        _warn_emit("unencodable_value", "%s had a value with no JSON form; left it out", event)
+    return cleaned

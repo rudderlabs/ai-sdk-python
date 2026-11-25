@@ -31,6 +31,18 @@ class BadDecoder(Opaque):
         raise TypeError("no")
 
 
+class OnceDecoder(Opaque):
+    """Decodes the first time only: the client must not be the one to call it."""
+
+    calls = 0
+
+    def decode(self, *_: Any) -> str:
+        self.calls += 1
+        if self.calls > 1:
+            raise TypeError("again")
+        return "decoded"
+
+
 def _logged(caplog: pytest.LogCaptureFixture) -> str:
     # The client's records at WARNING and above (its DEBUG prints every payload by design), and the SDK's.
     return "\n".join(
@@ -56,8 +68,8 @@ UNENCODABLE: dict[str, Callable[[Any], Any]] = {
 @pytest.mark.parametrize("slot", list(UNENCODABLE))
 @pytest.mark.parametrize(
     "bad",
-    [RuntimeError(SECRET), Opaque(), NoDecoder(), BadDecoder()],
-    ids=["exception", "object", "decode-none", "decode-raises"],
+    [RuntimeError(SECRET), Opaque(), NoDecoder(), BadDecoder(), OnceDecoder()],
+    ids=["exception", "object", "decode-none", "decode-raises", "decode-once"],
 )
 def test_an_unencodable_value_never_reaches_the_clients_log(analytics, monkeypatch, caplog, slot, bad):
     monkeypatch.setenv("RUDDERSTACK_AI_DEBUG", "1")
@@ -109,3 +121,8 @@ def test_an_oversized_event_never_reaches_the_clients_log(analytics, monkeypatch
     OVERSIZED[case]()
     analytics.server.reset()
     assert "8812" not in _logged(caplog)
+
+
+def test_a_decodable_value_is_sent_decoded(analytics):
+    start_interaction(user_id="u").end(extra_properties={"note": OnceDecoder()})
+    assert analytics.one("ai_response_received")["properties"]["note"] == "decoded"

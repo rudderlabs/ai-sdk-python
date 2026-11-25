@@ -20,7 +20,6 @@ from typing import Any, Literal, cast
 from . import _span_registry
 from ._call_content import _Pass, byte_free, capture_attributes, capture_value
 from ._capture import SpanKinds, resolve_capture
-from ._json_safe import client_safe
 from ._span_normalized import span_delivery_core, span_message
 from ._span_otlp import TOOL_SPAN_MARKER_KEYS, admits_attribute, is_tool_span, span_kinds
 from ._version import __version__
@@ -804,8 +803,8 @@ def _send(handle: SpanHandle, error: Any, failed: bool, content_masked: bool) ->
             user_id=message.get("userId"),
             anonymous_id=message.get("anonymousId"),
             event=message["event"],
-            properties=client_safe(message["event"], message["properties"]),
-            context=client_safe(message["event"], message["context"]),
+            properties=message["properties"],
+            context=message["context"],
             message_id=message["messageId"],
             timestamp=datetime.fromtimestamp(end // 1_000_000 / 1000, UTC),
         )
