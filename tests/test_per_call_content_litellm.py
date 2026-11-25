@@ -1,4 +1,4 @@
-"""Per-call content of ``ai_llm_response_received`` for the LiteLLM wrapper (SDK-6798)."""
+"""Per-call content of ``ai_llm_response_received`` for the LiteLLM wrapper."""
 
 import importlib
 import json

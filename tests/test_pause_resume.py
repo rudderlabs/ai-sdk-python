@@ -181,7 +181,7 @@ def test_finalizer_supplied_pause_remains_resumable(analytics):
 
 def test_pause_redactor_added_tools_emit_before_segment_is_cleared(analytics):
     def redact(text):
-        # With an ID the pause would wait on it (SDK-6017); without one it is counted now.
+        # With an ID the pause would wait on it; without one it is counted now.
         interaction.record_tool_call(tool_names=["lookup"])
         return text
 
@@ -885,7 +885,7 @@ def test_all_callback_types_release_lock_and_allow_lifecycle_reentry(analytics, 
     interaction.record_call(
         provider="openai", model="m", response_id="initial", input_tokens=10, output_tokens=2
     )
-    # No ID: the pause does not wait on it (SDK-6017), so its rules run at pause.
+    # No ID: the pause does not wait on it, so its rules run at pause.
     interaction.record_tool_call(tool_names=["lookup"])
 
     class BufferedStream:
@@ -981,7 +981,7 @@ def test_capped_usage_is_published_before_on_error_can_pause(analytics, kind):
         record(interaction)
     else:
         interaction.record_tool_call(tool_call_ids=["a"], tool_names=["a"])
-        # Ran already: the pause does not wait on it (SDK-6017).
+        # Ran already: the pause does not wait on it.
         interaction.record_tool_result("a", error=False)
         # No ID: the pause does not wait on it either, so it is folded past the cap and counted now.
         interaction.record_tool_call(tool_names=["b"])
@@ -1375,7 +1375,7 @@ def test_span_output_is_published_before_on_error_can_pause(analytics):
 
 
 def test_repeated_pending_tool_id_resumes_a_paused_run(analytics, monkeypatch):
-    """Any tool record resumes a paused run, a known ID too, as in Node.js and Go (SDK-6017)."""
+    """A tool record resumes a paused run even when its ID is already known."""
     interaction = start_interaction(user_id="u", emit_prompt=False)
     send = interaction._send
 

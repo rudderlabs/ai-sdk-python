@@ -1,4 +1,4 @@
-"""SDK-6017 (D2): a tool call the pause waits on is counted once, in the segment that runs it."""
+"""Pending tools count and emit their declared events once in the resumed segment."""
 
 import json
 import threading

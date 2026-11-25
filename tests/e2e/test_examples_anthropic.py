@@ -1,13 +1,4 @@
-"""Anthropic examples: extended thinking with a one-hour prompt cache, Bedrock and Vertex AI, SDK retries.
-
-``-m e2e`` runs each example's real client against the cassette shared with the Node.js SDK
-(spec/fixtures/cassettes/examples/node-anthropic-thinking-cache.json,
-node-anthropic-cloud-{bedrock,vertex}.json, node-provider-retries.json), replayed by the mock LLM
-server, and checks every field against the cassette.
-``-m live`` runs it against the real API behind the recording proxy and checks the events against that
-recording; each live run is skipped without its credentials. Expected values come from the cassette, never
-from what the SDK emitted.
-"""
+"""Anthropic examples cover thinking, prompt caching, cloud deployments and retries."""
 
 from __future__ import annotations
 
@@ -79,11 +70,7 @@ def round8(value: float) -> float:
 
 
 def expected_cost(calls: list[dict[str, int]], price: dict[str, float]) -> float:
-    """``total_cost_usd`` of ``calls``, each rounded to 8 decimals as the SDKs price it.
-
-    ``input`` includes cached and cache-write tokens; ``cache_write_1h`` is the part of ``cache_write``
-    written to Anthropic's 1-hour cache.
-    """
+    """``total_cost_usd`` of ``calls``, each rounded to 8 decimals as the SDKs price it."""
     write = price.get("cache_write_per_mtok", price["input_per_mtok"])
     total = 0.0
     for usage in calls:
@@ -140,10 +127,7 @@ def replayed(
 def recorded_live(
     server: MockServer, example: str, upstream: str, env: dict[str, str], save_as: str, events: int = 2
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Run ``example`` against the real API behind the recording proxy: its events and the recording.
-
-    ``env`` values may contain ``{proxy}``, replaced by the proxy's URL.
-    """
+    """Run ``example`` against the real API behind the recording proxy: its events and the recording."""
     write_key = f"wk_{example}_live_{uuid.uuid4().hex[:6]}"
     with RecordingProxy(upstream) as proxy:
         run_env = example_env(server, write_key, False, "ANTHROPIC") | {

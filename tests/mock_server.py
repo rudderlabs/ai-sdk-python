@@ -1,21 +1,4 @@
-"""Local stand-in for the OpenAI, Anthropic, Google Gen AI, Bedrock Runtime and RudderStack data plane APIs.
-
-Tests and the example apps point the real SDK clients at this server (``OPENAI_BASE_URL``,
-``ANTHROPIC_BASE_URL``, ``AWS_ENDPOINT_URL_BEDROCK_RUNTIME``, the RudderStack data plane URL), so
-everything above the socket is the real code path. Standard library only, so it runs before any
-dependency is installed.
-
-By default it answers like a tiny model: it calls the first tool offered when no tool result
-is in the conversation yet, otherwise it answers in text. Gemini requests replay
-``spec/fixtures/cassettes/google-genai.json`` in order (``mock-rate-limited`` gets a 429). Tests that
-need exact payloads queue them with :meth:`MockServer.script`.
-Bedrock Converse replays the recorded (or synthetic) cassette
-``spec/fixtures/cassettes/bedrock-converse.json``.
-
-Run it standalone to try the examples without API keys::
-
-    python tests/mock_server.py --port 8787
-"""
+"""Local provider API and RudderStack data plane replies for real SDK clients."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Completion safety and privacy decisions D33-D37."""
+"""Span completion preserves terminal outcomes, privacy and flush ordering."""
 
 from __future__ import annotations
 

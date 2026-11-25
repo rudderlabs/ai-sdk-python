@@ -1,10 +1,4 @@
-"""A small benchmark runner, the Python twin of the Node.js SDK's ``bench/harness.ts``.
-
-Baseline and SDK batches run interleaved, so drift on a shared runner hits both. Per-op wall time
-comes from individual samples (p50, p99), CPU time from ``time.process_time_ns`` per batch.
-Allocation pressure is reported as extra GC runs per 10k ops, and, from a separate pass under
-``tracemalloc``, as the extra peak memory one op needs and the memory still held per op afterwards.
-"""
+"""A small benchmark runner, the Python twin of the Node.js SDK's ``bench/harness.ts``."""
 
 from __future__ import annotations
 

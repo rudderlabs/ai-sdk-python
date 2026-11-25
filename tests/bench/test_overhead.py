@@ -1,10 +1,4 @@
-"""Per-interaction and per-MCP-call overhead: ``uv run pytest -m bench tests/bench``.
-
-BENCH_OPS and BENCH_BATCHES scale it; ``-k`` picks scenarios. The same scenario IDs run in the
-Node.js and Go SDKs. Timings are only reported. With BENCH_GATE=1 (CI), each scenario's extra peak
-memory per op must stay within memory_budget.json: measured on CPython 3.12 plus 25%, as
-tracemalloc's byte counts repeat from run to run. Raise a ceiling only for a change that needs it.
-"""
+"""Per-interaction and per-MCP-call overhead: ``uv run pytest -m bench tests/bench``."""
 
 from __future__ import annotations
 

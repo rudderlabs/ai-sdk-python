@@ -1,4 +1,4 @@
-"""Per-call content of ``ai_llm_response_received`` for the OpenAI and Anthropic wrappers (SDK-6798)."""
+"""Per-call content of ``ai_llm_response_received`` for the OpenAI and Anthropic wrappers."""
 
 from __future__ import annotations
 

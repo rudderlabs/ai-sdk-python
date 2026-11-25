@@ -1,10 +1,4 @@
-"""Cross-SDK conformance: run every scenario of spec/fixtures/conformance-v0.4.json.
-
-The fixture is shared byte for byte with the Node.js SDK (@rudderstack/ai); its format is
-described next to it in spec/fixtures/FIXTURE-FORMAT.md. Each scenario runs
-the real SDKs against the mock server with its exact replies; the emitted events are
-normalised and compared with ``expected``.
-"""
+"""Cross-SDK conformance: run every scenario of spec/fixtures/conformance-v0.4.json."""
 
 from __future__ import annotations
 
@@ -754,11 +748,7 @@ class Driver:
 
 
 class FrameTransport(Transport):
-    """The ``claude`` CLI's stream-JSON side, scripted: answers control requests, then plays ``frames``.
-
-    A ``{"type": "prompt"}`` frame makes the app's prompt iterable yield that text, and the transport waits
-    for the SDK to write it before playing on (streaming input). Otherwise play starts with the prompt.
-    """
+    """The ``claude`` CLI's stream-JSON side, scripted: answers control requests, then plays ``frames``."""
 
     def __init__(self, frames: list[dict[str, Any]], *, streaming: bool) -> None:
         self.frames = frames
@@ -880,7 +870,7 @@ def normalise(
         for key, kind in ALIASED.items():
             if key in props:
                 props[key] = alias(kind, props[key])
-        # Scenarios from before SDK-6798 do not list call_index; per_call_content ones do.
+        # Legacy scenarios omit call_index; per_call_content scenarios include it.
         if not per_call_content and event["event"] == "ai_llm_response_received":
             props.pop("call_index", None)
         for key in (

@@ -35,7 +35,7 @@ def test_an_invalid_option_value_is_logged_by_type_only(analytics, monkeypatch, 
     for bad in ("my order 8812 never arrived", RuntimeError("card 4111 1111 1111 1111 declined")):
         OPTIONS[option](bad)
     analytics.server.reset()  # a non-standard action_type is sent as given, outside the spec
-    # The SDK's own records; the RudderStack client's warnings about forwarded values are SDK-7221.
+    # The SDK's own records; the RudderStack client handles its forwarded-value warnings separately.
     logged = "\n".join(r.getMessage() for r in caplog.records if r.name.startswith("rudderstack.ai"))
     assert option in logged
     assert "8812" not in logged

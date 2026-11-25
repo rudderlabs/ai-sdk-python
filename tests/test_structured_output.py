@@ -1,4 +1,4 @@
-"""SDK-6911 shared recognition, lifecycle, wire payload and span parity."""
+"""Shared recognition, lifecycle, wire payload and span parity."""
 
 import json
 import logging

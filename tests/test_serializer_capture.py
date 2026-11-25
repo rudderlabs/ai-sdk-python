@@ -1,4 +1,4 @@
-"""SDK-6948 serializer capture regressions and shared contract driver."""
+"""Serializer capture regressions and shared contract driver."""
 
 import json
 from pathlib import Path
@@ -741,12 +741,7 @@ STALE_CLAIMS = ("spans on inspects native fields first",)
 
 
 def audit_declared_documents(setup):
-    """Problems in the documents, claims, backing cases and stale locations a documentation case declares.
-
-    A declared directory stands for any markdown file under it; every other SDK document must itself carry
-    each declared claim, so a document that lacks one cannot pass on another's text. The spec files are
-    shared by all SDKs: they must exist but cannot carry an SDK's wording.
-    """
+    """Problems in the documents, claims, backing cases and stale locations a documentation case declares."""
     import re
 
     root = Path(__file__).parents[1]

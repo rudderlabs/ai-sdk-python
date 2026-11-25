@@ -1,4 +1,4 @@
-"""capture-policy-v0.1.json: resolution, invalid values and custom properties (SDK-6888)."""
+"""Capture-policy-v0.1.json: resolution, invalid values and custom properties."""
 
 from __future__ import annotations
 

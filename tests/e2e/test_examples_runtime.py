@@ -1,10 +1,4 @@
-"""Runtime-shape examples: cookieless bots, failed streams and a serverless handler.
-
-``-m e2e`` replays each example's cassette (spec/fixtures/cassettes/examples/python-<example>.json)
-through the mock LLM server; ``-m live`` runs the example against the Anthropic API behind the
-recording proxy and checks the events against that recording. Expected values always come from
-the cassette, never from what the SDK emitted.
-"""
+"""Runtime-shape examples: cookieless bots, failed streams and a serverless handler."""
 
 from __future__ import annotations
 

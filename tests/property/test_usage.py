@@ -1,5 +1,4 @@
-"""Property tests for provider usage parsing: whatever a provider puts in its usage field, the app
-gets the provider SDK's result unchanged and every event the SDK sends still conforms to the spec."""
+"""Provider usage parsing preserves raw SDK outcomes and conforming events."""
 
 from __future__ import annotations
 
@@ -47,9 +46,7 @@ def check(
     http: Any = httpx,
     rejects: bool = False,
 ) -> None:
-    """Runs ``call`` on the raw and the wrapped client: the app sees the same result or the same error
-    (a provider SDK that ``rejects`` odd usage fails the call itself), and the SDK sends one
-    conforming answer."""
+    """Raw and wrapped clients produce the same result or error and one conforming response."""
     rudderstack.ai.configure(analytics=analytics, capture_content=False, emit_spans=False)
     analytics.events.clear()
     raw = outcome(lambda: call(make(answering(body, http))))

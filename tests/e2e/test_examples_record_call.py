@@ -1,8 +1,4 @@
-"""The record-call example: ai_interaction + record_call around a plain HTTP call to Cohere's Chat API.
-
-``-m e2e`` points the example at a local stand-in for ``POST /v2/chat`` (Cohere's documented v2 response
-shape) and the mock data plane; the answer must carry the reported tokens and the registered price.
-"""
+"""The record-call example: ai_interaction + record_call around a plain HTTP call to Cohere's Chat API."""
 
 from __future__ import annotations
 

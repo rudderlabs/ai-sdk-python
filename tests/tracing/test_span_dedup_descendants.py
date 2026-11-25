@@ -1,4 +1,4 @@
-"""Descendants of a covered OTel model span, and children already sent under it (SDK-6799 part 3)."""
+"""Descendants of a covered OTel model span, and children already sent under it."""
 
 from __future__ import annotations
 

@@ -1,9 +1,4 @@
-"""The LiteLLM proxy example: wrap_openai(provider="litellm") against a replayed proxy response.
-
-``-m e2e`` replays spec/fixtures/cassettes/examples/node-litellm-proxy.json (shared with the Node.js SDK's
-examples/litellm-proxy): one call to a model group the proxy failed over, named by its
-``x-litellm-model-name`` header and priced by its ``x-litellm-response-cost``.
-"""
+"""The LiteLLM proxy example: wrap_openai(provider="litellm") against a replayed proxy response."""
 
 from __future__ import annotations
 

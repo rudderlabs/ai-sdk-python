@@ -1,8 +1,4 @@
-"""Examples against a local model (``-m ollama``, ``-m litellm``), checked against the recorded responses.
-
-Need Ollama on 127.0.0.1:11434 with qwen3:1.7b and, for ``litellm``, LiteLLM on 127.0.0.1:4000
-(tests/litellm/config.yaml). CI starts both: .github/actions/setup-ollama and setup-litellm.
-"""
+"""Local-model examples conform to their recorded provider responses."""
 
 from __future__ import annotations
 

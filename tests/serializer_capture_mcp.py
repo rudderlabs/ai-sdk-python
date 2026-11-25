@@ -1,8 +1,4 @@
-"""Real MCP adapter exercises for the shared serializer fixture's round-1 scenarios.
-
-mcp 2.x is the installed line, so the 1.x adapter runs its real request handler (``_handle``) and response
-writer (``_InitializeWriter``) against a 2.x server; the v2 adapter runs the real dispatcher write.
-"""
+"""Real MCP adapter exercises preserve serializer views and response-write timing."""
 
 import importlib
 from datetime import datetime

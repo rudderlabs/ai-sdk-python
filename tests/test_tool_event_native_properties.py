@@ -1,4 +1,4 @@
-"""SDK-6942: native bytes inside attribute-bearing objects never reach declared tool event properties."""
+"""Native binary values never reach declared tool event properties."""
 
 from __future__ import annotations
 

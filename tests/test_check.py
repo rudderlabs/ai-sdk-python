@@ -1,8 +1,4 @@
-"""The migration check (python -m rudderstack.ai.check) and the recording client.
-
-spec/fixtures/migration-check-v0.1.json is shared byte for byte with the Node.js and Go checkers;
-its format and output rules: spec/fixtures/MIGRATION-CHECK-FORMAT.md.
-"""
+"""The migration check (python -m rudderstack.ai.check) and the recording client."""
 
 import io
 import json

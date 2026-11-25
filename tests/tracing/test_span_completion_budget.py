@@ -1,4 +1,4 @@
-"""An SDK span that replaced or covered an OTel span sheds rather than drops for size (SDK-6799 part 3)."""
+"""An SDK span that replaced or covered an OTel span sheds rather than drops for size."""
 
 from __future__ import annotations
 

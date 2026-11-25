@@ -1,4 +1,4 @@
-"""Review-thread regressions for the serializer capture series (round 2)."""
+"""Classifiers and paused tools consume the captured serializer view."""
 
 import json
 

@@ -1,14 +1,4 @@
-"""The MCP examples end to end: real servers over stdio and Streamable HTTP, on both protocol eras.
-
-``-m e2e``: ``examples/mcp-server``, ``examples/mcp-server-lowlevel`` and (in the ``mcp1`` group, ``mcp``
-1.x) ``examples/mcp-server-fastmcp-v1`` drive their ``server.py`` as an AI client would;
-``examples/openai-agents-mcp`` runs an agent (scripted mock model) against ``examples/mcp-server``. The
-server processes send their events to the mock data plane, where each one is validated against the v0.4
-schema.
-
-``-m live``: each example against the real data plane in ``RUDDERSTACK_WRITE_KEY`` /
-``RUDDERSTACK_DATA_PLANE_URL`` (the agent also against the OpenAI API); skipped without them.
-"""
+"""The MCP examples end to end: real servers over stdio and Streamable HTTP, on both protocol eras."""
 
 from __future__ import annotations
 

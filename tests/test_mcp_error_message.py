@@ -1,4 +1,4 @@
-"""SDK-6887 fixture and real-server parity on both MCP SDK lines and every adapter."""
+"""Fixture and real-server parity on both MCP SDK lines and every adapter."""
 
 from __future__ import annotations
 

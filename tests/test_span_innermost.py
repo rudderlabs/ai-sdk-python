@@ -1,4 +1,4 @@
-"""The innermost active SDK span, ambient or framework-resolved, is the parent and owner (SDK-6799 D2)."""
+"""The innermost active SDK span, ambient or framework-resolved, is the parent and owner."""
 
 from __future__ import annotations
 

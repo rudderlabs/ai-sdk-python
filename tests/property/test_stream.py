@@ -1,6 +1,4 @@
-"""Property tests for stream parsing, seeded from the recorded streams in spec/fixtures/cassettes:
-however the bytes are split, the app and the data plane see the same thing; however a stream is cut
-short or corrupted, the app sees exactly what the provider SDK alone gives it."""
+"""Split, truncated and corrupted streams preserve the raw provider SDK outcome."""
 
 from __future__ import annotations
 

@@ -1,8 +1,4 @@
-"""Shared framework lifecycle driver and deterministic spans-off product snapshots.
-
-Run against main with PYTHONPATH pointing at its src directory. Symbolic identities
-come from framework inputs, independently of expected emission order.
-"""
+"""Shared framework lifecycle driver and deterministic spans-off product snapshots."""
 
 from __future__ import annotations
 

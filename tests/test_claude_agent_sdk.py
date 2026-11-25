@@ -1,7 +1,4 @@
-"""The real Claude Agent SDK ``query()`` against a scripted CLI transport (no subprocess, no network).
-
-The examples' end-to-end tests run the bundled Claude Code CLI against the mock API instead.
-"""
+"""The real Claude Agent SDK ``query()`` against a scripted CLI transport (no subprocess, no network)."""
 
 import asyncio
 import contextlib

@@ -1,9 +1,4 @@
-"""Shared fixtures.
-
-Events go through a real ``rudderstack.analytics`` client (sync mode) to the local mock
-data plane, and provider SDKs talk to the local mock model APIs: only the network
-endpoints are fake. Every spec event received is validated against the v0.4 JSON schema.
-"""
+"""Shared fixtures."""
 
 from __future__ import annotations
 

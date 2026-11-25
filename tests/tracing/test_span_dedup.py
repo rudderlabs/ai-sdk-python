@@ -1,8 +1,4 @@
-"""One span per call when emit_spans and the span processor both see it (SDK-6799 part 3).
-
-The SDK span is the one sent when it can be sent: an OTel model-call span inside an SDK call is dropped by
-every RudderStack processor, and the first direct SDK call inside an outer one takes its IDs.
-"""
+"""One span per call when emit_spans and the span processor both see it."""
 
 from __future__ import annotations
 

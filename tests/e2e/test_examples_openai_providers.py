@@ -1,10 +1,4 @@
-"""OpenAI provider examples: the Responses API and Azure OpenAI.
-
-``-m e2e`` runs each example's real client against its cassette (spec/fixtures/cassettes/examples/
-node-*.json, shared with the Node.js SDK) replayed by the mock LLM server; ``-m live`` runs it against
-the real API behind the recording proxy and checks the events against that recording. Expected
-values come from the cassette, never from what the SDK emitted.
-"""
+"""OpenAI provider examples: the Responses API and Azure OpenAI."""
 
 from __future__ import annotations
 
@@ -57,10 +51,7 @@ def expected_cost(calls: list[dict[str, int]], price: dict[str, float]) -> float
 
 
 def mock_env(server: MockServer, write_key: str, env: dict[str, str]) -> dict[str, str]:
-    """The examples' mock environment plus ``env``, without the caller's Azure settings.
-
-    With an Azure endpoint, OPENAI_BASE_URL is dropped: AzureOpenAI would take it over the endpoint.
-    """
+    """The examples' mock environment plus ``env``, without the caller's Azure settings."""
     base = example_env(server, write_key, False, "OPENAI")
     azure = "AZURE_OPENAI_ENDPOINT" in env
     skip = ("AZURE_", "OPENAI_BASE_URL") if azure else ("AZURE_",)

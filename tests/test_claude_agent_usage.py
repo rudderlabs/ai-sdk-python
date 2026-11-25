@@ -1,4 +1,4 @@
-"""SDK-6111 (Claude Agent SDK adapter): turn extras across deployed-ID rows, provider hints, dated rows."""
+"""Claude Agent usage retains deployed model IDs, provider hints and turn extras."""
 
 import asyncio
 import copy

@@ -1,4 +1,4 @@
-"""Python siblings of the SDK-6948 first Go review findings."""
+"""Serializer capture preserves native field selection and pending tool content."""
 
 from dataclasses import dataclass
 

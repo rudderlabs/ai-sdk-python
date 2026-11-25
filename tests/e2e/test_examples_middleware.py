@@ -1,8 +1,4 @@
-"""The Django and Flask middleware examples: a real dev server, identity from the browser SDK's cookies.
-
-``-m e2e`` starts each example's server against the mock LLM server and data plane and posts one chat
-request carrying the RudderStack JavaScript SDK (v3) cookies; the events must carry that identity.
-"""
+"""Django and Flask examples forward browser-cookie identity through real dev servers."""
 
 from __future__ import annotations
 

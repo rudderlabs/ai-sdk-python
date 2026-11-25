@@ -1,4 +1,4 @@
-"""capture_content per feature through the public API (SDK-6888); mirrors the Node.js SDK's tests."""
+"""Capture_content per feature through the public API; mirrors the Node.js SDK's tests."""
 
 from __future__ import annotations
 

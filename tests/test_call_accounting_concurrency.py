@@ -1,4 +1,4 @@
-"""Second-review variants for SDK-6942."""
+"""Concurrent call enrichment preserves authoritative usage, flags and pricing."""
 
 import json
 import threading

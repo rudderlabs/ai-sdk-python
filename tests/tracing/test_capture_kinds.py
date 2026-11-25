@@ -1,4 +1,4 @@
-"""capture-policy-v0.1.json span kinds: messages, tool_calls and http per kind (SDK-6888)."""
+"""Capture-policy-v0.1.json span kinds: messages, tool_calls and http per kind."""
 
 from __future__ import annotations
 

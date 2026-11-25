@@ -242,7 +242,7 @@ def test_pending_rules_evaluate_at_pause_once_outside_lock(analytics, monkeypatc
     def deliver(event, props, timestamp=None):
         send(event, props, timestamp)
         if event == "ai_response_received":
-            # Without a result it has no ID either: the pause would wait on it (SDK-6017) and leave
+            # Without a result it has no ID either: the pause would wait on it and leave
             # its rules for the result.
             tool_id = "a" if has_result else None
             run.record_tool_call(tool_names=["lookup"], tool_call_ids=[tool_id], tool_args=[{"kind": "list"}])

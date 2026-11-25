@@ -1,8 +1,4 @@
-"""No ``__name`` in the package: CPython 3.12.0-3.12.3 mangle it with the wrong class after a generic class.
-
-gh-119395 (fixed in 3.12.4) mangles names after a generic class as if inside it, even outside any class, and a
-generic class nested in a class body changes how the rest of that body is mangled.
-"""
+"""Private generic-class names avoid CPython 3.12.0-3.12.3 name-mangling defects."""
 
 from __future__ import annotations
 

@@ -1,10 +1,4 @@
-"""MCP server events (rudderstack.ai.mcp) against a real ``mcp`` server and client.
-
-Both protocol eras run for real: ``Client(mode="legacy")`` performs the ``initialize`` handshake
-(2025-11-25, or 2025-06-18 with the client's offer pinned), ``Client(mode="2026-07-28")`` sends the
-stateless per-request ``_meta`` envelope. Every event is validated against the v0.4 schema by the
-``local_analytics`` fixture.
-"""
+"""MCP server events (rudderstack.ai.mcp) against a real ``mcp`` server and client."""
 
 from __future__ import annotations
 
@@ -1951,7 +1945,7 @@ def test_mcp_events_identity_through_identify(local_analytics):
     assert events[0]["properties"]["account_id"] == "acme"
 
 
-# --------------------------------------------------------------------------- containment (SDK-5687)
+# --------------------------------------------------------------------------- containment
 
 
 class Boom(Exception):
@@ -2050,7 +2044,7 @@ def test_track_mcp_event_subscription_never_raises(local_analytics, errors):
     assert infos(errors) == [{"kind": "internal", "where": "mcp.track_mcp_event_subscription"}]
 
 
-# --------------------------------------------------------------------------- limits (SDK-5687)
+# --------------------------------------------------------------------------- limits
 
 
 def limited(entries: int) -> list[Any]:

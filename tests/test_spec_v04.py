@@ -1,7 +1,4 @@
-"""Spec v0.4 core behaviour: statuses, pause reasons, surface, attachments, cost detail, scores.
-
-Mirrors the Node.js SDK's test/spec-v04.test.ts, so both SDKs are held to the same rules.
-"""
+"""Spec v0.4 core behaviour: statuses, pause reasons, surface, attachments, cost detail, scores."""
 
 from __future__ import annotations
 

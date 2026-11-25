@@ -225,7 +225,7 @@ def test_batch_config_tunes_the_batch_processor(server: MockServer, rudder_clien
     provider.shutdown()
 
 
-# --------------------------------------------------------------------------- containment (SDK-5687)
+# --------------------------------------------------------------------------- containment
 
 
 def _boom(*args: Any, **kwargs: Any) -> Any:
@@ -289,7 +289,7 @@ def test_a_failing_classification_wait_never_fails_flush_or_shutdown(
     assert len(server.events) == 1
 
 
-# --------------------------------------------------------------------------- limits (SDK-5687)
+# --------------------------------------------------------------------------- limits
 
 
 def _limited(entries: int) -> list[Any]:

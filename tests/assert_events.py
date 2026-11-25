@@ -161,11 +161,7 @@ def assert_cassette_runs(
     provider: str,
     overrides: list[dict[str, Any]] | None = None,
 ) -> None:
-    """``assert_cassette_events`` for one answer spread over processes (a LangGraph run paused at
-    ``interrupt()`` and resumed elsewhere): each run's events are checked on their own, the cassette's
-    calls are split among all runs' responses in order, and ``overrides[i]`` replaces expected values
-    of the i-th response (e.g. ``{"status": "paused"}``).
-    """
+    """Check each resumed run against its share of cassette calls and optional response overrides."""
     responses = [e for run in runs for e in run if e.get("event") == "ai_response_received"]
     expected = iter(expected_interactions(provider_facts(cassette), responses))
     extra = iter(overrides or [])

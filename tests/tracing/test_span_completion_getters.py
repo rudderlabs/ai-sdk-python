@@ -1,8 +1,4 @@
-"""A completion failure after an SDK span suppressed an OTel span still sends one span (SDK-6799 part 3).
-
-Caller-owned values (exceptions, integration attributes) are read one field at a time; if the full
-message still cannot be built, the admitted core goes out with the final IDs, timing and status.
-"""
+"""A completion failure after an SDK span suppressed an OTel span still sends one span."""
 
 from __future__ import annotations
 

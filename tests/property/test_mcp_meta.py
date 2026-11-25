@@ -35,7 +35,7 @@ def hex_field(length: int) -> st.SearchStrategy[str]:
 traceparent = st.tuples(hex_field(32), hex_field(16), st.sampled_from(["00", "01"])).map(
     lambda t: (t[0], f"00-{t[0]}-{t[1]}-{t[2]}")
 )
-# IDs as an agent sends them: a UUID or 32 hex digits, in either case (SDK-6943).
+# IDs as an agent sends them: a UUID or 32 hex digits, in either case.
 ids = (
     st.uuids().map(str)
     | st.uuids().map(lambda u: str(u).upper())

@@ -1,4 +1,4 @@
-"""Review-thread regressions for the serializer capture series (round 3)."""
+"""Streamed tool arguments retain their captured serializer views and call ordering."""
 
 import json
 

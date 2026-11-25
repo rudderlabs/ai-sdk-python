@@ -1,8 +1,4 @@
-"""SDK-6870: a server's own request_capability / submit_feedback, cancelled during the per-call listing.
-
-The SDK-handled tools of the same name stay off: a native tool's cancelled first call is an ordinary
-counted call, so its retry gets call_index 1 and retry_count 1, as in the Node.js SDK.
-"""
+"""A server's own request_capability / submit_feedback, cancelled during the per-call listing."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Per-call content and ``call_index`` on ``ai_llm_response_received`` (SDK-6798), via ``record_call``."""
+"""Per-call content and ``call_index`` on ``ai_llm_response_received``, via ``record_call``."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Maintainer decisions D25-D32: invocation lifetime and compatibility."""
+"""Span invocation lifetime, cancellation and duplicate wrapping preserve ownership."""
 
 from __future__ import annotations
 

@@ -1,10 +1,4 @@
-"""Agent framework examples (LangGraph, Deep Agents, Claude Agent SDK subagents and MCP) end to end.
-
-``-m e2e`` replays each example's cassette (spec/fixtures/cassettes/examples/python-<example>.json)
-through the mock LLM server; ``-m live`` runs it against the real API through the recording proxy and
-writes the recording to artifacts/cassettes/examples/. Either way the events are checked against the
-calls in the cassette, never against hard-coded copies of what the SDK sent.
-"""
+"""Agent framework examples (LangGraph, Deep Agents, Claude Agent SDK subagents and MCP) end to end."""
 
 from __future__ import annotations
 
@@ -78,12 +72,7 @@ def _task_targets(response: dict[str, Any]) -> list[str]:
 
 
 def _deep_agents_calls(cassette: dict[str, Any]) -> list[dict[str, Any]]:
-    """Each recorded call with the agent that made it, its provider label, cost and ``task`` targets.
-
-    Gemini calls are the researcher's (the only agent on Gemini). Anthropic calls are the root's, except
-    that after the root asks for ``billing``, the calls up to and including billing's final answer (no
-    tool calls) are billing's.
-    """
+    """Each recorded call with the agent that made it, its provider label, cost and ``task`` targets."""
     calls = []
     billing = 0
     for interaction in cassette["interactions"]:

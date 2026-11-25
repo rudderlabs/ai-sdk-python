@@ -1,4 +1,4 @@
-"""Maintainer decisions D17-D24 and regressions for other SDK findings."""
+"""Span ownership, failure containment and completion preserve event compatibility."""
 
 from __future__ import annotations
 

@@ -1,16 +1,4 @@
-"""Run every example app end to end and validate what reached the data plane.
-
-``-m e2e``: model APIs and the data plane are the local mock; no keys needed.
-``-m live``: real OpenAI / Anthropic / Gemini / Bedrock APIs (keys and AWS credentials from the
-environment), mock data plane, so the emitted events can still be inspected. Examples whose key is
-missing are skipped.
-
-The examples with a cassette (spec/fixtures/cassettes/examples/python-*.json) are also checked
-field by field: ``-m e2e`` replays the cassette; ``-m live`` and the local-model tiers record the
-run through a proxy and check the events against what the provider returned.
-
-Requires the examples' dependencies: ``uv sync --all-packages --all-extras``.
-"""
+"""Run every example app end to end and validate what reached the data plane."""
 
 from __future__ import annotations
 

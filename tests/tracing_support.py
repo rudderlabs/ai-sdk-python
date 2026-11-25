@@ -1,8 +1,4 @@
-"""Helpers for the tracing tests: the checks every ``ai_otel_span`` event must pass (the JSON schema
-and a strict OTLP/JSON parse) and a real tracer provider wired to the exporter.
-
-Imports OpenTelemetry: only the tracing tests import it, and they skip without the ``tracing`` extra.
-"""
+"""Real tracer providers, schema checks and strict OTLP/JSON validation for tracing tests."""
 
 from __future__ import annotations
 
@@ -78,11 +74,7 @@ def _hex_to_b64(holder: dict[str, Any], key: str, size: int) -> None:
 
 
 def parse_otlp(otlp: dict[str, Any]) -> ExportTraceServiceRequest:
-    """Parse OTLP/JSON with the official protobuf definitions, rejecting unknown fields.
-
-    OTLP/JSON differs from the plain protobuf JSON mapping only in hex trace/span ids, so convert
-    those (asserting they are hex) and let ``ParseDict`` check everything else.
-    """
+    """Parse OTLP/JSON with the official protobuf definitions, rejecting unknown fields."""
     data = copy.deepcopy(otlp)
     for resource_spans in data["resourceSpans"]:
         for scope_spans in resource_spans["scopeSpans"]:
