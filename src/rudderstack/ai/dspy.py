@@ -28,8 +28,7 @@ _settings_get: Any = None
 
 
 def _finish_sentinel(instance: Any) -> bool:
-    # Preserve real application tools named finish. ReAct creates this lambda
-    # inside its constructor; its callback has no parent Module instance.
+    # Match ReAct's constructor lambda to preserve real application tools named finish.
     function = getattr(instance, "func", None)
     return (
         getattr(instance, "name", None) == "finish"
@@ -39,8 +38,7 @@ def _finish_sentinel(instance: Any) -> bool:
 
 
 def _langchain_owns(instance: Any) -> bool:
-    # DSPy's adapter closes over the actual BaseTool. Only delegate when the
-    # RudderStack handler is present in its own or inherited invocation config.
+    # Delegate the closed-over BaseTool only when its own/inherited config has the RudderStack handler.
     function = getattr(instance, "func", None)
     if (
         function is None
@@ -95,8 +93,7 @@ class _Tools:
                 if interaction.capture_content
                 else None
             )
-        # Requests retain arguments for tool rules even with capture disabled.
-        # Compare those to execution inputs before masking; retain no extra content.
+        # Match tool-rule arguments before masking even with capture disabled; retain no extra content.
         with interaction._lock:
             # The core stores mcp__server__tool requests as (tool, server); compare the same way.
             tool, server = _core._normalise_tool(name, None)
@@ -186,9 +183,7 @@ def instrument_dspy() -> None:
 
         def get(instance: Any, key: str, default: Any = None) -> Any:
             value = original_get(instance, key, default)
-            # with_callbacks reads settings.get: context overrides REPLACE the
-            # global list in DSPy 3.4.1/3.5.0. Add only ours, without changing
-            # contextual lists or restoring app callbacks intentionally replaced.
+            # Context overrides replace globals; append ours without restoring displaced app callbacks.
             if key == "callbacks" and tools.enabled and not any(c is callback for c in value):
                 return [*value, callback]
             return value

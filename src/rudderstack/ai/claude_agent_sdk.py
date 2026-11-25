@@ -178,8 +178,7 @@ def _canonical_model_id(model: str) -> str:
     value = model.lower()
     if "/" in value:  # Vertex resource IDs can end in /models/<model>
         value = value.rsplit("/", 1)[-1]
-    # Bedrock can prefix Anthropic model IDs as anthropic.* or regional inference profiles like
-    # us.anthropic.*.
+    # Strip Bedrock's Anthropic and regional inference-profile prefixes.
     return re.sub(r"^(?:[a-z0-9-]+\.)*anthropic\.", "", value)
 
 
@@ -210,8 +209,7 @@ def _string(value: Any) -> str | None:
 # Tools that run a subagent (``Agent`` is the newer name of ``Task``).
 _SUBAGENT_TOOLS = frozenset({"Task", "Agent"})
 
-# Relative token prices shared by every Claude model (input 1, cache read 0.1, cache write 1.25,
-# output 5): the SDK prices each model, not each agent, so a model's cost is split by these.
+# Split each model's cost among agents using Claude's relative token prices.
 _PRICE_WEIGHTS = {"input": 1, "cache_read": 0.1, "cache_write": 1.25, "output": 5}
 
 
@@ -680,11 +678,8 @@ def _zeroed(result: Any, model_usage: Mapping[str, Any]) -> bool:
 class _Recorder:
     """Turns a stream's results into calls on an interaction.
 
-    ``model_usage`` and ``total_cost_usd`` are cumulative over a session, so each result is recorded as
-    the difference from the previous one (the caller's baseline, the session's last result in this
-    process, or the previous result of the same stream). Also counts API calls per model and tool calls
-    from the message stream; a tool call's duration runs from its ``tool_use`` block to its
-    ``tool_result``, and its outcome is the result's ``is_error``.
+    Subtract prior cumulative usage/cost (caller baseline, remembered session result, or stream result).
+    Count API calls by model; tool duration spans ``tool_use`` to ``tool_result``; outcome is ``is_error``.
     """
 
     def __init__(
@@ -725,9 +720,7 @@ class _Recorder:
         self.turn_calls: BoundedDict[str, tuple[str, bool, dict[str, Any], str | None]] = BoundedDict(
             "claude-agent-sdk.turnMessages"
         )
-        # Per-call content (only while captured): the draft of each call by message ID, the conversations
-        # seen on the stream (main loop "", subagents by launching tool-use ID) and the prompts
-        # subagents were launched with.
+        # Captured drafts and bounded main/subagent histories, keyed by message and launching tool IDs.
         self.drafts: BoundedDict[str, _Draft] = BoundedDict("claude-agent-sdk.callDrafts")
         self.threads: BoundedDict[str, _Thread] = BoundedDict("claude-agent-sdk.threads")
         self.task_prompts: BoundedDict[str, str] = BoundedDict("claude-agent-sdk.taskPrompts")
@@ -740,8 +733,7 @@ class _Recorder:
         self.last_subagent_message: BoundedDict[str, str] = BoundedDict(
             "claude-agent-sdk.lastSubagentMessage"
         )
-        # Tool-use ID -> tool name, and subagent tool-use ID -> its subagent_type: a subagent's messages
-        # name their launching call. Kept for the stream, as background subagents outlive turns.
+        # Keep launching tool names/types for the stream because background subagents outlive turns.
         self.tool_names: BoundedDict[str, str] = BoundedDict("claude-agent-sdk.toolNamesById")
         self.task_agents: BoundedDict[str, str] = BoundedDict("claude-agent-sdk.taskAgents")
         # Tool_use ID -> time.monotonic_ns() it arrived.
@@ -1077,10 +1069,9 @@ class _Recorder:
         return sum(_number(get(row, key)) for key in keys) - sent > allowance
 
     def record_unfinished(self, interaction: Interaction) -> None:
-        """A turn that ended without a result: the calls its messages showed, with the usage they reported.
+        """Record unfinished-turn responses once by message ID, pricing known usage with registered prices.
 
-        Each API response is its own call, its usage counted once (by message ID) and priced with
-        registered prices; one that reported no usage stays unpriced.
+        Unknown usage stays unpriced.
         """
         capture = interaction.captures_call_content
         for message_id, (model, _main, usage, agent_name) in self.turn_calls.items():
@@ -1099,8 +1090,7 @@ class _Recorder:
         if self.main_model:
             interaction.set_primary_model(self.main_model, self._provider(None, self.main_model))
         if self.turn_calls:
-            # The session's next result counts these calls too: no earlier result is its baseline any
-            # more, so it is recorded from its own messages (as a resumed turn without a baseline).
+            # The next result includes these calls; discard its baseline and count from its messages.
             self.previous, self.previous_cost = _previous({}), _FRESH
             self.unknown_baseline, self.remembered = True, False
             _forget(self.session_id)
@@ -1997,18 +1987,10 @@ def tracked_query(
         analytics: RudderStack client.
         usage_baseline: :func:`usage_snapshot` of the session's previous turn, when ``options.resume``
             continues a session. Without it, the turn's tokens are counted from the turn itself.
-        on_usage_snapshot: Called once at stream close, after unfinished-turn cleanup, with the latest
-            fresh snapshot, or ``None`` when the run ends without a result, or its last result is
-            cancelled or empty; an error result that reports usage is still a valid baseline.
-            Accepted prompts without results keep the snapshot stale, as does a run that throws.
-            Save a value; delete your persisted baseline on ``None``.
-            Sync and async callbacks are accepted; async callbacks run without delaying stream close.
-            Failures go to ``configure(on_error=...)`` as ``user_callback`` without breaking the stream.
-        require_interaction: Require a current interaction; otherwise warn once and pass through
-            untracked. Defaults to false: without an outer interaction each run opens its own.
+        on_usage_snapshot: As for :func:`tracked_messages`, including freshness, cleanup and async delivery.
+        require_interaction: As for :func:`tracked_messages`; defaults to false.
         agent_name: Default agent name for this run's calls and tools. Claude subagent names take precedence.
-        primary: Use this successful run's main model as the interaction's primary model. Default false.
-            The last created marked run with a successful result wins, regardless of completion order.
+        primary: As for :func:`tracked_messages`, including successful-run selection order; defaults to false.
         **interaction_kwargs: Options of an interaction it opens, as for
             :func:`~rudderstack.ai.start_interaction` (``user_id``, ``conversation_id``, ``feature``,
             ``input_method``, ``account_id``, ``on_behalf_of``, ``classify``...).

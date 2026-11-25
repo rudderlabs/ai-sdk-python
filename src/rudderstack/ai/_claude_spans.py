@@ -23,8 +23,6 @@ def _shown(interaction: Interaction, capture: _Pass, holder: Any, field: str | N
 
 
 class ClaudeIntegrationSpans:
-    """Query turns, tool launches and subagents linked by parent_tool_use_id."""
-
     def __init__(self, owns_turns: Callable[[], bool] = lambda: False) -> None:
         self.owns_turns = owns_turns
         self.roots: WeakKeyDictionary[Interaction, _span.SpanHandle] = WeakKeyDictionary()

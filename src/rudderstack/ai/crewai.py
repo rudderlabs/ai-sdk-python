@@ -173,8 +173,7 @@ def _tool(call: Any, capture: bool) -> dict[str, Any]:
 
 
 def _observe_response(cls: Any, extractor: str, usage: str | None, shape: str) -> None:
-    # Native available_functions paths can return before emitting a provider
-    # completion. Observe per-response metadata before local execution instead.
+    # Observe native tool metadata before local execution can return without a provider completion.
     extract = getattr(cls, extractor)
 
     def record_response(response: Any, result: Any) -> None:
@@ -213,8 +212,7 @@ def _instrument_llms() -> None:
 
     @functools.wraps(emit_completed)
     def completion(source: Any, *args: Any, **kwargs: Any) -> Any:
-        # CrewAI dispatches listeners across ten workers. Account for requested tools
-        # at the emit site so execution cannot overtake its provider request event.
+        # Record tool requests at emit so listener workers cannot execute them before their request event.
         def record() -> None:
             arguments = dict(signature.bind(source, *args, **kwargs).arguments)
             arguments.pop("self", None)
@@ -264,8 +262,7 @@ def _provider(source: Any, model: str | None) -> str:
 def _error(error: Any) -> str:
     if isinstance(error, BaseException):
         return _core.error_type_for_exception(error)
-    # CrewAI drops the exception on LLM failures. Only explicit status codes or class
-    # names in the string survive; arbitrary descriptions remain api_error.
+    # CrewAI drops exceptions; only explicit status/class hints refine the default api_error.
     text = str(error)
     match = re.search(r"(?:Error code:|status(?:_code)?[=: ]+|HTTP)\s*(\d{3})\b", text, re.I)
     status = int(match[1]) if match else None
@@ -318,8 +315,7 @@ def _handle_event(source: Any, event: Any) -> None:
         model = get(event, "model") or get(source, "model")
         data.update(model=model, provider=_provider(source, model))
         if kind == "llm_call_completed":
-            # BaseLLM emits a second completion for the local function's return value.
-            # Native tool requests have usage/response metadata, unlike this result.
+            # Ignore duplicate local-tool completions, which lack native usage/response metadata.
             if (
                 get(get(event, "call_type"), "value", get(event, "call_type")) == "tool_call"
                 and get(event, "usage") is None
@@ -511,8 +507,7 @@ def _observe_emit(original: Any) -> Any:
         result = original(bus, source, event, *args, **kwargs)
         interaction = current_interaction()
         if type(event) in _event_types and interaction is not None:
-            # emit prepares pairing metadata and schedules application handlers.
-            # Record independently: bus sync handlers share jobs and can block each other.
+            # Record after emit prepares pairing metadata; shared bus handler jobs can block each other.
             safe_call(_listen, source, event)
         return result
 
@@ -593,8 +588,7 @@ def _wrap(original: Any, analytics: AnalyticsClient | None) -> Any:
 
     @functools.wraps(original)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
-        # Crew streaming returns an iterator whose worker calls kickoff again. The worker
-        # owns that run's boundary, not the call that merely constructs the iterator.
+        # The streaming iterator's kickoff worker owns the run boundary.
         if get(args[0], "stream"):
             return original(*args, **kwargs)
         prepared = safe_call(_begin, analytics)

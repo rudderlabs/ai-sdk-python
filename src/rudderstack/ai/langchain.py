@@ -367,10 +367,7 @@ class _RunInfo:
 
 
 class _OpenModelCall:
-    """A running model call, registered with its interaction.
-
-    If the interaction ends first, the call is recorded as cancelled with the usage streamed so far.
-    """
+    """Record cancellation with streamed usage if the interaction ends before this model call."""
 
     def __init__(self, handler: RudderStackCallbackHandler, run_id: UUID) -> None:
         self.handler = handler
@@ -426,11 +423,7 @@ def _finish_reason(provider: str | None, metadata: Any, extra: Any, generation: 
 
 
 def _with_thinking(usage: Any, provider: str | None) -> Any:
-    """Gemini usage whose output_tokens leave out thinking (LangChain JS does) gets the gap back.
-
-    total_tokens still counts the thinking, which is billed as output; langchain-google-genai
-    already includes it, so its gap is 0.
-    """
+    """Restore Gemini's billed thinking gap to output; langchain-google-genai already includes it."""
     if provider not in _GEMINI or not usage:
         return usage
     gap = (
@@ -523,14 +516,11 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         self.trigger: Trigger = trigger
         self.agent_name = agent_name
         self._runs: BoundedDict[UUID, _RunInfo] = BoundedDict("langchain.runs")
-        # LangChain can deliver descendants after their parent callback ended (notably failed subagents).
-        # Remember recently detached IDs so those late callbacks do not open empty root interactions.
+        # Remember detached parents so late descendants cannot open empty root interactions.
         self._closed_runs: set[UUID] = set()
         self._closed_order: deque[UUID] = deque()
         self._lock = threading.Lock()
         self._swept = 0.0
-
-    # ------------------------------------------------------------ run tracking
 
     def _remember_closed_locked(self, run_id: UUID) -> None:
         """Remember a detached or ignored run while holding ``_lock``."""
@@ -597,10 +587,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             return info
 
     def _sweep(self) -> None:
-        """End owned interactions no callback touched for :data:`STALE_S` (streams their consumer abandoned).
-
-        LangChain reports an abandoned stream to no callback, so nothing else would ever end them.
-        """
+        """End owned interactions untouched for :data:`STALE_S`; abandoned streams receive no callback."""
         now = _clock()
         with self._lock:
             if now - self._swept < SWEEP_EVERY_S:
@@ -645,8 +632,6 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                 error_type=answer_error_type_for_exception(error),
             )
 
-    # ------------------------------------------------------------ chains (incl. agents and graphs)
-
     @span_callback
     def on_chain_start(
         self,
@@ -688,8 +673,6 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
             if info is not None:
                 safe_call(info.interaction.note_outcome, "paused", None, "human_input")
         self._end_owned(run_id, error)
-
-    # ------------------------------------------------------------ model calls
 
     @span_callback
     def on_chat_model_start(
@@ -927,8 +910,6 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                 **content_fields,
             )
 
-    # ------------------------------------------------------------ tools
-
     @span_callback
     def on_tool_start(
         self,
@@ -972,8 +953,7 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
         self, output: Any, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
         """Record the tool call's outcome and duration."""
-        # A tool that handles its own error returns a ToolMessage with status "error".
-        # A ToolMessage wraps what the tool returned.
+        # Unwrap ToolMessage content; its error status identifies a handled tool failure.
         result = output.content if isinstance(output, ToolMessage) else output
         failed = getattr(output, "status", None) == "error"
         self._finish_tool(run_id, error=failed, error_type="api_error" if failed else None, result=result)
@@ -1001,8 +981,6 @@ class RudderStackCallbackHandler(BaseCallbackHandler):
                 **result,
             ),
         )
-
-    # ------------------------------------------------------------ retrievers (keep the run tree intact)
 
     @span_callback
     def on_retriever_start(
