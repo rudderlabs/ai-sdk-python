@@ -19,10 +19,7 @@ def _too_long(value: str) -> bool:
 
 
 def parse_tool_output(value: Any) -> Any:
-    """Decode an original tool output once, as event rules received it before the convention.
-
-    Only the convention's own parse of a string it would otherwise not decode is size-capped.
-    """
+    """Decode original tool output without a size cap; invalid JSON stays unchanged."""
     if not isinstance(value, str):
         return value
     try:

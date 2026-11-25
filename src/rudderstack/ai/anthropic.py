@@ -9,10 +9,8 @@ Tracked: ``messages.create`` (incl. ``stream=True``), ``messages.parse``, the
 ``messages.stream()`` helper, and the same three under ``beta.messages``, plus every model call
 of ``beta.messages.tool_runner()``; sync and async.
 
-Token normalisation (spec v0.4): Anthropic reports cache reads and writes separately
-from ``input_tokens``. Events report ``input_tokens`` as the total (uncached + cache
-read + cache write) so totals mean the same for every provider; cache reads are also
-counted in ``cached_input_tokens``.
+Events add Anthropic's separate cache reads and writes to ``input_tokens`` for consistent totals;
+cache reads also appear in ``cached_input_tokens``.
 """
 
 from __future__ import annotations
@@ -268,7 +266,7 @@ def _record_tool_results(interaction: Interaction, kwargs: dict[str, Any]) -> No
             continue
         for block in content:
             if get(block, "type") == "tool_result" and get(block, "tool_use_id"):
-                # Results of an earlier turn's calls are ignored: no call of this interaction has their ID.
+                # Ignore earlier-turn results whose IDs belong to another interaction.
                 result: dict[str, Any] = {}
                 missing = object()
                 content = get(block, "content", missing)

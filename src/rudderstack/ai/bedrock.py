@@ -1,7 +1,6 @@
 """Amazon Bedrock Converse integration for boto3 ``bedrock-runtime`` clients.
 
-The module does not import boto3, so the optional dependency is needed only by apps
-that create a real client. Both ``converse`` and ``converse_stream`` are tracked.
+Tracks ``converse`` and ``converse_stream`` without importing boto3; real clients require boto3.
 """
 
 from __future__ import annotations
@@ -456,8 +455,8 @@ def wrap_bedrock[ClientT](
 ) -> ClientT:
     """Return a proxy that tracks a boto3 Bedrock Runtime client's Converse calls.
 
-    The original client is untouched and available as ``proxy.unwrapped``. No boto3
-    symbols are imported, keeping Bedrock an optional exact-pinned extra.
+    The original client is untouched and available as ``proxy.unwrapped``.
+    No boto3 symbols are imported; install boto3 to create real clients.
     """
     interceptors: dict[Path, Interceptor] = {
         ("converse",): _interceptor(analytics, stream=False),

@@ -1,8 +1,7 @@
 """Customer-supplied model prices, used when a framework doesn't report cost.
 
-No prices ship with the package: list prices change and many teams pay negotiated
-rates. Without a registered price, events carry tokens only and ``total_cost_usd``
-is omitted. Prices are USD per 1M tokens.
+Prices are customer-supplied USD per 1M tokens because rates vary and change.
+Without a registered price, events carry tokens only and omit ``total_cost_usd``.
 """
 
 from __future__ import annotations
@@ -76,15 +75,13 @@ def round_cost(value: float) -> float:
     return round_half_up(value * 1e8) / 1e8
 
 
-# What may follow a registered name in a model it prices: dates, version numbers, tags, never a new name
-# (``gpt-4o`` prices ``gpt-4o-2024-08-06``, not ``gpt-4o-mini``). Same pattern as the Node.js SDK.
+# Accept version/date/tag suffixes, never a new model name (gpt-4o-mini); shared with Node.js.
 # The alternatives never overlap and a ``:``/``@`` tag only ends the suffix, so matching is linear.
 _VERSION_SUFFIX = re.compile(
     r"^(?:-[0-9]{4}-[0-9]{2}-[0-9]{2}|-[0-9]{8}|-[0-9]{3,4}|-v[0-9]+(?:\.[0-9]+)*|-latest)*"
     r"(?:[:@][0-9a-z._-]+)?$"
 )
 
-# (provider or None for any provider, model) -> Price
 _PRICES: dict[tuple[str | None, str], Price] = {}
 # Azure deployment name -> registered model name, for price lookup only (configure(azure_deployment_models)).
 _AZURE_DEPLOYMENT_MODELS: dict[str, str] = {}
@@ -224,7 +221,7 @@ def register_prices(prices: Mapping[str, Mapping[str, Any] | Price]) -> None:
         prices: Model name to :func:`register_price` keyword arguments (or a :class:`Price`).
     """
     for model, spec in prices.items():
-        if isinstance(spec, Price):  # asdict() would turn long_context into a mapping, which is accepted
+        if isinstance(spec, Price):
             register_price(model, **{f.name: getattr(spec, f.name) for f in fields(spec)})
         else:
             register_price(model, **dict(spec))
@@ -272,8 +269,7 @@ def clear_prices() -> None:
         _PRICES.clear()
 
 
-# Pre-0.5.0 labels price the same service: ``google`` the Gemini API (``gcp.gemini``), ``google.vertex``
-# Vertex AI (``gcp.vertex_ai``). The two services are priced separately.
+# Equivalent provider labels share prices; Gemini API and Vertex AI remain separate services.
 _SAME_SERVICE = {"google": "gcp.gemini", "google.vertex": "gcp.vertex_ai"}
 
 

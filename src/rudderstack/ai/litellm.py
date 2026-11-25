@@ -6,14 +6,12 @@ Example:
     >>> instrument_litellm()  # once at startup  # doctest: +SKIP
     >>> litellm.completion(model="anthropic/claude-sonnet-4-5", messages=messages)  # doctest: +SKIP
 
-This is the path for frameworks that call LiteLLM (CrewAI, DSPy, smolagents). One public call is one
-recorded call: LiteLLM's ``fallbacks=`` retries through ``litellm.acompletion`` again, and those inner
-attempts are not reported on their own. Cost is LiteLLM's ``_hidden_params["response_cost"]`` (the
-provider's own cost when it reports one, e.g. OpenRouter's), then usage cost, else a registered price.
-Completion streams report usage only with ``stream_options.include_usage``: it is asked for when the
-caller set no ``stream_options``, and
-the extra usage-only chunk is then hidden. Their cost comes from ``usage.cost`` when present, else a
-registered price. Responses reuse the OpenAI Responses parser for usage, status, hosted and function
+Frameworks using LiteLLM (CrewAI, DSPy, smolagents) record one call per public call, excluding
+inner ``fallbacks=`` attempts. Cost uses ``_hidden_params["response_cost"]`` (the provider's cost),
+then usage cost, then a registered price. Completion streams request ``stream_options.include_usage``
+only when the caller supplied no ``stream_options`` and hide the extra usage-only chunk.
+Stream cost uses ``usage.cost`` when present, otherwise a registered price.
+Responses reuse the OpenAI Responses parser for usage, status, hosted and function
 tools, content and streamed events; inner completion bridges are excluded.
 """
 
@@ -95,8 +93,7 @@ _lock = threading.Lock()
 _inside_call: contextvars.ContextVar[tuple[int, Any] | None] = contextvars.ContextVar(
     "rudderstack_litellm_call", default=None
 )
-# A sync completion(fallbacks=...) inside a running event loop runs its attempts on another thread, which
-# does not see the contextvar: those attempts are recognised by their caller instead.
+# Fallback worker threads cannot see the contextvar; recognise attempts by their caller.
 _FALLBACKS = "litellm.litellm_core_utils.fallback_utils"
 
 
@@ -119,7 +116,6 @@ def _inner_call() -> bool:
 def _module(module: ModuleType | None) -> ModuleType:
     if module is not None:
         return module
-    # Not `import litellm`: mypy runs without LiteLLM installed (it has its own dependency group).
     return importlib.import_module("litellm")
 
 

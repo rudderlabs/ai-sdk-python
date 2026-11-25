@@ -1,8 +1,6 @@
 """Provider aliases, router vendors and routed models, shared with the Node.js SDK.
 
-The alias table equals ``spec/fixtures/providers-v0.1.json`` (a test keeps them equal). It holds aliases
-only: a label already sent as a provider (``mistral``, ``aws.bedrock``, ``gcp.gemini``...) is never renamed,
-and an unknown label is returned unchanged.
+Aliases match ``spec/fixtures/providers-v0.1.json``; canonical and unknown labels pass through unchanged.
 """
 
 from __future__ import annotations
@@ -75,8 +73,7 @@ def _same(name: str, base: str) -> bool:
     return name.startswith(base) and _VERSION_SUFFIX.match(name[len(base) :]) is not None
 
 
-# Bedrock's ``[region.]anthropic.`` prefix and ``-v1:0`` suffix, and Vertex's ``@<date>``, name the same
-# model Anthropic serves as ``claude-…-<date>``.
+# Bedrock prefixes/version suffixes and Vertex date suffixes name the same Anthropic model.
 _BEDROCK_ANTHROPIC = re.compile(r"^(?:[a-z-]+\.)?anthropic\.(claude-.*?)(?:-v[0-9]+:[0-9]+)?$")
 _VERTEX_ANTHROPIC = re.compile(r"^(claude-.*)@([0-9]{8})$")
 

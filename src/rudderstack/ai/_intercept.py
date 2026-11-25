@@ -1,8 +1,6 @@
 """Interceptors for provider methods, shared by the OpenAI and Anthropic wrappers.
 
-One implementation covers sync and async clients, streaming and non-streaming: the
-wrapper calls the original method and inspects what comes back (an awaitable means an
-async client; ``stream=True`` means a stream to wrap).
+Sync and async calls share a lifecycle, selected by awaitable results and ``stream=True``.
 """
 
 from __future__ import annotations
@@ -34,13 +32,10 @@ from ._redact import MAX_CHARS
 from ._span import begin_wrapper, finish_wrapper, wrapper_details
 from ._tool_results import parse_tool_output
 
-# on_response(interaction, response, requested_model, started_ns, request_kwargs)
 OnResponse = Callable[[Interaction, Any, str | None, int, dict[str, Any]], None]
-# make_observer(interaction, ephemeral, requested_model, prepare_state, request_kwargs)
 # input_messages(request_kwargs): the request as GenAI messages, for a call that failed before any answer
 InputMessages = Callable[[dict[str, Any]], list[dict[str, Any]]]
 MakeObserver = Callable[[Interaction, bool, str | None, Any, dict[str, Any]], StreamObserver]
-# prepare(kwargs) -> state (or a Prepared); may mutate kwargs before a streaming call
 Prepare = Callable[[dict[str, Any]], Any]
 
 
@@ -82,7 +77,6 @@ def _refusal(fallback: Prepared | None, exc: BaseException) -> str | None:
     return safe_call(fallback.refusal, exc) if fallback is not None else None
 
 
-# on_request(interaction, kwargs): reads the request, e.g. tool results the app sends back
 OnRequest = Callable[[Interaction, dict[str, Any]], None]
 
 
@@ -163,11 +157,8 @@ def build_interceptor(
 ) -> Interceptor:
     """Interceptor for provider methods, sync or async, streaming or not.
 
-    By default this is an OpenAI/Anthropic ``create``-style method where
-    ``stream=True`` returns a stream, ``model`` is a keyword argument, and the
-    request body is in ``messages`` or ``input``. Adapters with different method
-    shapes can supply the small extractor callables instead of duplicating the
-    lifecycle.
+    Defaults match OpenAI/Anthropic ``create``: ``stream=True``, keyword ``model``, and a
+    ``messages`` or ``input`` body. Extractor callbacks adapt other method shapes.
 
     ``untracked(kwargs)`` returning ``True`` passes the call through without tracking it.
     """
@@ -623,7 +614,7 @@ def _record_error(
         provider=provider,
         model=model,
         error_type=kind,
-        # Unknown usage holds timed calls for a twin; preserve main's immediate spans-off event.
+        # Known usage avoids holding spans-off error events for a response twin.
         usage_known=not _config.emit_spans,
         started_ns=started_ns,
         input_messages=input_messages,
