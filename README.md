@@ -17,7 +17,9 @@ your request handler ── ai_interaction ── wrapped client / LangChain han
                               └─ your rudder-sdk-python client ─▶ RudderStack ─▶ warehouse, destinations, audiences
 ```
 
-Server-side only.
+Server-side only. Events land next to your other product events, keyed to the same `userId`,
+so you can build funnels, retention and audiences ("users whose refund questions went
+unresolved").
 
 ## Install
 

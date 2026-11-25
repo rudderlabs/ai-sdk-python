@@ -10,7 +10,7 @@
 
 ## Choose a setup
 
-- **Product analytics, not debugging.** The events land next to your other product events, keyed to the same `userId`, so you can build funnels, retention and audiences ("users whose refund questions went unresolved"). It complements tracing tools (Langfuse, LangSmith, Braintrust, APM): set `trace_id` to join the two, or export your OpenTelemetry spans through the same pipe ([Advanced: OpenTelemetry export](tracing.md#choose-a-setup)).
+It complements tracing tools (Langfuse, LangSmith, Braintrust, APM): set `trace_id` to join the two, or export your OpenTelemetry spans through the same pipe ([Advanced: OpenTelemetry export](#choose-a-setup)).
 
 | Setup | Turn on | You get |
 | --- | --- | --- |
@@ -60,7 +60,7 @@ Nesting uses `contextvars`: the nearest active, unfinished SDK span is a parent 
 
 Span ownership, identity, client, capture policy, trace and parent are captured when provider work starts: context entry for stream managers, and awaiting for deferred async calls. Span identity and conversation come from that owning interaction. A standalone manual span captures identity from the start context, including cookie identity; without identity it uses `ai_system`, the same fallback as product events. Ending or parsing under another user's context cannot change them.
 
-SDK spans carry `context.wrapperLibrary.integration: "tracing"`, span schema v0.1 and OTLP `rudderstack.span_source: "wrapper"`, `"manual"` or `"integration"`. Chat spans contain `gen_ai.operation.name: "chat"`, provider, requested/served model, available usage, response ID, finish reasons and status/error. The shared OTel-independent builder handles OTLP encoding, masking, sensitive-attribute stripping and truncation for both SDK spans and the tracing exporter. Content follows `capture_content`, including when `emit_llm_calls=False`, and is masked once with the current masking pipeline and redact hook. Bytes nested in mappings, lists, tuples, sets, dataclasses and objects are stripped; primitive mapping keys are stringified, other keys dropped, sets become arrays, cyclic edges are omitted, and unsupported array items become null placeholders. Ordinary numeric dictionaries remain dictionaries. Pydantic models use Pydantic JSON serialization on both spans-on and spans-off content paths (`model_dump(mode="json")` for v2, JSON serialization for v1-style models): `Field(exclude=True)` values are omitted and `SecretStr` / `SecretBytes` values are masked. On main, with spans on, excluded fields and `SecretStr` values reached events; this fixes a released leak.
+SDK spans carry `context.wrapperLibrary.integration: "tracing"`, span schema v0.1 and OTLP `rudderstack.span_source: "wrapper"`, `"manual"` or `"integration"`. Chat spans contain `gen_ai.operation.name: "chat"`, provider, requested/served model, available usage, response ID, finish reasons and status/error. The shared OTel-independent builder handles OTLP encoding, masking, sensitive-attribute stripping and truncation for both SDK spans and the tracing exporter. Content follows `capture_content`, including when `emit_llm_calls=False`, and is masked once with the current masking pipeline and redact hook. See [serialization](privacy.md#serialization).
 
 Retained `ai_llm_response_received` events carry the matching `span_id`, including delayed pending events and JSON-restored events. Overflow aggregates omit it; spans still emit. Restoring pending events never replays a span. A call settling after its interaction ended emits with its original interaction, trace and parent; its product event remains dropped. Two invocations returning the same response ID emit separate spans while the deduplicated product call joins the first one.
 
@@ -96,7 +96,7 @@ Matching uses active context nesting, never times or model names. Limits:
 - A span is classified when it starts: model-call attributes added later cannot enable adoption. A recording unsampled span observed at start is eligible.
 - Ended spans, ended interactions and spans observed in another interaction never adopt.
 
-Python platform limits: UTC datetimes always serialize with millisecond precision and `Z`, regardless of `emit_spans`, in captured product-event content and spans. Python naive datetimes, non-UTC offsets, dates and times retain `isoformat()`. Python can raise only `BaseException` instances; a non-exception raise becomes Python's `TypeError`, which is recorded and re-raised unchanged. Dicts collapse equal keys such as `True` and `1` before capture and require hashable keys; the SDK cannot reconstruct lost entries. A custom `Mapping` preserving those entries retains both as `"true"` and `"1"`. Cancelling the owning async task finishes an unread stream span even outside an interaction, without reading or closing its body. Async early break does not reliably close an iterator immediately on Python; use `contextlib.aclosing`, close the stream, or end the interaction to finish its span promptly. Event sizing uses the RudderStack Python client's JSON serialization (including escaping/whitespace), enforcing the SDK event byte budget. Python floats use OTLP `doubleValue`, including integral floats; integers use `intValue` within the signed 64-bit range and `doubleValue` outside it, regardless of `emit_spans`.
+Python can raise only `BaseException` instances; a non-exception raise becomes Python's `TypeError`, which is recorded and re-raised unchanged. Cancelling the owning async task finishes an unread stream span even outside an interaction, without reading or closing its body. Async early break does not reliably close an iterator immediately on Python; use `contextlib.aclosing`, close the stream, or end the interaction to finish its span promptly. Event sizing uses the RudderStack Python client's JSON serialization (including escaping/whitespace), enforcing the SDK event byte budget.
 
 ## Set up
 
@@ -313,31 +313,13 @@ Schema: [`spec/ai-otel-span-v0.1.schema.json`](../spec/ai-otel-span-v0.1.schema.
 
 ## Privacy
 
-With content capture off (the default), the exporter removes these before export.
-
-It also drops the span status description and `exception.message` / `exception.stacktrace` on exception events, keeping the status code, `exception.type` and other exception attributes; with capture on, the error text is kept and masked. Known content-key stripping, masking/redaction and always-stripped keys apply to span, event, resource, instrumentation scope and link attributes; app-defined custom attributes remain outside these rules.
-
-| | Removed |
-| --- | --- |
-| Attribute keys | `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`, `gen_ai.retrieval.documents`, `gen_ai.retrieval.query.text`; `input.value`, `output.value`, `llm.prompt_template.template`, `llm.prompt_template.variables`, `reranker.query`; Vercel AI SDK `ai.response.*` text, objects, tool calls and files, `ai.toolCall.args`, `ai.toolCall.result`, `ai.request.text`, `ai.value(s)`, `ai.embedding(s)`, `ai.documents`, `ai.ranking`, `ai.decision.*`, `ai.response.providerMetadata`; OpenLLMetry `traceloop.entity.input`, `traceloop.entity.output`; Pydantic AI (its default `include_content=True`) `pydantic_ai.all_messages`, `all_messages_events`, `final_result`, `tool_arguments`, `tool_response`, `pydantic_ai.tool.deferral.metadata`, `pydantic_ai.decision.state` / `.questions` / `.route_questions` / `.answers`, `model_request_parameters`, `model_settings`, `embedding_settings`; tool definitions `gen_ai.tool.definitions`; Mirascope `mirascope.response.messages`, `mirascope.response.content`, `mirascope.trace.arg_values`, `mirascope.trace.output`, `mirascope.annotation.reasoning`; Eve `ai.response.tool_calls` |
-| Attribute keys on one scope | `prompt` and `inputs` on spans from the `pydantic-ai` instrumentation scope, and Mirascope's `error.message` on its `mirascope.llm` and `mirascope.ops` scopes, masked like `exception.message`, and Eve's `agent.session.title` and `agent.channel.delivery.input` on its `eve.agent` scope (`SCOPED_CONTENT_ATTRIBUTE_KEYS`; a custom Mirascope tracer name doesn't match) |
-| Attribute prefixes | `gen_ai.prompt`, `gen_ai.completion`, `llm.input_messages`, `llm.output_messages`, `llm.prompts`, `retrieval.documents`, `embedding.embeddings`, `reranker.input_documents`, `reranker.output_documents`, `ai.prompt` |
-| Events | `gen_ai.choice`, `gen_ai.client.inference.operation.details`, `gen_ai.<role>.message` |
-
-Pydantic AI's `metadata` (run metadata your app passes) and `gen_ai.agent.description` (written by your app) are exported as they are; keep personal data out of them.
-
-With content capture on, every string in these attributes and events is masked like `prompt_text` (same patterns and `redact` hook); a value the hook withholds removes its attribute. Request headers (`ai.request.headers.*`, `http.request.header.*`, `http.response.header.*`), client addresses (`client.address`, `network.peer.address`, `http.client_ip`, `net.peer.ip`), user agents (`user_agent.original`, `http.user_agent`) and URL queries (`url.query`) are never exported. URLs (`url.full`, `url.path`, `http.url`, `http.target`) are kept and masked only with `capture_content={"spans": {"http": True}}`; query strings and fragments are removed (`http.route` is kept), also on the HTTP spans `export_all_spans` sends. Identity attributes are never removed; everything else your instrumentation records is exported, so use `filter` or a span processor to drop anything else sensitive.
+See [Span privacy](privacy.md#span-privacy).
 
 ## Size limits
 
 SDK spans and the exporter keep the event the SDK builds, including properties, track context and identity, within `max_event_bytes` (default 32,000 bytes). The analytics client may add its own small envelope fields (`type`, `channel`, `library`, `integrations`, timestamps); those additions are outside this budget. It measures the SDK event using the RudderStack Python client's JSON serialization and, while it is over `max_event_bytes`, shortens the longest attribute string in `otlp` (appending `...[truncated]`, never below 256 bytes) and sets `truncated: true`. A span that still does not fit is dropped with a warning.
 
-## Compatibility
-
-| | Supported | Tested in CI |
-| --- | --- | --- |
-| `opentelemetry-api` / `-sdk` / `-exporter-otlp-proto-common` | `>=1.30.0,<2` | 1.30.0 and latest |
-
+## Framework integration spans
 
 With `emit_spans=True`, framework integrations emit spans with
 `rudderstack.span_source: integration`. LangChain chains use `invoke_agent`, model
@@ -369,13 +351,23 @@ tool-result usage gets a model span under its launch; matching input/cache usage
 joins the last streamed model turn. A result without a message stream cannot
 reconstruct this tree.
 
-Python supports LangChain, OpenAI Agents SDK and Claude Agent SDK;
-LangGraph and Deep Agents are covered through LangChain. The shared integration fixture is run by Python for all supported
-frameworks; Python executor cases live alongside it without changing the shared
-language-neutral fixture.
+See [Compatibility](integrations.md#compatibility) for framework support.
 
 ## Advanced: OpenTelemetry export
 
 Three setups: product only (the default), traces only (your OpenTelemetry instrumentation and `register_tracing()`), or both (`configure(emit_spans=True)`); see [choose a setup](tracing.md#choose-a-setup). With `emit_spans` and the span processor together, each model call is still sent as one span.
 
 `rudderstack.ai.tracing` (the `tracing` extra) sends each AI span from your OpenTelemetry instrumentation to RudderStack as one `ai_otel_span` event, or, with `register_tracing(product_events=True)`, builds the product events from spans instead of wrapping clients. Add `create_span_processor()` next to your vendor's processor, or let `register_tracing()` set one up. The span events join `ai_response_received` on `interaction_id`; `trace_id` is set from the spans only when you register the processor with `link_trace_id=True` ([the join](tracing.md#joined-to-the-product-events)). Options, event shape and limits: [docs/tracing.md](tracing.md).
+
+## Public types
+
+| Name | Signature |
+| --- | --- |
+| `register_tracing` | `register_tracing(analytics=None, *, tracer_provider=None, resource=None, set_global=True, processor="batch", propagate_identity=True, product_events=False, batch_config=None, link_trace_id=False, **exporter_options) -> TracingHandle`: raises `ValueError` without a client, `RuntimeError` when the provider already has a RudderStack processor or the global provider is not an SDK `TracerProvider` |
+| `create_span_processor` | `create_span_processor(analytics=None, *, processor="batch", propagate_identity=True, product_events=False, batch_config=None, link_trace_id=False, **exporter_options) -> RudderStackSpanProcessor`. `link_trace_id=True` sets an interaction's `trace_id` from the first span started inside it when the app passed none |
+| `RudderStackSpanProcessor` | `RudderStackSpanProcessor(exporter, *, processor="batch", propagate_identity=True, product_events=False, batch_config=None, link_trace_id=False)`; `.force_flush(timeout_millis=30000)`, `.shutdown()` |
+| `RudderStackSpanExporter` | `RudderStackSpanExporter(analytics=None, *, capture_content=None, export_all_spans=False, filter=None, resolve_identity=None, max_event_bytes=32000, event_name="ai_otel_span", extra_properties=None)`; its keyword arguments are the `exporter_options` |
+| `TracingHandle` | `.tracer_provider`, `.span_processor`, `.exporter`, `.owns_provider`, `.force_flush(timeout_millis=30000)`, `.shutdown()` |
+| `is_ai_span`, `default_resolve_identity` | the default span filter and identity resolver |
+| `BatchConfig`, `ExporterOptions`, `Identity`, `IdentityResolver`, `SpanFilter`, `ExtraProperties`, `ProcessorKind` | option types: `BatchConfig` has `max_queue_size`, `schedule_delay_millis`, `max_export_batch_size`, `export_timeout_millis`; `Identity` has `user_id`, `anonymous_id`; `ProcessorKind` is `"batch"` or `"simple"` |
+| `IDENTITY_ATTRIBUTES`, `SCHEMA_VERSION`, `DEFAULT_EVENT_NAME`, `DEFAULT_MAX_EVENT_BYTES` | `("user.id", "session.id")`, `"0.1"`, `"ai_otel_span"`, `32000` |

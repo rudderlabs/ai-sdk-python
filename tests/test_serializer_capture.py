@@ -688,6 +688,7 @@ def audit_documented_serializer_behavior(path, text):
         "each serializer runs once": "test_repeated_duck_serializer_runs_once",
         "repeated references": "test_tool_size_and_rule_properties_share_pass",
         "pause keeps detached": "test_pending_tool_capture_reused_in_resumed_segment",
+        "`interaction.pause()` keeps detached": "test_pending_tool_capture_reused_in_resumed_segment",
         "later reports serialize": "test_shared_serializer_fixture",
         "reports retain no new references": "test_projected_answer_siblings_release_response",
         "a failing serializer": "test_accessor_siblings_isolate_null",
@@ -717,7 +718,24 @@ def audit_documented_serializer_behavior(path, text):
     }
     paragraphs = text.split("\n\n")
     if path == "docs/privacy.md":
-        selected = [p for p in paragraphs if p.startswith("Captured content honours")]
+        selected = [
+            p
+            for p in paragraphs
+            if "Capture accepts any callable" in p
+            or p.startswith(
+                (
+                    "Each serializer runs once",
+                    "Pause keeps detached",
+                    "`Interaction.pause()` keeps detached",
+                    "A failing serializer",
+                    "MCP result content is captured",
+                    "Callbacks, rules, error classification",
+                    "Provider content projections",
+                    "Capture runs outside SDK locks",
+                    "Known counter limits:",
+                )
+            )
+        ]
     else:
         start = next(i for i, p in enumerate(paragraphs) if "Capture accepts any callable" in p)
         selected = paragraphs[start : start + 4]
@@ -750,6 +768,8 @@ def audit_declared_documents(setup):
     def files(entry):
         entry = "docs/privacy.md" if entry == "README.md" else entry
         found = sorted((root / entry).rglob("*.md")) if entry.endswith("/") else [root / entry]
+        if entry == "docs/privacy.md":
+            found.append(root / "docs/mcp.md")
         return [f for f in found if f.is_file()]
 
     claims = setup.get("claims_by_sdk", {}).get("python", [])
@@ -1856,6 +1876,8 @@ def exercise_fixture(case, analytics, monkeypatch):
         }
         for path in ("docs/privacy.md", "spec/CHANGELOG.md"):
             document = (Path(__file__).parents[1] / path).read_text()
+            if path == "docs/privacy.md":
+                document += "\n\n" + (Path(__file__).parents[1] / "docs/mcp.md").read_text()
             if not path.startswith("spec/"):
                 unbacked = audit_documented_serializer_behavior(path, document)
                 assert len(unbacked) == expected["unbacked_behavior_lines"], unbacked

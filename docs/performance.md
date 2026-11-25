@@ -28,7 +28,9 @@ These figures include CPython's own cost of running the SDK; the provider and MC
 
 ## How it is measured
 
-`uv run pytest -m bench tests/bench` runs each scenario against an OpenAI endpoint behind httpx's `MockTransport` and an MCP server reached in memory, so no network time is counted, with a RudderStack client that drops every event, so the numbers are the SDK's own work. Batches with and without the SDK alternate, each after a full collection, so drift on a shared machine hits both.
+Install the benchmark and load dependencies: `uv sync --locked --all-extras --no-extra litellm --no-extra all --no-extra crewai`.
+
+`uv run --no-sync pytest -m bench tests/bench` runs each scenario against an OpenAI endpoint behind httpx's `MockTransport` and an MCP server reached in memory, so no network time is counted, with a RudderStack client that drops every event, so the numbers are the SDK's own work. Batches with and without the SDK alternate, each after a full collection, so drift on a shared machine hits both.
 
 | Scenario | What runs |
 | --- | --- |
@@ -44,7 +46,7 @@ Each run reports p50 and p99 per call, CPU time (`time.process_time_ns`), extra 
 
 ## Load
 
-`uv run pytest -m load tests/load` runs 200 asyncio workers at a target of 500 interactions per second. Nine in ten interactions make two wrapped `AsyncOpenAI` calls with a tool call between them, and every tenth makes one streamed call instead; every fiftieth provider request fails with HTTP 429. Each interaction is followed by an MCP `tools/call` carrying the interaction's ID. Events go through `rudder-sdk-python` to a local data plane. In the first phase, workers wait while the client's queue is half full, so a fast machine cannot overflow it (see [Delivery](#delivery)). A second phase repeats the workload while the data plane answers HTTP 500, and lets the queue fill.
+`uv run --no-sync pytest -m load tests/load` runs 200 asyncio workers at a target of 500 interactions per second. Nine in ten interactions make two wrapped `AsyncOpenAI` calls with a tool call between them, and every tenth makes one streamed call instead; every fiftieth provider request fails with HTTP 429. Each interaction is followed by an MCP `tools/call` carrying the interaction's ID. Events go through `rudder-sdk-python` to a local data plane. In the first phase, workers wait while the client's queue is half full, so a fast machine cannot overflow it (see [Delivery](#delivery)). A second phase repeats the workload while the data plane answers HTTP 500, and lets the queue fill.
 
 The run fails if any prompt, answer or tool-call event goes missing while the data plane is healthy, a second-phase event is neither delivered, refused by the full queue, nor lost after the client's retries, an interaction stays open, an MCP map grows past its cap (lowered to 2,000 so a short run evicts), the SDK reports an `internal` error, live memory blocks after a full collection grow more than 25% (plus 50,000 blocks) from the end of warm-up, the data plane rejected nothing in the second phase, or the flush after it recovers does not finish. On CI (a self-hosted `arc-amd64` runner, CPython 3.12.15), one process reached 229 interactions per second over 5 minutes, and all 206,232 prompts, answers and tool calls it sent arrived. In the second phase the full queue refused 88,671 events, and live memory blocks went from 780,000 after warm-up to 772,000 at the end. Pull requests run 30 seconds; `main` and a nightly job run 5 minutes. `LOAD_SECONDS`, `LOAD_RATE` and `LOAD_WORKERS` change the run.
 
@@ -58,16 +60,9 @@ To deliver more, raise `thread` or `upload_size` (a batch stops growing once it 
 
 ## Limits
 
-| Limit | Default | Set with |
-| --- | --- | --- |
-| Open interactions | 10,000 | `limits={"max_open_interactions": ...}` ([details](api.md)) |
-| Interaction lifetime | 1 hour | `interaction_ttl_ms` |
-| Model and tool calls kept one by one per interaction | 1,000 each; tool calls still awaiting an outcome may keep up to that many more records, identity only (name, ID, agent, MCP server, parent tool) | `max_calls_per_interaction` |
-| Entries per in-memory map (MCP and integrations) | 10,000 | `max_map_entries` |
-| Event properties | 30,000 serialized bytes | fixed ([details](events.md)) |
-| RudderStack client queue | 10,000 events | the client's `max_queue_size` |
+See [interaction limits](api.md#functions-and-types), [event size](events.md) and [delivery](#delivery).
 
-What happens at each cap is in [`Limits`](api.md); an event over the size budget drops outputs that overflow without the input before trimming input and remaining captured text ([events](events.md)). Nothing is raised into your code. An interaction leaves nothing behind once it ends; MCP keeps a few entries per session or interaction (call positions and argument hashes for `retry_count`), up to `max_map_entries` per map.
+Nothing is raised into your code. An interaction leaves nothing behind once it ends; MCP keeps a few entries per session or interaction (call positions and argument hashes for `retry_count`), up to `max_map_entries` per map.
 
 ## Property tests
 

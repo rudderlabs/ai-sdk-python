@@ -29,12 +29,10 @@ from rudderstack.ai.mcp import wrap_mcp_server
 server = MCPServer("workspace-mcp", version="1.4.0")
 # @server.tool() list_destinations, create_audience, ...
 
-
 def identify(auth):  # the verified AccessToken, or None over stdio
     if auth is None:
         return {}
     return {"user_id": auth.subject, "account_id": (auth.claims or {}).get("workspace_id")}
-
 
 wrap_mcp_server(
     server,
@@ -43,7 +41,7 @@ wrap_mcp_server(
     event_rules={"tools": {"create_audience": "audience_created"}},
     request_context={"intents": ["debug_delivery", "build_audience"]},
 )
-server.run("stdio")
+server.run("stdio")  # or: server.run("streamable-http")
 rudder_analytics.flush()
 ```
 
@@ -172,7 +170,6 @@ from rudderstack.ai.mcp import wrap_mcp_server
 RESOURCE_URL = "https://mcp.example.com/mcp"
 jwks = jwt.PyJWKClient("https://<your Clerk Frontend API>/.well-known/jwks.json")
 
-
 class ClerkVerifier(TokenVerifier):
     async def verify_token(self, token: str) -> AccessToken | None:
         try:
@@ -196,16 +193,13 @@ class ClerkVerifier(TokenVerifier):
             resource=RESOURCE_URL,
         )
 
-
 def identify(auth: AccessToken | None) -> dict[str, str | None]:
     if auth is None:
         return {}
     return {"user_id": auth.subject, "account_id": (auth.claims or {}).get("org_id")}
 
-
 wrap_mcp_server(server, analytics=rudder_analytics, identify=identify)
 ```
-
 
 - [WorkOS AuthKit](https://workos.com/docs/authkit/sessions): access token `sub` is the user; `org_id` is the selected organisation, when present.
 - [Auth0](https://auth0.com/docs/manage-users/organizations/using-tokens): `sub` is the user; `org_id` is present when the token was issued for an Auth0 Organization.
@@ -284,12 +278,10 @@ track_mcp_event_subscription(
     auth=access_token,  # or user_id= / account_id=
 )
 
-
 # Your webhook sender, wrapped: one mcp_event_delivered per finished delivery.
 async def post_with_retries(delivery):
     response = await send(delivery)  # your sender, retries included
     return {"http_status": response.status_code, "attempt_count": response.attempts}
-
 
 deliver = wrap_mcp_event_sender(server, post_with_retries)
 await deliver(
@@ -316,41 +308,14 @@ A run the update starts on the receiving side is an `ai_task` with `trigger_sour
 - 2026-07-28 needs `mcp` 2.x; 1.x serves the handshake versions only.
 - State is kept in memory per server name (at most 1,000 names), per process: at most 50,000 `mcp_client_seen` keys, 10,000 call-counter scopes with the latest 1,000 argument hashes each, and 10,000 pending `input_required` elicitations (the oldest is dropped first). Tool and prompt registration and tool input schemas are read from the server's own listings at each call; resource names are read when first needed (unknown names re-read at most once a minute) and cached; a resource that matches no listed resource or template is `unknown`. Replicas and restarts each report a client once per window and restart their counters ([Setup](#setup)). An `input_required` retry served by another process reports its answer without `request_id` or `duration_ms`.
 
-## MCP servers
 
-Agents are the users of an MCP server. `wrap_mcp_server` (the `mcp` extra) tracks a server built on the official `mcp` package: on 2.x, `MCPServer` or the low-level `Server`; on 1.x, `FastMCP` (`from mcp.server.fastmcp import FastMCP`) or its low-level `Server`. Every calling client and every tool call becomes a spec event, attributed to the signed-in customer, without touching a tool:
-
-```python
-from mcp.server.mcpserver import MCPServer
-import rudderstack.analytics as rudder_analytics
-from rudderstack.ai.mcp import wrap_mcp_server
-
-server = MCPServer("workspace-mcp", version="1.4.0")
-# ... @server.tool(), @server.resource(), @server.prompt() as usual
-
-wrap_mcp_server(
-    server,
-    analytics=rudder_analytics,
-    # auth is the verified OAuth AccessToken (None without auth); userId defaults to its subject.
-    identify=lambda auth: {"account_id": auth.claims["workspace_id"]} if auth else None,
-    event_rules={"tools": {"create_audience": "audience_created"}},  # also a product event
-    request_context={"intents": ["debug_delivery", "build_audience"]},
-)
-server.run("streamable-http")
-```
-
-| Event | When |
-| --- | --- |
-| `mcp_client_seen` | First request per client name, OAuth client and user in `client_seen_window` (24 h): at `initialize` on the handshake versions (2025-11-25 and earlier), after the first successful request on 2026-07-28 |
-| `mcp_tool_called` | Every `tools/call`: status, error type, duration, argument names (never values), invalid arguments, retries, result size and content types (never the result) |
-| `mcp_elicitation_completed` | The user answered (or did not) a question the server asked: `elicitation/create` on the handshake versions, an `input_required` round on 2026-07-28 |
-| `mcp_resource_read`, `mcp_prompt_used` | Every `resources/read` (by template or name, never a URI with IDs) and `prompts/get` |
-| `mcp_feedback_submitted` | Opt-in (`feedback_requests={"capabilities": ["bulk_export"]}`): the agent called the injected `submit_feedback` tool |
-| `mcp_capability_requested` | Deprecated: use `feedback_requests` (FeedbackRequests). Opt-in (`capability_requests={"capabilities": ["bulk_export"]}`): the agent called the injected `request_capability` tool |
-| `mcp_event_subscription_changed`, `mcp_event_delivered` | Experimental, opt-in (`mcp_events=True`): `track_mcp_event_subscription` and `wrap_mcp_event_sender` |
 
 Tool, prompt and argument names are emitted only when the server's own registry lists them (otherwise `unknown`; argument names are sorted by code point, with unlisted and duplicate names collapsed), `protocol_version` only as `YYYY-MM-DD` and client capabilities only from the MCP set (else `unknown`). `request_id` is an integer or whole-number float up to 9007199254740991 as a decimal string, any non-empty string `sha256:` plus the first 16 hex characters of its SHA-256, and anything else (empty, null, boolean, fraction, out of range) `unknown`; a declared-event callback's `request_id`, `argument_keys`, `invalid_arguments`, `tool_name` and client labels are replaced or cleaned the same way, under their snake_case names. Client name and title have Unicode control characters removed and whitespace collapsed and trimmed, are masked with the built-in rules only (emails, phone numbers, IPs, cards and secrets become `[email]` and the like; the `redact` hook does not apply), and are capped at 64 code points. A client version is kept only when it matches `^[0-9][0-9A-Za-z.+-]{0,31}$` and the built-in rules would not change it ([fixture](../spec/fixtures/mcp-client-info-v0.1.json)). A name or title whose cut leaves a pattern that the removed text had kept from matching is omitted too. Empty or rejected values are omitted, a client source left with neither name nor version is skipped, and a title alone is kept. Call counters, client-seen windows, remembered and session clients and pending `input_required` continuations (dropped after an hour) are keyed by server, raw account, raw user and raw session or interaction ID, so one caller never inherits another's.
 
 On `mcp` 2.x both protocol eras work with the same code: the `initialize` handshake (2025-11-25 and earlier) and the stateless 2026-07-28 envelope. `mcp` 1.x serves the handshake versions only, with the same events and options. A calling agent joins its calls to its own answer by sending `com.rudderstack/interaction_id` and its trace (W3C `traceparent`, else `com.rudderstack/trace_id`) in the request's `_meta`, each a UUID or 32 hex digits (other values are ignored); no other `_meta` key is read. An OpenAI Agents SDK client sends them with `rudderstack_mcp_tool_meta()`: `com.rudderstack/trace_id` only when the interaction has a `trace_id`, `traceparent` only when a `link_trace_id=True` span processor linked the interaction and the active span is in that trace; by default neither ([details](mcp.md#joining-the-calling-agent)). Other values read off the wire are capped (IDs at 256 characters); tool arguments, results, resource contents and prompt text are never sent. `request_context` is off by default: omitted, `None` or `False` adds no schema argument and leaves client arguments untouched. Opt in with `wrap_mcp_server(server, request_context=True)` or an options dict such as `request_context={"intents": ["debug_delivery"], "user_sentiment": True}` (an empty dict also enables it). When enabled, the integration adds optional context to each tool's input schema and strips it before the tool runs; a high-level `MCPServer` or `FastMCP` tool that declares its own `request_context` always keeps it. On a low-level `Server`, `request_context` is a reserved argument name: a tool's own `request_context` is kept only once the SDK has seen the tool in a `tools/list`; name tool arguments something else. `identify(auth)` (sync or async) returns the user and account; without it, `userId` is the token's subject, and a request whose `identify` raises is sent anonymously. On stateless endpoints and servers rebuilt per request, client name and version fall back to the latest handled `initialize` for the same OAuth client ID and user identity (`user_id`, else `anonymous_id`), after initialize params, per-request `_meta` clientInfo, session state and `resolve_client`. `client_info_fallback(ctx)` runs only when all those sources, including the remembered client, supply no name or version; a title alone permits the fallback. Without one (or when it returns nothing), HTTP requests fall back to the `User-Agent`: known clients by their own initialize name, anything else as `other`; the raw header is never sent. It has the same signature and exception swallowing as `resolve_client`, and supplies client details to `mcp_client_seen` on eligible requests just like `resolve_client`. Remembering uses `client_seen_window` (default 24 hours; zero disables it), is bounded to 10,000 entries with the oldest evicted, and skips empty keys. One user running two clients under the same OAuth client can be attributed to whichever initialized last. `mcp_session_id` is still absent on stateless endpoints. Every MCP request event carries `oauth_client_id` and `auth_method` with the same values and omission rules as `mcp_client_seen`; `token_scopes` and `country` remain on `mcp_client_seen` only. Seen clients, remembered client names and call counters are kept in memory per server name, per process (bounded, oldest first): servers wrapped under one name share them (a server rebuilt per request keeps counting), so give each distinct server a unique name; each replica or restart emits its own `mcp_client_seen` and restarts its counters. See [docs/mcp.md](mcp.md) for every option and [`examples/mcp-server`](../examples/mcp-server) for a server over stdio and Streamable HTTP ([`examples/mcp-server-lowlevel`](../examples/mcp-server-lowlevel) for a low-level `Server`, [`examples/mcp-server-fastmcp-v1`](../examples/mcp-server-fastmcp-v1) for `mcp` 1.x `FastMCP`, [`examples/openai-agents-mcp`](../examples/openai-agents-mcp) for an agent whose answers join the server's calls).
 
 - **Why it failed**: with `capture_content=True`, failed tool calls, resource reads and prompt gets carry `error_message` taken from the final response sent to the client, matched by request ID. It uses the outgoing tool error result's text or JSON-RPC error message, masked, at most 200 characters, withheld if it still looks sensitive. Without an observed response the field is omitted, as for in-process `Client(server, mode="2026-07-28")` calls, which have no JSON-RPC response.
+
+### Delivered result content
+
+MCP result content is captured from the response the client received, after it is successfully written; a failed write captures no result content. A layer that replaces the response is captured as delivered when it is middleware above the SDK or a send wrapper ahead of an in-memory stream; a rewrite below any other transport is outside what the SDK can observe. Rules and `classify_tool_error` still get the handler's result. Where the SDK sees only the hand-off to the transport's stream (in-process and custom transports), the write is complete when the stream accepts the response; over stdio and HTTP it waits for the bytes. MCP v1 rule inputs keep base's JSON-mode shape, converted before the write, as in previous versions. Event timestamps and `duration_ms` are the handler's completion time, not the write's.

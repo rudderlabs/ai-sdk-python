@@ -59,7 +59,7 @@ Optional: `input_method`, `intent` (set before the first model call), `attachmen
 
 ## `ai_response_received`
 
-- **One event per answer segment.** However many model calls, agents and tool steps an answer takes, you get one `ai_response_received` with its totals: tokens, cost, latency, models, tool calls, status. The prompt, the answer and later feedback share an `interaction_id`; every event carries `conversation_id`.
+However many model calls, agents and tool steps an answer takes, you get one `ai_response_received` with its totals: tokens, cost, latency, models, tool calls, status.
 
 One per answer. Example: an OpenAI tool loop with two model calls, priced with a registered price.
 
@@ -165,17 +165,7 @@ With `configure(tool_breakdown=True)` (or `ai_interaction(tool_breakdown=True)` 
 | `measured_count` | Number of calls represented by `duration_ms`; compare with `call_count` for measurement coverage. |
 | `max_duration_ms` | Slowest measured call. |
 
-| Integration | Failure observed | Duration observed |
-| --- | --- | --- |
-| OpenAI | yes: top-level boolean `successful: false` ([tool output failures](integrations.md#tool-output-failures)) | no (your app runs the tools) |
-| Anthropic | yes: `tool_result.is_error` in the next request of the same answer | no |
-| Bedrock Converse | yes: `toolResult.status` `error` in the next request of the same answer | no |
-| Google Gen AI | yes: a `function_response` with an `error` key in the next request of the same answer | no |
-| LiteLLM | yes: top-level boolean `successful: false` ([tool output failures](integrations.md#tool-output-failures)) | no (your app runs the tools) |
-| LangChain, LangGraph, Deep Agents | yes: `on_tool_error` or a `ToolMessage` with `status="error"` | yes |
-| Claude Agent SDK | yes for client tools (`tool_result.is_error`) | yes for client tools |
-| OpenAI Agents SDK | yes for local function tools (the SDK's default failure output) | yes for local function tools |
-| Tracing (`product_events=True`) | yes: tool span status `ERROR` | yes |
+See the [tool observation matrix](integrations.md#tool-observation-matrix).
 
 Hand-instrumented tools report with `interaction.record_tool_call(tool_call_ids=[...], tool_names=[...])` and `interaction.record_tool_result(tool_call_id, error=..., error_type=..., duration_ms=...)`. Tool inputs and outputs are never sent.
 
@@ -205,6 +195,8 @@ Drop the `GROUP BY` for the whole run's total. `parent_tool` in `tool_breakdown`
 ## `ai_user_action`
 
 ```python
+from rudderstack.ai import track_action
+
 def feedback(user_id: str, chat_id: str, interaction_id: str, thumbs_up: bool) -> None:
     track_action(
         "feedback_given",
@@ -214,8 +206,6 @@ def feedback(user_id: str, chat_id: str, interaction_id: str, thumbs_up: bool) -
         action_details={"feedback_type": "thumbs", "feedback_value": thumbs_up},
     )
 ```
-
-Return `interaction.id` with the answer, then report what the user did with it through `track_action()` ([quick start](../README.md#quickstart)). Action types: `feedback_given`, `feedback_retracted`, `feedback_dismissed`, `copied_response`, `shared`, `exported`, `reported`, `regenerated`, `accepted`, `rejected`, `edited` (the user kept an AI suggestion unchanged, discarded it, or kept it after changing it) and `clicked_through` (with `card_kind` / `target_type` in `action_details`). `feedback_retracted` clears the interaction's feedback, so the latest `feedback_given` / `feedback_retracted` per `interaction_id` is the final state. `conversation_id` is required (argument or `ai_context`); without it the event is dropped with a warning. For a one-shot interaction, pass its ID as both. `feedback_text` is sent only with content capture on. When the client app (web or mobile) sends its own copy (`source: client`), `configure(server_feedback=False)` turns the server copy off.
 
 ```json
 {
@@ -229,8 +219,6 @@ Return `interaction.id` with the answer, then report what the user did with it t
 `action_type` is one of `feedback_given`, `feedback_retracted`, `feedback_dismissed`, `copied_response`, `shared`, `exported`, `reported`, `regenerated`, `accepted`, `rejected`, `edited`, `reverted` (the user kept an AI suggestion unchanged, discarded it, kept it after changing it, or undid an accepted suggestion) or `clicked_through` (another value is sent with a warning). `exported` uses `action_details.destination`, a snake_case label such as `download`, `dashboard`, `agent` or `ide` (1-64 ASCII characters: a lowercase letter first, then lowercase letters, digits or underscores). `feedback_retracted` clears the feedback: the latest `feedback_given` or `feedback_retracted` per `interaction_id` is the final state. `track_action` needs `interaction_id` and a `conversation_id` (its own or `ai_context`'s); without them the event is dropped with a warning. `action_details.feedback_type`, `feedback_text`, `card_kind` and `target_type` (for `clicked_through`; never a URL) must be non-empty strings; any other value is dropped with a warning. `feedback_text` is sent only with content capture on (the active interaction's setting wins over the global one), masked. An empty `action_details` is omitted. `surface` falls back to `ai_context`. The server copy never carries `source`; when the browser sends its own (`source: client`), `configure(server_feedback=False)` stops `track_action`.
 
 ## `ai_interaction_classified`
-
-Opt-in. After each answer, your own model client labels the interaction with one of your intents and an outcome, sent as one `ai_interaction_classified`. Nothing waits for it. `intent` can always be `other` and `outcome` `unclear` (an off-list or missing label), even when your lists leave them out. To send labels from your own pipeline (any interaction, including errored ones), call `track_classification(interaction_id=..., conversation_id=..., intent=..., outcome=...)`: [details](events.md#send-your-own-classification).
 
 ```python
 import anthropic
@@ -247,8 +235,6 @@ rudderstack.ai.configure(
 )
 # Or your own function (sync or async; it receives a rudderstack.ai.Turn): {"classify": fn, ...}
 ```
-
-One label per interaction you open (`ai_interaction`, `start_interaction`) that succeeded; errors and cancelled answers are skipped. Interactions an integration opens on its own are not classified: a wrapped call outside any interaction, a LangChain run outside one, a `tracked_query` turn outside one. To label them, wrap the request in `ai_interaction`, or pass `classify=True` to `tracked_query` / `tracked_messages` / `record_claude_result`. Tasks: `ai_task(..., classify=True)`. Opt one interaction out with `ai_interaction(classify=False)`. `flush()` / `aflush()` wait for pending classifications before flushing. Labels, input, cost, async clients, failures and limits: [docs/events.md](events.md#ai_interaction_classified).
 
 Sent by the [intent classifier](events.md#ai_interaction_classified), after `ai_response_received`, or by your own code with [`track_classification()`](#send-your-own-classification).
 
@@ -313,8 +299,6 @@ track_classification(
 
 ## `ai_interaction_scored`
 
-Production evaluation, opt-in: `configure(evaluator=fn)` runs your function after each successful answer, in the background, and sends one `ai_interaction_scored` per score it returns (`{"evaluation_name": "groundedness", "score_value": 0.9, "evaluator": "model"}`). Scores from elsewhere, such as a human review, go through `track_score(interaction_id=..., conversation_id=..., evaluation_name=..., score_value=..., evaluator="human")`. An `explanation` is sent only with content capture on, masked and capped at 280 characters. Details: [docs/events.md](events.md#ai_interaction_scored).
-
 One per score of an answer: from `configure(evaluator=...)` after each successful answer, or from `track_score()` for scores from elsewhere (a human review, an offline judge).
 
 ```json
@@ -342,10 +326,8 @@ One per score of an answer: from `configure(evaluator=...)` after each successfu
 ```python
 from rudderstack.ai import configure, track_score
 
-
 def judge(turn):  # an EvaluationTurn: prompt, answer, tool_names, history; sync or async
     return {"evaluation_name": "groundedness", "score_value": 0.9, "evaluator": "model"}
-
 
 configure(evaluator=judge)
 track_score(
@@ -383,19 +365,6 @@ Off by default (`configure(emit_llm_calls=True)`). One per model call, for debug
 - Messages use roles `system`, `user`, `assistant` and `tool`; parts are `text`, `reasoning`, `tool_call` (`id`, `name`, `arguments`), `tool_call_response` (`id`, `response`), `uri` (`modality`, `uri`) and `blob` (`modality`, `mime_type`, never the bytes). Tool definitions are not sent.
 - Masking is the same as `prompt_text` (built-ins, then your `redact` hook) on every string in messages and tool arguments. A string over 32,000 code points is shortened first (`input_truncated` true); if the hook fails or drops a string, the whole field (`input_messages` with `input_truncated`, `output_text` or `output_tool_calls`) is left out.
 - Size: the event stays within 30,000 bytes. Over it, `output_text` and `output_tool_calls` that fit nowhere go first; then the oldest messages after the leading system messages are dropped (the last message always stays), then the longest string loses its tail; `input_truncated` is true. Calls folded past `max_calls_per_interaction` send no content. Tool results and media remove native bytes: native byte buffers are removed from nested containers after app serializers run (including native object/model fields); cyclic edges are omitted, `data:` URIs become `data:<media type>` and base64 payloads of media objects are dropped; media is `image`, `audio`, `video` or `document`, with `file` parts for provider-held file IDs. A pending call in a pause snapshot keeps its `call_index` and `span_id`; restoring it never replays the span.
-
-Capture accepts any callable `model_dump`, including duck-typed objects. Pydantic v2 uses `model_dump(mode="python", warnings=False)` and v1 uses `.dict()`. Serialization runs before byte stripping, so `@field_serializer` on bytes, bytearray, memoryview and nested byte fields can return text. Raw bytes in the result are stripped; serializer text, including base64 or hex, follows the existing masking and capture controls, with spans on or off. Content capture uses Python-mode serializers; MCP v1 callback conversion also invokes JSON-mode serializers.
-
-Each serializer runs once per value per report: a provider call, tool call or result, manual span, or MCP response. Repeated references in that report share a pass; events, spans and sizes reuse its detached output, so a LangChain or Claude Agent SDK model span and its call event run it once. Streamed chunks run once each as they arrive. OpenAI Agents spans and call events come from separate callbacks, so each runs the serializer for its own report. Pause keeps detached rule outcomes when base includes them; snapshots continue omitting already-sent call and tool content. Later reports serialize the value again and see its current state. Reports retain no new references to app objects. A failing serializer, a failure walking its output, or re-entry while it runs produces JSON `null` for a nested value. A top-level field that does not permit null, including `input_messages`, `output_text` and `output_tool_calls`, is omitted; its fields are never walked and the event is still sent without surfacing an exception to the app.
-
-MCP result content is captured from the response the client received, after it is successfully written; a failed write captures no result content. A layer that replaces the response is captured as delivered when it is middleware above the SDK or a send wrapper ahead of an in-memory stream; a rewrite below any other transport is outside what the SDK can observe. Rules and `classify_tool_error` still get the handler's result. Where the SDK sees only the hand-off to the transport's stream (in-process and custom transports), the write is complete when the stream accepts the response; over stdio and HTTP it waits for the bytes. MCP v1 rule inputs keep base's JSON-mode shape, converted before the write, as in previous versions. Event timestamps and `duration_ms` are the handler's completion time, not the write's.
-
-Callbacks, rules, error classification, request controls and app return values keep base's inputs. Provider content projections and classifier/evaluator text read the resolved view. Manual span attributes at End and span context at start use capture even with content capture off; OTel attribute paths keep their existing byte stripping. Capture runs outside SDK locks inside the existing callback guard: Pause is refused from callbacks; Python's existing End behavior remains.
-
-Known restore limit: JSON restore drops captured content from calls still waiting for a twin; in-process resume retains it. This pre-existing gap is tracked separately.
-
-Known counter limits: serializers an app serializer calls itself, including nested Pydantic dumps, are outside the SDK's count.
-
 
 A call reported twice (a repeated response ID, or the same call from a wrapper and a span) is sent once. When the other report arrives after the call's event was sent, totals and `usage_breakdown` merge it, but the sent event is not updated. The Claude Agent SDK reports usage per model, not per call, so there it sends one per model.
 
@@ -438,7 +407,7 @@ A `properties()` that raises still sends the event without custom properties; a 
 
 ## MCP server events
 
-An MCP server wrapped with `rudderstack.ai.mcp.wrap_mcp_server` sends its own events, tagged `integration: "mcp"`: `mcp_client_seen`, `mcp_tool_called`, `mcp_elicitation_completed`, `mcp_resource_read`, `mcp_prompt_used`, `mcp_feedback_submitted` (opt-in), `mcp_capability_requested` (deprecated; use `feedback_requests` / FeedbackRequests), declared tool events from its own `event_rules`, and, with the experimental MCP Events helpers, `mcp_event_subscription_changed` and `mcp_event_delivered`. They follow the same 30,000-byte budget. Fields, options and how each signal is derived: [docs/mcp.md](mcp.md#events).
+See [MCP events](mcp.md#events).
 
 ## `context.wrapperLibrary`
 
@@ -454,6 +423,8 @@ Every event carries `context.wrapperLibrary` next to the RudderStack client's `c
 `integration` is the first integration that reported into the interaction: `openai`, `anthropic`, `bedrock`, `google-genai`, `langchain`, `claude-agent-sdk`, `openai-agents`, `litellm`, `mcp` (MCP server events), `tracing` (calls from spans), or `manual` (`track_action`, `track_score`, hand-recorded calls). A library built on top of this one can set its own tag with `context={"wrapperLibrary": {...}}`; it is nested as `wrapperLibrary.wrapperLibrary`. A `context` given to an interaction or `track_action` replaces the `ai_context` one for those events.
 
 ## Cost
+
+**Prices** match a model exactly or followed by a version suffix (`-2025-04-14`, `-20251001`, `-0613`, `-v2`, `:0`, `@20241022`, `-latest`): `gpt-4o` prices `gpt-4o-2024-08-06`, never `gpt-4o-mini`. A price can also carry `tier_multipliers` (by `service_tier`), `long_context` rates and `server_tool_per_call` fees ([Cost](events.md#cost)).
 
 No price table ships with the package. Cost is resolved in this order:
 
@@ -486,6 +457,8 @@ register_price(
 The SDK never sends a cost it does not know: an unpriced, failed or cancelled call keeps its tokens but has no `cost_usd` and adds nothing to the totals. `total_cost_usd` is sent only when every successful call was priced, so a partial total never understates spend. Costs are rounded half-up to 8 decimals.
 
 ## Warehouse column types
+
+Load [`spec/rudderstack-catalog/`](../spec/rudderstack-catalog) as a tracking plan before the first events arrive, so cost columns are created as decimals.
 
 RudderStack warehouse destinations create a column with the type of the first value they load and never change it: a whole number (a real cost of `0` from a free model) makes an integer column, and later decimal costs in it are truncated. A tracking plan validates events but does not set column types.
 
@@ -531,36 +504,49 @@ The mapping applies to calls with provider `azure.ai.openai` and only to the pri
 
 ### Tool breakdown
 
-`configure(tool_breakdown=True)` (or per run: `ai_interaction(tool_breakdown=True)`) adds one entry per agent and tool identity to `ai_response_received`. Entries include measured-only duration totals, maxima and coverage, fixed error categories, MCP server/tool splits and nested `parent_tool` where integrations expose them. Tool names only, never inputs or outputs. Details: [docs/events.md](events.md#tool_breakdown).
-
 ### Multi-agent
 
 `usage_breakdown` has one entry per agent, call purpose, provider, served model, differing requested model and service tier, and `tool_breakdown` one per agent, MCP server, tool and parent tool, so the same model or tool used by several agents stays apart. Agents are named by:
 
-- LangChain / LangGraph: `agent_name` / `lc_agent_name` run metadata (Deep Agents subagents set it), an `agent:<name>` tag, the parent run's agent, the handler's `agent_name`, else the root run's name (a LangGraph graph or Deep Agents agent).
-- Claude Agent SDK: a subagent's calls and tools take the `subagent_type` of the `Task` / `Agent` call that launched it, and its tools carry that call's name as `parent_tool`; calls and tools without a derived subagent name use the run's `agent_name`, when supplied. Each model's tokens and cost still add up to the SDK's `modelUsage`: a subagent's answer, which is not streamed, counts from its tool result's usage; when the streamed messages still fall short, the main loop keeps the result's own usage and the subagents share the rest, and a model's cost is split between its agents by Claude's price ratios.
-- `record_call` and `record_tool_call`: the `agent_name` you pass.
-
 Every `usage_breakdown` entry has `cache_write_tokens` (summed in `total_cache_write_tokens`) and `error_count` (failed calls, retries included). Nested `ai_task`s report separately; roll a run tree up by `parent_interaction_id` ([query](events.md#nested-task-rollups)).
 
-### Event summary
+## Credits publication
 
-| Event | When |
+Credits retries preserve the newest retained call usage and metadata when a hook re-enters and matches a twin. The published credits belong to that same usage and metadata.
+
+Classifier/evaluator: Turn copied, work scheduled after response publication.
+
+Credit/pricing: Callable pricing hooks run outside `_lock`.
+
+## App usage limits
+
+`track_limit_reached("credits", feature="support_bot", user_id="u")` sends an app usage limit.
+Provider rate limits remain `error_type="rate_limit"`.
+
+## Credits
+
+`configure(credits=price_call)` accepts a function taking `CreditCall` and returning a finite
+nonnegative amount or `None`. It runs after USD pricing for successful calls with known usage.
+`record_call(credits=...)` overrides the hook. Totals and usage entries omit credits if any
+successful call has no credit price; cancelled calls contribute no credits.
+
+The credits hook must be side-effect free and idempotent: it can run more than once for one call if usage or pricing metadata changes while it runs, through re-entrant enrichment inside the hook or concurrent enrichment from another thread/goroutine. After 3 attempts, continued changes omit the call's credits and report `credits_unstable` through the error hook (with `where: credits`), distinct from a throwing hook's `user_callback`.
+
+| Name | Signature |
 | --- | --- |
-| `ai_user_prompt_created` | A user-triggered interaction starts (sent with its first model call) |
-| `ai_response_received` | The interaction ends: totals, status, models, cost, `usage_breakdown` |
-| `ai_user_action` | `track_action()`: feedback, copy, share, report, regenerate, accept, reject, edit, click-through |
-| `ai_interaction_classified` | The classifier or `track_classification()` labelled the interaction (opt-in) |
-| `ai_interaction_scored` | An evaluator or `track_score()` scored the interaction (opt-in) |
-| `ai_llm_response_received` | One per model call (opt-in, `emit_llm_calls=True`; do not sum it with the totals). Carries `call_index` and, with `emit_spans`, the matching `span_id` (overflow aggregates omit it); with `capture_content` also `input_messages`, `input_truncated`, `output_text` and `output_tool_calls` (personal data, masked like `prompt_text`; see [docs/events.md](events.md#ai_llm_response_received)) |
-| your declared tool events | One per call of a tool named in `event_rules` |
-| `mcp_*` | From a wrapped MCP server ([MCP servers](mcp.md#setup)) |
+| `register_price`, `register_prices`, `clear_prices` | `register_price(model, *, input_per_mtok, output_per_mtok, cached_input_per_mtok=None, cache_write_per_mtok=None, cache_write_1h_per_mtok=None, provider=None, tier_multipliers=None, long_context=None, server_tool_per_call=None)` (raises `ValueError` for an empty model, a negative, infinite or NaN rate, multiplier or fee, an unknown tier or an invalid `long_context`); `register_prices({model: kwargs or Price})`; `clear_prices()` empties the registry and keeps the Azure deployment mapping. Matching rules: [Cost](events.md#cost) |
 
-Every event carries `conversation_id`, `interaction_id`, `feature` and `surface` (where the user met the AI: `web`, `slack`, `api`...; set it on `ai_context` or the interaction) when set, and `context.wrapperLibrary` with the integration and `specVersion`. Property tables, sample payloads, cost rules and warehouse column types: [docs/events.md](events.md). Load [`spec/rudderstack-catalog/`](../spec/rudderstack-catalog) as a tracking plan before the first events arrive, so cost columns are created as decimals.
+| Name | Signature |
+| --- | --- |
+| `estimate_cost` | `estimate_cost(provider, model, input_tokens, output_tokens, cached_input_tokens=0, cache_write_tokens=0, cache_write_1h_tokens=0, *, service_tier=None, server_tool_calls=None) -> float \| None`: the cost the SDK would send for one call; `None` when the model has no registered price |
 
-Every event's `properties` stay within 30,000 serialized bytes, since RudderStack rejects an event over 32 KiB. An event over that budget first drops `output_text` and `output_tool_calls` that overflow without the input, then shortens a call's `input_messages` (oldest after the system prompt), then loses its captured text (`output_text`, `output_tool_calls`, `response_text`, `prompt_text`, `action_details.feedback_text`), then `tool_breakdown` and `usage_breakdown` entries from the end, so its metrics still arrive; a declared tool event (chat or MCP) is sent without its `properties()` output.
+| Name | Signature |
+| --- | --- |
+| `Price`, `LongContextPrice` | `Price(input_per_mtok, output_per_mtok, cached_input_per_mtok=None, cache_write_per_mtok=None, cache_write_1h_per_mtok=None, tier_multipliers=None, long_context=None, server_tool_per_call=None)`; `LongContextPrice(threshold_tokens, input_per_mtok, output_per_mtok, cached_input_per_mtok=None, cache_write_per_mtok=None, cache_write_1h_per_mtok=None)` |
 
-### Sampling
+## Sampling
+
+Paused answers are unsampled by default. With `sample_rates`, kept events carry `sample_rate`; every segment and JSON restore uses the same draw on `interaction_id`. Configure resumed workers with the same rates.
 
 `sample_rates` cuts the volume of high-frequency events, such as `ai_llm_response_received` and `mcp_tool_called`, at the source:
 
@@ -575,19 +561,3 @@ rudderstack.ai.configure(sample_rates={"ai_llm_response_received": 0.1, "mcp_too
 - **Validation.** Rates replace the previous ones; `None` clears them. A non-numeric rate raises `TypeError`; a rate outside 0 to 1 or an empty event name raises `ValueError`; either way nothing changes.
 
 Sampling runs before the event reaches your RudderStack client, so it works with any client version. A `before_enqueue` hook on the client (where your rudder-sdk-python version has one) still sees every event the SDK sends, `sample_rate` included, and stays the place for app-wide drop and edit rules. A hook that drops some of the sampled events itself makes `sample_rate` overstate what arrived: sample in `sample_rates`, not in the hook.
-
-## Credits publication
-
-Credits retries preserve the newest retained call usage and metadata when a hook re-enters and matches a twin. The published credits belong to that same usage and metadata. Snapshot outcome hints prefer canonical keys even when their value is null; legacy aliases are read only if the canonical key is absent.
-
-## Callback publication
-
-| Callback family | Python |
-| --- | --- |
-| Classifier/evaluator | Turn copied, work scheduled after response publication |
-
-## Credit callbacks
-
-| Callback family | Python |
-| --- | --- |
-| Credit/pricing | Callable pricing hooks run outside `_lock` |
