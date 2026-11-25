@@ -716,14 +716,15 @@ def test_records_a_borrowed_answers_work_as_it_arrives_so_the_callers_pause_hold
     rudderstack.ai.flush()
     (paused,) = [e["properties"] for e in analytics.named("ai_response_received")]
     assert paused["response_status"] == "paused"
-    assert (paused["llm_call_count"], paused["tool_call_count"]) == (1, 1)
+    # The custom tool waits on the app: it counts in the segment that resumes the pause.
+    assert (paused["llm_call_count"], paused["tool_call_count"]) == (1, 0)
     assert (paused["total_input_tokens"], paused["total_output_tokens"]) == (30, 8)
-    # The paused segment holds the work; restoring the snapshot counts nothing twice.
+    # The paused segment holds the call; restoring the snapshot counts nothing twice.
     resumed = start_interaction(resume=snapshot)
     resumed.end(status="success")
     rudderstack.ai.flush()
     last = analytics.named("ai_response_received")[-1]["properties"]
-    assert (last["llm_call_count"], last["tool_call_count"], last["total_input_tokens"]) == (0, 0, 0)
+    assert (last["llm_call_count"], last["tool_call_count"], last["total_input_tokens"]) == (0, 1, 0)
 
 
 @pytest.mark.parametrize(
@@ -1692,9 +1693,7 @@ def test_keeps_a_resumed_segments_latency_when_history_is_read_back_to_back(anal
     assert final["total_paused_ms"] >= 0
 
 
-@pytest.mark.xfail(strict=True, reason="needs the edge-cases D2 core change")
 def test_keeps_a_tools_outcome_across_the_callers_own_pause_and_resume(analytics):
-    # Depends on the D2 core change (pending tools across a caller's pause): drop the marker when it lands.
     rudderstack.ai.configure(tool_breakdown=True)
 
     def at(ms: int) -> str:
@@ -2217,9 +2216,8 @@ def test_times_an_outcome_grader_cycle_from_its_start_event(analytics):
     assert latencies == [2000]
 
 
-@pytest.mark.xfail(strict=True, reason="needs the edge-cases D2 core change")
 def test_carries_a_tool_already_recorded_at_the_call_cap_when_a_pause_names_it(analytics):
-    # The tool is in the core before the pause; its outcome after it needs D2: drop the marker then.
+    # The tool is in the core before the pause; its result after the pause still settles it there.
     rudderstack.ai.configure(
         tool_breakdown=True, limits={"max_calls_per_interaction": 2, "max_map_entries": 1}
     )
@@ -2229,17 +2227,18 @@ def test_carries_a_tool_already_recorded_at_the_call_cap_when_a_pause_names_it(a
 
     first = [
         {"id": "sevt_rec_u", "type": "user.message", "content": [], "processed_at": at(0)},
-        {"id": "sevt_rec_h", "type": "agent.tool_use", "name": "held", "input": {}, "processed_at": at(50)},
-        {"id": "sevt_rec_t", "type": "agent.tool_use", "name": "bash", "input": {}, "processed_at": at(100)},
+        # A request's tool uses follow its end, as the session stream sends them.
         {
             "id": "sevt_rec_c",
             "type": "span.model_request_end",
             "is_error": False,
             "model_usage": {"input_tokens": 1, "output_tokens": 1},
-            "processed_at": at(150),
+            "processed_at": at(50),
         },
-        # The bounded draft buffer now spills held before bash arrives. Fill it again so
-        # bash is still recorded into the core before the pause, exercising the same D2 gap.
+        {"id": "sevt_rec_h", "type": "agent.tool_use", "name": "held", "input": {}, "processed_at": at(100)},
+        {"id": "sevt_rec_t", "type": "agent.tool_use", "name": "bash", "input": {}, "processed_at": at(150)},
+        # The full draft buffer records held when bash arrives; one more tool records bash into the
+        # core before the pause.
         {
             "id": "sevt_rec_spill",
             "type": "agent.tool_use",
