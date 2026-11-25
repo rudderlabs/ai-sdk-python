@@ -98,11 +98,13 @@ def fixed_versions(record: dict[str, Any], package: str) -> list[str]:
 
 def skip_for(package: str, version: str, group: dict[str, Any], records: list[dict[str, Any]]) -> Any:
     """The skip that still applies to this advisory group, if any."""
+    # A fix listed by any alias in the group (PYSEC, CVE) ends the skip, not only one on the skipped GHSA.
+    group_records = [record for record in records if record.get("id") in group["ids"]]
+    fixed = sorted({version for record in group_records for version in fixed_versions(record, package)})
     for skip in SKIPS:
         if skip["package"] != package or skip["version"] != version or skip["id"] not in group["ids"]:
             continue
-        record = next((record for record in records if record.get("id") == skip["id"]), None)
-        if record is not None and fixed_versions(record, package) == sorted(skip["fixed"]):
+        if any(record.get("id") == skip["id"] for record in group_records) and fixed == sorted(skip["fixed"]):
             return skip
     return None
 

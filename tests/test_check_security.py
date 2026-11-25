@@ -90,6 +90,14 @@ def test_a_skip_stops_applying_once_osv_lists_a_different_fix() -> None:
     assert [f["ids"] for f in found] == [(skip["id"],)] and messages == []
 
 
+def test_a_skip_stops_applying_once_an_alias_lists_a_fix() -> None:
+    skip = check_security.SKIPS[0]
+    advisory = record(skip["id"], skip["package"], label="CRITICAL", fixed=skip["fixed"])
+    alias = record("PYSEC-2026-1", skip["package"], fixed=[*skip["fixed"], "99.0.0"])
+    found, messages = run(report(skip["package"], skip["version"], [advisory, alias]))
+    assert [f["ids"] for f in found] == [tuple(sorted([skip["id"], "PYSEC-2026-1"]))] and messages == []
+
+
 def test_findings_are_reported_once_with_every_extra() -> None:
     data = report("example", "1.0.0", [record("GHSA-aaaa-bbbb-cccc", "example", label="HIGH")])
     second = {
