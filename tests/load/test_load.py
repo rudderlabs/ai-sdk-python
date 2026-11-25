@@ -60,15 +60,9 @@ EVENTS = {
     "mcp_calls": "mcp_tool_called",
 }
 
-# Silences the client's warning per refused event: pytest keeps every log record, which counted as
-# memory growth. _Client counts the refusals instead.
-logging.getLogger("tests.load.rudderstack").setLevel(logging.ERROR)
-
 
 class _Client(RudderClient):
     """The RudderStack client, counting by event name what its full queue refused."""
-
-    log = logging.getLogger("tests.load.rudderstack")
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -79,6 +73,16 @@ class _Client(RudderClient):
         if result[0] is False:
             self.refused[kwargs.get("event", "")] += 1
         return result
+
+
+def _hold_nothing(record: logging.LogRecord) -> bool:
+    """pytest keeps every log record until the test ends, and the memory bound counts what they hold.
+    Drops the client's warning per refused event (_Client counts them) and keeps its other records as
+    text, without the exception that references the failed batch."""
+    if record.msg == "analytics-python queue is full":
+        return False
+    record.msg, record.args, record.exc_info = record.getMessage(), (), None
+    return True
 
 
 def live_blocks() -> int:
@@ -97,6 +101,8 @@ async def test_memory_stays_bounded_and_every_event_arrives() -> None:
         # A batch still failing after its retries.
         on_error=lambda _error, batch: lost.update(str(m.get("event", "")) for m in batch),
     )
+    # The client's own logger; the SDK logs under rudderstack.ai, which this filter doesn't see.
+    logging.getLogger("rudderstack").addFilter(_hold_nothing)
     # Released however the test ends, so a failed assertion or worker leaves nothing running.
     try:
         errors: Counter[str] = Counter()
@@ -283,6 +289,7 @@ async def test_memory_stays_bounded_and_every_event_arrives() -> None:
         client.shutdown()
         plane.close()
         reset()
+        logging.getLogger("rudderstack").removeFilter(_hold_nothing)
 
 
 def _publish(summary: str) -> None:
