@@ -19,6 +19,8 @@ permissions: {}
 
 env:
   UV_VERSION: '0.12.24'
+  # uv-managed CPython (latest patch), not the ARC image's system Python 3.12.3.
+  UV_PYTHON_PREFERENCE: only-managed
   FORCE_COLOR: '1'
 
 jobs:

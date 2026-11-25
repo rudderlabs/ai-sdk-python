@@ -16,6 +16,8 @@ concurrency:
 
 env:
   UV_VERSION: '0.12.24'
+  # uv-managed CPython (latest patch), not the ARC image's system Python 3.12.3.
+  UV_PYTHON_PREFERENCE: only-managed
   FORCE_COLOR: '1'
   OTEL_COLLECTOR_IMAGE: otel/opentelemetry-collector:0.162.0@sha256:310a800ad69ee430e7c541796852a242c9c7db97aaad4daa5ccf843c525fbdb2
 
