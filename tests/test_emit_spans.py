@@ -1865,7 +1865,7 @@ def test_span_docs_match_identity_and_raw_behavior() -> None:
     events = (root / "docs/events.md").read_text()
     assert "`span_id` joins a provider wrapper call" in events
     assert "when `emit_spans=True`" in events
-    assert "with `emit_spans`, the matching `span_id`" in readme
+    assert "[Events](docs/events.md)" in readme
 
 
 @pytest.mark.parametrize("stage", ["setup", "finish", "attributes"])

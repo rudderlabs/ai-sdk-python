@@ -1,6 +1,6 @@
 # Tracing reference
 
-`rudderstack.ai.tracing` needs the `tracing` extra (`pip install "rudderstack-ai[tracing]"`), which `all` does not include; importing it without the extra raises an `ImportError` that names it. Wrapper and manual spans need no OpenTelemetry SDK; they use an active OpenTelemetry API context when that optional API is importable. Each finished AI span becomes one `ai_otel_span` track event, sent through your RudderStack client, with the complete span as an OTLP/JSON payload. Use it to analyse spans in the warehouse or forward them to an OTLP endpoint through a RudderStack destination; skip it if product events are all you need.
+`rudderstack.ai.tracing` needs the `tracing` extra (`pip install "rudderstack-ai[tracing]==0.15.0"`), which `all` does not include; importing it without the extra raises an `ImportError` that names it. Wrapper and manual spans need no OpenTelemetry SDK; they use an active OpenTelemetry API context when that optional API is importable. Each finished AI span becomes one `ai_otel_span` track event, sent through your RudderStack client, with the complete span as an OTLP/JSON payload. Use it to analyse spans in the warehouse or forward them to an OTLP endpoint through a RudderStack destination; skip it if product events are all you need.
 
 | | Product events | Tracing |
 | --- | --- | --- |
@@ -9,6 +9,8 @@
 | Use it for | Product analytics, audiences, feedback joined to answers | Latency and token analysis in the warehouse, forwarding to LLM observability tools |
 
 ## Choose a setup
+
+- **Product analytics, not debugging.** The events land next to your other product events, keyed to the same `userId`, so you can build funnels, retention and audiences ("users whose refund questions went unresolved"). It complements tracing tools (Langfuse, LangSmith, Braintrust, APM): set `trace_id` to join the two, or export your OpenTelemetry spans through the same pipe ([Advanced: OpenTelemetry export](tracing.md#choose-a-setup)).
 
 | Setup | Turn on | You get |
 | --- | --- | --- |
@@ -269,7 +271,7 @@ For streaming, pass `run_config=RunConfig(streaming_mode=StreamingMode.SSE)` and
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `analytics` | `configure()`'s client | Your RudderStack client. `ValueError` at registration when there is none, `TypeError` when it has no `track`. |
-| `capture_content` | `configure()`'s value | Keep prompt and completion content (masked); per kind with `{"spans": {"messages", "tool_calls", "http"}}`, see [content capture](../README.md#privacy). |
+| `capture_content` | `configure()`'s value | Keep prompt and completion content (masked); per kind with `{"spans": {"messages", "tool_calls", "http"}}`, see [content capture](privacy.md#capture-policy). |
 | `export_all_spans` | `False` | Export every span, not only AI spans. |
 | `filter` | `None` | `(span) -> bool`; wins over `export_all_spans` and `is_ai_span`. |
 | `resolve_identity` | `None` | `(span) -> {"user_id": ..., "anonymous_id": ...}`; falls back to the default when it returns neither or raises. |
@@ -371,3 +373,9 @@ Python supports LangChain, OpenAI Agents SDK and Claude Agent SDK;
 LangGraph and Deep Agents are covered through LangChain. The shared integration fixture is run by Python for all supported
 frameworks; Python executor cases live alongside it without changing the shared
 language-neutral fixture.
+
+## Advanced: OpenTelemetry export
+
+Three setups: product only (the default), traces only (your OpenTelemetry instrumentation and `register_tracing()`), or both (`configure(emit_spans=True)`); see [choose a setup](tracing.md#choose-a-setup). With `emit_spans` and the span processor together, each model call is still sent as one span.
+
+`rudderstack.ai.tracing` (the `tracing` extra) sends each AI span from your OpenTelemetry instrumentation to RudderStack as one `ai_otel_span` event, or, with `register_tracing(product_events=True)`, builds the product events from spans instead of wrapping clients. Add `create_span_processor()` next to your vendor's processor, or let `register_tracing()` set one up. The span events join `ai_response_received` on `interaction_id`; `trace_id` is set from the spans only when you register the processor with `link_trace_id=True` ([the join](tracing.md#joined-to-the-product-events)). Options, event shape and limits: [docs/tracing.md](tracing.md).

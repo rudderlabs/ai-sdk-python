@@ -108,7 +108,7 @@ Nothing above the network is mocked. [`tests/mock_server.py`](tests/mock_server.
 
 1. `src/rudderstack/ai/<name>.py`, reporting into `resolve_interaction_for_call()` / `Interaction.record_call()`, with `input_tokens` normalised to include cached and cache-write tokens and the provider response ID passed for de-duplication.
 2. An extra with a tested range in `pyproject.toml`, and the integration tag value agreed with the Node.js package.
-3. Tests against the real library (extend the mock server if needed), an example under `examples/` with its e2e test, and README sections (quick start, compatibility).
+3. Tests against the real library (extend the mock server if needed), an example under `examples/` with its e2e test, and a [README integration-table entry](README.md#integrations) and [integration documentation](docs/integrations.md).
 
 ## Releasing
 

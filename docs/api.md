@@ -153,7 +153,7 @@ Each accepted streaming-input prompt needs a result: the snapshot stays stale un
 prompts remain unanswered, even before any user message or assistant output.
 Sync and async callbacks are accepted; async callbacks run without delaying stream close.
 Callback failures go to `on_error` as `user_callback`.
-An early `break` needs `contextlib.aclosing` (see the [example in the README](../README.md#claude-agent-sdk))
+An early `break` needs `contextlib.aclosing` (see the [example in the README](integrations.md#claude-agent-sdk))
 or an explicit `await stream.aclose()` for cleanup and the callback to run promptly.
 Without an outer interaction, each run opens its own; `require_interaction=True` instead
 warns once and passes through untracked if none is current. Fully consume tracked streams
@@ -185,3 +185,170 @@ is covered through the public API in `tests/test_classify_error.py`:
 | Unrecognised application exception | `app_error` |
 
 A generic `status="error", error_type="app_error"` passed to `Interaction.end` or `note_outcome` preserves the latest unresolved provider classification (for example, `timeout` / `timeout` or `error` / `rate_limit`). More specific error markers and non-error statuses retain their override behavior; a later successful call clears the earlier failure. Custom SDK-owned property names are reserved regardless of casing, camelCase, PascalCase, hyphens or spaces.
+
+## Interaction lifecycle
+
+Use one integration per call path. Everything inside one `ai_interaction` becomes one answer, and a call reported by two integrations (a wrapped client used by LangChain, a wrapper plus a tracing span) is counted once.
+
+Rules that apply to every chat app:
+
+- **Cost precedence:** use the provider or gateway's reported cost first, then a registered model price; omit cost when neither is known.
+- **One `ai_interaction` per user turn**, not per conversation. Pass your chat thread's ID as `conversation_id`. A one-shot feature with no thread (a Generate button, a suggested fix) sets `one_shot=True`: without an explicit or context conversation ID, `conversation_id` is the interaction's ID. The default still mints a separate conversation ID. Resending the history on every turn is fine: usage is counted per model call, not from the history.
+- **Streaming responses**: a route that returns a stream must keep the interaction open until the stream ends. Pass the generator through `interaction.bind()` ([example](integrations.md#streaming-from-a-route-handler)).
+- **Thread pools**: `ThreadPoolExecutor` and `loop.run_in_executor` do not copy context; wrap the function with `rudderstack.ai.propagate(fn)` (`asyncio.to_thread` copies it).
+- **A call outside any interaction** still sends its own `ai_response_received` (`trigger: user` when identity is in context, else `system`), but no prompt event and no classification.
+
+What each integration tracks and its edge cases: [docs/integrations.md](integrations.md).
+
+Pydantic AI and Google ADK can build product events from their native spans: [Frameworks through OpenTelemetry](tracing.md#frameworks-through-opentelemetry).
+
+## Identity
+
+Events need a `userId` or an `anonymousId`. Pass them explicitly, set them once per request with `with ai_context(user_id=..., conversation_id=..., feature=...):` (every interaction, wrapped call and `track_action` inside uses them), or let the request middleware read them from the RudderStack JavaScript SDK's cookies. `ai_context` uses `contextvars`, so concurrent requests and asyncio tasks never mix. Nested contexts inherit what they do not set.
+
+### Request middleware
+
+When the page runs the RudderStack JavaScript SDK (v3), its cookies arrive with every same-origin request. The middleware wraps each request in `ai_context(request=...)`, so events carry the browser's `anonymousId` and session without any identity plumbing. When the page does not run the JavaScript SDK (or for API-only clients), the cookies are absent and the middleware does nothing.
+
+| Framework | Setup |
+| --- | --- |
+| FastAPI / Starlette (any ASGI app, HTTP and WebSocket) | `app.add_middleware(AIContextMiddleware)`; call `configure()` in the app's lifespan or at import |
+| Django (sync and async) | `"rudderstack.ai.middleware.DjangoAIContextMiddleware"` in `MIDDLEWARE`; call `configure()` in an `AppConfig.ready()` |
+| Flask | `init_flask(app)` in the app factory, after `configure()` |
+
+All three are in `rudderstack.ai.middleware`, which imports no framework. Without middleware, pass the request (Starlette, Django, Flask/Werkzeug, an ASGI scope, a WSGI environ or a header mapping) or the cookies (a `Cookie` header or a name-to-value map, e.g. from a queue message) yourself: `ai_interaction(request=request)` or `ai_interaction(cookies={"rl_anonymous_id": anonymous_id})`.
+
+| Cookie | Becomes | Rule |
+| --- | --- | --- |
+| `rl_anonymous_id` | `anonymousId` | unless set explicitly |
+| `rl_session` | `context.sessionId` | while the session is active; never `sessionStart` |
+| `rl_user_id` | `userId` | fallback only: ignored when a `user_id` or `anonymous_id` is set explicitly or in `ai_context` |
+
+**Precedence:** arguments of the interaction (or `track_action`), then `ai_context` values, then cookies. A `context={"sessionId": ...}` you set wins too. Only these three cookies are read; unreadable cookies are skipped. A WebSocket keeps its handshake's cookies for its whole life.
+
+**Stale `rl_user_id` after logout.** The JavaScript SDK keeps `rl_user_id` until the page calls `rudderanalytics.reset()`, so on a shared browser it can name the previous user. Pass the server's own `user_id` (or an `anonymous_id` for a logged-out visitor) whenever you know it, call `reset()` on logout, or turn the fallback off with `configure(identity_from_cookies=False)` (per interaction: `identity_from_cookies=False`).
+
+Legacy v1.1 cookies (`RudderEncrypt:`) are not supported; upgrade the browser SDK to v3.
+
+## Background agents
+
+Use `ai_task` for LLM work no user is waiting on: a scheduled job, a webhook or queue worker, a Slack bot, a sub-agent. It is a `system`-triggered interaction: no prompt event, one `ai_response_received` per run.
+
+```python
+from rudderstack.ai import ai_context, ai_task
+
+with ai_context(account_id=workspace.id):
+    with ai_task("alert-triage", on_behalf_of=alert.owner_id, trigger_source="schedule") as run:
+        summary = summarise(alert)  # wrapped clients report into the run
+        run.set_outcome("resolved")
+```
+
+It works as `with`, `async with` or a decorator (`@ai_task("nightly-digest")`, sync or async; each call is its own run).
+
+- **Actor vs beneficiary.** The actor is the system: `userId` stays unset (`anonymousId: ai_system`), and the request's identity and cookies are never used, so machine activity never counts as a person's. Put the customer in `account_id` and the person the work is for in `on_behalf_of`. For multi-tenant bots and cron jobs, also pass a stable workspace-specific `anonymous_id` and explicit `conversation_id`; otherwise the shared `ai_system` ID merges unrelated machine traffic in identity-based analytics. Spans inside a task never carry the person's identity either.
+- **Chaining.** Inside another interaction or task, a task is chained to it: `parent_interaction_id` and `conversation_id` are the current interaction's, and `trigger_source` defaults to `agent`. Pass `parent_interaction_id="..."` to link a run started elsewhere (e.g. from a queue message), or `None` to start a new chain.
+- **Flush.** A task that is not chained to a running interaction flushes on exit (`async with` awaits it), so a cron job or Lambda delivers its events before it stops. Pass `flush=False` in a long-lived worker and flush at shutdown; `flush=True` makes a chained task flush too.
+- **Classification** is off for tasks; `ai_task(..., classify=True)` turns it on, and the task waits for the label before flushing (inside an event loop, use `async with` for that).
+
+## Serverless and workers
+
+The RudderStack client sends events from a background queue. Before a short-lived process or handler exits, flush:
+
+```python
+import rudderstack.ai
+
+
+def handler(event: object, context: object) -> object:  # AWS Lambda
+    try:
+        return run_agent(event)
+    finally:
+        rudderstack.ai.flush()  # inside an event loop: await rudderstack.ai.aflush()
+```
+
+With content capture's `error_message` policy on, a failed request's event waits for its response write. On serverless platforms, call `rudderstack.ai.flush()` after the ASGI adapter has returned the response (for example, after Mangum's handler returns), not inside the tool or request handler:
+
+```python
+response = mangum_handler(event, context)
+rudderstack.ai.flush()
+```
+
+`flush()` waits for pending classifications and evaluations, then drains every RudderStack client the SDK has used (the configured one and those passed to contexts, interactions, wrappers and tracing) until its queue is empty, all within one deadline: 10 seconds, or `flush(timeout=...)`. It never raises, never ends open interactions, and returns `False` (reported as `flush_timeout`) when the deadline came first, so a data plane that never answers cannot hang the handler. Because it drains your client's queue, your own `client.flush()` afterwards has nothing left to fail on: when your client's `flush()` raises, the SDK passes your client's error, unchanged, to `on_error` as `flush_failed` (from `flush()`, `shutdown()`, `ai_task` and `tracing.force_flush()`, including an error raised after the deadline), and `flush()`, `shutdown()` and `force_flush()` return `False`, so handle flush errors there ([Troubleshooting](api.md#troubleshooting)). rudder-sdk-python reports delivery errors to its own `on_error` as before. With tracing, also call `tracing.force_flush()` (or use `processor="simple"`), since spans wait in the span processor's batch.
+
+A non-chained `ai_task` flushes for you: its classification (when opted in) and the flush share a 2 second deadline (`ai_task(..., flush={"timeout": 5})` changes it), and a plain `with` inside a running event loop flushes on a thread without waiting.
+
+**Long-running servers.** On shutdown, call `shutdown()`: it stops starting new classifications and evaluations, ends every interaction still open as `response_status: incomplete` with `end_reason: shutdown`, then flushes. It never closes your client, and the SDK installs no signal handlers:
+
+```python
+import signal
+
+signal.signal(signal.SIGTERM, lambda *_: rudderstack.ai.shutdown())  # or in your framework's shutdown hook
+```
+
+**Scripts that just end.** With `flush_on_exit` (on by default), an `atexit` hook flushes for at most 2 seconds when events were sent since the last flush. It runs before the RudderStack client's own exit hook, which sends only the batch in progress. `configure(flush_on_exit=False)` turns it off.
+
+**Production.** Tracking failures are contained and reported through `on_error` ([Troubleshooting](api.md#troubleshooting)). Memory is capped by `limits` ([Configuration](api.md#configuration)): past a cap new interactions run untracked, and an interaction left open for an hour is ended as `incomplete` with `end_reason: ttl_expired`. For bursty traffic, size the client: `upload_size` (events per request, 100 by default) and `max_queue_size` (10,000; past it events are dropped, reported as `limit_reached`).
+
+**Overhead.** The SDK adds about 0.4 ms to an interaction with one wrapped model call on a 2-core CI runner (0.15 ms on a laptop), against hundreds of milliseconds for the model call itself, and about 0.2 ms to an MCP `tools/call`. Content capture adds a few milliseconds of masking. [Budget, measurements, load test and limits](performance.md).
+
+## Configuration
+
+| Option | Default | |
+| --- | --- | --- |
+| `analytics` | none | Your RudderStack client (the `rudderstack.analytics` module or a `Client`). A client passed to an interaction, `ai_context` or integration wins. |
+| `prices` | none | USD per 1M tokens (`{"gpt-4.1-mini": {"input_per_mtok": 0.40, "output_per_mtok": 1.60}}`), merged into the registry. Your rates; none ship with the package. |
+| `capture_content` | `False` | Send prompt, response and feedback text (masked); or per kind, see [Content capture](privacy.md#capture-policy). |
+| `emit_llm_calls` | `False` | Also send `ai_llm_response_received` per model call. |
+| `emit_spans` | `False` | Send provider wrapper chat spans and manual `span()` operations, independently of `emit_llm_calls`; see [tracing](tracing.md#sdk-wrapper-and-manual-spans). |
+| `tool_breakdown` | `False` | Add `tool_breakdown` to `ai_response_received`. |
+| `identity_from_cookies` | `True` | Read the JavaScript SDK's cookies from a request. |
+| `redact` | built-in masking | A `(text) -> str` hook run after masking, or `False` to turn masking off. |
+| `event_rules` | none | `{"tools": {name: rule}}`: declared tool events. |
+| `classifier` | none | Intent classification: `{client, model, intents, ...}` or `{classify, ...}`. |
+| `evaluator` | none | `(turn) -> score(s)`, sync or async: sends `ai_interaction_scored` after each successful answer. |
+| `server_feedback` | `True` | `False` stops `track_action()` when the client app sends its own `ai_user_action`. |
+| `azure_deployment_models` | none | `{deployment: model}`: price Azure OpenAI deployments as that model ([Cloud model IDs](events.md#cloud-model-ids-and-pricing)). |
+| `on_error` | one warning per kind | `(error, {"kind", "where"})`: told about every failure the SDK contained ([Troubleshooting](api.md#troubleshooting)). |
+| `flush_on_exit` | `True` | Flush for at most 2 s at interpreter exit when events were sent since the last flush. |
+| `sample_rates` | none | `{event_name: rate}`: send that share of each event, keyed on `interaction_id`; kept events carry `sample_rate` ([Sampling](events.md#sampling)). |
+| `limits` | see [Limits](api.md) | `Limits(...)` or `{"max_open_interactions": ...}`: memory caps (10,000 open interactions, a 1 h interaction TTL, 1,000 stored calls per interaction, 10,000 entries per integration map). |
+
+`configure()` changes only the options you pass; `None` clears `analytics`, `event_rules`, `classifier`, `evaluator` and `azure_deployment_models`, and restores the default `redact`. **Prices** match a model exactly or followed by a version suffix (`-2025-04-14`, `-20251001`, `-0613`, `-v2`, `:0`, `@20241022`, `-latest`): `gpt-4o` prices `gpt-4o-2024-08-06`, never `gpt-4o-mini`. A price can also carry `tier_multipliers` (by `service_tier`), `long_context` rates and `server_tool_per_call` fees ([Cost](events.md#cost)). The full API is in [docs/api.md](api.md); every public function has a docstring and type hints.
+
+## Troubleshooting
+
+| Symptom | Cause |
+| --- | --- |
+| No events, warning "no RudderStack client" | `configure(analytics=...)` was not called before the first event. |
+| Events missing in a script, worker or Lambda | The process exited before the client's queue was sent: `flush()` (or `shutdown()` in a server). |
+| Every model call is its own `ai_response_received` | Calls run outside `ai_interaction`: in a thread pool (use `propagate`), in a stream that outlives the interaction (use `bind()`; a warning names the interaction), or with the LangChain handler on a model instead of the run config. |
+| No cost | No price registered for the model, or the name does not match ([Configuration](api.md#configuration)). A compatible endpoint that rejects `stream_options` sends no usage for streamed calls. |
+| Cost column holds whole numbers | The warehouse created it as an integer: [docs/events.md](events.md#warehouse-column-types). |
+| No `ai_interaction_classified` | The interaction was opened by an integration, the answer did not succeed, or an async client ran without an event loop (warning). |
+| Prompt event arrives late | It is held until the first model call starts, so it carries that call's integration tag. |
+| `register_tracing()` raises `RuntimeError` | The global provider is not an SDK `TracerProvider`, or already has a RudderStack processor. Use `create_span_processor()`. |
+
+Set `RUDDERSTACK_AI_DEBUG` to any non-empty value (`1`, even `0`; it is read on every log call) to log everything tracking drops or ignores at debug level on the `rudderstack.ai` and `rudderstack.ai.tracing` loggers: through your logging handlers when you configured any, else to stderr prefixed `[rudderstack-ai]`. Errors are logged by type only, never their message or traceback; event payloads and captured text are never logged. A warning about an option value outside its list (a surface, confidence, status, pause or block reason, or action type) names its type only, never the value. A value the RudderStack client would drop with a warning that prints it (an exception, an object) is left out of the event first, and the client is handed plain values, never your objects to read again. Debug output can name spans and tools and repeat messages the SDK itself wrote, so text your code puts into a span name, or into an SDK error it changes and re-raises, can appear there. Without it, warnings still go the same way (most once each), and `logging.getLogger("rudderstack.ai").setLevel(logging.DEBUG)` turns on the debug records through your own handlers. Tracking never raises into your code.
+
+Tracking failures are contained: your call, your result and your exception are never changed. Each one is reported once per kind as a warning, or to your hook:
+
+```python
+def on_error(error: BaseException, info: rudderstack.ai.ErrorInfo) -> None:
+    metrics.increment("rudderstack_ai.error", tags={"kind": info["kind"], "where": info["where"]})
+
+
+rudderstack.ai.configure(on_error=on_error)  # at most one call per kind per minute
+```
+
+Kinds: `internal` (an SDK bug or a value it could not handle), `user_callback` (your `redact`, classifier, evaluator, event-rule or `identify` function raised; the documented fallback is used), `credits_unstable` (pricing changed during all three credits attempts), `pause_refused` (the interaction is unchanged; optional `reason` is `in_callback` or `pricing_in_flight`), `limit_reached` (a memory cap or the client's queue dropped data), `redaction_timeout`, `flush_timeout`, `flush_failed` (your RudderStack client's own `flush()` raised; the error passed is your client's, unchanged) and `client_outdated`. A hook that raises is ignored.
+
+## Tracking guarantees
+
+- **Never in the way.** Clients are wrapped, not patched (except LiteLLM, whose module functions are patched in place: `instrument_litellm()`); the SDK never throws into your LLM call or `flush()` (its own errors are logged), and provider errors reach your code unchanged. Delivery errors from the RudderStack client are handled by that client: pass its `on_error` callback to observe them (an exception raised from the client's own consumer thread is not the SDK's to catch). Server-side only.
+
+## Callback safety
+
+For approvals and human input, `task.pause(reason="approval")` emits a paused segment and returns a JSON snapshot. Restore it with `ai_task("job", resume=snapshot)` in another worker, or call `task.resume()` in process. The final segment includes `pause_count` and `total_paused_ms`. `configure(emit_task_started=True)` exposes newly started tasks. See [Pauses and resumes](api.md#pauses-and-resumes) and the [approval loop](../examples/approval-loop).
+
+`pause()` called from the same interaction's SDK callback on the same thread and asyncio task returns `None` and reports `pause_refused` with `reason: in_callback` to `on_error` (one warning without it). Credits/retries, analytics track, redactors, content getters/serializers, and event rules are covered. The interaction is unchanged and credits are kept; pause never raises. `on_error`, application/task code, and callbacks for other interactions may pause normally. Another thread waits on a condition for pricing, including retries/capture, for an internal 5 s bound; expiry refuses with `reason: pricing_in_flight`, leaving late credits in the open segment. Hooks are synchronous and there is no async pause API: an event-loop thread that would wait refuses immediately with `pricing_in_flight` so other tasks can progress.
+
+User hooks and analytics client methods run after the SDK releases its bookkeeping locks, so a callback can re-enter tracking from another thread or goroutine. Credits hooks must still be side-effect free and idempotent because pricing may retry. Flush waits for in-flight terminal span reporting within its deadline.

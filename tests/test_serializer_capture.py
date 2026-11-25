@@ -716,7 +716,7 @@ def audit_documented_serializer_behavior(path, text):
         "where the sdk sees only": "test_mcp_capture_waits_for_write",
     }
     paragraphs = text.split("\n\n")
-    if path == "README.md":
+    if path == "docs/privacy.md":
         selected = [p for p in paragraphs if p.startswith("Captured content honours")]
     else:
         start = next(i for i, p in enumerate(paragraphs) if "Capture accepts any callable" in p)
@@ -748,6 +748,7 @@ def audit_declared_documents(setup):
     problems = []
 
     def files(entry):
+        entry = "docs/privacy.md" if entry == "README.md" else entry
         found = sorted((root / entry).rglob("*.md")) if entry.endswith("/") else [root / entry]
         return [f for f in found if f.is_file()]
 
@@ -1853,7 +1854,7 @@ def exercise_fixture(case, analytics, monkeypatch):
             "known_counter_limits": ("outside",),
             "no_stale_field_walk_claim": ("serializer",),
         }
-        for path in ("docs/events.md", "README.md", "spec/CHANGELOG.md"):
+        for path in ("docs/privacy.md", "spec/CHANGELOG.md"):
             document = (Path(__file__).parents[1] / path).read_text()
             if not path.startswith("spec/"):
                 unbacked = audit_documented_serializer_behavior(path, document)

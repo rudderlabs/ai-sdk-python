@@ -127,7 +127,7 @@ def test_group_sample_detects_broken_behavior(analytics, monkeypatch, group, cas
 
         def broken(self, *args, **kwargs):
             text = original(self, *args, **kwargs)
-            return text.replace("model_dump", "BROKEN_CAPTURE") if self.name == "events.md" else text
+            return text.replace("model_dump", "BROKEN_CAPTURE") if self.name == "privacy.md" else text
 
         monkeypatch.setattr(Path, "read_text", broken)
     with pytest.raises(AssertionError):
@@ -154,7 +154,7 @@ def test_documentation_rejects_unbacked_serializer_claim(analytics, monkeypatch)
         exercise_fixture(case, analytics, monkeypatch)
 
 
-@pytest.mark.parametrize("fault", ["document", "readme_claim", "case", "stale"])
+@pytest.mark.parametrize("fault", ["document", "privacy_claim", "case", "stale"])
 def test_documentation_case_rejects_declared_fault(analytics, monkeypatch, fault):
     """A declared document, claim, backing case or stale location that is wrong fails its case."""
     from pathlib import Path
@@ -171,8 +171,8 @@ def test_documentation_case_rejects_declared_fault(analytics, monkeypatch, fault
 
         def read(self, *args, **kwargs):
             text = original(self, *args, **kwargs)
-            if fault == "readme_claim" and self.name == "README.md":
-                return text.replace("calls itself", "calls")  # docs/ still carries it
+            if fault == "privacy_claim" and self.name == "privacy.md":
+                return text.replace("calls itself", "calls")
             if fault == "stale" and self.name == "tracing.md":
                 return text + "\n\nSpans on inspects native fields first.\n"
             return text
