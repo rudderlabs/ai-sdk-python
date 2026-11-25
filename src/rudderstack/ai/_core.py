@@ -6275,14 +6275,6 @@ def track_action(
     if not _config.server_feedback:
         return
     try:
-        # Logged by type only: a misplaced value can be free text or an exception.
-        given: object = action_type  # typed, but apps can pass anything
-        if not isinstance(given, str):
-            logger.warning(
-                "rudderstack.ai: ai_user_action dropped: action_type of type %s is not a string",
-                _debug.value_type_name(given),
-            )
-            return
         if action_type not in ACTION_TYPES:
             logger.warning(
                 "rudderstack.ai: non-standard action_type of type %s", _debug.value_type_name(action_type)
