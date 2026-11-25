@@ -4,7 +4,7 @@ short or corrupted, the app sees exactly what the provider SDK alone gives it.""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,9 +13,9 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from property_support import Collect, chunks, cuts_in, outcome, spec_errors, sse_body, stable, streaming
+from property_support import _restore as _restore
 
 import rudderstack.ai
-from conftest import reset
 from rudderstack.ai import ai_interaction
 
 
@@ -88,12 +88,6 @@ CASES = [
     Case("anthropic", sse_body("examples/node-anthropic.json"), _anthropic),
 ]
 analytics = Collect()
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _restore() -> Iterator[None]:
-    yield
-    reset()
 
 
 def seen() -> list[Any]:

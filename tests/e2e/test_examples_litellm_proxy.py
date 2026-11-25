@@ -7,9 +7,8 @@ examples/litellm-proxy): one call to a model group the proxy failed over, named 
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-
 import pytest
+from example_support import data_plane as data_plane
 from test_examples import ANONYMOUS_ID, assert_valid
 from test_examples_openai_providers import provider_error, replayed
 
@@ -17,12 +16,6 @@ from assert_events import assert_cassette_events
 from mock_server import RATE_LIMITED, MockServer
 
 ANSWER = ["ai_user_prompt_created", "ai_response_received"]
-
-
-@pytest.fixture(scope="module")
-def data_plane() -> Iterator[MockServer]:
-    with MockServer() as server:
-        yield server
 
 
 def proxy_env(server: MockServer) -> dict[str, str]:

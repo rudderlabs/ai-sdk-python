@@ -23,6 +23,9 @@ from rudderstack.ai._intercept import BaseStreamObserver, build_interceptor
 from rudderstack.ai._span import activate, begin_integration, finish_integration
 from rudderstack.ai._span_event import message_size
 from rudderstack.ai.tracing import create_span_processor
+from stream_support import recorded_chunks as recorded_chunks
+from tracing_support import span_provider as span_provider
+from tracing_support import unbuffered_flush as unbuffered_flush
 
 FIXTURE = json.loads(
     (Path(__file__).resolve().parents[2] / "spec" / "fixtures" / "span-dedup-v0.1.json").read_text()
@@ -60,9 +63,7 @@ class _EarlyChild(SpanProcessor):
                 child["label"], context, attributes={"gen_ai.operation.name": child["operation"]}
             ).end()
 
-    def force_flush(self, timeout_millis: int = 30000) -> bool:
-        # Nothing is buffered. OTel 1.30's base returns None, which stops the provider's flush early.
-        return True
+    force_flush = unbuffered_flush
 
 
 class Setup:
@@ -376,9 +377,7 @@ def test_spans_off_exports_the_instrumentation_span_as_before(analytics: Any) ->
     ai.configure(emit_llm_calls=True)
     setup = Setup(analytics)
 
-    def provider(**kwargs: Any) -> Any:
-        with setup.tracer.start_as_current_span("openai.chat", attributes=MODEL):
-            return {"response_id": "r1"}
+    provider = span_provider(setup, MODEL)
 
     with ai.ai_interaction(user_id="u"):
         wrapped(provider)(model="gpt-4o-mini")
@@ -397,10 +396,7 @@ def test_wrapper_inside_framework_tool_owns_the_instrumentation_span(analytics: 
         tool = begin_integration(interaction, "tool", "execute_tool")
         _span._integration_resolvers.add(lambda: tool)
         try:
-
-            def provider(**kwargs: Any) -> Any:
-                with setup.tracer.start_as_current_span("openai.chat", attributes=MODEL):
-                    return {"response_id": "r1"}
+            provider = span_provider(setup, MODEL)
 
             wrapped(provider)(model="m")
         finally:
@@ -586,9 +582,7 @@ async def test_drain_finishes_an_unread_stream_that_took_otel_ids(
         reads.append(True)
         yield "chunk"
 
-    async def achunks() -> Any:
-        reads.append(True)
-        yield "chunk"
+    achunks = recorded_chunks(reads)
 
     def respond(**kwargs: Any) -> Any:
         interaction.end()

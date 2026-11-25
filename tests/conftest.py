@@ -21,7 +21,7 @@ from rudderstack.analytics.client import Client
 
 import rudderstack.ai
 from mock_server import MockServer
-from rudderstack.ai import _pricing
+from rudderstack.ai import ErrorInfo, _pricing, configure, start_interaction
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCHEMA = json.loads((ROOT / "spec" / "ai-events-v0.4.schema.json").read_text())
@@ -249,3 +249,36 @@ def make_harness(server: MockServer, rudder_client: Client) -> Iterator[Any]:
     yield make
     for harness in harnesses:
         harness.provider.shutdown()
+
+
+def report(interaction, *, span=False, **fields):
+    return interaction._record(
+        **{
+            "provider": "openai",
+            "model": "gpt-4.1",
+            "from_span": span,
+            "started_ns": 100000000,
+            "ended_ns": 110000000,
+            **fields,
+        }
+    )
+
+
+def continue_from_pause(portable):
+    def continued(first, mode):
+        """Pauses, then continues in process or in an interaction restored from the JSON snapshot."""
+        snapshot = first.pause()
+        if mode == "in-process":
+            first.resume()
+            return first
+        return start_interaction(resume=portable(snapshot))
+
+    return continued
+
+
+@pytest.fixture
+def error_records() -> Any:
+    seen: list[tuple[BaseException, ErrorInfo]] = []
+    configure(on_error=lambda error, info: seen.append((error, info)))
+    yield seen
+    configure(on_error=None)

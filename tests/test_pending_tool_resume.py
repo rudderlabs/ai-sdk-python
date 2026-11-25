@@ -5,6 +5,7 @@ import threading
 
 import pytest
 
+from conftest import continue_from_pause as continue_from_pause
 from rudderstack.ai import configure, start_interaction
 
 MODES = ["in-process", "json"]
@@ -38,13 +39,7 @@ def tool_events(analytics, event):
     ]
 
 
-def continued(first, mode):
-    """Pauses, then continues in process or in an interaction restored from the JSON snapshot."""
-    snapshot = first.pause()
-    if mode == "in-process":
-        first.resume()
-        return first
-    return start_interaction(resume=portable(snapshot))
+continued = continue_from_pause(portable)
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -205,13 +200,7 @@ def test_counts_tools_without_an_id_or_with_an_outcome_at_pause_as_before(analyt
     assert tool_events(analytics, "Looked Up") == [("done", "success"), (None, "unknown")]
 
 
-def continued_fresh(first, mode):
-    """Continues from a fresh snapshot: the one taken at the pause predates what was recorded since."""
-    snapshot = first.pause()
-    if mode == "in-process":
-        first.resume()
-        return first
-    return start_interaction(resume=portable(snapshot))
+continued_fresh = continue_from_pause(portable)
 
 
 def on_first_paused_response(monkeypatch, interaction, fn):

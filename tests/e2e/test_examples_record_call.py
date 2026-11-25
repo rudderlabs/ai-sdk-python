@@ -9,11 +9,11 @@ from __future__ import annotations
 import json
 import threading
 import uuid
-from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import pytest
+from example_support import data_plane as data_plane
 from test_examples import ANONYMOUS_ID, assert_valid, events_for, example_env, run_script
 from test_examples_openai_providers import expected_cost, price_of
 
@@ -65,12 +65,6 @@ class Cohere:
     def __exit__(self, *exc: object) -> None:
         self.httpd.shutdown()
         self.httpd.server_close()
-
-
-@pytest.fixture(scope="module")
-def data_plane() -> Iterator[MockServer]:
-    with MockServer() as server:
-        yield server
 
 
 def run(server: MockServer, cohere: Cohere, returncode: int) -> list[dict[str, Any]]:

@@ -22,6 +22,7 @@ from contextlib import contextmanager
 from typing import Any
 
 import pytest
+from example_support import data_plane as data_plane
 from test_examples import EXAMPLES, ROOT, events_for, example_env, run_script
 
 from assert_events import EXPECTED_MODELS, IDENTITY, assert_ai_events, assert_cassette_runs
@@ -36,12 +37,6 @@ AGENT_CASSETTES: set[str] = {
     "python-claude-agent-sdk-subagents",
     "python-claude-agent-sdk-mcp",
 }
-
-
-@pytest.fixture(scope="module")
-def data_plane() -> Iterator[MockServer]:
-    with MockServer() as server:
-        yield server
 
 
 # ---------------------------------------------------------------- Deep Agents (examples/deep-agents)

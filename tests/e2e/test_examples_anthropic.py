@@ -16,10 +16,11 @@ import json
 import math
 import os
 import uuid
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from example_support import data_plane as data_plane
+from example_support import require_env as require_env
 from test_examples import EXAMPLES, ROOT, events_for, example_env, run_script
 
 from assert_events import assert_cassette_events
@@ -61,12 +62,6 @@ CLOUDS: dict[str, dict[str, Any]] = {
         ],
     },
 }
-
-
-@pytest.fixture(scope="module")
-def data_plane() -> Iterator[MockServer]:
-    with MockServer() as server:
-        yield server
 
 
 def price_of(example: str) -> dict[str, float]:
@@ -164,16 +159,6 @@ def recorded_live(
     for event in found:
         assert not conformance_errors(event), (event["event"], conformance_errors(event))
     return found, cassette
-
-
-def require_env(*names: str) -> dict[str, str]:
-    missing = [name for name in names if not os.environ.get(name)]
-    if missing:
-        if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-            with open(summary, "a", encoding="utf-8") as out:
-                out.write(f"- skipped: no {', '.join(missing)}\n")
-        pytest.skip(f"{', '.join(missing)} not set")
-    return {name: os.environ[name] for name in names}
 
 
 def responses(events: list[dict[str, Any]]) -> list[dict[str, Any]]:

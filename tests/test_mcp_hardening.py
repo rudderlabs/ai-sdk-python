@@ -7,6 +7,7 @@ import pytest
 
 from conftest import reset
 from join_ids import ia
+from mcp_transport_support import blocked_listing as blocked_listing
 from rudderstack.ai import mcp as rmcp
 
 
@@ -94,9 +95,7 @@ async def test_schema_lookup_cancellation_propagates_without_running_tool(wrappe
     listing_started = asyncio.Event()
     called = []
 
-    async def slow_listing(*args):
-        listing_started.set()
-        await asyncio.Future()
+    slow_listing = blocked_listing(listing_started)
 
     async def run_tool(ctx):
         called.append(ctx)
@@ -143,9 +142,7 @@ async def test_native_tool_schema_lookup_cancellation_counts_between_successes(w
         called.append(ctx.params["name"])
         return {"content": []}
 
-    async def slow_listing(*args):
-        listing_started.set()
-        await asyncio.Future()
+    slow_listing = blocked_listing(listing_started)
 
     await mw(context(name, request_id="first", session="native-cancel"), run_tool)
     mw._list = slow_listing

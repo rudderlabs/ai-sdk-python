@@ -23,6 +23,9 @@ import anyio
 import httpx
 import pytest
 
+from mcp_transport_support import own_capability as own_capability
+from mcp_transport_support import register_owned_tool as register_owned_tool
+
 pytest.importorskip("mcp.server.mcpserver", reason="needs the mcp extra")
 
 import mcp.client.session
@@ -874,11 +877,7 @@ async def test_highlevel_own_request_context_before_listing_and_after_wrapping(l
     seen: list[dict[str, Any]] = []
     server = build_server()
 
-    def register():
-        @server.tool()
-        def owned(request_context: dict[str, Any]) -> str:
-            seen.append(request_context)
-            return "ok"
+    register = register_owned_tool(server, seen)
 
     if not late:
         register()
@@ -1066,9 +1065,7 @@ async def test_server_defined_request_capability_wins(local_analytics, mode, low
         open_world_hint=True,
     )
 
-    def request_capability(capability: str) -> str:
-        """The server's own tool."""
-        return f"own {capability}"
+    request_capability = own_capability("request_capability")
 
     if lowlevel:
         tool = types.Tool(
@@ -2587,9 +2584,7 @@ async def test_server_defined_submit_feedback_wins(local_analytics, mode, lowlev
         open_world_hint=True,
     )
 
-    def submit_feedback(capability: str) -> str:
-        """The server's own tool."""
-        return f"own {capability}"
+    submit_feedback = own_capability("submit_feedback")
 
     if lowlevel:
         tool = types.Tool(

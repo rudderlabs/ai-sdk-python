@@ -6,7 +6,9 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel, ConfigDict, field_serializer
 
+from mcp_transport_support import checked_write as checked_write
 from rudderstack.ai import _call_content as content
+from serializer_support import counting_payload as counting_payload
 
 
 @pytest.mark.parametrize("buffer", [bytes, bytearray, memoryview])
@@ -23,12 +25,7 @@ def test_byte_field_serializer_runs(buffer):
 
 
 def test_repeated_duck_serializer_runs_once():
-    class Payload:
-        calls = 0
-
-        def model_dump(self, **kwargs):
-            self.calls += 1
-            return {"public": self.calls}
+    Payload = counting_payload()
 
     value = Payload()
     assert content.strip_binary([value, value]) == [{"public": 1}, {"public": 1}]
@@ -2018,10 +2015,7 @@ async def exercise_mcp(
             from rudderstack.ai._mcp_v1 import _InitializeWriter
 
             class Stream:
-                async def send(self, message):
-                    assert not events
-                    if not success:
-                        raise OSError("write failed")
+                send = checked_write(events, success)
 
             writer = _InitializeWriter(Stream(), SimpleNamespace(pending={}), None)
             writer.responses[1] = capture
@@ -2041,10 +2035,7 @@ async def exercise_mcp(
                 async def _handle_request(self, *args):
                     pass
 
-                async def _write(self, message):
-                    assert not events
-                    if not success:
-                        raise OSError("write failed")
+                _write = checked_write(events, success)
 
             monkeypatch.setattr(
                 _mcp_v2,
@@ -2337,12 +2328,7 @@ def test_adopted_wrapper_captures_context_once(analytics):
     from rudderstack.ai import configure, start_interaction
     from rudderstack.ai._span import begin_wrapper, register_otel_call
 
-    class Context:
-        calls = 0
-
-        def model_dump(self, **kwargs):
-            self.calls += 1
-            return {"public": self.calls}
+    Context = counting_payload()
 
     configure(capture_content=True, emit_spans=True, redact=False)
     value = Context()

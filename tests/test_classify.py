@@ -17,6 +17,8 @@ import openai
 import pytest
 
 import rudderstack.ai
+from callback_support import blocking_classifier as blocking_classifier
+from callback_support import recording_classifier as recording_classifier
 from conftest import reset
 from rudderstack.ai import Classifier, Turn, _classify, ai_context, ai_interaction, ai_task, register_price
 from rudderstack.ai.anthropic import wrap_anthropic
@@ -61,9 +63,7 @@ def anthropic_reply(text: str) -> dict[str, Any]:
 def test_custom_classify_sends_one_event_after_the_answer(analytics):
     seen: list[Turn] = []
 
-    def classify(turn: Turn) -> dict[str, Any]:
-        seen.append(turn)
-        return {"intent": "order_status", "outcome": "resolved"}
+    classify = recording_classifier(seen)
 
     rudderstack.ai.configure(classifier={"classify": classify})
     with ai_context(user_id="u1", account_id="acme", context={"sessionId": 7}):
@@ -316,9 +316,7 @@ def test_concurrency_cap_drops_with_a_warning(caplog):
         def track(self, *, event: str, **kwargs: Any) -> None:
             sent.append(event)
 
-    def blocked(turn: Turn) -> dict[str, Any]:
-        release.wait(5)
-        return {"intent": "order_status", "outcome": "resolved"}
+    blocked = blocking_classifier(release)
 
     reset()
     rudderstack.ai.configure(analytics=Memory(), classifier={"classify": blocked})
@@ -412,9 +410,7 @@ async def test_an_async_client_without_a_running_loop_is_skipped_with_one_warnin
 async def test_a_sync_task_exit_inside_a_loop_never_blocks_it(analytics, caplog):
     release = threading.Event()
 
-    def slow(turn: Turn) -> dict[str, Any]:
-        release.wait(5)
-        return {"intent": "order_status", "outcome": "resolved"}
+    slow = blocking_classifier(release)
 
     rudderstack.ai.configure(classifier={"classify": slow})
     started = time.monotonic()
@@ -431,9 +427,7 @@ async def test_a_sync_task_exit_inside_a_loop_never_blocks_it(analytics, caplog)
 def test_the_prompt_reaches_the_classifier_without_a_prompt_event(analytics):
     seen: list[Turn] = []
 
-    def classify(turn: Turn) -> dict[str, Any]:
-        seen.append(turn)
-        return {"intent": "order_status", "outcome": "resolved"}
+    classify = recording_classifier(seen)
 
     rudderstack.ai.configure(classifier={"classify": classify})
     with ai_interaction(trigger="system", classify=True, prompt_text="nightly report") as interaction:
@@ -610,9 +604,7 @@ async def test_async_client_runs_on_the_loop(analytics, server):
 def test_openai_wrapper_feeds_the_turn(analytics, server):
     seen: list[Turn] = []
 
-    def classify(turn: Turn) -> dict[str, Any]:
-        seen.append(turn)
-        return {"intent": "order_status", "outcome": "resolved"}
+    classify = recording_classifier(seen)
 
     rudderstack.ai.configure(classifier={"classify": classify})
     client = wrap_openai(openai.OpenAI(api_key="sk-test", base_url=f"{server.url}/v1", max_retries=0))

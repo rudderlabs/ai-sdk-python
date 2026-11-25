@@ -13,24 +13,19 @@ import json
 import math
 import os
 import uuid
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from example_support import assert_conform as check_conform
+from example_support import data_plane as data_plane
+from example_support import require_env as require_env
 from test_examples import EXAMPLES, ROOT, events_for, example_env, run_script
 
 from assert_events import assert_cassette_events
 from cassettes import RecordingProxy, provider_facts, read_cassette, replay_cassette
-from conftest import conformance_errors
 from mock_server import INSUFFICIENT_QUOTA, MockServer
 
 ANSWER = ["ai_user_prompt_created", "ai_response_received"]
-
-
-@pytest.fixture(scope="module")
-def data_plane() -> Iterator[MockServer]:
-    with MockServer() as server:
-        yield server
 
 
 def price_of(example: str) -> dict[str, float]:
@@ -59,11 +54,6 @@ def expected_cost(calls: list[dict[str, int]], price: dict[str, float]) -> float
         )
         total += _round8(cost / 1e6)
     return _round8(total)
-
-
-def check_conform(events: list[dict[str, Any]]) -> None:
-    for event in events:
-        assert not conformance_errors(event), (event["event"], conformance_errors(event))
 
 
 def mock_env(server: MockServer, write_key: str, env: dict[str, str]) -> dict[str, str]:
@@ -125,16 +115,6 @@ def recorded_live(
     events = events_for(server, write_key, expected)
     check_conform(events)
     return events, cassette
-
-
-def require_env(*names: str) -> dict[str, str]:
-    missing = [name for name in names if not os.environ.get(name)]
-    if missing:
-        if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-            with open(summary, "a", encoding="utf-8") as out:
-                out.write(f"- skipped: no {', '.join(missing)}\n")
-        pytest.skip(f"{', '.join(missing)} not set")
-    return {name: os.environ[name] for name in names}
 
 
 # ---------------------------------------------------------------- OpenAI Responses

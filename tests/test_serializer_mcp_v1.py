@@ -7,6 +7,7 @@ from mcp import types
 from mcp.server.lowlevel import Server
 from pydantic import field_serializer
 
+from mcp_transport_support import observing_consumer as observing_consumer
 from rudderstack.ai import ToolRule, configure
 from rudderstack.ai.mcp import wrap_mcp_server
 from test_mcp_error_message import connect
@@ -110,9 +111,7 @@ async def test_mcp1_json_serializer_callback_and_status_siblings(local_analytics
     server.request_handlers[types.CallToolRequest] = handle
     seen = []
 
-    def observe(*args):
-        seen.append(args[-1])
-        return "auth_error" if consumer == "classify_tool_error" else True
+    observe = observing_consumer(seen, consumer)
 
     rule = ToolRule(
         "lookup_done",

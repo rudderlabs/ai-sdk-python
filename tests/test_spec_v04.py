@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 import rudderstack.ai
+from callback_support import disconnect_app as disconnect_app
 from rudderstack.ai import (
     SPEC_VERSION,
     LongContextPrice,
@@ -280,10 +281,7 @@ def test_client_disconnected_is_absent_when_finished_and_can_be_set_from_end(ana
 
 
 async def test_the_asgi_middleware_reports_a_client_that_went_away(analytics):
-    async def app(scope: Any, receive: Any, send: Any) -> None:
-        await receive()  # the server reports the disconnect
-        with ai_interaction(user_id="u"):
-            pass
+    app = disconnect_app
 
     async def receive() -> dict[str, Any]:
         return {"type": "http.disconnect"}
@@ -296,10 +294,7 @@ async def test_the_asgi_middleware_reports_a_client_that_went_away(analytics):
 
 
 async def test_the_asgi_middleware_sends_nothing_for_a_client_still_there(analytics):
-    async def app(scope: Any, receive: Any, send: Any) -> None:
-        await receive()
-        with ai_interaction(user_id="u"):
-            pass
+    app = disconnect_app
 
     async def receive() -> dict[str, Any]:
         return {"type": "http.request", "body": b"", "more_body": False}

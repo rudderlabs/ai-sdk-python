@@ -9,8 +9,8 @@ from typing import Any
 import pytest
 
 import rudderstack.ai
+from conftest import error_records as _error_records
 from rudderstack.ai import (
-    ErrorInfo,
     RudderStackAIError,
     _core,
     _errors,
@@ -20,6 +20,8 @@ from rudderstack.ai import (
     start_interaction,
     track_action,
 )
+
+errors = _error_records
 
 
 class Boom(Exception):
@@ -31,14 +33,6 @@ SECRET = "sk-secret-in-message"
 
 def boom(*args: Any, **kwargs: Any) -> Any:
     raise Boom(SECRET)
-
-
-@pytest.fixture
-def errors() -> Any:
-    seen: list[tuple[BaseException, ErrorInfo]] = []
-    configure(on_error=lambda error, info: seen.append((error, info)))
-    yield seen
-    configure(on_error=None)
 
 
 # --------------------------------------------------------------------------- the hook

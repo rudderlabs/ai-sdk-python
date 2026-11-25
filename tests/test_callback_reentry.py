@@ -6,6 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from callback_support import callback_price as callback_price
+from callback_support import callback_properties as callback_properties
+from callback_support import callback_redactor as callback_redactor
 from rudderstack.ai import configure, start_interaction
 from rudderstack.ai._core import _Failures, note_client, remembered_clients
 from rudderstack.ai._span import begin_wrapper, completion_scope, finish_pending_wrappers
@@ -58,17 +61,11 @@ def test_wrapper_callbacks_release_completion_lock(kind):
             )
         return True
 
-    def redact(text):
-        callback()
-        return text
+    redact = callback_redactor(callback)
 
-    def credits(_):
-        callback()
-        return 1
+    credits = callback_price(callback)
 
-    def properties(*_):
-        callback()
-        return {}
+    properties = callback_properties(callback)
 
     def broken(_):
         raise RuntimeError("hook")
@@ -185,17 +182,11 @@ def test_crewai_event_callback_reentry(kind):
             reenter(again, progress)
         return True
 
-    def price(_):
-        callback()
-        return 1
+    price = callback_price(callback)
 
-    def redact(text):
-        callback()
-        return text
+    redact = callback_redactor(callback)
 
-    def properties(*_):
-        callback()
-        return {}
+    properties = callback_properties(callback)
 
     def broken(_):
         raise RuntimeError("hook")

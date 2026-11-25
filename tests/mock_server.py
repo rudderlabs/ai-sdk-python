@@ -26,6 +26,7 @@ import gzip
 import itertools
 import json
 import pathlib
+import socket
 import struct
 import threading
 import zlib
@@ -230,6 +231,12 @@ class _State:
         self.cassette_turns: dict[str, int] = defaultdict(int)
 
 
+def server_url(self) -> str:
+    """Base URL, e.g. ``http://127.0.0.1:52341``."""
+    host, port = self._httpd.server_address[:2]
+    return f"http://{host!s}:{port}"
+
+
 class MockServer:
     """Threaded HTTP server; use as a context manager or call :meth:`start` / :meth:`stop`."""
 
@@ -240,11 +247,7 @@ class MockServer:
         self._httpd.daemon_threads = True
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
 
-    @property
-    def url(self) -> str:
-        """Base URL, e.g. ``http://127.0.0.1:52341``."""
-        host, port = self._httpd.server_address[:2]
-        return f"http://{host!s}:{port}"
+    url = property(server_url)
 
     @property
     def openai_base_url(self) -> str:
@@ -857,6 +860,12 @@ def main() -> None:
     print(f"  RUDDERSTACK_DATA_PLANE_URL={server.url}", flush=True)
     with contextlib.suppress(KeyboardInterrupt):
         server._httpd.serve_forever()
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
 
 
 if __name__ == "__main__":

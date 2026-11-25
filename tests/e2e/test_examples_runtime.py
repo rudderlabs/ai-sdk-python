@@ -13,16 +13,17 @@ import json
 import math
 import os
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from types import ModuleType
 from typing import Any
 
 import pytest
+from example_support import assert_conform as assert_conform
+from example_support import data_plane as data_plane
 from test_examples import EXAMPLES, ROOT, events_for, example_env, run_script
 
 from assert_events import IDENTITY, assert_ai_events
 from cassettes import RecordingProxy, expected_interactions, provider_facts, read_cassette, replay_cassette
-from conftest import conformance_errors
 from mock_server import UNAUTHORIZED, MockServer
 
 ANTHROPIC = "https://api.anthropic.com"
@@ -32,12 +33,6 @@ RUNTIME_CASSETTES = {
     "python-streaming-failures",
     "python-streaming-failures-provider-error",
 }
-
-
-@pytest.fixture(scope="module")
-def data_plane() -> Iterator[MockServer]:
-    with MockServer() as server:
-        yield server
 
 
 def example_module(example: str, module: str) -> ModuleType:
@@ -54,11 +49,6 @@ def tool_counts(names: list[str]) -> dict[str, int]:
     for name in names:
         counts[name] = counts.get(name, 0) + 1
     return counts
-
-
-def assert_conform(events: list[dict[str, Any]]) -> None:
-    for event in events:
-        assert not conformance_errors(event), (event["event"], conformance_errors(event))
 
 
 def replayed(

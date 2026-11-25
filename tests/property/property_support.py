@@ -10,10 +10,11 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from hypothesis import HealthCheck, settings
 from hypothesis import strategies as st
 
-from conftest import conformance_errors
+from conftest import conformance_errors, reset
 
 # A fixed derandomized run in CI, so a red run reproduces; fresh examples locally, with the failing
 # one printed. HYPOTHESIS_PROFILE picks a profile; HYPOTHESIS_MAX_EXAMPLES raises the count.
@@ -166,3 +167,9 @@ def chunks(stream: Iterator[Any]) -> dict[str, Any]:
     except Exception as exc:
         return {"chunks": out, "error": f"{type(exc).__name__}: {exc}"}
     return {"chunks": out}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _restore() -> Iterator[None]:
+    yield
+    reset()

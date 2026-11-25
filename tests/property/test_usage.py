@@ -3,7 +3,7 @@ gets the provider SDK's result unchanged and every event the SDK sends still con
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -19,9 +19,9 @@ from property_support import (
     outcome,
     spec_errors,
 )
+from property_support import _restore as _restore
 
 import rudderstack.ai
-from conftest import reset
 from rudderstack.ai import ai_interaction
 
 TOKEN_TOTALS = [
@@ -32,12 +32,6 @@ TOKEN_TOTALS = [
     "total_cache_write_tokens",
 ]
 analytics = Collect()
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _restore() -> Iterator[None]:
-    yield
-    reset()
 
 
 def usage(shape: dict[str, st.SearchStrategy[Any]]) -> st.SearchStrategy[Any]:

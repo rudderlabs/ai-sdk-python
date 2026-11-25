@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from rudderstack.ai import configure, start_interaction
+from serializer_support import drive as drive
 
 HIDDEN, VISIBLE = "HIDDEN_CANARY", "visible"
 calls = []
@@ -32,13 +33,6 @@ class SerDict(dict):
 def output(analytics):
     props = analytics.one("ai_llm_response_received")["properties"]
     return props.get("output_text"), props
-
-
-def drive(observer, chunks):
-    observer.started_ns = 1
-    for c in chunks:
-        observer.on_chunk(c)
-    observer.finish(None, None)
 
 
 def anthropic_chunks():

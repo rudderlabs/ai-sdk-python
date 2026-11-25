@@ -18,14 +18,13 @@ import subprocess
 import sys
 import uuid
 from collections import Counter
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from example_support import data_plane as data_plane
 from test_examples import EXAMPLES, TIMEOUT, events_for, example_env, run_script
 
 from conftest import conformance_errors
-from mock_server import MockServer
 
 # Per session (4: stdio and Streamable HTTP, each on 2025-11-25 and 2026-07-28), in order.
 SESSION = [
@@ -39,12 +38,6 @@ SESSION = [
 ]
 # One mcp_client_seen per server process and window: two stdio processes, one HTTP server.
 CLIENT_SEEN = 3
-
-
-@pytest.fixture(scope="module")
-def data_plane() -> Iterator[MockServer]:
-    with MockServer() as server:
-        yield server
 
 
 @pytest.mark.e2e

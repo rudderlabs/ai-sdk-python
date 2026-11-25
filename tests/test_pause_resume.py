@@ -11,7 +11,9 @@ from uuid import uuid4
 import pytest
 
 import rudderstack.ai
+from callback_support import reentrant_redactor as reentrant_redactor
 from rudderstack.ai import _core, ai_context, ai_interaction, ai_task, configure, shutdown, start_interaction
+from stream_support import buffered_stream as buffered_stream
 
 
 def record(interaction: rudderstack.ai.Interaction) -> None:
@@ -292,18 +294,12 @@ def test_pause_callback_reentry_returns_immediately(analytics, source):
         nested.append(interaction.pause())
         interaction.record_call(provider="openai", model="m", response_id="buffered")
 
-    def redact(text):
-        if source == "redactor":
-            reenter()
-        return text
+    redact = reentrant_redactor(source, reenter)
 
     configure(capture_content=True, redact=redact)
     interaction = start_interaction(user_id="u", emit_prompt=False)
 
-    class BufferedStream:
-        def finish_cancelled(self):
-            if source == "finalizer":
-                reenter()
+    BufferedStream = buffered_stream(source, reenter)
 
     interaction.track_stream(BufferedStream())
     snapshot = interaction.pause(response_text="approval")
@@ -864,10 +860,7 @@ def test_all_callback_types_release_lock_and_allow_lifecycle_reentry(analytics, 
             ]
         )
 
-    def redact(text):
-        if source == "redactor":
-            reenter()
-        return text
+    redact = reentrant_redactor(source, reenter)
 
     def when(args, result):
         if source == "when":
@@ -1018,10 +1011,7 @@ def test_callback_delegating_pause_to_another_thread_gets_in_progress(analytics,
     interaction = start_interaction(user_id="u", emit_prompt=False)
     record(interaction)
 
-    class BufferedStream:
-        def finish_cancelled(self):
-            if source == "finalizer":
-                reenter()
+    BufferedStream = buffered_stream(source, reenter)
 
     interaction.track_stream(BufferedStream())
     send = interaction._send

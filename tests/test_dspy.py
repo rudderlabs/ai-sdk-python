@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 import rudderstack.ai
+from callback_support import query_tool as _shared_query_tool
 from mock_server import responses_from_chat
 from rudderstack.ai import ai_interaction
 from rudderstack.ai._core import suppress_tracking
@@ -412,10 +413,7 @@ async def test_from_langchain_execution_counted_once(analytics, instrumented, fa
 
 @pytest.mark.parametrize("capture", [False, True])
 def test_native_same_name_calls_execute_in_reverse_order(analytics, instrumented, capture):
-    def query_tool(query: str) -> str:
-        if query == "B":
-            raise TimeoutError("B timed out")
-        return query
+    query_tool = _shared_query_tool
 
     rudderstack.ai.configure(capture_content=capture)
     tool = dspy.Tool(query_tool)
@@ -500,10 +498,7 @@ def test_repeated_execution_does_not_claim_remaining_request_with_different_args
 
 
 def test_mcp_named_native_calls_match_by_tool_and_server(analytics, instrumented):
-    def query_tool(query: str) -> str:
-        if query == "B":
-            raise TimeoutError("B timed out")
-        return query
+    query_tool = _shared_query_tool
 
     tool = dspy.Tool(query_tool, name="mcp__crm__lookup")
     calls = [dspy.ToolCalls.ToolCall(id=label, name=tool.name, args={"query": label}) for label in ("A", "B")]

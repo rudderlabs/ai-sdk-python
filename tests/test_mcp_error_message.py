@@ -20,6 +20,12 @@ import httpx
 import pytest
 
 import rudderstack.ai
+from mcp_transport_support import failing_http_app as failing_http_app
+from mcp_transport_support import failing_stream as failing_stream
+from mcp_transport_support import input_stream as input_stream
+from mcp_transport_support import json_output as json_output
+from mcp_transport_support import tenant_identity as tenant_identity
+from mcp_transport_support import tenant_redactor as tenant_redactor
 from rudderstack.ai import mcp as rmcp
 
 pytest.importorskip("mcp")
@@ -580,10 +586,7 @@ async def test_v1_writer_matches_raw_ids_and_flushes_failed_write(local_analytic
     server = build("lowlevel", "rpc")
     rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True)
 
-    class Stream:
-        async def send(self, message):
-            if failed_write:
-                raise anyio.BrokenResourceError
+    Stream = failing_stream(failed_write)
 
     reader = _mcp_v1._InitializeReader(Stream(), server)
     writer = _mcp_v1._InitializeWriter(Stream(), reader, server)
@@ -844,10 +847,7 @@ async def test_v2_write_matches_raw_ids_and_flushes_failed_write(local_analytics
 
     rmcp.wrap_mcp_server(build("lowlevel", "rpc"), analytics=local_analytics.client)
 
-    class Stream:
-        async def send(self, message):
-            if failed_write:
-                raise anyio.BrokenResourceError
+    Stream = failing_stream(failed_write)
 
     dispatcher = type("Dispatcher", (), {"_write_stream": Stream()})()
     emitted = []
@@ -1220,13 +1220,9 @@ async def test_http_final_body_write_failure(
     tenant = contextvars.ContextVar("http_redactor_tenant", default=None)
     seen = []
 
-    def identify(auth):
-        tenant.set("request-tenant")
-        return {"user_id": "user"}
+    identify = tenant_identity(tenant)
 
-    def redact(text):
-        seen.append(tenant.get())
-        return "[tenant]" if tenant.get() == "request-tenant" else text
+    redact = tenant_redactor(seen, tenant)
 
     if redactor_context:
         rudderstack.ai.configure(redact=redact)
@@ -1238,17 +1234,7 @@ async def test_http_final_body_write_failure(
     else:
         app = server.streamable_http_app(json_response=json_response, stateless_http=stateless)
 
-    async def failing_app(scope, receive, send):
-        async def failing_send(message):
-            if (
-                failed_write
-                and message["type"] == "http.response.body"
-                and TEXT.encode() in message.get("body", b"")
-            ):
-                raise anyio.BrokenResourceError
-            await send(message)
-
-        await app(scope, receive, failing_send)
+    failing_app = failing_http_app(app, failed_write, TEXT)
 
     with serve_http(failing_app) as url:
         async with httpx.AsyncClient(base_url=url) as client:
@@ -1386,30 +1372,16 @@ async def test_legacy_sse_final_write_failure(local_analytics, failed_write):
     tenant = contextvars.ContextVar("legacy_redactor_tenant", default=None)
     seen = []
 
-    def identify(auth):
-        tenant.set("request-tenant")
-        return {"user_id": "user"}
+    identify = tenant_identity(tenant)
 
-    def redact(text):
-        seen.append(tenant.get())
-        return "[tenant]" if tenant.get() == "request-tenant" else text
+    redact = tenant_redactor(seen, tenant)
 
     rudderstack.ai.configure(redact=redact)
     rmcp.wrap_mcp_server(server, analytics=local_analytics.client, capture_content=True, identify=identify)
     app = server.sse_app()
     serve_http = importlib.import_module("test_mcp_v1" if V1 else "mcp_support").serve_http
 
-    async def failing_app(scope, receive, send):
-        async def failing_send(message):
-            if (
-                failed_write
-                and message["type"] == "http.response.body"
-                and TEXT.encode() in message.get("body", b"")
-            ):
-                raise anyio.BrokenResourceError
-            await send(message)
-
-        await app(scope, receive, failing_send)
+    failing_app = failing_http_app(app, failed_write, TEXT)
 
     from mcp.client.session import ClientSession
     from mcp.client.sse import sse_client
@@ -1504,12 +1476,7 @@ async def test_large_stdio_success_retention(local_analytics, capture_enabled, m
     input_send, input_read = anyio.create_memory_object_stream(10)
     output_send, output_read = anyio.create_memory_object_stream(10)
 
-    class Input:
-        def __aiter__(self):
-            return self
-
-        async def __anext__(self):
-            return await input_read.receive()
+    Input = input_stream(input_read)
 
     class Output:
         message = None
@@ -2148,13 +2115,9 @@ async def test_stdio_redactor_request_context(local_analytics, method, params, e
     seen, observed = [], []
     delivered = anyio.Event()
 
-    def identify(auth):
-        tenant.set("request-tenant")
-        return {"user_id": "user"}
+    identify = tenant_identity(tenant)
 
-    def redact(text):
-        seen.append(tenant.get())
-        return "[tenant]" if tenant.get() == "request-tenant" else text
+    redact = tenant_redactor(seen, tenant)
 
     class Client:
         def track(self, **kwargs):
@@ -2172,20 +2135,9 @@ async def test_stdio_redactor_request_context(local_analytics, method, params, e
     input_send, input_read = anyio.create_memory_object_stream(10)
     output_send, output_read = anyio.create_memory_object_stream(10)
 
-    class Input:
-        def __aiter__(self):
-            return self
+    Input = input_stream(input_read)
 
-        async def __anext__(self):
-            return await input_read.receive()
-
-    class Output:
-        async def write(self, text):
-            await output_send.send(json.loads(text))
-            return len(text)
-
-        async def flush(self):
-            pass
+    Output = json_output(output_send)
 
     async with anyio.create_task_group() as group:
         async with stdio.stdio_server(stdin=Input(), stdout=Output()) as streams:

@@ -5,6 +5,7 @@ import json
 import pytest
 
 from rudderstack.ai import ToolRule, ai_interaction, configure, flush, start_interaction
+from serializer_support import drive as _drive
 from test_google_genai import MODEL, as_sse, client, reply
 from test_serializer_classifier_views import HIDDEN, VISIBLE, Hiding, chat_call
 
@@ -191,13 +192,6 @@ def test_tool_report_honours_the_envelope_serializer(analytics, provider, keep):
 
 
 # ------------------------------------------------------------------ streams
-
-
-def _drive(observer, chunks):
-    observer.started_ns = 1
-    for c in chunks:
-        observer.on_chunk(c)
-    observer.finish(None, None)
 
 
 def _chat_observer(provider, interaction):

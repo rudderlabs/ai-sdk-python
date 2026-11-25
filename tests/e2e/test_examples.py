@@ -18,33 +18,27 @@ import base64
 import json
 import os
 import pathlib
-import socket
 import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Iterator
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 import pytest
+from example_support import data_plane as data_plane
 
 from assert_events import assert_cassette_events
 from cassettes import CASSETTES, RecordingProxy, read_cassette, replay_cassette
 from conftest import conformance_errors
 from mock_server import INSUFFICIENT_QUOTA, OVERLOADED, RATE_LIMITED, MockServer
+from mock_server import free_port as free_port
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "examples"
 TIMEOUT = 180
 ANONYMOUS_ID = "3f2b8c1e-7a4d-4e9b-b6c5-0d1e2f3a4b5c"  # the placeholder the examples forward
-
-
-@pytest.fixture(scope="module")
-def data_plane() -> Iterator[MockServer]:
-    with MockServer() as server:
-        yield server
 
 
 def example_env(
@@ -667,12 +661,6 @@ def test_cost_estimation_unpriced_model(data_plane):
 @pytest.mark.live
 def test_cost_estimation_live(data_plane):
     check_cost_estimation(data_plane, live=True)
-
-
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 def js_sdk_cookie(name: str, value: Any) -> str:

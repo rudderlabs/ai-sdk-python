@@ -130,3 +130,37 @@ class Harness:
     def events(self) -> list[dict[str, Any]]:
         assert self.provider.force_flush()
         return self.server.events
+
+
+def next_detached_span(tracer, b, CHAT):
+    def next_b():
+        tracer.start_span(
+            "B next detached",
+            attributes={
+                **CHAT,
+                "rudderstack.interaction_id": b.id,
+                "gen_ai.completion.0.content": "B_PRIVATE",
+            },
+        ).end()
+
+    return next_b
+
+
+def nested_failure(run, error):
+    def converse(self, **kwargs: Any) -> Any:
+        run.nested()
+        raise error
+
+    return converse
+
+
+def unbuffered_flush(self, timeout_millis: int = 30000) -> bool:
+    return True
+
+
+def span_provider(setup, MODEL):
+    def provider(**kwargs: Any) -> Any:
+        with setup.tracer.start_as_current_span("openai.chat", attributes=MODEL):
+            return {"response_id": "r1"}
+
+    return provider

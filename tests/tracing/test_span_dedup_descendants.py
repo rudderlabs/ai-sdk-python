@@ -15,6 +15,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 import rudderstack.ai as ai
 from rudderstack.ai._span import activate, begin_integration, finish_integration
 from rudderstack.ai.tracing import create_span_processor
+from tracing_support import unbuffered_flush as unbuffered_flush
 
 COMPLETION = {
     "id": "r",
@@ -139,9 +140,7 @@ class _EarlyChild(SpanProcessor):
             "early child", context, attributes={"gen_ai.operation.name": self.operation}
         ).end()
 
-    def force_flush(self, timeout_millis: int = 30000) -> bool:
-        # Nothing is buffered. OTel 1.30's base returns None, which stops the provider's flush early.
-        return True
+    force_flush = unbuffered_flush
 
     def on_end(self, span: ReadableSpan) -> None:
         pass
