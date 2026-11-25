@@ -1133,9 +1133,9 @@ class RequestState:
 
 def valid_surface(surface: Any) -> str | None:
     """``surface`` when it is a spec value; otherwise ``None``, with a warning for a set one."""
-    if surface is None or surface == "" or surface in _SURFACES:
+    if surface is None or surface == "" or (isinstance(surface, str) and surface in _SURFACES):
         return cast("str | None", surface or None)
-    _warn_emit("invalid_surface", "invalid surface %r; not sent", surface)
+    _warn_emit("invalid_surface", "invalid surface of type %s; not sent", _debug.value_type_name(surface))
     return None
 
 
@@ -2518,7 +2518,11 @@ class Interaction:
     def set_confidence(self, confidence: Confidence | None) -> None:
         """Set app confidence: low, medium or high; invalid values are ignored."""
         if confidence is not None and not (isinstance(confidence, str) and confidence in _CONFIDENCES):
-            _warn_emit("invalid_confidence", "invalid confidence %r; not sent", confidence)
+            _warn_emit(
+                "invalid_confidence",
+                "invalid confidence of type %s; not sent",
+                _debug.value_type_name(confidence),
+            )
             return
         self.confidence = confidence
 
@@ -4490,7 +4494,11 @@ class Interaction:
         with self._lock:
             self._filter_span_calls()
         if reason is not None and not (isinstance(reason, str) and reason in _PAUSE_REASONS):
-            _warn_emit("invalid_pause_reason", "invalid pause reason %r; sent as other", reason)
+            _warn_emit(
+                "invalid_pause_reason",
+                "invalid pause reason of type %s; sent as other",
+                _debug.value_type_name(reason),
+            )
             reason = None
 
         def drain_tools() -> None:
@@ -4951,8 +4959,12 @@ class Interaction:
         *,
         sdk_reason: str | None = None,
     ) -> dict[str, Any] | None:
-        if status is not None and status not in _RESPONSE_STATUSES:
-            _warn_emit("invalid_status", "invalid status %r; derived from the calls instead", status)
+        if status is not None and not (isinstance(status, str) and status in _RESPONSE_STATUSES):
+            _warn_emit(
+                "invalid_status",
+                "invalid status of type %s; derived from the calls instead",
+                _debug.value_type_name(status),
+            )
             status = None
         with self._lock:
             if self._ending or self._pausing or (sdk_reason is not None and self.paused):
@@ -5188,14 +5200,22 @@ class Interaction:
             if pause_reason is not None and not (
                 isinstance(pause_reason, str) and pause_reason in _PAUSE_REASONS
             ):
-                _warn_emit("invalid_pause_reason", "invalid pause reason %r; sent as other", pause_reason)
+                _warn_emit(
+                    "invalid_pause_reason",
+                    "invalid pause reason of type %s; sent as other",
+                    _debug.value_type_name(pause_reason),
+                )
                 pause_reason = None
             props["pause_reason"] = pause_reason or "other"
         if status == "blocked":
             if block_reason is not None and not (
                 isinstance(block_reason, str) and block_reason in _BLOCK_REASONS
             ):
-                _warn_emit("invalid_block_reason", "invalid block reason %r; sent as other", block_reason)
+                _warn_emit(
+                    "invalid_block_reason",
+                    "invalid block reason of type %s; sent as other",
+                    _debug.value_type_name(block_reason),
+                )
                 block_reason = None
             props["block_reason"] = block_reason or "other"
         props["trigger"] = self.trigger
@@ -6256,7 +6276,9 @@ def track_action(
         return
     try:
         if action_type not in ACTION_TYPES:
-            logger.warning("rudderstack.ai: non-standard action_type %r", action_type)
+            logger.warning(
+                "rudderstack.ai: non-standard action_type of type %s", _debug.value_type_name(action_type)
+            )
         ctx = _ctx_var.get() or AIContext()
         conversation_id = conversation_id or ctx.conversation_id
         if not conversation_id or not interaction_id:

@@ -28,6 +28,14 @@ def exception_type_name(error_type: type[BaseException]) -> str:
         return "Exception"
 
 
+def value_type_name(value: object) -> str:
+    """An app argument's type name for a warning: never the value, which can carry customer content."""
+    try:
+        return type(value).__name__
+    except Exception:
+        return "object"
+
+
 class _Logger(logging.Logger):
     """A logger whose debug level follows ``RUDDERSTACK_AI_DEBUG`` as well as its configured level."""
 

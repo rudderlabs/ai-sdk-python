@@ -530,7 +530,7 @@ def test_invalid_status_is_derived_from_the_calls_with_a_warning(analytics, capl
         props = interaction.end(status="failed", error_type="oops")  # type: ignore[arg-type]
     assert props is not None and props["response_status"] == "success" and "error_type" not in props
     assert analytics.one("ai_response_received")["properties"]["total_tokens"] == 5
-    assert any("failed" in r.getMessage() for r in caplog.records if r.levelname == "WARNING")
+    assert any("invalid status" in r.getMessage() for r in caplog.records if r.levelname == "WARNING")
     failing = start_interaction(user_id="u")
     failing.record_call(provider="openai", model="m", error_type="rate_limit")
     props = failing.end(status="bogus", error_type="oops")  # type: ignore[arg-type]
