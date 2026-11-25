@@ -1565,7 +1565,7 @@ def _install_response_transports() -> None:
         @contextlib.asynccontextmanager
         async def observed_connect(self: Any, *args: Any, **kwargs: Any) -> Any:
             writes = _ResponseWrites()
-            self.__rudderstack_ai_writes = writes
+            self._rudderstack_ai_writes = writes
             try:
                 async with connect(self, *args, **kwargs) as (read, write):
                     yield read, _ResponseStream(write, writes)
@@ -1573,7 +1573,7 @@ def _install_response_transports() -> None:
                 writes.close()
 
         async def observed_handle(self: Any, scope: Any, receive: Any, send: Any) -> Any:
-            writes = getattr(self, "__rudderstack_ai_writes", None)
+            writes = getattr(self, "_rudderstack_ai_writes", None)
             closed: list[Any] = []
             request_ids: list[Any] = []
             request_body = bytearray()
@@ -1628,7 +1628,7 @@ def _install_response_transports() -> None:
                 try:
                     return close_stream(self, request_id)
                 finally:
-                    writes = getattr(self, "__rudderstack_ai_writes", None)
+                    writes = getattr(self, "_rudderstack_ai_writes", None)
                     if writes is not None:
                         writes.close_request(_closed_request_id(request_id))
 
