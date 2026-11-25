@@ -48,6 +48,13 @@ class DecodesToObject(Opaque):
         return {"inner": Opaque()}
 
 
+class Proxy(Opaque):
+    """Answers every attribute, so each decode returns another proxy."""
+
+    def __getattr__(self, name: str) -> Any:
+        return lambda *_: Proxy()
+
+
 def _logged(caplog: pytest.LogCaptureFixture) -> str:
     # The client's records at WARNING and above (its DEBUG prints every payload by design), and the SDK's.
     return "\n".join(
@@ -73,8 +80,8 @@ UNENCODABLE: dict[str, Callable[[Any], Any]] = {
 @pytest.mark.parametrize("slot", list(UNENCODABLE))
 @pytest.mark.parametrize(
     "bad",
-    [RuntimeError(SECRET), Opaque(), NoDecoder(), BadDecoder(), OnceDecoder(), DecodesToObject()],
-    ids=["exception", "object", "decode-none", "decode-raises", "decode-once", "decodes-to-object"],
+    [RuntimeError(SECRET), Opaque(), NoDecoder(), BadDecoder(), OnceDecoder(), DecodesToObject(), Proxy()],
+    ids=["exception", "object", "decode-none", "decode-raises", "decode-once", "decodes-to-object", "proxy"],
 )
 def test_an_unencodable_value_never_reaches_the_clients_log(analytics, monkeypatch, caplog, slot, bad):
     monkeypatch.setenv("RUDDERSTACK_AI_DEBUG", "1")
