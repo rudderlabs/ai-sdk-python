@@ -62,6 +62,16 @@ _SETTLE_EVENTS = frozenset(
     {"user.custom_tool_result", "user.tool_confirmation", "user.tool_result", "user.interrupt"}
 )
 
+
+def _answered_call(event: Mapping[str, Any], kind: str) -> str | None:
+    """Blocking answers in the SDK session event union, keyed by the call they answer."""
+    if kind == "user.custom_tool_result":
+        return _str(event.get("custom_tool_use_id"))
+    if kind in ("user.tool_confirmation", "user.tool_result"):
+        return _str(event.get("tool_use_id"))
+    return None
+
+
 # Events only a turn in progress sends: the first one read starts the turn.
 _TURN_EVENTS = frozenset(
     {
@@ -207,7 +217,8 @@ class _TurnState:
     tools: BoundedDict[str, _Tool] = field(default_factory=_bounded("claude-managed-agents.tool-drafts"))
     recorded: BoundedDict[str, int | None] = field(default_factory=_bounded("claude-managed-agents.tools"))
     waiting: str | None = None  # the session is idle waiting on the app (requires_action)
-    outstanding: set[str] = field(default_factory=set)  # every call still awaiting the app's reply
+    # Blocking call ID -> pause reason, retained until its answer or resumption evidence.
+    outstanding: BoundedDict[str, str] = field(default_factory=_bounded("claude-managed-agents.outstanding"))
     blocking: BoundedDict[str, str] = field(default_factory=_bounded("claude-managed-agents.blocking"))
     answer: str | None = None
     interrupted: bool = False
@@ -349,18 +360,21 @@ class _SessionTracker:
             _child_threads.add(self._scope + thread)
         # The app's answer to a subagent's tool, by the tool's ID: the docs say to "answer with the
         # tool_use_id or custom_tool_use_id alone", so answers need not name the thread.
-        answered = _str(event.get("custom_tool_use_id")) or _str(event.get("tool_use_id"))
+        answered = _answered_call(event, kind)
         child = bool(thread) and self._scope + (thread or "") in _child_threads
         if (thread and (kind.startswith("agent.") or (child and kind.startswith(("user.", "span."))))) or (
             kind.startswith("user.") and answered and self._scope + answered in _child_tools
         ):
             # Cross-posted child tools do not count here, but the primary session can wait on them.
-            if kind in ("user.tool_confirmation", "user.custom_tool_result"):
-                if self._turn is None and self._has_carried_state():
-                    self._open(kind, at)
-                if self._turn is not None:
-                    self._answered(self._turn, answered)
-                    self._turn.state.blocking.pop(answered or "", None)
+            # Child work advances the session and its clock, without recording that work here.
+            turn = (
+                self._open(kind, at)
+                if self._turn is not None or self._has_carried_state() or self._running_owner is not None
+                else None
+            )
+            if answered and turn is not None:
+                self._answered(turn, answered)
+                turn.state.blocking.pop(answered, None)
             # Cross-posted from a subagent thread (agent events, a known child's requests), or aimed
             # at one: not this thread's work. An unknown thread's request counts here, once.
             if event_id is not None and kind.startswith("agent.") and kind.endswith("tool_use"):
@@ -407,7 +421,10 @@ class _SessionTracker:
             self._answered(turn, tool_id)
             self._settle(turn, tool_id, event, at)
         elif kind == "user.tool_result":
-            self._settle(self._open(kind, at), _str(event.get("tool_use_id")), event, at)
+            turn = self._open(kind, at)
+            tool_id = _str(event.get("tool_use_id"))
+            self._answered(turn, tool_id)
+            self._settle(turn, tool_id, event, at)
         elif kind == "user.tool_confirmation":
             turn = self._open(kind, at)
             tool_id = _str(event.get("tool_use_id"))
@@ -488,6 +505,8 @@ class _SessionTracker:
             thread = _str(start.get("session_thread_id"))
             if thread:
                 _child_threads.add(self._scope + thread)
+                if self._turn is not None or self._has_carried_state() or self._running_owner is not None:
+                    self._open(event_kind, _time_of(start or event))
                 return
             self._open(event_kind, _time_of(start or event))
             return
@@ -597,10 +616,9 @@ class _SessionTracker:
         # App replies settle only their own ID; agent work is evidence the session resumed.
         if (
             running
-            or kind
-            in ("session.status_running", "session.status_rescheduled", "system.message", "user.tool_result")
-            or kind.startswith(("agent.", "span."))
-            or kind in _PROMPT_EVENTS
+            or kind in ("session.status_running", "session.status_rescheduled")
+            or kind.startswith("agent.")
+            or kind == "span.model_request_start"
         ):
             self._resuming(turn)
         if at is not None:
@@ -610,9 +628,18 @@ class _SessionTracker:
     def _answered(self, turn: _Turn, tool_id: str | None) -> None:
         """The app's reply releases only a call named by requires_action."""
         if tool_id and tool_id in turn.state.outstanding:
-            turn.state.outstanding.remove(tool_id)
-            if not turn.state.outstanding:
-                turn.state.waiting = None
+            del turn.state.outstanding[tool_id]
+            self._waiting_reason(turn)
+
+    def _waiting_reason(self, turn: _Turn) -> None:
+        """Approval takes precedence only while an approval call is still outstanding."""
+        reasons = list(turn.state.outstanding.values())
+        if "approval" in reasons:
+            turn.state.waiting = "approval"
+        elif "deferred_tool" in reasons:
+            turn.state.waiting = "deferred_tool"
+        else:
+            turn.state.waiting = reasons[0] if reasons else None
 
     def _resuming(self, turn: _Turn) -> None:
         """Evidence of resumed agent work supersedes the session's outstanding app requests."""
@@ -637,7 +664,11 @@ class _SessionTracker:
         if self._session_id is None:
             return
         paused = _paused_turns.pop(self._session_id, None)
-        if paused is None or paused.interaction.ended:
+        if paused is None:
+            return
+        paused.state.waiting = None
+        paused.state.outstanding.clear()
+        if paused.interaction.ended:
             return
         tools = list(paused.state.tools.values())
         interaction = paused.interaction
@@ -814,17 +845,14 @@ class _SessionTracker:
             # A tool the session waits on is the app's to run or answer (a sandbox tool on a self-hosted
             # sandbox too): its result settles it after the pause.
             for i in ids if isinstance(ids, list) else []:
-                turn.state.outstanding.add(str(i))
-                if (str(i) in turn.state.tools or str(i) in turn.state.recorded) and str(
-                    i
-                ) not in turn.state.blocking:
-                    turn.state.blocking[str(i)] = "deferred_tool"
-            reasons = [turn.state.blocking.get(i) for i in turn.state.outstanding]
-            turn.state.waiting = (
-                "approval"
-                if "approval" in reasons
-                else next((r for r in reasons if r), turn.state.waiting or "other")
-            )
+                key = str(i)
+                if (key in turn.state.tools or key in turn.state.recorded) and key not in turn.state.blocking:
+                    turn.state.blocking[key] = "deferred_tool"
+                turn.state.outstanding[key] = turn.state.blocking.get(key, "other")
+            self._waiting_reason(turn)
+            # Even an idle without listed calls waits on the app until resumption evidence.
+            if turn.state.waiting is None:
+                turn.state.waiting = "other"
             if at is not None:
                 turn.last_at = at
         elif reason == "refusal":
@@ -1032,6 +1060,8 @@ class _SessionTracker:
         end_at: int | None,
         unfinished: bool = False,
     ) -> None:
+        if status != "paused":
+            self._resuming(turn)
         # Tools still waiting on the app carry over to the segment that resumes the pause.
         carry: set[str] = set()
         if status == "paused" and turn.borrowed is None:
