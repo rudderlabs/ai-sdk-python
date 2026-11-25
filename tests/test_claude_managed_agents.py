@@ -2357,7 +2357,8 @@ def test_pauses_a_turn_whose_running_event_is_followed_by_requires_action(analyt
     responses = [e["properties"] for e in analytics.named("ai_response_received")]
     assert [r["response_status"] for r in responses] == ["paused", "paused"]
     assert len({r["interaction_id"] for r in responses}) == 1
-    assert 190 <= responses[0]["latency_ms"] <= 250
+    # The segment ran 200 ms on the server; real time spent reading adds to it: only the lower bound is exact.
+    assert 190 <= responses[0]["latency_ms"] <= 200 + 1000
 
 
 @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
@@ -2798,7 +2799,8 @@ def test_blocking_child_replies_advance_an_open_turn_clock(analytics, kind):
     assert tracker._turn.last_at == int(datetime(2026, 11, 16, 10, tzinfo=UTC).timestamp() * 1000) + 2500
     tracker.close()
     response = analytics.one("ai_response_received")["properties"]
-    assert abs(response["latency_ms"] - 2500) < 5
+    # Real time spent reading adds to the 2500 ms the child reply moved the clock to.
+    assert 2495 <= response["latency_ms"] <= 2500 + 1000
     assert response["tool_call_count"] == 0
 
 
