@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import Any
+from datetime import datetime
+from decimal import Decimal
+from enum import Enum
+from typing import Any, NamedTuple
 
 import pytest
 
 from rudderstack.ai import configure, start_interaction, track_action
+from rudderstack.ai._json_safe import client_safe
 
 SECRET = "my order 8812 never arrived"
 
@@ -61,6 +65,37 @@ class NoDecoderBytes(bytes):
 
 class NoDecoderBytearray(bytearray):
     decode = None
+
+
+class NoFloatDecimal(Decimal):
+    """clean() calls float() on any Decimal; a TypeError there drops the key and logs the value."""
+
+    def __float__(self) -> float:
+        raise TypeError("no")
+
+    def __str__(self) -> str:
+        return SECRET
+
+    __repr__ = __str__
+
+
+class DecodesToSelf(Opaque):
+    def decode(self, *_: Any) -> Any:
+        return self
+
+
+class LaterDatetime(datetime):
+    def isoformat(self, *_: Any, **__: Any) -> str:
+        return "2020-01-01T00:00:00"
+
+
+class Color(Enum):
+    RED = "red"
+
+
+class Pair(NamedTuple):
+    a: int
+    b: int
 
 
 class SecondReadDict(dict):  # type: ignore[type-arg]
@@ -116,6 +151,9 @@ UNENCODABLE: dict[str, Callable[[Any], Any]] = {
         Proxy(),
         NoDecoderBytes(SECRET.encode()),
         NoDecoderBytearray(SECRET.encode()),
+        NoFloatDecimal(1),
+        DecodesToSelf(),
+        b"\xff" + SECRET.encode(),
     ],
     ids=[
         "exception",
@@ -127,6 +165,9 @@ UNENCODABLE: dict[str, Callable[[Any], Any]] = {
         "proxy",
         "bytes-subclass",
         "bytearray-subclass",
+        "decimal-subclass",
+        "decodes-to-self",
+        "invalid-utf8",
     ],
 )
 def test_an_unencodable_value_never_reaches_the_clients_log(analytics, monkeypatch, caplog, slot, bad):
@@ -147,7 +188,7 @@ def test_a_container_is_read_once_for_the_client(analytics, monkeypatch, caplog,
     assert "8812" not in _logged(caplog)
 
 
-def test_an_unencodable_value_is_dropped_where_the_client_drops_it(analytics):
+def test_an_unencodable_value_is_dropped_where_the_client_drops_it(analytics, caplog):
     bad = RuntimeError(SECRET)
     start_interaction(user_id="u").end(
         extra_properties={
@@ -156,6 +197,7 @@ def test_an_unencodable_value_is_dropped_where_the_client_drops_it(analytics):
             "nested": {"a": 1, "b": bad},
             "listed": [1, bad],
             "dicts": [{"a": 1, "b": bad}],
+            "decode_raises": BadDecoder(),
         }
     )
     props = analytics.one("ai_response_received")["properties"]
@@ -164,6 +206,49 @@ def test_an_unencodable_value_is_dropped_where_the_client_drops_it(analytics):
     assert props["dicts"] == [{"a": 1}]
     assert "bad" not in props
     assert "listed" not in props
+    assert "decode_raises" not in props
+    assert "ai_response_received had a value with no JSON form; left it out" in caplog.text
+
+
+def test_values_the_client_takes_are_sent_as_it_sends_them(analytics):
+    start_interaction(user_id="u").end(
+        extra_properties={
+            "enum": Color.RED,
+            "tuple": (1, 2),
+            "set": {3},
+            "pair": Pair(1, 2),
+            "decimal": type("SubDecimal", (Decimal,), {})("1.5"),
+            "when": type("SubDatetime", (datetime,), {})(2020, 1, 2),
+        }
+    )
+    props = analytics.one("ai_response_received")["properties"]
+    assert props["enum"] == "red"
+    assert props["tuple"] == [1, 2]
+    assert props["set"] == [3]
+    assert props["pair"] == [1, 2]
+    assert props["decimal"] == 1.5
+    assert props["when"] == "2020-01-02T00:00:00"
+
+
+def test_the_client_gets_a_datetime_subclass_as_text():
+    # The client's serializer calls isoformat() again, where a raise is logged with its message.
+    handed: list[Any] = []
+
+    class Client:
+        def track(self, **kwargs: Any) -> None:
+            handed.append(kwargs["properties"].get("when"))
+
+        def flush(self) -> None:
+            pass
+
+    configure(analytics=Client())
+    start_interaction(user_id="u").end(extra_properties={"when": LaterDatetime(2020, 1, 1)})
+    assert [type(w) for w in handed if w is not None] == [str]
+
+
+def test_plain_fields_are_handed_over_as_they_are():
+    fields = {"a": [1, {"b": "c"}], "d": None}
+    assert client_safe("e", fields) is fields
 
 
 OVERSIZED: dict[str, Callable[[], Any]] = {

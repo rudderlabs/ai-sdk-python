@@ -13,16 +13,22 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any
 
-_KEPT = (Decimal, str, bool, numbers.Number, datetime, date, type(None))
-# Exact types only: a subclass's decode is the app's, so it goes through the guarded decode below.
-_BYTES = (bytes, bytearray)
+_KEPT = (str, bool, numbers.Number, type(None))
+# The client calls these types' own float(), isoformat() or decode(): only the built-ins pass as they
+# are, so a subclass's method runs once, below, and the client gets its result.
+_CALLED = (Decimal, datetime, date, bytes, bytearray)
 _CONTAINERS = (dict, list, tuple, set)
 _DROP = object()
 
 
+def _kept(value: Any) -> bool:
+    """Whether ``clean()`` takes ``value`` as it is without running app code on it."""
+    return type(value) in _CALLED or (isinstance(value, _KEPT) and not isinstance(value, _CALLED))
+
+
 def _plain(value: Any) -> bool:
     """Whether ``clean()`` takes ``value`` as it is, reading nothing the app defined."""
-    if isinstance(value, _KEPT) or type(value) in _BYTES:
+    if _kept(value):
         return True  # bytes with invalid UTF-8 raise out of ``clean()``: reported by type, never logged
     if type(value) is dict:
         return all(_plain(v) for v in value.values())
@@ -34,8 +40,15 @@ def _plain(value: Any) -> bool:
 
 def _clean(value: Any, dropped: list[Any]) -> Any:
     """What ``clean()`` sends for ``value``, or ``_DROP`` where it drops (and logs) the key holding it."""
-    if isinstance(value, _KEPT) or type(value) in _BYTES:
+    if _kept(value):
         return value
+    if isinstance(value, Decimal):
+        try:
+            return float(value)  # as clean() does; a TypeError there drops the key
+        except TypeError:
+            return _DROP
+    if isinstance(value, date):  # datetime too: the client's serializer would call isoformat() again
+        return _clean(value.isoformat(), dropped)
     if isinstance(value, dict):
         out = {}
         for k, v in value.items():
