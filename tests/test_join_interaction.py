@@ -415,6 +415,7 @@ def test_j7_an_openai_agents_span_started_inside_a_join_counts_there_and_keeps_i
 @pytest.mark.parametrize("case", ["direct", "newer SDK span", "no SDK call"])
 def test_an_otel_model_span_inside_a_joined_parent_can_be_replaced(analytics: Any, case: str) -> None:
     """A join's synthetic parent counts as an SDK span: only a direct SDK call replaces the OTel span."""
+    pytest.importorskip("opentelemetry.sdk", reason="needs the tracing extra")
     from opentelemetry.sdk.trace import TracerProvider
 
     from rudderstack.ai.tracing import create_span_processor

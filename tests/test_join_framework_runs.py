@@ -219,6 +219,7 @@ def test_r5_a_lazily_resolved_older_framework_span_orders_before_the_join_parent
 def test_r7_a_joined_agents_model_whose_parent_starts_late_keeps_its_adopted_ids(
     analytics: Any, kind: str, fallback: bool, mode: str, failed: bool
 ) -> None:
+    pytest.importorskip("opentelemetry.sdk", reason="needs the tracing extra")
     from opentelemetry.sdk.trace import TracerProvider
 
     from rudderstack.ai.openai_agents import RudderStackAgentsTraceProcessor
