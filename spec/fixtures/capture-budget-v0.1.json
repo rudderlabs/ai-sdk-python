@@ -1,0 +1,34 @@
+{
+  "fixture_version": 1,
+  "description": "Content capture keeps at most max_nodes values of one captured value, counted depth-first at each place a value is referenced. Identical in every SDK. See FIXTURE-FORMAT.md, capture-budget-v0.1.json.",
+  "max_nodes": 100000,
+  "cases": [
+    {
+      "name": "exact_fit",
+      "input": { "$repeat": "v", "times": 99999 },
+      "expected": { "$repeat": "v", "times": 99999 }
+    },
+    {
+      "name": "wide_list",
+      "input": { "$repeat": "v", "times": 100005 },
+      "expected": { "$repeat": "v", "times": 99999 }
+    },
+    {
+      "name": "shared_lists",
+      "input": { "$repeat": { "$repeat": "v", "times": 270 }, "times": 1000 },
+      "expected": { "$repeat": { "$repeat": "v", "times": 270 }, "times": 369 }
+    },
+    {
+      "name": "shared_arrays_deep",
+      "input": { "$nest": "v", "width": 2, "depth": 40 },
+      "expected_nodes": 100000,
+      "expected_sha256": "e164a136e2f067b1e242703a8e731138f9d9e42c9750e27172741b5e6f40eadc"
+    },
+    {
+      "name": "shared_objects_deep",
+      "input": { "$nest": "v", "keys": ["a", "b"], "depth": 40 },
+      "expected_nodes": 100000,
+      "expected_sha256": "51556f271cd5fdb54426df72325c0f054c5a8a737f0ab99fecb6028d7457fcb8"
+    }
+  ]
+}

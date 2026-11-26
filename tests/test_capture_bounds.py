@@ -1,0 +1,194 @@
+"""Content capture stays within its bounds whatever the app hands it."""
+
+from __future__ import annotations
+
+import codecs
+import hashlib
+import json
+import sys
+import time
+import tracemalloc
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import rudderstack.ai as ai
+from rudderstack.ai._call_content import (
+    MAX_NODES,
+    _product_plain_or_none,
+    capture_properties,
+    null_values,
+    strip_binary,
+)
+
+
+def nodes(value: Any) -> int:
+    if isinstance(value, dict):
+        return 1 + sum(nodes(v) for v in value.values())
+    if isinstance(value, list):
+        return 1 + sum(nodes(v) for v in value)
+    return 1
+
+
+def bounded(run: Callable[[], Any], *, mib: int) -> Any:
+    """Within ``mib`` of traced memory; the time cap is loose, only there to fail a runaway."""
+    tracemalloc.start()
+    started = time.perf_counter()
+    try:
+        result = run()
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert time.perf_counter() - started < 30
+    assert peak < mib * 2**20
+    return result
+
+
+def test_module_in_interaction_context_is_left_out(analytics: Any) -> None:
+    ai.configure(emit_spans=True)
+    interaction = ai.start_interaction(user_id="u", context={"tenant": "t", "lib": codecs})
+
+    def run() -> None:
+        with interaction.activate(), ai.span(name="lookup", operation="retrieval"):
+            pass
+
+    bounded(run, mib=4)
+    interaction.end()
+    context = analytics.one("ai_otel_span")["context"]
+    assert context["tenant"] == "t"
+    assert "lib" not in context
+
+
+class Graph:
+    def __init__(self, children: list[Any]) -> None:
+        self.children = children
+
+
+class Fan(Mapping[int, Any]):
+    """Builds a new child on every read, so no two reads share an object."""
+
+    def __getitem__(self, key: int) -> Any:
+        return Fan()
+
+    def __iter__(self) -> Iterator[int]:
+        return iter(range(8))
+
+    def __len__(self) -> int:
+        return 8
+
+
+class Endless(Sequence[int]):
+    """Claims ten items but never raises IndexError, so iteration never ends on its own."""
+
+    def __getitem__(self, index: Any) -> Any:
+        return index
+
+    def __len__(self) -> int:
+        return 10
+
+
+def shared_graph() -> Graph:
+    graph = Graph([])
+    for _ in range(40):
+        graph = Graph([graph] * 4)  # 41 objects, 4**40 paths
+    return graph
+
+
+def shared_dicts() -> dict[str, Any]:
+    value: dict[str, Any] = {}
+    for _ in range(40):
+        value = {"a": value, "b": value}  # 41 dicts, 2**40 paths
+    return value
+
+
+WALKS: dict[str, Callable[[], Any]] = {
+    "shared": lambda: strip_binary(shared_graph()),
+    "generated": lambda: strip_binary(Fan()),
+    "endless": lambda: strip_binary(Endless()),
+    "product": lambda: _product_plain_or_none(shared_graph()),
+    "null_values": lambda: null_values(shared_dicts()),
+    "properties": lambda: capture_properties({"result": shared_dicts()}, shared_dicts(), True)[0],
+}
+
+
+@pytest.mark.parametrize("walk", WALKS.values(), ids=WALKS.keys())
+def test_wide_deep_graph_keeps_at_most_max_nodes(walk: Callable[[], Any]) -> None:
+    assert nodes(bounded(walk, mib=48)) <= MAX_NODES
+
+
+@pytest.mark.parametrize("emit_spans", [False, True])
+def test_wide_deep_graph_in_call_content_is_bounded(analytics: Any, emit_spans: bool) -> None:
+    ai.configure(emit_spans=emit_spans, emit_llm_calls=True, capture_content=True)
+    interaction = ai.start_interaction(user_id="u", emit_prompt=False)
+    started = time.perf_counter()  # memory is covered per walk above; tracemalloc here only slows it
+    interaction.record_call(
+        provider="openai", model="m", output_tool_calls=[{"name": "lookup", "arguments": shared_graph()}]
+    )
+    assert time.perf_counter() - started < 30
+    interaction.end()
+    assert analytics.named("ai_llm_response_received")
+
+
+async def _coroutine() -> None:
+    pass
+
+
+def test_non_data_objects_are_left_out_like_functions() -> None:
+    try:
+        raise ValueError
+    except ValueError as error:
+        trace = error.__traceback__
+    frame = sys._getframe()
+    coroutine = _coroutine()
+    opaque = {
+        "module": codecs,
+        "class": Graph,
+        "function": nodes,
+        "method": [].append,
+        "frame": frame,
+        "code": frame.f_code,
+        "traceback": trace,
+        "generator": (x for x in ()),
+        "coroutine": coroutine,
+    }
+    try:
+        assert strip_binary({"keep": 1, **opaque}) == {"keep": 1}
+        assert strip_binary(list(opaque.values())) == [None] * len(opaque)
+    finally:
+        coroutine.close()
+
+
+BUDGET = json.loads((Path(__file__).parents[1] / "spec/fixtures/capture-budget-v0.1.json").read_text())
+
+
+def build(v: Any) -> Any:
+    """Fixture descriptors: ``$repeat`` and ``$nest`` refer to one built value from many places."""
+    if isinstance(v, list):
+        return [build(x) for x in v]
+    if not isinstance(v, dict):
+        return v
+    if "$repeat" in v:
+        return [build(v["$repeat"])] * v["times"]
+    if "$nest" in v:
+        value = build(v["$nest"])
+        for _ in range(v["depth"]):
+            value = dict.fromkeys(v["keys"], value) if "keys" in v else [value] * v["width"]
+        return value
+    return {k: build(x) for k, x in v.items()}
+
+
+def test_budget_fixture_names_max_nodes() -> None:
+    assert BUDGET["max_nodes"] == MAX_NODES
+
+
+@pytest.mark.parametrize("case", BUDGET["cases"], ids=lambda c: c["name"])
+def test_capture_budget_fixture(case: dict[str, Any]) -> None:
+    out = strip_binary(build(case["input"]))
+    if "expected" in case:
+        assert out == build(case["expected"])
+    else:
+        assert nodes(out) == case["expected_nodes"]
+        text = json.dumps(out, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+        assert hashlib.sha256(text.encode()).hexdigest() == case["expected_sha256"]

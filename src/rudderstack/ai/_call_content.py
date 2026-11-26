@@ -12,6 +12,7 @@ import inspect
 import json
 import logging
 import re
+import types
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import fields, is_dataclass
 from datetime import date, datetime, time, timedelta
@@ -51,7 +52,33 @@ def _bytes(value: Any) -> int:
 _NULL: Any = object()  # serializer null, including failure; preserves an argument placeholder
 _DROP: Any = object()  # a value that is not sent: native bytes, a cycle, too deep, or a map with odd keys
 MAX_DEPTH = 64
+MAX_NODES = 100_000
+"""Values one captured value keeps, counted depth-first per place: shared references count each time."""
 _BYTES = (bytes, bytearray, memoryview)
+# Runtime machinery, not data: left out like a function, never walked (a module reaches sys.modules).
+_OPAQUE = (
+    types.ModuleType,
+    types.FrameType,
+    types.CodeType,
+    types.TracebackType,
+    types.GeneratorType,
+    types.CoroutineType,
+    types.AsyncGeneratorType,
+)
+
+
+class _Budget:
+    """What one captured value may still keep: the root counts itself, then each value a walk reaches."""
+
+    def __init__(self) -> None:
+        self.left = MAX_NODES - 1
+
+    def take(self) -> bool:
+        """Count one more value; ``False`` once spent, so the walk stops and leaves the rest out."""
+        if self.left <= 0:
+            return False
+        self.left -= 1
+        return True
 
 
 def _key(value: Any) -> str | None:
@@ -112,6 +139,8 @@ class _Pass:
         self.memo: dict[int, tuple[Any, Any]] = {}
         self.path: set[int] = set()
         self.serialized: set[int] = set()
+        self.budget = _Budget()
+        self.nesting = 0
 
     def clear(self) -> None:
         """Release the app identities and detached outputs when the report completes."""
@@ -119,6 +148,9 @@ class _Pass:
         self.serialized.clear()
 
     def resolve(self, value: Any, depth: int = 0) -> Any:
+        if not self.nesting:
+            self.budget = _Budget()  # each root the report captures has its own
+        self.nesting += 1
         try:
             return self._resolve(value, depth)
         except BaseException as exc:
@@ -128,6 +160,8 @@ class _Pass:
             self.serialized.add(id(value))
             self.memo[id(value)] = (value, _NULL)
             return _NULL
+        finally:
+            self.nesting -= 1
 
     def _resolve(self, value: Any, depth: int = 0) -> Any:
         if value is _NULL:
@@ -192,12 +226,16 @@ class _Pass:
                     key_text = _key(k) if self.portable else str(k)
                     if key_text is None:
                         continue
+                    if not self.budget.take():
+                        break
                     item = self.resolve(v, depth + 1)
                     if item is not _DROP:
                         resolved[key_text] = item
             elif isinstance(value, Sequence | set | frozenset):
                 resolved = []
                 for v in value:
+                    if not self.budget.take():
+                        break
                     item = self.resolve(v, depth + 1)
                     if item is not _DROP:
                         resolved.append(item)
@@ -308,20 +346,31 @@ def capture_properties(
     return detached if isinstance(detached, Mapping) else {}, size
 
 
-def null_values(value: Any) -> Any:
+def null_values(value: Any, budget: _Budget | None = None) -> Any:
     """Replace internal null markers without changing JSON-mode bytes and dates."""
+    budget = budget or _Budget()
     if value is _NULL:
         return None
     if isinstance(value, dict):
-        return {k: null_values(v) for k, v in value.items()}
+        out: dict[Any, Any] = {}
+        for k, v in value.items():
+            if not budget.take():
+                break
+            out[k] = null_values(v, budget)
+        return out
     if isinstance(value, list):
-        return [null_values(v) for v in value]
+        out_list = []
+        for v in value:
+            if not budget.take():
+                break
+            out_list.append(null_values(v, budget))
+        return out_list
     return value
 
 
 def _object_state(value: Any) -> Any:
     """Respect Pydantic's public representation; read native fields of other objects."""
-    if callable(value):
+    if callable(value) or isinstance(value, _OPAQUE):
         return _DROP
     if any(
         cls.__name__ in ("SecretStr", "SecretBytes") and cls.__module__.startswith("pydantic.")
@@ -346,7 +395,7 @@ def _object_state(value: Any) -> Any:
     return state if state or hasattr(value, "__dict__") or slots else _DROP
 
 
-def _plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
+def _plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
     """Portable container tree: byte buffers and cyclic edges never become text."""
     if value is _NULL:
         return None
@@ -367,31 +416,35 @@ def _plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> An
             key = _key(k)
             if key is None:
                 continue
-            plain = _plain(v, inner, depth + 1)
+            if not budget.take():
+                break
+            plain = _plain(v, budget, inner, depth + 1)
             if plain is not _DROP:
                 out[key] = plain
         return out
     if isinstance(value, Sequence | set | frozenset):
         out_list = []
         for item in value:
+            if not budget.take():
+                break
             if _is_bytes(item) or id(item) in inner:
                 continue
-            plain = _plain(item, inner, depth + 1)
+            plain = _plain(item, budget, inner, depth + 1)
             if plain is not _DROP:
                 out_list.append(plain)
             elif depth + 1 < MAX_DEPTH:
                 out_list.append(None)
         return out_list
     state = _object_state(value)
-    return _plain(state, inner, depth) if state is not _DROP else _DROP
+    return _plain(state, budget, inner, depth) if state is not _DROP else _DROP
 
 
 def _plain_or_none(value: Any) -> Any:
-    plain = _plain(value)
+    plain = _plain(value, _Budget())
     return None if plain is _DROP else plain
 
 
-def _product_plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
+def _product_plain(value: Any, budget: _Budget, path: frozenset[int] = frozenset(), depth: int = 0) -> Any:
     """JSON-compatible copy: typed containers become dicts; unsupported objects are omitted.
 
     Omit native bytes, cycles, nesting beyond :data:`MAX_DEPTH`, and mappings with non-string/non-integer
@@ -411,22 +464,31 @@ def _product_plain(value: Any, path: frozenset[int] = frozenset(), depth: int = 
         for k, v in value.items():
             if isinstance(k, bool) or not isinstance(k, str | int):
                 return _DROP
-            plain = _product_plain(v, inner, depth + 1)
+            if not budget.take():
+                break
+            plain = _product_plain(v, budget, inner, depth + 1)
             if plain is not _DROP:
                 out[str(k)] = plain
         return out
     if isinstance(value, Sequence | set | frozenset):
-        return [v for v in (_product_plain(item, inner, depth + 1) for item in value) if v is not _DROP]
+        out_list = []
+        for item in value:
+            if not budget.take():
+                break
+            plain = _product_plain(item, budget, inner, depth + 1)
+            if plain is not _DROP:
+                out_list.append(plain)
+        return out_list
     state = _object_state(value)
     if state is not _DROP:
-        return _product_plain(state, inner, depth)
+        return _product_plain(state, budget, inner, depth)
     if isinstance(value, datetime | date | time | Decimal):
         return str(value)
     return _DROP
 
 
 def _product_plain_or_none(value: Any) -> Any:
-    plain = _product_plain(value)
+    plain = _product_plain(value, _Budget())
     return None if plain is _DROP else plain
 
 
