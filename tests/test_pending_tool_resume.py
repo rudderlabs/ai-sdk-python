@@ -1,12 +1,14 @@
 """Pending tools count and emit their declared events once in the resumed segment."""
 
 import json
+import logging
 import threading
+import time
 
 import pytest
 
 from conftest import continue_from_pause as continue_from_pause
-from rudderstack.ai import configure, start_interaction
+from rudderstack.ai import Interaction, configure, start_interaction
 
 MODES = ["in-process", "json"]
 
@@ -713,3 +715,220 @@ def test_approval_tool_flood_is_bounded_at_twice_the_cap(analytics, cap, mode):
     i.end()
     assert tool_counts(analytics) == [flood - 2 * cap, 2 * cap]
     assert sum(tool_counts(analytics)) == flood
+
+
+def tool_events_by_id(analytics, event):
+    counts = {}
+    for tool_call_id, _ in tool_events(analytics, event):
+        counts[tool_call_id] = counts.get(tool_call_id, 0) + 1
+    return counts
+
+
+def counted_unknown(interaction, tool_call_id="c1", name="approve_me"):
+    """A tool with an ID and no result, then a later model call by its agent: pause counts it as unknown."""
+    tool(interaction, tool_call_id, name)
+    call(interaction)
+
+
+def report_again(interaction, tool_call_id="c1", name="approve_me"):
+    tool(interaction, tool_call_id, name)
+    interaction.record_tool_result(tool_call_id, result="ok", error=False)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_tool_reported_again_after_a_resume_counts_once(analytics, mode):
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
+    first = start_interaction(user_id="u")
+    counted_unknown(first)
+    i = continued(first, mode)
+    report_again(i)
+    i.end()
+    assert tool_events(analytics, "Approved") == [("c1", "unknown")]
+    assert sum(tool_counts(analytics)) == 1
+
+
+def test_a_tool_reported_again_while_paused_resumes_the_run_without_counting_again(analytics):
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
+    i = start_interaction(user_id="u")
+    counted_unknown(i)
+    i.pause()
+    report_again(i)
+    assert i._paused_at is None
+    i.end()
+    assert tool_events(analytics, "Approved") == [("c1", "unknown")]
+    assert sum(tool_counts(analytics)) == 1
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_result_reported_alone_after_a_pause_stays_ignored(analytics, mode):
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
+    first = start_interaction(user_id="u")
+    counted_unknown(first)
+    i = continued(first, mode)
+    assert not i.record_tool_result("c1", result="ok", error=False)
+    i.end()
+    assert tool_events(analytics, "Approved") == [("c1", "unknown")]
+
+
+def test_a_tool_reported_again_without_a_pause_merges(analytics):
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
+    i = start_interaction(user_id="u")
+    counted_unknown(i)
+    report_again(i)
+    i.end()
+    assert tool_events(analytics, "Approved") == [("c1", "success")]
+    assert sum(tool_counts(analytics)) == 1
+
+
+def test_a_counted_tool_does_not_hide_the_rest_of_a_report(analytics):
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
+    first = start_interaction(user_id="u")
+    counted_unknown(first)
+    i = continued(first, "in-process")
+    i.record_tool_call(tool_call_ids=["c1", "c2"], tool_names=["approve_me", "approve_me"])
+    i.record_tool_result("c2", result="ok", error=False)
+    i.end()
+    assert tool_events_by_id(analytics, "Approved") == {"c1": 1, "c2": 1}
+    assert sum(tool_counts(analytics)) == 2
+
+
+def test_a_snapshot_without_counted_tool_ids_counts_a_repeat_again(analytics):
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
+    first = start_interaction(user_id="u")
+    counted_unknown(first)
+    snapshot = portable(first.pause())
+    assert snapshot["counted_tool_ids"] == ["c1"]
+    del snapshot["counted_tool_ids"]
+    i = start_interaction(resume=snapshot)
+    report_again(i)
+    i.end()
+    assert tool_events(analytics, "Approved") == [("c1", "unknown"), ("c1", "success")]
+
+
+def test_counted_tool_ids_are_omitted_when_empty_and_written_again_while_paused(analytics):
+    i = start_interaction(user_id="u")
+    call(i)
+    assert "counted_tool_ids" not in i.pause()
+    i.resume()
+    counted_unknown(i)
+    snapshot = i.pause()
+    assert snapshot["counted_tool_ids"] == ["c1"]
+    assert i.pause()["counted_tool_ids"] == ["c1"]
+    assert portable(snapshot)["counted_tool_ids"] == ["c1"]
+    i.end()
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_only_the_newest_counted_tool_ids_are_remembered(analytics, mode):
+    configure(
+        event_rules={"tools": {"approve_me": {"event": "Approved"}}},
+        limits={"max_calls_per_interaction": 2},
+    )
+    first = start_interaction(user_id="u")
+    for n in (1, 2, 3):
+        counted_unknown(first, f"c{n}")
+        first.pause()
+        first.resume()
+    i = continued(first, mode)
+    for n in (1, 2, 3):
+        report_again(i, f"c{n}")
+    i.end()
+    assert tool_events_by_id(analytics, "Approved") == {"c1": 2, "c2": 1, "c3": 1}
+
+
+def test_a_tool_past_the_cap_leaves_no_counted_id_a_known_limit(analytics):
+    configure(limits={"max_calls_per_interaction": 3}, on_error=lambda error, info: None)
+    first = start_interaction(user_id="u")
+    for n in range(10):
+        counted_unknown(first, f"t{n}")
+    first.pause()
+    # Only stored records count; a folded tool keeps no ID, so a repeat after resume counts again.
+    assert list(first._counted_tool_ids) == ["t3", "t4", "t5"]  # t6..t9 folded: not remembered
+
+
+def test_a_restore_keeps_the_newest_counted_tool_ids_under_its_own_limit(analytics):
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
+    first = start_interaction(user_id="u")
+    for n in (1, 2, 3):
+        counted_unknown(first, f"c{n}")
+        first.pause()
+        first.resume()
+    snapshot = portable(first.pause())
+    assert snapshot["counted_tool_ids"] == ["c1", "c2", "c3"]
+    configure(limits={"max_calls_per_interaction": 2})
+    i = start_interaction(resume=snapshot)
+    for n in (1, 2, 3):
+        report_again(i, f"c{n}")
+    i.end()
+    assert tool_events_by_id(analytics, "Approved") == {"c1": 2, "c2": 1, "c3": 1}
+
+
+def test_a_restore_that_falls_back_forgets_the_rejected_snapshots_counted_tool_ids(analytics, monkeypatch):
+    first = start_interaction(user_id="u")
+    counted_unknown(first)
+    snapshot = portable(first.pause())
+
+    def boom(self):
+        raise RuntimeError("restore failed")
+
+    monkeypatch.setattr(Interaction, "_restart_order", boom)
+    i = start_interaction(resume=snapshot)
+    monkeypatch.undo()
+    assert i.id != first.id
+    report_again(i)
+    i.end()
+    assert tool_counts(analytics)[-1] == 1
+
+
+@pytest.mark.parametrize("bad", [None, "c1", {"c1": 1}, [""], [1], ["c1", None]])
+def test_malformed_counted_tool_ids_start_a_fresh_interaction(analytics, caplog, bad):
+    first = start_interaction(user_id="u")
+    counted_unknown(first)
+    snapshot = portable(first.pause())
+    snapshot["counted_tool_ids"] = bad
+    with caplog.at_level(logging.WARNING, logger="rudderstack.ai"):
+        resumed = start_interaction(resume=snapshot)
+    assert resumed.id != first.id and "resume" in caplog.text
+    resumed.end()
+
+
+def test_tools_reported_again_while_pausing_and_resuming_count_once(analytics):
+    workers = 40
+    configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
+    interaction = start_interaction(user_id="u")
+    call(interaction)
+    running = threading.Barrier(workers + 1)
+    cycles = [0]
+
+    def work(n):
+        running.wait()
+        tool(interaction, f"c{n}", "approve_me")
+        recorded = cycles[0]
+        while cycles[0] < recorded + 2:  # a whole model call, pause and resume goes by
+            time.sleep(0)
+        report_again(interaction, f"c{n}")
+
+    threads = [threading.Thread(target=work, args=(n,)) for n in range(workers)]
+    for t in threads:
+        t.start()
+    running.wait()
+    while any(t.is_alive() for t in threads):
+        call(interaction)
+        interaction.pause()
+        interaction.resume()
+        cycles[0] += 1
+    for t in threads:
+        t.join(timeout=10)
+    interaction.end()
+    assert tool_events_by_id(analytics, "Approved") == {f"c{n}": 1 for n in range(workers)}
+    assert sum(tool_counts(analytics)) == workers
+
+
+def test_a_tool_known_only_by_a_local_span_key_is_not_written_to_the_snapshot(analytics):
+    i = start_interaction(user_id="u")
+    i.record_tool_call(tool_call_ids=["span:abc"], tool_names=["approve_me"], span=True)
+    call(i)
+    i.record_tool_call(tool_call_ids=["c1"], tool_names=["approve_me"])
+    call(i)
+    assert i.pause()["counted_tool_ids"] == ["c1"]
+    i.end()

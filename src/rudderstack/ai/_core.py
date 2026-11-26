@@ -1951,6 +1951,11 @@ def _snapshot_extensions_valid(snapshot: Mapping[str, Any]) -> bool:
     for key in ("report_count", "successful_call_sequence", "pending_compactions", "call_sequence"):
         if key in snapshot and not _snapshot_integer(snapshot[key]):
             return False
+    counted = snapshot.get("counted_tool_ids", ())
+    if "counted_tool_ids" in snapshot and not (
+        isinstance(counted, list) and all(isinstance(i, str) and i for i in counted)
+    ):
+        return False
     return (
         "pending_calls" not in snapshot
         or _pending_snapshot_valid(
@@ -2244,6 +2249,11 @@ class Interaction:
         integration: The first adapter that reported into this interaction.
     """
 
+    # IDs earlier segments counted, oldest first (at most max_calls_per_interaction): a report of one
+    # again after a pause finds no record, so without this it would count a second time. Set on the
+    # instance at the first ID, so runs that never pause add no instance attribute.
+    _counted_tool_ids: OrderedDict[str, None] | None = None
+
     def __init__(
         self,
         *,
@@ -2399,6 +2409,7 @@ class Interaction:
                 _warn_emit(
                     "invalid_resume", "resume: not a paused interaction snapshot; starting a new interaction"
                 )
+                self._counted_tool_ids = None  # the rejected snapshot's IDs must not carry over
                 Interaction.__init__(self, **fresh_options)
                 return
             self._untracked = True
@@ -3836,6 +3847,15 @@ class Interaction:
                 arg = args[i] if i < len(args) else None
                 parent = parents[i] if i < len(parents) and parents[i] else parent_tool or None
                 seen = self._tool_calls_by_id.get(tool_call_id) if tool_call_id else None
+                if (
+                    seen is None
+                    and tool_call_id
+                    and self._counted_tool_ids
+                    and tool_call_id in self._counted_tool_ids
+                ):
+                    # Counted earlier: no record, count or event, but it resumes like any record.
+                    self._resume_span(started_ns) if span else self.resume()
+                    continue
                 local = not tool_call_id or tool_call_id.startswith(_KEY_PREFIXES)
                 if seen is None and span and local:
                     seen = next(
@@ -3919,6 +3939,15 @@ class Interaction:
         for call in resolved:
             self._fire_tool_event(call)
         self._report_cap()
+
+    def _remember_tool_id(self, tool_call_id: str) -> None:
+        """Add to the counted IDs, dropping the oldest past ``max_calls_per_interaction`` (lock held)."""
+        ids = self._counted_tool_ids
+        if ids is None:
+            ids = self._counted_tool_ids = OrderedDict()
+        ids.setdefault(tool_call_id)
+        while len(ids) > _limits().max_calls_per_interaction:
+            ids.popitem(last=False)
 
     @staticmethod
     def _structured_pending(call: _ToolCall) -> bool:
@@ -4602,6 +4631,11 @@ class Interaction:
                     for c in carried:
                         # Carried into a new segment, it is an ordinary tool there, as after a JSON restore.
                         c.capped = False
+                    carried_records = {id(c) for c in carried}
+                    # Provider IDs only: SDK-local span keys never reach the portable snapshot.
+                    for c in self._tool_calls:
+                        if c.call_id and id(c) not in carried_records:
+                            self._remember_tool_id(c.call_id)
                     self._tool_calls = carried
                     self._tool_calls_by_id = {c.call_id: c for c in carried if c.call_id}
                     self._restart_order()
@@ -4812,6 +4846,8 @@ class Interaction:
             self._tool_calls.append(tool)
             if tool.call_id:
                 self._tool_calls_by_id[tool.call_id] = tool
+        for tool_call_id in snapshot.get("counted_tool_ids", ()):
+            self._remember_tool_id(tool_call_id)
         self._restart_order()
 
     def _restart_order(self) -> None:
@@ -4920,6 +4956,8 @@ class Interaction:
                         p["rule_outcome"] = {**tool.rule_outcome, "error_type": "api_error"}
                 pending_tools.append(p)
             snapshot["pending_tools"] = pending_tools
+        if self._counted_tool_ids:
+            snapshot["counted_tool_ids"] = list(self._counted_tool_ids)
         return snapshot
 
     def _task_started(self) -> None:
