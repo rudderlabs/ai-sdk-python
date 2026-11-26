@@ -42,6 +42,8 @@ Batches with and without the SDK alternate after full garbage collections to red
 | `interaction/openai` | `ai_interaction` with one wrapped chat completion |
 | `interaction/openai-stream` | The same, streamed: 100 content chunks |
 | `interaction/openai+content` | A 4 KB prompt and a 4 KB answer, `capture_content` and `emit_llm_calls` on, all masked |
+| `interaction/openai+content-cjk` | The same with CJK text with fullwidth punctuation as prompt and answer |
+| `interaction/openai+content-emoji` | The same with emoji with ZWJ sequences as prompt and answer |
 | `interaction/openai+spans` | `interaction/openai` with `emit_spans` |
 | `interaction/openai-stream+spans` | `interaction/openai-stream` with `emit_spans` |
 | `mcp/tools-call` | One `tools/call` through `wrap_mcp_server`, over in-memory transports |

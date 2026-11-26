@@ -11,7 +11,17 @@ import pytest
 import rudderstack.ai
 from rudderstack.ai import ai_interaction, start_interaction, track_action
 from rudderstack.ai._core import redact_text
-from rudderstack.ai._redact import RULES, has_sensitive, mask_builtin
+from rudderstack.ai._redact import (
+    _FOLD,
+    _FOLD_CACHE_MAX,
+    FORMAT_CHARACTERS,
+    RULES,
+    _engine,
+    _spans,
+    _union,
+    has_sensitive,
+    mask_builtin,
+)
 
 FIXTURE = json.loads(
     (pathlib.Path(__file__).resolve().parents[1] / "spec" / "fixtures" / "redaction-v0.1.json").read_text()
@@ -63,6 +73,48 @@ def test_rules_are_the_shared_pattern_sources():
         for r in RULES
     ]
     assert ours == FIXTURE["rules"]
+
+
+def test_format_characters_are_the_shared_list():
+    assert list(FORMAT_CHARACTERS) == FIXTURE["format_characters"]
+
+
+FULLWIDTH = {chr(c): chr(c + 0xFEE0) for c in range(0x21, 0x7F)} | {" ": "\u3000"}
+INSERTED = ["\u200b", "\u00ad", "\ufeff", "\U000e0020"]
+
+
+def _variants(text: str):
+    """The text, then with a format character inserted at each position or one character written fullwidth."""
+    yield text
+    for i in range(len(text) + 1):
+        for ch in INSERTED:
+            yield text[:i] + ch + text[i:]
+        if i < len(text) and text[i] in FULLWIDTH:
+            yield text[:i] + FULLWIDTH[text[i]] + text[i + 1 :]
+
+
+def _apply(text: str, spans: list[tuple[int, int, str]]) -> str:
+    out, pos = [], 0
+    for s, e, token in spans:
+        out += (text[pos:s], token)
+        pos = e
+    return "".join(out) + text[pos:]
+
+
+def test_masking_never_unmasks_what_the_string_engine_masks():
+    """Own-view spans reproduce the string engine, and the merged result covers every one of them."""
+    checked = 0
+    for case in CASES:
+        if "repeat" in case:
+            continue
+        for variant in _variants(case["input"]):
+            checked += 1
+            own = _spans(variant, None)
+            assert _apply(variant, own) == _engine(variant), ascii(variant)
+            merged = _union(variant) or own
+            covered = {p for s, e, _ in merged for p in range(s, e)}
+            assert {p for s, e, _ in own for p in range(s, e)} <= covered, ascii(variant)
+    assert checked > 20_000
 
 
 def test_masking_is_linear_on_adversarial_input():
@@ -167,3 +219,12 @@ def test_nothing_is_sent_without_content_capture(analytics):
 def test_invalid_redact_is_rejected():
     with pytest.raises(TypeError):
         rudderstack.ai.configure(redact="yes")  # type: ignore[arg-type]
+
+
+def test_fold_cache_stays_bounded():
+    # Many distinct non-ASCII code points, each followed by a format character so the folded view is built.
+    text = "".join(chr(cp) + "\u200b" for cp in range(0x4E00, 0x4E00 + _FOLD_CACHE_MAX + 500))
+    for start in range(0, len(text), 30_000):
+        mask_builtin(text[start : start + 30_000])
+    assert len(_FOLD) <= _FOLD_CACHE_MAX
+    assert mask_builtin("\u9fa5\u200b4111 1111 1111 1111") == "\u9fa5\u200b[card]"
