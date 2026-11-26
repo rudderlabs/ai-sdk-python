@@ -122,6 +122,13 @@ async def test_one_event_per_assistant_message(analytics):
     assert "jane@example.com" not in json.dumps(analytics.events)
 
 
+async def test_a_large_tool_input_keeps_a_later_text_block(analytics):
+    configure(emit_llm_calls=True, capture_content=True)
+    big = {"type": "tool_use", "id": "tu_9", "name": "bulk", "input": {"rows": [0] * 100_005}}
+    await run([assistant("m1", [big, {"type": "text", "text": "tail"}]), result(10, 5)])
+    assert llm_calls(analytics)[0]["output_text"] == "tail"  # each block is its own captured value
+
+
 async def test_totals_are_the_same_with_content_off(analytics):
     configure(emit_llm_calls=True, capture_content=True)
     await run(TURN)

@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from ._call_content import byte_free as strip_binary
+from ._call_content import capture_attributes
 
 if TYPE_CHECKING:
     from .tracing._types import Identity
@@ -115,7 +115,7 @@ def _string_list(value: object) -> list[str] | None:
 
 def gen_ai_summary(span: Any) -> JsonDict:
     """``properties.gen_ai`` from OpenTelemetry GenAI semantic-convention attributes."""
-    a = strip_binary(span.attributes or {})
+    a = capture_attributes(span.attributes or {})  # each its own budget: a large one can't hide the usage
     finish_reasons = _string_list(a.get("gen_ai.response.finish_reasons"))
     if "gen_ai.response.finish_reasons" not in a:
         singular = as_string(a.get("gen_ai.response.finish_reason"))
@@ -166,7 +166,7 @@ def summary_properties(span: Any) -> JsonDict:
     session_id = span_or_resource_string(span, "session.id")
     if session_id:
         props["session_id"] = session_id
-    attributes = strip_binary(span.attributes or {})
+    attributes = capture_attributes(span.attributes or {})
     interaction_id = as_string(attributes.get(INTERACTION_ID_ATTRIBUTE))
     if interaction_id:
         props["interaction_id"] = interaction_id

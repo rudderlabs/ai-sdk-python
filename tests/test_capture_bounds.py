@@ -254,6 +254,20 @@ def test_sibling_projections_share_one_source_budget(monkeypatch: pytest.MonkeyP
     assert reads[0] == 998 and sum(reads) == 998  # one source walk between the siblings, not five
 
 
+def test_a_large_span_attribute_leaves_the_usage_summary_whole() -> None:
+    from types import SimpleNamespace
+
+    from rudderstack.ai._span_event import gen_ai_summary
+
+    attributes = {
+        "app.rows": tuple(range(100_005)),
+        "gen_ai.usage.input_tokens": 7,
+        "gen_ai.request.model": "m",
+    }
+    summary = gen_ai_summary(SimpleNamespace(attributes=attributes))
+    assert summary["input_tokens"] == 7 and summary["request_model"] == "m"
+
+
 def test_budget_spent_before_an_odd_key_keeps_the_prefix() -> None:
     value = {**{f"k{i}": i for i in range(MAX_NODES - 1)}, (1,): "odd"}
     assert len(_product_plain_or_none(value)) == MAX_NODES - 1
