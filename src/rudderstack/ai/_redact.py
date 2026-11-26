@@ -159,12 +159,7 @@ RULES: tuple[Rule, ...] = (
         "iban",
         check="iban",
     ),
-    _rule(
-        "us_ssn",
-        r"(?<![0-9-])(?:(?<![0-9][ -])[0-9]{3}-[0-9]{2}-[0-9]{4}(?![0-9]|-[0-9])|[0-9]{3}-[0-9]{2}-[0-9]{4}(?![0-9-]))",  # noqa: E501 - the shared source, verbatim
-        "ssn",
-        check="ssn",
-    ),
+    _rule("us_ssn", r"(?<![0-9-])[0-9]{3}-[0-9]{2}-[0-9]{4}(?![0-9-])", "ssn", check="ssn"),
     _rule(
         "card",
         r"(?<![0-9])[0-9](?:[ -]?[0-9]){12,18}(?:(?<![ -][0-9])(?<![ -][0-9]{2})|(?!/))(?![0-9])",
@@ -176,6 +171,10 @@ RULES: tuple[Rule, ...] = (
         r"(?<![A-Za-z0-9+])(?<![0-9][ .-])(?:\+[0-9]{1,3}(?:[ .-]?(?:\([0-9]{1,4}\)|[0-9]{1,4})){2,6}|(?:\([0-9]{2,4}\)[ .-]?|[0-9]{2,4}[ .-])[0-9]{3,4}[ .-][0-9]{3,4}|[0-9]{4,5}[ .-][0-9]{5,6})(?![0-9A-Za-z]|[ .-][0-9])",  # noqa: E501 - the shared source, verbatim
         "phone",
         check="phone",
+    ),
+    # Runs last, so it only takes an SSN with a lone trailing hyphen that no earlier rule (phone, card) took.
+    _rule(
+        "us_ssn_trailing_hyphen", r"(?<![0-9-])[0-9]{3}-[0-9]{2}-[0-9]{4}(?=-(?![0-9]))", "ssn", check="ssn"
     ),
 )
 
@@ -266,6 +265,7 @@ _NEEDS: dict[str, tuple[str, ...]] = {
     "ipv4": (".",),
     "ipv6": (":",),
     "us_ssn": ("-",),
+    "us_ssn_trailing_hyphen": ("-",),
 }
 _SCANNERS = [
     (
