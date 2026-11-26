@@ -2249,6 +2249,11 @@ class Interaction:
         integration: The first adapter that reported into this interaction.
     """
 
+    # IDs earlier segments counted, oldest first (at most max_calls_per_interaction): a report of one
+    # again after a pause finds no record, so without this it would count a second time. Set on the
+    # instance at the first ID, so runs that never pause add no instance attribute.
+    _counted_tool_ids: OrderedDict[str, None] | None = None
+
     def __init__(
         self,
         *,
@@ -2433,10 +2438,6 @@ class Interaction:
         self._seen_response_ids: set[tuple[str, str]] = set()
         self._tool_calls: list[_ToolCall] = []
         self._tool_calls_by_id: dict[str, _ToolCall] = {}
-        # IDs earlier segments counted, oldest first (at most max_calls_per_interaction): a report of one
-        # again after a pause finds no record, so without this it would count a second time.
-        self._counted_tool_ids: dict[str, None] = {}
-        self._folded_tool_ids: dict[str, None] = {}  # this segment's, folded past the cap
         # Order of the latest model or tool call in this segment, and of each agent's latest model call.
         self._order = 0
         self._agent_calls: dict[str, int] = {}
@@ -3845,8 +3846,15 @@ class Interaction:
                 arg = args[i] if i < len(args) else None
                 parent = parents[i] if i < len(parents) and parents[i] else parent_tool or None
                 seen = self._tool_calls_by_id.get(tool_call_id) if tool_call_id else None
-                if seen is None and tool_call_id and tool_call_id in self._counted_tool_ids:
-                    continue  # counted in an earlier segment: no record, count, event or resume
+                if (
+                    seen is None
+                    and tool_call_id
+                    and self._counted_tool_ids
+                    and tool_call_id in self._counted_tool_ids
+                ):
+                    # Counted earlier: no record, count or event, but it resumes like any record.
+                    self._resume_span(started_ns) if span else self.resume()
+                    continue
                 local = not tool_call_id or tool_call_id.startswith(_KEY_PREFIXES)
                 if seen is None and span and local:
                     seen = next(
@@ -3914,8 +3922,6 @@ class Interaction:
                     may_wait = provider_id is not None and not span and not candidate
                     if not (may_wait and len(self._tool_calls) < 2 * cap):
                         self._fold_tool(call, cap)
-                        if provider_id:
-                            self._remember_tool_id(self._folded_tool_ids, provider_id)
                         continue
                     if self._under_cap():
                         self._cap_reached(cap)
@@ -3933,12 +3939,14 @@ class Interaction:
             self._fire_tool_event(call)
         self._report_cap()
 
-    @staticmethod
-    def _remember_tool_id(ids: dict[str, None], tool_call_id: str) -> None:
-        """Add to an insertion-ordered set of at most ``max_calls_per_interaction`` IDs (lock held)."""
+    def _remember_tool_id(self, tool_call_id: str) -> None:
+        """Add to the counted IDs, dropping the oldest past ``max_calls_per_interaction`` (lock held)."""
+        ids = self._counted_tool_ids
+        if ids is None:
+            ids = self._counted_tool_ids = OrderedDict()
         ids.setdefault(tool_call_id)
         while len(ids) > _limits().max_calls_per_interaction:
-            del ids[next(iter(ids))]
+            ids.popitem(last=False)
 
     @staticmethod
     def _structured_pending(call: _ToolCall) -> bool:
@@ -4626,10 +4634,7 @@ class Interaction:
                     # Provider IDs only: SDK-local span keys never reach the portable snapshot.
                     for c in self._tool_calls:
                         if c.call_id and id(c) not in carried_records:
-                            self._remember_tool_id(self._counted_tool_ids, c.call_id)
-                    for key in self._folded_tool_ids:
-                        self._remember_tool_id(self._counted_tool_ids, key)
-                    self._folded_tool_ids = {}
+                            self._remember_tool_id(c.call_id)
                     self._tool_calls = carried
                     self._tool_calls_by_id = {c.call_id: c for c in carried if c.call_id}
                     self._restart_order()
@@ -4841,7 +4846,7 @@ class Interaction:
             if tool.call_id:
                 self._tool_calls_by_id[tool.call_id] = tool
         for tool_call_id in snapshot.get("counted_tool_ids", ()):
-            self._remember_tool_id(self._counted_tool_ids, tool_call_id)
+            self._remember_tool_id(tool_call_id)
         self._restart_order()
 
     def _restart_order(self) -> None:

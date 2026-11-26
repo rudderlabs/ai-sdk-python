@@ -747,14 +747,13 @@ def test_a_tool_reported_again_after_a_resume_counts_once(analytics, mode):
     assert sum(tool_counts(analytics)) == 1
 
 
-def test_a_tool_reported_again_while_paused_is_ignored_and_leaves_the_run_paused(analytics):
+def test_a_tool_reported_again_while_paused_resumes_the_run_without_counting_again(analytics):
     configure(event_rules={"tools": {"approve_me": {"event": "Approved"}}})
     i = start_interaction(user_id="u")
     counted_unknown(i)
     i.pause()
     report_again(i)
-    assert i._paused_at is not None
-    i.resume()
+    assert i._paused_at is None
     i.end()
     assert tool_events(analytics, "Approved") == [("c1", "unknown")]
     assert sum(tool_counts(analytics)) == 1
@@ -835,6 +834,16 @@ def test_only_the_newest_counted_tool_ids_are_remembered(analytics, mode):
         report_again(i, f"c{n}")
     i.end()
     assert tool_events_by_id(analytics, "Approved") == {"c1": 2, "c2": 1, "c3": 1}
+
+
+def test_a_tool_past_the_cap_leaves_no_counted_id_a_known_limit(analytics):
+    configure(limits={"max_calls_per_interaction": 3}, on_error=lambda error, info: None)
+    first = start_interaction(user_id="u")
+    for n in range(10):
+        counted_unknown(first, f"t{n}")
+    first.pause()
+    # Only stored records count; a folded tool keeps no ID, so a repeat after resume counts again.
+    assert list(first._counted_tool_ids) == ["t3", "t4", "t5"]  # t6..t9 folded: not remembered
 
 
 def test_a_restore_keeps_the_newest_counted_tool_ids_under_its_own_limit(analytics):
