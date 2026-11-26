@@ -657,6 +657,11 @@ def _join_id(value: Any) -> str | None:
     return value if _JOIN_ID.fullmatch(value) and value.strip("0-") else None
 
 
+def _session_id(issued: Any, header: Any) -> str | None:
+    """The transport's issued ID, else the client's header only when ID-shaped (shared fixture)."""
+    return _cap(issued) or _join_id(header)
+
+
 def _transport(request: Any) -> str:
     if request is None:
         return "stdio"
@@ -1974,7 +1979,9 @@ class _Middleware:
             client_version=info.get("version"),
             client_capabilities=_capability_names(capabilities),
             transport=_transport(request),
-            session_id=_header(request, "mcp-session-id") or _cap(getattr(connection, "session_id", None)),
+            session_id=_session_id(
+                getattr(connection, "session_id", None), _header(request, "mcp-session-id", raw=True)
+            ),
             interaction_id=interaction_id or _new_id(),
             minted=interaction_id is None,
             trace_id=_trace_id(meta),

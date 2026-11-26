@@ -22,9 +22,12 @@ from mcp_transport_support import register_owned_tool as register_owned_tool
 
 pytest.importorskip("mcp.server.mcpserver", reason="needs the mcp extra")
 
+import httpx2
 import mcp.client.session
 import mcp_types as types
 from mcp import Client
+from mcp.client.sse import sse_client
+from mcp.client.streamable_http import streamable_http_client
 from mcp.server.auth.middleware.auth_context import auth_context_var
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.server.auth.provider import AccessToken
@@ -484,6 +487,121 @@ async def test_streamable_http_on_2026_07_28_has_no_session(local_analytics):
     call = props(local_analytics, "mcp_tool_called")[0]
     assert (seen["transport"], seen["protocol_version"]) == ("streamable_http", "2026-07-28")
     assert "mcp_session_id" not in seen and "mcp_session_id" not in call
+
+
+EMAIL = "jane.doe@example.com"
+SESSION_UUID = "6f1c2a8e-3b4d-4c5e-9f60-718293a4b5c6"
+
+
+async def call_stateless(url, session_header, times=2):
+    headers = {
+        "accept": "application/json, text/event-stream",
+        "mcp-protocol-version": "2025-11-25",
+        "mcp-session-id": session_header,
+    }
+    async with httpx.AsyncClient(base_url=url, headers=headers) as http:
+        for i in range(times):
+            params = {"name": "add", "arguments": {"a": 1, "b": 2}}
+            body = {"jsonrpc": "2.0", "id": i + 1, "method": "tools/call", "params": params}
+            assert (await http.post("/mcp", json=body)).status_code == 200
+
+
+async def test_a_client_sent_session_header_that_is_not_an_id_is_not_sent(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    with serve_http(server.streamable_http_app(stateless_http=True, json_response=True)) as url:
+        await call_stateless(url, EMAIL)
+
+    calls = props(local_analytics, "mcp_tool_called")
+    assert all("mcp_session_id" not in c for c in calls)
+    assert EMAIL not in str(local_analytics.events)
+    # In-process state still keys on the header, so the two calls are counted together.
+    assert [(c["call_index"], c["retry_count"]) for c in calls] == [(0, 0), (1, 1)]
+
+
+async def test_a_client_sent_session_header_that_is_an_id_is_sent(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    with serve_http(server.streamable_http_app(stateless_http=True, json_response=True)) as url:
+        await call_stateless(url, SESSION_UUID, times=1)
+
+    assert props(local_analytics, "mcp_tool_called")[0]["mcp_session_id"] == SESSION_UUID
+
+
+async def test_client_seen_does_not_send_a_session_header_that_is_not_an_id(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    with serve_http(server.streamable_http_app(stateless_http=True)) as url:
+        transport = streamable_http_client(
+            f"{url}/mcp", http_client=httpx2.AsyncClient(headers={"mcp-session-id": EMAIL})
+        )
+        async with Client(transport, mode="legacy", client_info=CLIENT_INFO) as c:
+            await c.call_tool("add", {"a": 1, "b": 2})
+
+    events = local_analytics.named("mcp_client_seen") + local_analytics.named("mcp_tool_called")
+    assert events and all("mcp_session_id" not in e["properties"] for e in events)
+
+
+async def test_2026_07_28_ignores_a_session_header_that_is_not_an_id(local_analytics):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    with serve_http(server.streamable_http_app()) as url:
+        transport = streamable_http_client(
+            f"{url}/mcp", http_client=httpx2.AsyncClient(headers={"mcp-session-id": EMAIL})
+        )
+        async with Client(transport, mode="2026-07-28", client_info=CLIENT_INFO) as c:
+            await c.call_tool("add", {"a": 1, "b": 2})
+
+    seen = local_analytics.one("mcp_client_seen")["properties"]
+    call = props(local_analytics, "mcp_tool_called")[0]
+    assert "mcp_session_id" not in seen and "mcp_session_id" not in call
+
+
+async def test_a_rejected_header_still_scopes_pending_continuations(local_analytics):
+    """Two clients with different non-ID headers keep their own state, though neither is sent."""
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+
+    def header_client(url, header):
+        http = httpx2.AsyncClient(headers={"mcp-session-id": header})
+        return Client(
+            streamable_http_client(f"{url}/mcp", http_client=http),
+            mode="2026-07-28",
+            client_info=CLIENT_INFO,
+            elicitation_callback=accept,
+        )
+
+    with serve_http(server.streamable_http_app()) as url:
+        async with header_client(url, "alpha session") as alpha, header_client(url, "beta session") as beta:
+            first = await alpha.session.call_tool("create_audience", {}, allow_input_required=True)
+            await beta.call_tool("create_audience", {})  # a full call while alpha's leg is pending
+            key = next(iter(first.input_requests or {}))
+            await alpha.call_tool(
+                "create_audience",
+                {},
+                input_responses={key: types.ElicitResult(action="accept", content={"ok": True})},
+                request_state=first.request_state,
+            )
+
+    calls = props(local_analytics, "mcp_tool_called")
+    assert [(c["call_index"], "retry_count" in c, "mcp_session_id" in c) for c in calls] == [
+        (0, False, False)
+    ] * 2
+    assert len(props(local_analytics, "mcp_elicitation_completed")) == 2
+
+
+@pytest.mark.parametrize(("header", "sent"), [(EMAIL, None), (SESSION_UUID, SESSION_UUID)])
+async def test_legacy_sse_sends_a_client_session_header_only_when_it_is_an_id(local_analytics, header, sent):
+    server = build_server()
+    wrap_mcp_server(server, analytics=local_analytics.client)
+    with serve_http(server.sse_app()) as url:
+        async with Client(sse_client(f"{url}/sse", headers={"mcp-session-id": header}), mode="legacy") as c:
+            await c.call_tool("add", {"a": 1, "b": 2})
+
+    seen = local_analytics.one("mcp_client_seen")["properties"]
+    call = props(local_analytics, "mcp_tool_called")[0]
+    assert seen["transport"] == "sse"
+    assert seen.get("mcp_session_id") == sent and call.get("mcp_session_id") == sent
 
 
 async def test_cancelled_call(local_analytics):
@@ -1707,6 +1825,15 @@ def test_subscription_survives_an_identify_result_that_raises(local_analytics):
         server, action="created", subscription_id="sub_1", event_name="destination.delivery_failed"
     )
     assert len(local_analytics.named("mcp_event_subscription_changed")) == 1
+
+
+@pytest.mark.parametrize("session", ["session-abc", SESSION_UUID])
+def test_subscription_session_id_is_sent_as_given(local_analytics, session):
+    server = wrap_mcp_server(build_server(), analytics=local_analytics.client, mcp_events=True)
+    track_mcp_event_subscription(
+        server, action="created", subscription_id="sub_1", event_name="e", mcp_session_id=session
+    )
+    assert local_analytics.one("mcp_event_subscription_changed")["properties"]["mcp_session_id"] == session
 
 
 def test_subscription_changes_and_expiry(local_analytics):
