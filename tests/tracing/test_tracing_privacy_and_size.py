@@ -226,6 +226,18 @@ def test_truncation_sizes_the_message_before_marking_it_truncated() -> None:
     assert message_size(message) <= 8_000
 
 
+def test_max_event_bytes_above_32000_is_capped_as_in_node() -> None:
+    exporter = RudderStackSpanExporter(_Recorder(), capture_content=True, max_event_bytes=100_000)
+    big = {
+        "gen_ai.input.messages": "q" * 30_000,
+        "gen_ai.output.messages": "a" * 30_000,
+    }  # each under masking's cap
+    message = exporter.to_message(_readable(attributes={**GEN_AI_ATTRS, **big}))
+    assert message is not None
+    assert message["properties"]["truncated"] is True
+    assert message_size(message) <= 32_000
+
+
 def test_unfittable_span_is_dropped_with_a_warning(caplog: pytest.LogCaptureFixture) -> None:
     recorder = _Recorder()
     exporter = RudderStackSpanExporter(recorder, max_event_bytes=100)

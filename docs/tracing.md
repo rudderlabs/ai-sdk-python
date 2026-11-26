@@ -275,7 +275,7 @@ For streaming, pass `run_config=RunConfig(streaming_mode=StreamingMode.SSE)` and
 | `export_all_spans` | `False` | Export every span, not only AI spans. |
 | `filter` | `None` | `(span) -> bool`; wins over `export_all_spans` and `is_ai_span`. |
 | `resolve_identity` | `None` | `(span) -> {"user_id": ..., "anonymous_id": ...}`; falls back to the default when it returns neither or raises. |
-| `max_event_bytes` | `32000` | Size limit per event. |
+| `max_event_bytes` | `32000` | Size limit per event. Values above 32000 are capped, as in the Node.js and Go SDKs. |
 | `event_name` | `"ai_otel_span"` | Track event name. |
 | `extra_properties` | `None` | A mapping or `(span) -> mapping`; never overrides the event's own properties. |
 | `processor` | `"batch"` | Processor/setup only. `"batch"` or `"simple"`. |
